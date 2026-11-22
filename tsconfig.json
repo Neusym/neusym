@@ -161,6 +161,9 @@
       "path": "./contracts/artifacts"
     },
     {
+      "path": "./engines/blobs/fs"
+    },
+    {
       "path": "./contracts/operations"
     }
   ]
