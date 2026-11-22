@@ -204,6 +204,9 @@
     },
     {
       "path": "./engines/notifier/cli"
+    },
+    {
+      "path": "./kits/permissions/approvals"
     }
   ]
 }

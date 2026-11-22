@@ -11,8 +11,10 @@
     "grants@1"
   ],
   "optional": [
+    "diagnostics@1",
     "goals@1",
-    "notifier@1"
+    "notifier@1",
+    "secrets@1"
   ],
   "owns": [
     "approval"
@@ -33,12 +35,31 @@
             "goalId",
             "goalRevision"
           ]
+        },
+        {
+          "name": "by_params",
+          "fields": [
+            "paramsHash"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
     }
   ],
   "runs": [],
-  "contributes": [],
+  "contributes": [
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "commit-approval",
+      "phase": "policy"
+    }
+  ],
   "events": {
     "publishes": [
       "signal.resolved"
