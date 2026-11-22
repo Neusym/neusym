@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { POINT_MEMORY_ADMIT } from '@nsym/contract-points';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import ontologyKit from '../src/index.js';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+
+describe('@nsym/kit-ontology (standalone isolation)', () => {
+  it('validates memory claims against declared terms/aliases and collects trusted ontology glossary', async () => {
+    const h = await bootKitInIsolation(ontologyKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: {
+        strictEntityTypes: true,
+        terms: [
+          {
+            canonical: 'WorkOrder',
+            aliases: ['WO', 'Ticket'],
+            requiredFields: ['orderId'],
+            allowedStatuses: ['open', 'closed'],
+          },
+        ],
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+
+      const unknown = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c1',
+        source: 'run-1',
+        content: { entityType: 'UnknownWidget', orderId: '1' },
+      });
+      assert.equal(unknown.decision, 'deny');
+      assert.equal(unknown.code, 'ONTOLOGY_UNKNOWN_TERM');
+
+      const missingField = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c2',
+        source: 'run-1',
+        content: { entityType: 'WO', status: 'open' },
+      });
+      assert.equal(missingField.decision, 'deny');
+      assert.equal(missingField.code, 'ONTOLOGY_MISSING_FIELD');
+
+      const badStatus = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c3',
+        source: 'run-1',
+        content: { entityType: 'Ticket', orderId: 'WO-1', status: 'bogus' },
+      });
+      assert.equal(badStatus.decision, 'deny');
+      assert.equal(badStatus.code, 'ONTOLOGY_INVALID_STATUS');
+
+      const valid = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c4',
+        source: 'run-1',
+        content: { entityType: 'WO', orderId: 'WO-1', status: 'open' },
+      });
+      assert.equal(valid.decision, 'allow');
+
+      const glossary = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      assert.equal(glossary.length, 1);
+      assert.equal(glossary[0]?.kind, 'ontology_glossary');
+      assert.equal(glossary[0]?.tainted, false);
+    } finally {
+      await h.stop();
+    }
+  });
+});

@@ -219,6 +219,9 @@
     },
     {
       "path": "./engines/runner/docker"
+    },
+    {
+      "path": "./kits/knowledge/ontology"
     }
   ]
 }

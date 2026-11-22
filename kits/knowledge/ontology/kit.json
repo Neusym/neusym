@@ -31,6 +31,13 @@
       "stage": "ontology-check",
       "phase": "schema",
       "optional": true
+    },
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "ontology-glossary",
+      "phase": "knowledge",
+      "optional": true
     }
   ],
   "events": {
@@ -40,6 +47,52 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "strictEntityTypes": {
+        "type": "boolean",
+        "default": false
+      },
+      "terms": {
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "required": [
+            "canonical"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "canonical": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": {
+              "type": "string"
+            },
+            "aliases": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "requiredFields": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "allowedStatuses": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
