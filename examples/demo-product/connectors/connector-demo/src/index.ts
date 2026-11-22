@@ -37,6 +37,7 @@ function buildDemoTools(
       dataContract: {
         maxAgeMs: 60_000,
         requiredFields: ['itemId', 'status'],
+        evidenceFields: ['itemId', 'status'],
       },
       execute(args, { ctx }) {
         const itemId = String(args.itemId);
