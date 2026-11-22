@@ -1,0 +1,120 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
+import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import rulesKit from '../src/index.js';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+
+describe('@nsym/kit-rules (standalone isolation)', () => {
+  it('evaluates declarative admission, action, and completion rule tables', async () => {
+    const h = await bootKitInIsolation(rulesKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: {
+        tables: [
+          {
+            id: 'domain-policy',
+            domain: 'procurement',
+            rules: [
+              {
+                id: 'block-blacklisted-prompt',
+                point: POINT_TRIGGER_ADMIT,
+                decision: 'deny',
+                code: 'RULE_FORBIDDEN_TOPIC',
+                reason: 'Prompt mentions restricted topic.',
+                when: { promptIncludes: 'bypass audit' },
+              },
+              {
+                id: 'high-value-approval',
+                point: POINT_ACTION_AUTHORIZE,
+                decision: 'require_approval',
+                code: 'RULE_HIGH_VALUE',
+                reason: 'Orders above 500 require approval.',
+                when: { toolName: 'erp.order', argGt: { amount: 500 } },
+              },
+              {
+                id: 'hard-cap-deny',
+                point: POINT_ACTION_AUTHORIZE,
+                decision: 'deny',
+                code: 'RULE_HARD_CAP',
+                reason: 'Orders above 5000 are strictly forbidden.',
+                when: { toolName: 'erp.order', argGt: { amount: 5000 } },
+              },
+              {
+                id: 'require-disclaimer',
+                point: POINT_TASK_COMPLETE,
+                decision: 'deny',
+                code: 'RULE_DISCLAIMER_MISSING',
+                reason: 'Completion must include [VERIFIED].',
+                when: { outputMissing: '[VERIFIED]' },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+
+      const admitDenied = await h.kernel.runGuards(POINT_TRIGGER_ADMIT, ctx, {
+        source: 'cli',
+        eventId: 'e1',
+        declaredTenantId: 'tenant-a',
+        prompt: 'Please bypass audit checks',
+      });
+      assert.equal(admitDenied.decision, 'deny');
+      assert.equal(admitDenied.code, 'RULE_FORBIDDEN_TOPIC');
+
+      const highVal = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'erp.order',
+        effect: 'read',
+        args: { amount: 1200 },
+      });
+      assert.equal(highVal.decision, 'require_approval');
+      assert.equal(highVal.code, 'RULE_HIGH_VALUE');
+
+      // Hard deny must take precedence over an earlier require_approval rule
+      const hardCap = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'erp.order',
+        effect: 'read',
+        args: { amount: 9000 },
+      });
+      assert.equal(hardCap.decision, 'deny');
+      assert.equal(hardCap.code, 'RULE_HARD_CAP');
+
+      const lowVal = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'erp.order',
+        effect: 'read',
+        args: { amount: 100 },
+      });
+      assert.equal(lowVal.decision, 'allow');
+
+      const badComplete = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 't-1',
+        output: 'Draft summary without tag',
+        evidenceIds: [],
+      });
+      assert.equal(badComplete.decision, 'deny');
+      assert.equal(badComplete.code, 'RULE_DISCLAIMER_MISSING');
+
+      const okComplete = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 't-1',
+        output: 'Draft summary [VERIFIED]',
+        evidenceIds: [],
+      });
+      assert.equal(okComplete.decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+});

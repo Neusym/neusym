@@ -1,0 +1,157 @@
+import {
+  INTAKE_POINTS,
+  POINT_TRIGGER_ADMIT,
+  type TriggerAdmitInput,
+} from '@nsym/contract-intake';
+import {
+  POINT_TASK_COMPLETE,
+  TASKS_POINTS,
+  type TaskCompleteInput,
+} from '@nsym/contract-tasks';
+import {
+  POINT_ACTION_AUTHORIZE,
+  TOOLS_POINTS,
+  type ActionAuthorizeInput,
+} from '@nsym/contract-tools';
+import type { GuardVote, KitDefinition, KitManifest } from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const RULES_KIT: KitManifest = kitJson as KitManifest;
+
+export interface DeclarativeRuleCondition {
+  readonly source?: string;
+  readonly promptIncludes?: string;
+  readonly toolName?: string;
+  readonly effect?: string;
+  readonly goalId?: string;
+  readonly argEquals?: Readonly<Record<string, unknown>>;
+  readonly argGt?: Readonly<Record<string, number>>;
+  readonly argLt?: Readonly<Record<string, number>>;
+  readonly outputIncludes?: string;
+  readonly outputMissing?: string;
+  readonly minEvidenceIds?: number;
+}
+
+export interface DeclarativeRule {
+  readonly id: string;
+  readonly point: string;
+  readonly decision: 'deny' | 'require_approval';
+  readonly code: string;
+  readonly reason: string;
+  readonly when?: DeclarativeRuleCondition;
+}
+
+export interface DeclarativeRuleTable {
+  readonly id: string;
+  readonly domain: string;
+  readonly rules: readonly DeclarativeRule[];
+}
+
+function matchesTriggerRule(when: DeclarativeRuleCondition | undefined, input: TriggerAdmitInput): boolean {
+  if (!when) return true;
+  if (when.source !== undefined && input.source !== when.source) return false;
+  if (when.goalId !== undefined && input.goalId !== when.goalId) return false;
+  if (when.promptIncludes !== undefined && !input.prompt.toLowerCase().includes(when.promptIncludes.toLowerCase())) {
+    return false;
+  }
+  return true;
+}
+
+function matchesActionRule(when: DeclarativeRuleCondition | undefined, proposal: ActionAuthorizeInput): boolean {
+  if (!when) return true;
+  if (when.toolName !== undefined && proposal.toolName !== when.toolName) return false;
+  if (when.effect !== undefined && proposal.effect !== when.effect) return false;
+  if (when.goalId !== undefined && proposal.goalId !== when.goalId) return false;
+  const args = proposal.args ?? {};
+  if (when.argEquals) {
+    for (const [k, expected] of Object.entries(when.argEquals)) {
+      if (!Object.hasOwn(args, k) || args[k] !== expected) return false;
+    }
+  }
+  if (when.argGt) {
+    for (const [k, threshold] of Object.entries(when.argGt)) {
+      const actual = Object.hasOwn(args, k) ? args[k] : undefined;
+      if (typeof actual !== 'number' || !(actual > threshold)) return false;
+    }
+  }
+  if (when.argLt) {
+    for (const [k, threshold] of Object.entries(when.argLt)) {
+      const actual = Object.hasOwn(args, k) ? args[k] : undefined;
+      if (typeof actual !== 'number' || !(actual < threshold)) return false;
+    }
+  }
+  return true;
+}
+
+function matchesCompletionRule(when: DeclarativeRuleCondition | undefined, input: TaskCompleteInput): boolean {
+  if (!when) return true;
+  if (when.goalId !== undefined && input.goalId !== when.goalId) return false;
+  const text = input.output ?? '';
+  if (when.outputIncludes !== undefined && !text.toLowerCase().includes(when.outputIncludes.toLowerCase())) {
+    return false;
+  }
+  if (when.outputMissing !== undefined && text.toLowerCase().includes(when.outputMissing.toLowerCase())) {
+    return false;
+  }
+  if (when.minEvidenceIds !== undefined && input.evidenceIds.length >= when.minEvidenceIds) {
+    return false;
+  }
+  return true;
+}
+
+export const rulesKit: KitDefinition = {
+  manifest: RULES_KIT,
+  contracts: {
+    points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
+  },
+  create(_handles, config) {
+    const tables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
+    const rulesFor = (point: string): readonly DeclarativeRule[] =>
+      tables.flatMap((t) => t.rules.filter((r) => r.point === point));
+
+    const evaluate = <T>(
+      point: string,
+      input: T,
+      matcher: (when: DeclarativeRuleCondition | undefined, value: T) => boolean
+    ): GuardVote => {
+      // Hard deny always takes precedence over require_approval regardless of table order
+      let approvalVote: GuardVote | undefined;
+      for (const rule of rulesFor(point)) {
+        if (matcher(rule.when, input)) {
+          if (rule.decision === 'deny') {
+            return {
+              decision: 'deny',
+              code: rule.code,
+              reason: rule.reason,
+            };
+          }
+          if (!approvalVote) {
+            approvalVote = {
+              decision: 'require_approval',
+              code: rule.code,
+              reason: rule.reason,
+            };
+          }
+        }
+      }
+      return approvalVote ?? { decision: 'abstain' };
+    };
+
+    return {
+      guards: {
+        'admission-rules': (_evalCtx, input: TriggerAdmitInput) =>
+          evaluate(POINT_TRIGGER_ADMIT, input, matchesTriggerRule),
+        'action-rules': (_evalCtx, proposal: ActionAuthorizeInput) =>
+          evaluate(POINT_ACTION_AUTHORIZE, proposal, matchesActionRule),
+        'completion-rules': (_evalCtx, input: TaskCompleteInput) =>
+          evaluate(POINT_TASK_COMPLETE, input, matchesCompletionRule),
+      },
+    };
+  },
+};
+
+export function createRulesKit(): KitDefinition {
+  return rulesKit;
+}
+
+export default rulesKit;

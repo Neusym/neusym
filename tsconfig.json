@@ -221,6 +221,9 @@
       "path": "./engines/runner/docker"
     },
     {
+      "path": "./kits/reasoning/rules"
+    },
+    {
       "path": "./kits/knowledge/ontology"
     },
     {

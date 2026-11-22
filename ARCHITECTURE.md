@@ -95,13 +95,13 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `tasks` (Tasks) | 5 | `completion-gate`, `goals`, `intake`, `tasks` | `planner` | — |
 | `knowledge` (Knowledge) | 11 | `ontology` | `ingestion`, `lineage`, `memory`, `retrieval`, `search-keyword` | `digital-twin`, `knowledge-graph`, `memory-consolidation`, `search-graph`, `search-vector` |
 | `model` (Model) | 3 | `skills` | — | `model-registry`, `model-router` |
-| `reasoning` (Reasoning) | 4 | `validators` | `rules` | `reasoner`, `solver` |
+| `reasoning` (Reasoning) | 4 | `rules`, `validators` | — | `reasoner`, `solver` |
 | `permissions` (Permissions) | 7 | `action-gate`, `approvals`, `budget`, `injection-guard`, `tenancy` | `policy-engine`, `supply-chain` | — |
 | `tools` (Tools) | 5 | `secrets`, `tool-gateway` | — | `browser-agent`, `mcp-bridge`, `simulation` |
 | `collaboration` (Collaboration) | 5 | `artifacts` | `delegation`, `workspace-ui` | `a2a-bridge`, `blackboard` |
 | `assurance` (Assurance) | 5 | `audit-ledger`, `diagnostics`, `evals`, `observability` | `release-manager` | — |
 
-**Catalog accounting (auto-checked):** **22** kits built + **15** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **23** kits built + **14** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---

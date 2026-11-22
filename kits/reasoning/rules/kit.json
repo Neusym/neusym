@@ -19,6 +19,12 @@
           "fields": [
             "domain"
           ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
     }
@@ -52,6 +58,127 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "tables": {
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "domain",
+            "rules"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "domain": {
+              "type": "string",
+              "minLength": 1
+            },
+            "rules": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "id",
+                  "point",
+                  "decision",
+                  "code",
+                  "reason"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "point": {
+                    "type": "string",
+                    "enum": [
+                      "trigger.admit",
+                      "action.authorize",
+                      "task.complete"
+                    ]
+                  },
+                  "decision": {
+                    "type": "string",
+                    "enum": [
+                      "deny",
+                      "require_approval"
+                    ]
+                  },
+                  "code": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "when": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                      "source": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "promptIncludes": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "toolName": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "effect": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "goalId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "argEquals": {
+                        "type": "object",
+                        "additionalProperties": true
+                      },
+                      "argGt": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "argLt": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "outputIncludes": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "outputMissing": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "minEvidenceIds": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
   }
 }
