@@ -13,6 +13,7 @@ import type {
 import contractJson from '../contract.json' with { type: 'json' };
 
 export type {
+  AdvanceCursorOptions,
   CollectionIndexSpec,
   CollectionSpec,
   CommitRequest,
@@ -658,6 +659,54 @@ export function buildStoreContractCases(createFixture: StoreContractFixtureBuild
           assert.deepStrictEqual([again.attempts, again.status], [4, 'dead_lettered']);
           await store.resolveDeliveryFailure('t1', 'c1', x.seq);
           assert.deepStrictEqual(await store.listDeliveryFailures(), []);
+          assert.equal(await store.getCursor('t1', 'c1'), y.seq);
+        }),
+    },
+    {
+      name: 'cursor moves and failure records under a fence go through only while it holds its epoch, per tenant',
+      run: () =>
+        withFixture(async ({ store }) => {
+          const res = await store.commit({
+            tenantId: 't1',
+            events: [
+              { type: 'x', source: 'p', traceId: 'tr', payload: {} },
+              { type: 'y', source: 'p', traceId: 'tr', payload: {} },
+            ],
+          });
+          const [x, y] = res.events as [StoredEvent, StoredEvent];
+          const failure = (ev: StoredEvent, message: string) => ({
+            tenantId: 't1',
+            consumerId: 'c1',
+            seq: ev.seq,
+            eventId: ev.id,
+            eventType: ev.type,
+            message,
+          });
+          const scope = 'bus:delivery';
+          const first = { scope, epoch: await store.acquireFence('t1', scope) };
+          await store.advanceCursor('t1', 'c1', x.seq, { fence: first });
+          assert.equal(await store.getCursor('t1', 'c1'), x.seq);
+          const once = await store.recordDeliveryFailure(failure(y, 'boom 1'), { deadLetterAfter: 2, fence: first });
+          assert.deepStrictEqual([once.attempts, once.status], [1, 'retrying']);
+
+          // Taken over: the first holder can neither move the cursor nor count a failure
+          const second = { scope, epoch: await store.acquireFence('t1', scope) };
+          await expectStoreError(() => store.advanceCursor('t1', 'c1', y.seq, { fence: first }), 'FENCE_STALE');
+          await expectStoreError(
+            () => store.recordDeliveryFailure(failure(y, 'late'), { deadLetterAfter: 2, fence: first }),
+            'FENCE_STALE'
+          );
+          assert.equal(await store.getCursor('t1', 'c1'), x.seq);
+          assert.deepStrictEqual(
+            (await store.listDeliveryFailures()).map((f) => [f.seq, f.status, f.attempts, f.message]),
+            [[y.seq, 'retrying', 1, 'boom 1']]
+          );
+          // Another tenant's fence of the same scope is its own
+          await expectStoreError(() => store.advanceCursor('t2', 'c1', 1, { fence: second }), 'FENCE_STALE');
+          assert.equal(await store.getCursor('t2', 'c1'), 0);
+
+          const dead = await store.recordDeliveryFailure(failure(y, 'boom 2'), { deadLetterAfter: 2, fence: second });
+          assert.deepStrictEqual([dead.attempts, dead.status], [2, 'dead_lettered']);
           assert.equal(await store.getCursor('t1', 'c1'), y.seq);
         }),
     },
