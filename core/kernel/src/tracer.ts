@@ -1,5 +1,6 @@
 import {
   captureOf,
+  isValidSessionId,
   type ActiveSpan,
   type Clock,
   type IdGenerator,
@@ -46,6 +47,7 @@ export class Tracer {
   private dropped = 0;
   private readonly detail: SpanDetail;
   private readonly sessions: boolean;
+  private readonly inFlight = new Set<Promise<void>>();
 
   constructor(
     private readonly sink: SpanSink | undefined,
@@ -60,6 +62,31 @@ export class Tracer {
   /** Spans the sink refused (threw or rejected). */
   get droppedSpans(): number {
     return this.dropped;
+  }
+
+  /**
+   * Waits for every asynchronous `SpanSink.recordSpan` call started so far to settle, for at most
+   * `timeoutMs`: a sink that never settles (an export stuck on the network) must not keep the host
+   * from stopping. Spans still in flight at the deadline are counted as dropped and abandoned.
+   */
+  async flush(timeoutMs = 5_000): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<'timeout'>((resolve) => {
+      // Kept referenced (and cleared once the writes settle): `stop()` must actually return.
+      timer = setTimeout(() => resolve('timeout'), timeoutMs);
+    });
+    try {
+      while (this.inFlight.size > 0) {
+        const outcome = await Promise.race([Promise.all([...this.inFlight]).then(() => 'settled' as const), deadline]);
+        if (outcome === 'timeout') {
+          this.dropped += this.inFlight.size;
+          this.inFlight.clear();
+          return;
+        }
+      }
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
   }
 
   async run<T>(
@@ -112,7 +139,7 @@ export class Tracer {
         tenantId: ctx.tenantId,
         ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
         ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
-        ...(this.sessions && ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+        ...(this.sessions && isValidSessionId(ctx.sessionId) ? { sessionId: ctx.sessionId } : {}),
         ...(kitId !== undefined ? { kitId } : {}),
         name,
         startedAt,
@@ -129,9 +156,14 @@ export class Tracer {
     try {
       const pending = this.sink?.recordSpan(record);
       if (pending && typeof (pending as Promise<void>).then === 'function') {
-        (pending as Promise<void>).catch(() => {
-          this.dropped++;
-        });
+        const tracked = (pending as Promise<void>)
+          .catch(() => {
+            this.dropped++;
+          })
+          .finally(() => {
+            this.inFlight.delete(tracked);
+          });
+        this.inFlight.add(tracked);
       }
     } catch {
       this.dropped++;

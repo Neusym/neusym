@@ -28,6 +28,7 @@ function portIdentity(pc: PortContract): string {
     kind: pc.kind,
     audience: pc.audience ?? 'kits',
     capabilities: [...(pc.capabilities ?? [])].sort(),
+    members: [...(pc.members ?? [])].sort(),
     rules: (pc.rules ?? []).map((r) => r.id).sort(),
     description: pc.description,
   });

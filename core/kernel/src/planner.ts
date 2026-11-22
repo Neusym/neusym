@@ -1,5 +1,8 @@
 import {
+  AUTHORITY_LEVEL_ORDER,
+  KERNEL_EVENT_TYPES,
   compareWorkspaceLevel,
+  isWorkspaceLevel,
   phaseSocketKey,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -17,6 +20,11 @@ import {
   type WorkspaceGrants,
   type WorkspaceLevel,
 } from '@nsym/sdk';
+
+/** Kernel-managed slots that kits reach via handles.storeFor/events, never via requires/optional. */
+const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
+/** Collection prefix reserved for internal engine state (e.g. SqliteQueue's __queue_* collections). */
+const RESERVED_COLLECTION_PREFIX = '__queue_';
 
 export class CompositionError extends Error {
   readonly diagnostics: readonly CompositionDiagnostic[];
@@ -68,6 +76,14 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
   const diags: CompositionDiagnostic[] = [];
 
   const level = input.level;
+  if (!isWorkspaceLevel(level)) {
+    diags.push({
+      rule: 'Z5',
+      severity: 'error',
+      subject: String(level),
+      message: `Invalid workspace level ${JSON.stringify(level)} (expected one of: ${AUTHORITY_LEVEL_ORDER.join(', ')}).`,
+    });
+  }
   const portContracts = new Map<string, PortContract>(input.portContracts ?? []);
   const points = new Map<string, ExtensionPointContract>(input.points ?? []);
   const events = new Map<string, EventContract>(input.events ?? []);
@@ -220,19 +236,38 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
         });
       } else {
         portProviders.set(port, `kit:${kit.id}`);
-        portCapabilities.set(port, new Set(kit.capabilities ?? []));
       }
+    }
+    {
+      // A capability counts for a provided port only when that port's contract allows it: a kit
+      // providing A@1 (which allows "fencing") and B@1 (which does not) must not satisfy a consumer's
+      // `needs.capabilities` for B@1 with "fencing". A port whose contract lists no capabilities gets
+      // only those no other provided contract claims (all of them, for a single-port kit).
+      const advertised = kit.capabilities ?? [];
+      const claimed = new Set(kit.provides.flatMap((port) => portContracts.get(port)?.capabilities ?? []));
+      for (const port of kit.provides) {
+        if (portProviders.get(port) !== `kit:${kit.id}`) continue;
+        const allowed = portContracts.get(port)?.capabilities;
+        portCapabilities.set(
+          port,
+          new Set(advertised.filter((cap) => (allowed !== undefined ? allowed.includes(cap) : !claimed.has(cap))))
+        );
+      }
+    }
 
-      const contract = portContracts.get(port);
-      if (contract?.capabilities && kit.capabilities) {
-        const allowed = new Set(contract.capabilities);
+    if (kit.capabilities && kit.capabilities.length > 0 && kit.provides.length > 0) {
+      const contractsWithCaps = kit.provides
+        .map((port) => ({ port, contract: portContracts.get(port) }))
+        .filter((entry) => entry.contract?.capabilities !== undefined);
+      if (contractsWithCaps.length > 0) {
+        const unionAllowed = new Set(contractsWithCaps.flatMap((entry) => entry.contract!.capabilities!));
         for (const cap of kit.capabilities) {
-          if (!allowed.has(cap)) {
+          if (!unionAllowed.has(cap)) {
             diags.push({
               rule: 'Z4',
               severity: 'error',
               subject: kit.id,
-              message: `Kit "${kit.id}" advertises unknown capability "${cap}" for port "${port}".`,
+              message: `Kit "${kit.id}" advertises unknown capability "${cap}" for provided port(s) [${contractsWithCaps.map((e) => e.port).join(', ')}].`,
             });
           }
         }
@@ -254,7 +289,14 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     }
 
     for (const col of kit.collections) {
-      if (collections.has(col.name)) {
+      if (col.name.startsWith(RESERVED_COLLECTION_PREFIX)) {
+        diags.push({
+          rule: 'Z2',
+          severity: 'error',
+          subject: col.name,
+          message: `Kit "${kit.id}" cannot declare reserved internal collection "${col.name}".`,
+        });
+      } else if (collections.has(col.name)) {
         diags.push({
           rule: 'Z2',
           severity: 'error',
@@ -283,7 +325,19 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     // Rules 3 & 6: Extension point contracts and named phases on `contributes`
     // Note: multiple kits MAY share a phase; unknown points, kinds, or phases ALWAYS fail even if optional.
     const gp = new Set<string>();
+    const seenContributions = new Set<string>();
     for (const c of kit.contributes) {
+      const contribKey = `${c.point}\0${c.kind}\0${c.stage}`;
+      if (seenContributions.has(contribKey)) {
+        diags.push({
+          rule: 'Z3',
+          severity: 'error',
+          subject: `${kit.id}:${c.stage}`,
+          message: `Kit "${kit.id}" contributes duplicate ${c.kind} stage "${c.stage}" to "${c.point}".`,
+        });
+        continue;
+      }
+      seenContributions.add(contribKey);
       const pc = points.get(c.point);
       if (!pc) {
         diags.push({
@@ -352,12 +406,20 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
 
     // Rule 3: Event contracts on publishes and listens
     for (const evType of kit.events.publishes) {
-      if (!events.has(evType)) {
+      const evContract = events.get(evType);
+      if (!evContract) {
         diags.push({
           rule: 'Z3',
           severity: 'error',
           subject: `${kit.id}:${evType}`,
           message: `Kit "${kit.id}" publishes undeclared event "${evType}" (no event contract registered).`,
+        });
+      } else if (evContract.publisher === 'kernel' || KERNEL_EVENT_TYPES.has(evType)) {
+        diags.push({
+          rule: 'Z3',
+          severity: 'error',
+          subject: `${kit.id}:${evType}`,
+          message: `Kit "${kit.id}" cannot declare kernel-reserved event "${evType}" in events.publishes.`,
         });
       }
     }
@@ -423,9 +485,16 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
 
   // Z1 & Rule 10: Check every kit's required ports and required port capabilities (always checked!)
   for (const kit of kits) {
-    // Z1: Host-only ports (contract `audience: "host"`) are never handed to a kit
+    // Z1: Kernel slots (`store@1`, `bus@1`) and host-only ports (`audience: "host"`) are never handed to a kit
     for (const port of [...kit.requires, ...kit.optional]) {
-      if (portContracts.get(port)?.audience === 'host') {
+      if (KERNEL_SLOT_PORTS.has(port)) {
+        diags.push({
+          rule: 'Z1',
+          severity: 'error',
+          subject: `${kit.id}->${port}`,
+          message: `Kit "${kit.id}" lists kernel slot "${port}"; kits use handles.storeFor(ctx) and declarative events instead.`,
+        });
+      } else if (portContracts.get(port)?.audience === 'host') {
         diags.push({
           rule: 'Z1',
           severity: 'error',

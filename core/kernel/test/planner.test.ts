@@ -338,4 +338,57 @@ describe('@nsym/kernel planner (Rules 1-11) and package manifest loaders', () =>
       failsWith('Z1', 'admin@1')
     );
   });
+
+  it('rejects invalid workspace level, kernel-slot requires, kernel-reserved publishes, duplicate contributions, and __queue_* collections', () => {
+    assert.throws(() => plan([], { level: 'unknown-level' as never }), failsWith('Z5'));
+    assert.throws(() => plan([makeKit({ id: 'k-slot', requires: ['store@1'] })]), failsWith('Z1', 'k-slot->store@1'));
+    assert.throws(
+      () =>
+        plan([makeKit({ id: 'k-krev', events: { publishes: ['guard.refused'], listens: [] } })], {
+          events: new Map([...TEST_EVENTS, ['guard.refused', { type: 'guard.refused', publisher: 'kernel' }]]),
+        }),
+      failsWith('Z3', 'k-krev:guard.refused')
+    );
+    assert.throws(
+      () =>
+        plan([
+          makeKit({
+            id: 'k-dup',
+            runs: ['action.authorize'],
+            contributes: [
+              { point: 'action.authorize', kind: 'guard', stage: 'same', phase: 'scope' },
+              { point: 'action.authorize', kind: 'guard', stage: 'same', phase: 'scope' },
+            ],
+          }),
+        ]),
+      failsWith('Z3', 'k-dup:same')
+    );
+    assert.throws(
+      () => plan([makeKit({ id: 'k-qcol', collections: [{ name: '__queue_jobs', indexes: [] }] })]),
+      failsWith('Z2', '__queue_jobs')
+    );
+    // Kernel slots are refused in optional too, and bus@1 like store@1.
+    assert.throws(() => plan([makeKit({ id: 'k-opt', optional: ['bus@1'] })]), failsWith('Z1'));
+    assert.throws(() => plan([makeKit({ id: 'k-busreq', requires: ['bus@1'] })]), failsWith('Z1'));
+  });
+
+  it('Rule 10: a multi-port kit\'s capability counts only for the provided ports whose contract allows it', () => {
+    const contracts = new Map<string, PortContract>([
+      ...TEST_PORT_CONTRACTS,
+      ['a@1', { port: 'a@1', kind: 'kit', capabilities: ['fencing'] }],
+      ['b@1', { port: 'b@1', kind: 'kit', capabilities: ['replay'] }],
+    ]);
+    const provider = makeKit({ id: 'k-ab', provides: ['a@1', 'b@1'], capabilities: ['fencing', 'replay'] });
+    const needs = (port: string, cap: string) =>
+      makeKit({ id: `k-needs-${port}-${cap}`, requires: [port], needs: { minLevel: 'review', capabilities: { [port]: [cap] } } });
+    // Each port satisfies the capability its own contract allows...
+    assert.doesNotThrow(() => plan([provider, needs('a@1', 'fencing'), needs('b@1', 'replay')], { portContracts: contracts }));
+    // ...but not one only the other port allows.
+    assert.throws(() => plan([provider, needs('b@1', 'fencing')], { portContracts: contracts }), failsWith('Z4'));
+    // A capability no provided contract allows is still refused outright.
+    assert.throws(
+      () => plan([makeKit({ id: 'k-bad', provides: ['a@1'], capabilities: ['nope'] })], { portContracts: contracts }),
+      failsWith('Z4', 'k-bad')
+    );
+  });
 });

@@ -29,7 +29,7 @@ import {
 } from '@nsym/sdk';
 import { currentGuardPhase, runInGuardPhase } from './guard-phase.js';
 import {
-  applyKitWriteScope,
+  scopeKitCommit,
   createKitDataScope,
   createReadOnlyTenantStoreView,
   eventRunContextOf,
@@ -114,7 +114,16 @@ export class ExtensionExecutor {
     private readonly points: ReadonlyMap<string, ExtensionPointContract>,
     /** Opens a span around every point run and every stage in it. */
     private readonly tracer: Tracer,
-    private readonly runContextOf: (ctx: RuntimeContext) => EventRunContext = eventRunContextOf
+    private readonly runContextOf: (ctx: RuntimeContext) => EventRunContext = eventRunContextOf,
+    /**
+     * Checks the context an intercept stage hands to `next` against the one it was called with (the
+     * kernel's binding: same tenant and actor, capture and mode never widened) and returns the copy
+     * to pass on. Without it the context is passed on as given.
+     */
+    private readonly confineContext: (original: RuntimeContext, passed: RuntimeContext, kitId: string) => RuntimeContext = (
+      _original,
+      passed
+    ) => passed
   ) {}
 
   registerKit(manifest: KitManifest, instance: KitInstance): void {
@@ -420,15 +429,12 @@ export class ExtensionExecutor {
                 `Guard "${s.kitId}:${s.stage}" returned no valid decision (expected allow, abstain, deny or require_approval).`
               );
             }
-            const stampedEvents = applyKitWriteScope(
-              scope,
-              vote.commitWrites,
-              vote.commitEvents,
-              this.runContextOf(span.ctx)
-            );
+            // Phase 2 commits these checked copies, never the vote's own objects, which the guard
+            // could still change after this check (while later guards run).
+            const scoped = scopeKitCommit(scope, vote.commitWrites, vote.commitEvents, this.runContextOf(span.ctx));
             stageOutcomes.push({ kitId: s.kitId, stage: s.stage, phase: s.phase, vote });
-            if (vote.commitWrites?.length) pendingWrites.push(...vote.commitWrites);
-            if (stampedEvents.length) pendingEvents.push(...stampedEvents);
+            if (scoped.writes.length) pendingWrites.push(...scoped.writes);
+            if (scoped.events.length) pendingEvents.push(...scoped.events);
             span.setAttributes({
               decision: vote.decision,
               ...(vote.code !== undefined ? { code: vote.code } : {}),
@@ -470,7 +476,12 @@ export class ExtensionExecutor {
             `${stage.kitId}:${stage.stage}`,
             stage.kitId,
             { kind: 'intercept', point, phase: stage.phase },
-            (stageSpan) => stage.handler(stageSpan.ctx, inp, next),
+            // The context a stage passes on is checked: a stage cannot run the rest of the chain (and
+            // the target, such as a tool call) for another tenant or actor, or with wider capture or mode.
+            (stageSpan) =>
+              stage.handler(stageSpan.ctx, inp, (passed, passedInput) =>
+                next(this.confineContext(stageSpan.ctx, passed, stage.kitId), passedInput)
+              ),
             STAGE_SPAN
           );
       }

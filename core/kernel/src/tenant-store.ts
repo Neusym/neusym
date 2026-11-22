@@ -6,6 +6,7 @@ import {
   type CommitResult,
   type EventInput,
   type EventRunContext,
+  type ExecutionMode,
   type KitManifest,
   type RuntimeContext,
   type QueryByIndex,
@@ -63,6 +64,7 @@ function assertCollectionOwned(scope: KitDataScope, collection: string, op: 'rea
 export function eventRunContextOf(
   ctx: RuntimeContext,
   origin: {
+    mode?: ExecutionMode;
     actorId?: string;
     causationId?: string;
     depth?: number;
@@ -80,7 +82,7 @@ export function eventRunContextOf(
     ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
     ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
     ...(ctx.spanId !== undefined ? { spanId: ctx.spanId } : {}),
-    mode: ctx.mode,
+    mode: origin.mode ?? ctx.mode,
     ...(origin.actorId !== undefined ? { actorId: origin.actorId } : {}),
     ...(origin.causationId !== undefined ? { causationId: origin.causationId } : {}),
     depth: origin.depth ?? 0,
@@ -100,40 +102,84 @@ export function applyKitWriteScope(
   events: readonly EventInput[] | undefined,
   runContext: EventRunContext = {}
 ): readonly EventInput[] {
-  for (const op of writes ?? []) {
+  return scopeKitCommit(scope, writes, events, runContext).events;
+}
+
+/**
+ * A kit's writes and events, copied field by field (each field read once) and checked on the copies,
+ * which are what the caller must commit. Checking the kit's own objects and committing them would let
+ * a getter, or a change made after the check, swap in another kit's collection or a reserved event.
+ */
+export function scopeKitCommit(
+  scope: KitDataScope,
+  writes: readonly WriteOp[] | undefined,
+  events: readonly EventInput[] | undefined,
+  runContext: EventRunContext = {}
+): { readonly writes: readonly WriteOp[]; readonly events: readonly EventInput[] } {
+  const copiedWrites = [...(writes ?? [])].map(copyWriteOp);
+  for (const op of copiedWrites) {
     assertCollectionOwned(scope, op.collection, 'write');
   }
   const stamped: EventInput[] = [];
-  for (const ev of events ?? []) {
-    if (KERNEL_EVENT_TYPES.has(ev.type)) {
+  for (const ev of [...(events ?? [])]) {
+    const { id, type, traceId, payload } = ev;
+    if (KERNEL_EVENT_TYPES.has(type)) {
       throw new StoreError(
         'EVENT_RESERVED',
-        `Kit "${scope.kitId}" cannot publish event "${ev.type}": only the kernel publishes it.`,
-        { kitId: scope.kitId, eventType: ev.type }
+        `Kit "${scope.kitId}" cannot publish event "${type}": only the kernel publishes it.`,
+        { kitId: scope.kitId, eventType: type }
       );
     }
-    if (!scope.eventTypes.has(ev.type)) {
+    if (!scope.eventTypes.has(type)) {
       throw new StoreError(
         'EVENT_NOT_DECLARED',
-        `Kit "${scope.kitId}" cannot publish event "${ev.type}": it is not declared in its "events.publishes".`,
-        { kitId: scope.kitId, eventType: ev.type }
+        `Kit "${scope.kitId}" cannot publish event "${type}": it is not declared in its "events.publishes".`,
+        { kitId: scope.kitId, eventType: type }
       );
     }
     // Rebuilt field by field: a run context the kit put on the event is never carried over.
     stamped.push({
-      ...(ev.id !== undefined ? { id: ev.id } : {}),
-      type: ev.type,
+      ...(id !== undefined ? { id } : {}),
+      type,
       source: scope.kitId,
-      traceId: ev.traceId,
-      payload: ev.payload,
+      traceId,
+      payload,
       ...runContext,
     });
   }
-  return stamped;
+  return { writes: copiedWrites, events: stamped };
+}
+
+/** One write op, copied with each field read once. */
+function copyWriteOp(op: WriteOp): WriteOp {
+  const { kind, collection, id, expectedVersion } = op;
+  const version = expectedVersion !== undefined ? { expectedVersion } : {};
+  if (kind === 'put') return { kind, collection, id, data: (op as { data: Record<string, unknown> }).data, ...version };
+  if (kind === 'delete') return { kind, collection, id, ...version };
+  throw new StoreError('COLLECTION_NOT_OWNED', `Unknown write kind ${JSON.stringify(kind)}.`, { kind });
+}
+
+/**
+ * Fence scopes and dedupe keys are per kit: a kit cannot take another kit's fence (cutting off its
+ * fenced writes) or spend another kit's dedupe key (making its commit a no-op).
+ */
+export function kitFenceScope(scope: KitDataScope | undefined, name: string): string {
+  return scope ? `kit:${scope.kitId}:${name}` : name;
+}
+
+function kitCommitOptions(
+  scope: KitDataScope,
+  request: { readonly fence?: TenantCommitRequest['fence']; readonly dedupeKey?: TenantCommitRequest['dedupeKey'] }
+): Pick<TenantCommitRequest, 'fence' | 'dedupeKey'> {
+  const { fence, dedupeKey } = request;
+  return {
+    ...(fence ? { fence: { scope: kitFenceScope(scope, fence.scope), epoch: fence.epoch } } : {}),
+    ...(dedupeKey ? { dedupeKey: { key: kitFenceScope(scope, dedupeKey.key), ttlMs: dedupeKey.ttlMs } } : {}),
+  };
 }
 
 function assertTenant(tenantId: string): void {
-  if (!tenantId || tenantId.trim().length === 0) {
+  if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required for store access.');
   }
 }
@@ -176,7 +222,7 @@ export function createReadOnlyTenantStoreView(
       return store.query<T>(tenantId, collection, filter);
     },
     getFenceEpoch(scopeName: string): Promise<number> {
-      return store.getFenceEpoch(tenantId, scopeName);
+      return store.getFenceEpoch(tenantId, kitFenceScope(scope, scopeName));
     },
     getRecoveryMode(): Promise<RecoveryMode> {
       return store.getRecoveryMode();
@@ -224,17 +270,18 @@ export function createTenantStoreView(
     },
     async commit(request: TenantCommitRequest): Promise<CommitResult> {
       assertNotInGuardPhase('commit');
-      const events = scope
-        ? applyKitWriteScope(scope, request.writes, request.events, runContext)
-        : request.events;
-      return store.commit({ ...request, events, tenantId });
+      if (!scope) return store.commit({ ...request, tenantId });
+      // A kit commits only checked copies, in its own fence and dedupe namespace, and never during a
+      // restore (`allowDuringRestore` is for the host's recovery work).
+      const { writes, events } = scopeKitCommit(scope, request.writes, request.events, runContext);
+      return store.commit({ tenantId, writes, events, ...kitCommitOptions(scope, request) });
     },
     async acquireFence(fenceScope: string): Promise<number> {
       assertNotInGuardPhase('acquireFence');
-      return store.acquireFence(tenantId, fenceScope);
+      return store.acquireFence(tenantId, kitFenceScope(scope, fenceScope));
     },
     getFenceEpoch(fenceScope: string): Promise<number> {
-      return store.getFenceEpoch(tenantId, fenceScope);
+      return store.getFenceEpoch(tenantId, kitFenceScope(scope, fenceScope));
     },
     getRecoveryMode(): Promise<RecoveryMode> {
       return store.getRecoveryMode();
@@ -248,7 +295,7 @@ export function createTenantStoreView(
  */
 export function createSystemStoreView(store: StoreSlot, scope?: KitDataScope): SystemStoreView {
   return Object.freeze({
-    capabilities: [...store.capabilities],
+    capabilities: Object.freeze([...store.capabilities]),
     async get<T = Record<string, unknown>>(
       tenantId: string,
       collection: string,
@@ -269,18 +316,29 @@ export function createSystemStoreView(store: StoreSlot, scope?: KitDataScope): S
     },
     async commit(request: CommitRequest): Promise<CommitResult> {
       assertNotInGuardPhase('commit');
-      assertTenant(request.tenantId);
-      const events = scope ? applyKitWriteScope(scope, request.writes, request.events) : request.events;
-      return store.commit({ ...request, events });
+      const tenantId = request.tenantId;
+      assertTenant(tenantId);
+      if (!scope) return store.commit({ ...request });
+      // Events need the context of the work that commits them (actor, cause, depth, mode), which a
+      // cross-tenant view does not have: they are committed through `storeFor(ctx)` instead.
+      if ((request.events ?? []).length > 0) {
+        throw new StoreError(
+          'EVENT_CONTEXT_REQUIRED',
+          `Kit "${scope.kitId}" cannot publish events through systemStore: commit them through handles.storeFor(ctx), which stamps who and what caused them.`,
+          { kitId: scope.kitId }
+        );
+      }
+      const { writes } = scopeKitCommit(scope, request.writes, undefined);
+      return store.commit({ tenantId, writes, events: [], ...kitCommitOptions(scope, request) });
     },
     async acquireFence(tenantId: string, fenceScope: string): Promise<number> {
       assertNotInGuardPhase('acquireFence');
       assertTenant(tenantId);
-      return store.acquireFence(tenantId, fenceScope);
+      return store.acquireFence(tenantId, kitFenceScope(scope, fenceScope));
     },
     getFenceEpoch(tenantId: string, fenceScope: string): Promise<number> {
       assertTenant(tenantId);
-      return store.getFenceEpoch(tenantId, fenceScope);
+      return store.getFenceEpoch(tenantId, kitFenceScope(scope, fenceScope));
     },
     getRecoveryMode(): Promise<RecoveryMode> {
       return store.getRecoveryMode();

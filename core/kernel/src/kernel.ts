@@ -96,6 +96,62 @@ interface ContextBinding {
   readonly eventDepth: number;
   /** The most the work may capture; a copy may lower its `capture`, never raise it above this. */
   readonly capture: CaptureLevel;
+  /**
+   * The mode the work was issued in. A copy of `live` work may move to `shadow` or `simulation` (as
+   * `evals` does for a replay); non-`live` work never moves back to `live` or to another mode, so a
+   * replay cannot reach the live tools its recording stands in for.
+   */
+  readonly mode: ExecutionMode;
+}
+
+const EXECUTION_MODES: ReadonlySet<string> = new Set<ExecutionMode>(['live', 'shadow', 'simulation']);
+
+function isExecutionMode(value: unknown): value is ExecutionMode {
+  return typeof value === 'string' && EXECUTION_MODES.has(value);
+}
+
+/** The binding a context carries (unchecked; `checkedContext` decides whether it counts). */
+function bindingOf(ctx: RuntimeContext): ContextBinding | undefined {
+  return (ctx as BoundContext | undefined)?.[CONTEXT_BINDING];
+}
+
+/** Host-managed engine lifecycle methods: never exposed on kit facades. */
+const ENGINE_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
+
+/**
+ * A frozen facade over an engine for kits: only the members its port contract declares
+ * (`allowedMembers`), never host lifecycle methods (`close`/`flush`/`start`/`stop`), object fields
+ * (raw stores, options), or undeclared own function fields (such as `fetchFn`). There is no
+ * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
+ * so only an explicit allowlist can keep engine internals (tokens, helpers) away from kits.
+ */
+function methodFacade(instance: unknown, allowedMembers: readonly string[]): object {
+  if (instance === null || typeof instance !== 'object') return Object.freeze({});
+  const allow = new Set<PropertyKey>(allowedMembers);
+  const facade: Record<PropertyKey, unknown> = {};
+  const seen = new Set<PropertyKey>();
+  for (let level: object | null = instance; level && level !== Object.prototype; level = Object.getPrototypeOf(level)) {
+    for (const key of Reflect.ownKeys(level)) {
+      if (key === 'constructor' || seen.has(key) || ENGINE_LIFECYCLE_METHODS.has(key)) continue;
+      if (!allow.has(key)) continue;
+      seen.add(key);
+      // Read through the instance (not the descriptor), so a proxy or getter answers as it would to a caller.
+      const value: unknown = Reflect.get(instance, key, instance);
+      if (typeof value === 'function') {
+        facade[key] = (value as (...args: unknown[]) => unknown).bind(instance);
+      } else if (value === null || ['string', 'number', 'boolean', 'bigint', 'undefined'].includes(typeof value)) {
+        facade[key] = value;
+      } else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
+        facade[key] = Object.freeze([...value]);
+      }
+    }
+  }
+  return Object.freeze(facade);
+}
+
+/** Whether a context issued in `issued` mode may run in `requested`: the same mode, or out of `live`. */
+function modeAllows(issued: ExecutionMode, requested: ExecutionMode): boolean {
+  return requested === issued || issued === 'live';
 }
 
 /** Checks `workspace.json` `observe` and returns it with its defaults applied. */
@@ -139,6 +195,44 @@ export interface DeliveryIssue {
   readonly tenantId: string;
   readonly report?: BusDeliveryReport;
   readonly error?: unknown;
+  /**
+   * The delay (ms) of the retry this delivery scheduled for the tenant, when it scheduled one. Absent
+   * when nothing was left behind, or a retry was already pending.
+   */
+  readonly retryInMs?: number;
+}
+
+/**
+ * With automatic delivery: how a tenant whose delivery left a consumer held on a failed event
+ * (`onFailure: "block"`, or `"dead-letter"` with attempts left), threw, or hit the round limit is
+ * delivered again without waiting for its next commit. The first retry comes `baseMs` after the
+ * failure and each further one twice as late, up to `maxMs`; a delivery that leaves nothing held resets it.
+ */
+export interface DeliveryRetryOptions {
+  /** Delay before the first retry (default `DEFAULT_DELIVERY_RETRY.baseMs`). */
+  readonly baseMs?: number;
+  /** Longest delay between retries (default `DEFAULT_DELIVERY_RETRY.maxMs`). */
+  readonly maxMs?: number;
+}
+
+export const DEFAULT_DELIVERY_RETRY: Readonly<Required<DeliveryRetryOptions>> = Object.freeze({ baseMs: 250, maxMs: 30_000 });
+
+/** Whether an automatic delivery left work it will not finish without another delivery. */
+function leftWorkBehind(report: BusDeliveryReport | undefined, threw: boolean): boolean {
+  if (threw) return true;
+  if (!report) return false;
+  // A failure that was not dead-lettered holds its consumer on that event until it is retried.
+  return report.roundLimitReached === true || (report.failures ?? []).some((f) => !f.deadLettered);
+}
+
+function resolveDeliveryRetry(retry: DeliveryRetryOptions | undefined): Required<DeliveryRetryOptions> {
+  const baseMs = retry?.baseMs ?? DEFAULT_DELIVERY_RETRY.baseMs;
+  const maxMs = retry?.maxMs ?? Math.max(baseMs, DEFAULT_DELIVERY_RETRY.maxMs);
+  if (!Number.isFinite(baseMs) || baseMs < 0) throw new Error(`Kernel deliveryRetry.baseMs must be a non-negative number, got ${baseMs}.`);
+  if (!Number.isFinite(maxMs) || maxMs < baseMs) {
+    throw new Error(`Kernel deliveryRetry.maxMs must be a number no smaller than baseMs (${baseMs}), got ${maxMs}.`);
+  }
+  return { baseMs, maxMs };
 }
 
 /** A read of one tenant's event log (`readEvents` options without the tenant). */
@@ -214,6 +308,11 @@ export interface KernelBootOptions {
    * `false` records no spans. Span ids are assigned either way.
    */
   spanSink?: SpanSink | false;
+  /**
+   * How long `stop()` waits for asynchronous span writes still in flight (default 5000 ms); spans
+   * still pending then are counted as dropped, so a stuck sink cannot keep the host from stopping.
+   */
+  spanFlushTimeoutMs?: number;
   /** How committed events reach listeners (default `manual`). */
   eventDelivery?: EventDeliveryMode;
   /**
@@ -224,6 +323,8 @@ export interface KernelBootOptions {
   maxEventDepth?: number;
   /** Told about every automatic delivery that reported failures, hit the round limit, or threw. */
   onDeliveryIssue?: (issue: DeliveryIssue) => void;
+  /** With automatic delivery: when a delivery that left work behind is retried (see `DeliveryRetryOptions`). */
+  deliveryRetry?: DeliveryRetryOptions;
   /**
    * What observing kits may keep (`workspace.json` `observe`): the workspace's and each tenant's
    * capture ceiling, which spans are recorded, and whether work carries session ids. Defaults:
@@ -296,6 +397,9 @@ export class Kernel {
   private readonly executor: ExtensionExecutor;
   private readonly tracer: Tracer;
   private readonly issuedBindings = new WeakSet<ContextBinding>();
+  /** Ports bound to engines (as opposed to provided by kits), and the facades kits get for them. */
+  private readonly enginePorts = new Set<string>();
+  private readonly engineFacades = new Map<string, object>();
   private readonly maxEventDepth: number;
   /** The workspace's observation settings, defaults applied. */
   readonly observe: Readonly<Required<ObserveSettings>>;
@@ -303,6 +407,10 @@ export class Kernel {
   private readonly scheduledDeliveries = new Set<string>();
   /** Automatic deliveries scheduled or running. */
   private readonly activeDeliveries = new Set<Promise<void>>();
+  private readonly deliveryRetry: Required<DeliveryRetryOptions>;
+  /** Per tenant: the timer of its next delivery retry, and how many retries in a row left work behind. */
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly retryStreaks = new Map<string, number>();
   /** Set once the bus has registered its subscriptions; automatic delivery starts then. */
   private deliveryStarted = false;
   private stopping = false;
@@ -323,6 +431,7 @@ export class Kernel {
     }
     this.maxEventDepth = maxEventDepth;
     this.observe = resolveObserveSettings(options.observe);
+    this.deliveryRetry = resolveDeliveryRetry(options.deliveryRetry);
 
     // Every commit the kernel or a kit makes goes through this view of the store: it refuses events
     // past the depth limit, and (with automatic delivery) wakes the bus for the committing tenant.
@@ -366,7 +475,13 @@ export class Kernel {
       this.level,
       this.plan.points,
       this.tracer,
-      (ctx) => this.eventRunContextFor(ctx)
+      (ctx) => this.eventRunContextFor(ctx),
+      (original, passed, kitId) => {
+        // A host-run chain may start from a context the kernel never issued (the host is trusted):
+        // there is no binding to hold a stage to, so the stage's context passes on as before.
+        const expected = bindingOf(original);
+        return expected === undefined ? passed : this.checkedContext(passed, kitId, expected);
+      }
     );
   }
 
@@ -403,15 +518,24 @@ export class Kernel {
     const delivery = Promise.resolve().then(async () => {
       this.scheduledDeliveries.delete(tenantId);
       let issue: DeliveryIssue | undefined;
+      let report: BusDeliveryReport | undefined;
+      let threw = false;
       try {
-        const report = await this.bus.drain(tenantId);
+        report = await this.bus.drain(tenantId);
         if (report.failed > 0 || report.roundLimitReached) issue = { tenantId, report };
       } catch (error) {
+        threw = true;
         issue = { tenantId, error };
       }
+      // A consumer held on a failed event is retried on a timer: no later commit may ever come to
+      // wake the bus for this tenant, and a `dead-letter` consumer only reaches its last attempt
+      // (and lets the events behind it through) by being retried.
+      const retryInMs = leftWorkBehind(report, threw) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
       if (issue) {
         try {
-          this.options.onDeliveryIssue?.(issue);
+          const returned: unknown = this.options.onDeliveryIssue?.(retryInMs !== undefined ? { ...issue, retryInMs } : issue);
+          // An async listener's rejection is swallowed too.
+          if (returned instanceof Promise) returned.catch(() => undefined);
         } catch {
           // A failing listener must not turn into an unhandled rejection; the next drain reports again.
         }
@@ -419,6 +543,36 @@ export class Kernel {
     });
     this.activeDeliveries.add(delivery);
     void delivery.then(() => this.activeDeliveries.delete(delivery));
+  }
+
+  /**
+   * Schedules the tenant's next delivery retry (unless one is pending) with exponential backoff, and
+   * returns its delay. Timers never keep the process alive, and `stop()` clears them.
+   */
+  private scheduleRetry(tenantId: string): number | undefined {
+    if (this.stopping) return undefined;
+    const pending = this.retryTimers.get(tenantId);
+    if (pending !== undefined) return undefined;
+    const streak = this.retryStreaks.get(tenantId) ?? 0;
+    const { baseMs, maxMs } = this.deliveryRetry;
+    const delay = Math.min(maxMs, baseMs * 2 ** Math.min(streak, 30));
+    this.retryStreaks.set(tenantId, streak + 1);
+    const timer = setTimeout(() => {
+      this.retryTimers.delete(tenantId);
+      this.scheduleDelivery(tenantId);
+    }, delay);
+    timer.unref?.();
+    this.retryTimers.set(tenantId, timer);
+    return delay;
+  }
+
+  /** The tenant's deliveries caught up: no retry is needed, and the backoff starts over. */
+  private clearRetry(tenantId: string): undefined {
+    const timer = this.retryTimers.get(tenantId);
+    if (timer !== undefined) clearTimeout(timer);
+    this.retryTimers.delete(tenantId);
+    this.retryStreaks.delete(tenantId);
+    return undefined;
   }
 
   /**
@@ -431,6 +585,8 @@ export class Kernel {
     const issued = binding && this.issuedBindings.has(binding) ? binding : undefined;
     const capture = narrowestCapture(ctx.capture, issued?.capture);
     return eventRunContextOf(ctx, {
+      // Non-live work is stamped with the mode it was issued in, whatever a copy claims.
+      mode: issued && issued.mode !== 'live' ? issued.mode : (ctx.mode ?? 'live'),
       ...(issued?.actorId !== undefined ? { actorId: issued.actorId } : {}),
       ...(issued?.causationId !== undefined ? { causationId: issued.causationId } : {}),
       depth: issued?.eventDepth ?? 0,
@@ -456,6 +612,7 @@ export class Kernel {
 
   async boot(): Promise<this> {
     if (this.booted) return this;
+    this.stopping = false;
 
     // 1. Register declared collections on store
     const colSpecs = [...this.plan.collections.values()].map((entry) => entry.spec);
@@ -466,6 +623,7 @@ export class Kernel {
     // 2. Expose bound engine ports
     for (const [, entry] of this.options.engines) {
       this.ports.set(entry.manifest.port, entry.instance);
+      this.enginePorts.add(entry.manifest.port);
     }
 
     // 3. Instantiate kits with least-privilege RuntimeHandles, providers before consumers
@@ -504,8 +662,10 @@ export class Kernel {
       const handles: RuntimeHandles = {
         // Events committed through this view carry the context's run, task, span and mode, and the
         // actor, cause and depth the kernel issued the context with.
-        storeFor: (ctx) =>
-          createTenantStoreView(this.store, this.boundTenantOf(ctx, kitId), dataScope, this.eventRunContextFor(ctx)),
+        storeFor: (ctx) => {
+          const checked = this.checkedContext(ctx, kitId);
+          return createTenantStoreView(this.store, checked.tenantId, dataScope, this.eventRunContextFor(checked));
+        },
         systemStore: grantedSystemStore ? createSystemStoreView(this.store, dataScope) : undefined,
         // Only for a kit the workspace granted it: the host's own power to issue contexts.
         ...(this.plan.contextIssuerGrants?.has(def.manifest.id)
@@ -514,20 +674,22 @@ export class Kernel {
         clock: this.options.clock,
         deployment: this.deployment,
         ids: this.options.ids,
+        // Engine ports reach kits as method-only facades: an engine's fields (its raw store, its
+        // options) are the host's, and a kit holding one could write any tenant's data unchecked.
         getPort: <T = unknown>(port: string): T | undefined => {
           assertPortAccess(port);
-          return this.getPort<T>(port);
+          return this.kitPort<T>(port);
         },
         requirePort: <T = unknown>(port: string): T => {
           assertPortAccess(port);
-          return this.requirePort<T>(port);
+          this.requirePort(port);
+          return this.kitPort<T>(port) as T;
         },
         // Every runner checks the context: guards read and commit for `ctx.tenantId`, so a forged
         // context would let a kit run them against another tenant's data.
         runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput) => {
           assertCanRun(point);
-          this.boundTenantOf(ctx, kitId);
-          return this.executor.runGuards(point, ctx, input);
+          return this.executor.runGuards(point, this.checkedContext(ctx, kitId), input);
         },
         runIntercepts: async <TInput, TOutput>(
           point: string,
@@ -536,8 +698,7 @@ export class Kernel {
           target: InterceptNext<TInput, TOutput>
         ) => {
           assertCanRun(point);
-          this.boundTenantOf(ctx, kitId);
-          return this.executor.runIntercepts(point, ctx, input, target);
+          return this.executor.runIntercepts(point, this.checkedContext(ctx, kitId), input, target);
         },
         runContextPipeline: async <TInput>(
           point: string,
@@ -546,8 +707,7 @@ export class Kernel {
           initialItems?: readonly ContextItem[]
         ) => {
           assertCanRun(point);
-          this.boundTenantOf(ctx, kitId);
-          return this.executor.runContextPipeline(point, ctx, input, initialItems);
+          return this.executor.runContextPipeline(point, this.checkedContext(ctx, kitId), input, initialItems);
         },
         runContextFilters: async <TInput>(
           point: string,
@@ -556,13 +716,10 @@ export class Kernel {
           items: readonly ContextItem[]
         ) => {
           assertCanRun(point);
-          this.boundTenantOf(ctx, kitId);
-          return this.executor.runContextFilters(point, ctx, input, items);
+          return this.executor.runContextFilters(point, this.checkedContext(ctx, kitId), input, items);
         },
-        withSpan: async (ctx, name, fn, attributes) => {
-          this.boundTenantOf(ctx, kitId);
-          return this.tracer.run(ctx, name, kitId, attributes, fn);
-        },
+        withSpan: async (ctx, name, fn, attributes) =>
+          this.tracer.run(this.checkedContext(ctx, kitId), name, kitId, attributes, fn),
       };
 
       // Validated config with manifest schema defaults already applied (Rule 11)
@@ -630,8 +787,8 @@ export class Kernel {
               sessionId: ev.sessionId,
               capture: ev.capture,
             });
-            const specific = listeners[ev.type];
-            const wildcard = listeners['*'];
+            const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
+            const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
             // One span per delivery, under the span that committed the event (detail `stages` only).
             await this.tracer.run(
               ctx,
@@ -664,20 +821,38 @@ export class Kernel {
   }
 
   async stop(): Promise<void> {
-    // Finish automatic deliveries first: they run kit handlers and write through the engines.
+    // Finish automatic deliveries first: they run kit handlers and write through the engines. Pending
+    // retries are dropped: what they would retry stays in the log for the next start's delivery.
     this.stopping = true;
+    for (const timer of this.retryTimers.values()) clearTimeout(timer);
+    this.retryTimers.clear();
+    this.retryStreaks.clear();
     await this.settleEvents();
+    // One failing kit or engine must not leave the rest running or open (the store closes last):
+    // every step runs, and the failures are thrown together at the end.
+    const errors: unknown[] = [];
+    const attempt = async (step: () => unknown): Promise<void> => {
+      try {
+        await step();
+      } catch (err) {
+        errors.push(err);
+      }
+    };
     for (const instance of [...this.kitInstances.values()].reverse()) {
-      await instance.stop?.();
+      await attempt(() => instance.stop?.());
     }
+    // Wait for any in-flight async SpanSink.recordSpan writes before flushing/closing telemetry.
+    await attempt(() => this.tracer.flush(this.options.spanFlushTimeoutMs));
     // Rule 9: Flush and close ALL bound engines in reverse dependency order
     for (const portName of this.engineStopOrder) {
       const inst = this.options.engines.get(portName)?.instance as EngineInstance | undefined;
-      await inst?.flush?.();
-      await inst?.close?.();
+      await attempt(() => inst?.flush?.());
+      await attempt(() => inst?.close?.());
     }
     this.booted = false;
     this.deliveryStarted = false;
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or engines failed to stop.`);
   }
 
   /**
@@ -698,6 +873,9 @@ export class Kernel {
     }
     if (input.capture !== undefined && !isCaptureLevel(input.capture)) {
       throw new Error(`createContext capture must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(input.capture)}.`);
+    }
+    if (input.mode !== undefined && !isExecutionMode(input.mode)) {
+      throw new Error(`createContext mode must be one of ${[...EXECUTION_MODES].join(', ')}, got ${JSON.stringify(input.mode)}.`);
     }
     const traceId = input.traceId ?? this.options.ids.next('tr');
     return this.issueContext({
@@ -725,16 +903,19 @@ export class Kernel {
   private issueContext(base: RuntimeContext): RuntimeContext {
     const { sessionId, capture: requested, ...rest } = base;
     const capture = this.captureCeiling(base.tenantId, requested);
+    const mode: ExecutionMode = base.mode ?? 'live';
     const binding: ContextBinding = Object.freeze({
       tenantId: base.tenantId,
       ...(base.actorId !== undefined ? { actorId: base.actorId } : {}),
       ...(base.causationId !== undefined ? { causationId: base.causationId } : {}),
       eventDepth: base.eventDepth ?? 0,
       capture,
+      mode,
     });
     this.issuedBindings.add(binding);
     const ctx: BoundContext = {
       ...rest,
+      mode,
       capture,
       ...(this.keepsSession(sessionId, capture) ? { sessionId } : {}),
       [CONTEXT_BINDING]: binding,
@@ -743,41 +924,101 @@ export class Kernel {
   }
 
   /**
-   * The tenant a context issued by this kernel is bound to. Anything else is refused, and so is a
-   * copy whose tenant or actor was changed (guards decide on `ctx.actorId`), or whose capture was
-   * raised above the one it was issued with (a copy may only lower it).
+   * A checked copy of a context a kit handed in, which is what the kernel passes on. The copy reads
+   * every field once (a getter or proxy cannot show the checks one tenant and the work another), and
+   * is refused unless this kernel issued its binding (`expected`, when given) and it keeps the
+   * binding's tenant and actor (guards decide on `ctx.actorId`), and neither raises its capture above
+   * the one it was issued with nor leaves the mode it was issued in (a copy may only narrow them).
    */
-  private boundTenantOf(ctx: RuntimeContext, kitId: string): string {
-    const binding = (ctx as BoundContext | undefined)?.[CONTEXT_BINDING];
-    if (!binding || !this.issuedBindings.has(binding)) {
+  private checkedContext(ctx: RuntimeContext, kitId: string, expected?: ContextBinding): RuntimeContext {
+    if (ctx === null || typeof ctx !== 'object') {
+      throw new StoreError('CONTEXT_NOT_ISSUED', `Kit "${kitId}" passed no context.`, { kitId });
+    }
+    const rawSnapshot: BoundContext = { ...ctx };
+    const binding = rawSnapshot[CONTEXT_BINDING];
+    if (!binding || !this.issuedBindings.has(binding) || (expected !== undefined && binding !== expected)) {
       throw new StoreError(
         'CONTEXT_NOT_ISSUED',
         `Kit "${kitId}" used a context this kernel did not issue. Pass on the context you were handed (or a copy of it).`,
         { kitId }
       );
     }
-    if (ctx.tenantId !== binding.tenantId) {
+    if (rawSnapshot.tenantId !== binding.tenantId) {
       throw new StoreError(
         'CONTEXT_TENANT_MISMATCH',
-        `Kit "${kitId}" used a context for tenant "${ctx.tenantId}" that was issued for tenant "${binding.tenantId}".`,
-        { kitId, tenantId: ctx.tenantId, issuedFor: binding.tenantId }
+        `Kit "${kitId}" used a context for tenant "${rawSnapshot.tenantId}" that was issued for tenant "${binding.tenantId}".`,
+        { kitId, tenantId: rawSnapshot.tenantId, issuedFor: binding.tenantId }
       );
     }
-    if (ctx.actorId !== binding.actorId) {
+    if (rawSnapshot.actorId !== binding.actorId) {
       throw new StoreError(
         'CONTEXT_ACTOR_MISMATCH',
-        `Kit "${kitId}" used a context for actor "${ctx.actorId ?? '(none)'}" that was issued for actor "${binding.actorId ?? '(none)'}".`,
-        { kitId, actorId: ctx.actorId, issuedFor: binding.actorId }
+        `Kit "${kitId}" used a context for actor "${rawSnapshot.actorId ?? '(none)'}" that was issued for actor "${binding.actorId ?? '(none)'}".`,
+        { kitId, actorId: rawSnapshot.actorId, issuedFor: binding.actorId }
       );
     }
-    if (!captureAllows(binding.capture, captureOf(ctx))) {
+    if (rawSnapshot.capture !== undefined && !isCaptureLevel(rawSnapshot.capture)) {
+      throw new StoreError(
+        'CONTEXT_CAPTURE_INVALID',
+        `Kit "${kitId}" used a context whose capture ${JSON.stringify(rawSnapshot.capture)} is not one of ${CAPTURE_LEVELS.join(', ')}.`,
+        { kitId, capture: rawSnapshot.capture }
+      );
+    }
+    const effectiveCapture = captureOf(rawSnapshot);
+    if (!captureAllows(binding.capture, effectiveCapture)) {
       throw new StoreError(
         'CONTEXT_CAPTURE_WIDENED',
-        `Kit "${kitId}" used a context that captures "${captureOf(ctx)}", above the "${binding.capture}" it was issued with. A copy may lower its capture, never raise it.`,
-        { kitId, capture: captureOf(ctx), issuedWith: binding.capture }
+        `Kit "${kitId}" used a context that captures "${effectiveCapture}", above the "${binding.capture}" it was issued with. A copy may lower its capture, never raise it.`,
+        { kitId, capture: effectiveCapture, issuedWith: binding.capture }
       );
     }
-    return binding.tenantId;
+    const mode = rawSnapshot.mode ?? 'live';
+    if (!isExecutionMode(mode) || !modeAllows(binding.mode, mode)) {
+      throw new StoreError(
+        'CONTEXT_MODE_WIDENED',
+        `Kit "${kitId}" used a context in mode "${mode}" that was issued in mode "${binding.mode}". A copy of live work may move to shadow or simulation, never back to live or to another mode.`,
+        { kitId, mode, issuedWith: binding.mode }
+      );
+    }
+    // Latch any capture or mode narrowing onto a new binding so downstream stages cannot widen it back.
+    let activeBinding = binding;
+    if (effectiveCapture !== binding.capture || mode !== binding.mode) {
+      activeBinding = Object.freeze({
+        ...binding,
+        capture: effectiveCapture,
+        mode,
+      });
+      this.issuedBindings.add(activeBinding);
+    }
+    const { sessionId, ...restSnapshot } = rawSnapshot;
+    const snapshot: BoundContext = {
+      ...restSnapshot,
+      mode,
+      capture: effectiveCapture,
+      ...(this.keepsSession(sessionId, effectiveCapture) ? { sessionId } : {}),
+      [CONTEXT_BINDING]: activeBinding,
+    };
+    return snapshot;
+  }
+
+  /** What kits get for `port`: a kit's port as provided, an engine as a method-only facade. */
+  private kitPort<T>(port: string): T | undefined {
+    const value = this.ports.get(port);
+    if (value === undefined || !this.enginePorts.has(port)) return value as T | undefined;
+    let facade = this.engineFacades.get(port);
+    if (!facade) {
+      const members = this.plan.portContracts.get(port)?.members;
+      if (members === undefined) {
+        throw new StoreError(
+          'PORT_MEMBERS_UNDECLARED',
+          `Engine port "${port}" declares no "members" in its contract, so kits cannot be handed it: list the methods and fields kits may use in the contract's "members".`,
+          { port }
+        );
+      }
+      facade = methodFacade(value, members);
+      this.engineFacades.set(port, facade);
+    }
+    return facade as T;
   }
 
   getPort<T = unknown>(port: string): T | undefined {
@@ -838,6 +1079,8 @@ export class Kernel {
   /**
    * With automatic delivery: resolves once no delivery is scheduled or running, so what listeners
    * build is up to date. Problems are reported to `onDeliveryIssue`; resolves at once in manual mode.
+   * A retry still waiting on its timer is not waited for (a consumer held on an event that keeps
+   * failing would never settle); it reports to `onDeliveryIssue` when it runs.
    */
   async settleEvents(): Promise<void> {
     while (this.activeDeliveries.size > 0) {
@@ -861,6 +1104,9 @@ export class Kernel {
     tenantId: string,
     filter: { consumerId?: string; status?: DeliveryFailureRecord['status'] } = {}
   ): Promise<readonly DeliveryFailureRecord[]> {
+    if (!tenantId || tenantId.trim().length === 0) {
+      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to list delivery failures.');
+    }
     return this.store.listDeliveryFailures({ ...filter, tenantId });
   }
 
@@ -873,6 +1119,9 @@ export class Kernel {
     tenantId: string,
     filter: { consumerId?: string; seqs?: readonly number[] } = {}
   ): Promise<BusDeliveryReport> {
+    if (!tenantId || tenantId.trim().length === 0) {
+      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to redeliver dead letters.');
+    }
     const deadLetters = await this.store.listDeliveryFailures({
       tenantId,
       status: 'dead_lettered',
