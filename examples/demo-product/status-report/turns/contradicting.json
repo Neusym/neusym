@@ -1,0 +1,16 @@
+[
+  {
+    "toolCalls": [
+      {
+        "id": "lookup",
+        "toolName": "demo_inspect",
+        "args": {
+          "itemId": "item-1"
+        }
+      }
+    ]
+  },
+  {
+    "text": "item-1 is offline."
+  }
+]
