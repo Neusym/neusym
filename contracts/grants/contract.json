@@ -2,7 +2,7 @@
   "port": "grants@1",
   "kind": "kit",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Versioned, revocable action grants and standing-seal policy evaluation.",
   "capabilities": [],
   "events": [
