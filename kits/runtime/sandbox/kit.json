@@ -10,6 +10,7 @@
     "blobs@1"
   ],
   "optional": [
+    "secrets@1",
     "tools@1"
   ],
   "owns": [],
@@ -28,6 +29,18 @@
         "type": "integer",
         "minimum": 0,
         "default": 16384
+      },
+      "defaultTimeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 10000
+      },
+      "allowedCommands": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     }
   }

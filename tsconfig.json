@@ -221,6 +221,9 @@
       "path": "./engines/runner/docker"
     },
     {
+      "path": "./kits/runtime/sandbox"
+    },
+    {
       "path": "./kits/reasoning/rules"
     },
     {
