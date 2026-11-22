@@ -213,6 +213,30 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     await h.stop();
   });
 
+  it('binds the mode: live work may move to shadow, a shadow copy never back to live', async () => {
+    let origin!: RuntimeHandles;
+    const h = await boot([originKit((x) => (origin = x))]);
+    const emit = (c: RuntimeContext) =>
+      origin.storeFor(c).commit({ events: [{ type: 'job.requested', source: 'origin', traceId: c.traceId, payload: {} }] });
+
+    // Narrowing a live context to shadow (as a replay does) is allowed and stamped on its events
+    const live = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const narrowed = await emit({ ...live, mode: 'shadow' });
+    assert.equal(narrowed.events[0]!.mode, 'shadow');
+
+    // A context issued in shadow cannot be copied back to live, or into another mode
+    const shadow = h.kernel.createContext({ tenantId: 't1', actorId: 'u1', mode: 'shadow' });
+    assert.throws(() => origin.storeFor({ ...shadow, mode: 'live' }), { code: 'CONTEXT_MODE_WIDENED' });
+    assert.throws(() => origin.storeFor({ ...shadow, mode: 'simulation' }), { code: 'CONTEXT_MODE_WIDENED' });
+    await assert.rejects(origin.withSpan({ ...shadow, mode: 'live' }, 'w', async () => 1), { code: 'CONTEXT_MODE_WIDENED' });
+    await assert.rejects(origin.runGuards('job.check', { ...shadow, mode: 'live' }, {}), { code: 'CONTEXT_MODE_WIDENED' });
+
+    // Shadow work's own events keep the mode it was issued in
+    const kept = await emit(shadow);
+    assert.equal(kept.events[0]!.mode, 'shadow');
+    await h.stop();
+  });
+
   it('hands issueContext only to a kit the workspace granted contextIssuer, restoring actor, cause and depth', async () => {
     let worker!: RuntimeHandles;
     let origin!: RuntimeHandles;
@@ -357,6 +381,77 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     assert.equal(issues.length, 1);
     assert.equal(issues[0]?.tenantId, 't1');
     assert.equal(issues[0]?.report?.failures?.[0]?.deadLettered, true);
+    assert.equal(issues[0]?.retryInMs, undefined, 'a dead-lettered event holds nothing: no retry');
     await h.stop();
+  });
+
+  /** Listens to `job.requested` and fails the first `failures` deliveries. */
+  function flakyKit(failures: number, delivery: KitManifest['events']['delivery'], calls: { n: number; ok?: () => void }): KitDefinition {
+    return {
+      manifest: manifest({ id: 'flaky', events: { publishes: [], listens: ['job.requested'], delivery } }),
+      create() {
+        return {
+          events: {
+            'job.requested': async () => {
+              calls.n++;
+              if (calls.n <= failures) throw new Error('exporter down');
+              calls.ok?.();
+            },
+          },
+        };
+      },
+    };
+  }
+
+  it('retries a consumer held on a failed event with backoff, without waiting for another commit', { timeout: 5_000 }, async () => {
+    let origin!: RuntimeHandles;
+    const calls: { n: number; ok?: () => void } = { n: 0 };
+    const succeeded = new Promise<void>((resolve) => (calls.ok = resolve));
+    const issues: DeliveryIssue[] = [];
+    const h = await boot([originKit((x) => (origin = x)), flakyKit(2, { onFailure: 'dead-letter', maxAttempts: 5 }, calls)], {
+      eventDelivery: 'auto',
+      deliveryRetry: { baseMs: 1, maxMs: 4 },
+      onDeliveryIssue: (issue) => issues.push(issue),
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    await origin.storeFor(ctx).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }],
+    });
+
+    // No further commit: the retries alone get the event through, once the exporter is back. Retry
+    // timers never hold a process open, so the test keeps the event loop alive while it waits.
+    const keepAlive = setInterval(() => undefined, 1_000);
+    await succeeded;
+    clearInterval(keepAlive);
+    await h.kernel.settleEvents();
+    assert.equal(calls.n, 3);
+    assert.deepEqual(issues.map((i) => i.retryInMs), [1, 2], 'each retry waits twice as long');
+    assert.deepEqual(await h.kernel.listDeliveryFailures('t1'), [], 'the retried failure clears once delivered');
+    await h.stop();
+  });
+
+  it('stop() drops a pending delivery retry; the held event waits in the log for the next start', { timeout: 5_000 }, async () => {
+    let origin!: RuntimeHandles;
+    const calls = { n: 0 };
+    const issues: DeliveryIssue[] = [];
+    const h = await boot([originKit((x) => (origin = x)), flakyKit(Infinity, { onFailure: 'block' }, calls)], {
+      eventDelivery: 'auto',
+      deliveryRetry: { baseMs: 60_000 },
+      onDeliveryIssue: (issue) => issues.push(issue),
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    await origin.storeFor(ctx).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }],
+    });
+    await h.kernel.settleEvents();
+    assert.deepEqual([calls.n, issues.length, issues[0]?.retryInMs], [1, 1, 60_000]);
+    assert.deepEqual((await h.kernel.listDeliveryFailures('t1')).map((f) => f.status), ['retrying']);
+    await h.stop();
+    assert.equal(calls.n, 1);
+  });
+
+  it('refuses delivery retry settings that make no sense', async () => {
+    await assert.rejects(boot([], { deliveryRetry: { baseMs: -1 } }), /deliveryRetry.baseMs/);
+    await assert.rejects(boot([], { deliveryRetry: { baseMs: 10, maxMs: 5 } }), /deliveryRetry.maxMs/);
   });
 });

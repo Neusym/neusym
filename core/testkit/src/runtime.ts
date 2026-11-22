@@ -3,6 +3,7 @@ import {
   bootKernel,
   type BoundEngineEntry,
   type DeliveryIssue,
+  type DeliveryRetryOptions,
   type EventDeliveryMode,
   type Kernel,
 } from '@nsym/kernel';
@@ -53,10 +54,14 @@ export interface BaseplateHarnessOptions {
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   /** Where the kernel sends spans (defaults to the bound telemetry engine; `false` records none). */
   spanSink?: SpanSink | false;
+  /** How long `stop()` waits for in-flight span writes (see the kernel option). */
+  spanFlushTimeoutMs?: number;
   /** How committed events reach listeners (default `manual`: tests call `kernel.drainEvents`). */
   eventDelivery?: EventDeliveryMode;
   maxEventDepth?: number;
   onDeliveryIssue?: (issue: DeliveryIssue) => void;
+  /** With automatic delivery: when a delivery that left a consumer held on a failed event is retried. */
+  deliveryRetry?: DeliveryRetryOptions;
   /** Observation settings (capture ceilings, span detail, sessions), as in `workspace.json` `observe`. */
   observe?: ObserveSettings;
 }
@@ -90,6 +95,7 @@ export async function createBaseplateHarness(
 
   let engines = options.engines;
   let engineOrder: readonly string[] | undefined;
+  let loadedToClose: { stop(): Promise<void> } | undefined;
 
   if (!engines) {
     if (!options.engineDefinitions) {
@@ -106,33 +112,43 @@ export async function createBaseplateHarness(
     });
     engines = loaded.engines;
     engineOrder = loaded.orderedPorts;
+    loadedToClose = loaded;
   }
 
   const store = engines.get('store')?.instance as StoreSlot | undefined;
   const bus = engines.get('bus')?.instance as BusSlot | undefined;
   if (!store || !bus) {
+    await loadedToClose?.stop().catch(() => undefined);
     throw new Error('createBaseplateHarness requires bound `store` and `bus` engines.');
   }
 
-  const kernel = await bootKernel({
-    level,
-    profile,
-    kits,
-    engines,
-    engineOrder,
-    clock,
-    ids,
-    contracts: options.contracts,
-    levelRules: options.levelRules ?? PLATFORM_LEVEL_RULES,
-    extraRules: options.extraRules,
-    grants: options.grants,
-    kitConfigs: options.kitConfigs,
-    spanSink: options.spanSink,
-    ...(options.eventDelivery !== undefined ? { eventDelivery: options.eventDelivery } : {}),
-    ...(options.maxEventDepth !== undefined ? { maxEventDepth: options.maxEventDepth } : {}),
-    ...(options.onDeliveryIssue !== undefined ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
-    ...(options.observe !== undefined ? { observe: options.observe } : {}),
-  });
+  let kernel: Kernel;
+  try {
+    kernel = await bootKernel({
+      level,
+      profile,
+      kits,
+      engines,
+      engineOrder,
+      clock,
+      ids,
+      contracts: options.contracts,
+      levelRules: options.levelRules ?? PLATFORM_LEVEL_RULES,
+      extraRules: options.extraRules,
+      grants: options.grants,
+      kitConfigs: options.kitConfigs,
+      spanSink: options.spanSink,
+      ...(options.spanFlushTimeoutMs !== undefined ? { spanFlushTimeoutMs: options.spanFlushTimeoutMs } : {}),
+      ...(options.eventDelivery !== undefined ? { eventDelivery: options.eventDelivery } : {}),
+      ...(options.maxEventDepth !== undefined ? { maxEventDepth: options.maxEventDepth } : {}),
+      ...(options.onDeliveryIssue !== undefined ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
+      ...(options.deliveryRetry !== undefined ? { deliveryRetry: options.deliveryRetry } : {}),
+      ...(options.observe !== undefined ? { observe: options.observe } : {}),
+    });
+  } catch (err) {
+    await loadedToClose?.stop().catch(() => undefined);
+    throw err;
+  }
 
   return {
     kernel,

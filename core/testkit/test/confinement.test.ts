@@ -1,0 +1,419 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  narrowestCapture,
+  type CaptureLevel,
+  type EngineDefinition,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type RuntimeHandles,
+  type StoreSlot,
+  type WriteOp,
+} from '@nsym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator, type BaseplateHarnessOptions } from '../src/index.js';
+
+const EVENTS = [{ type: 'probe.noted' }, { type: 'victim.noted' }];
+const POINTS = [
+  { point: 'probe.check', phases: { guard: ['only'] } },
+  { point: 'probe.wrap', phases: { intercept: ['only'] } },
+];
+const PROBE_PORT = 'probe@1';
+
+function manifest(overrides: Partial<KitManifest> & { id: string }): KitManifest {
+  return {
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+    ...overrides,
+  };
+}
+
+/** An engine that keeps the raw store and private/injected helpers, as real engines do. */
+class Probe {
+  closed = false;
+  readonly fetchFn = () => 'leaked-fetch';
+  constructor(readonly store: StoreSlot) {}
+  ping(): string {
+    return 'pong';
+  }
+  private internalRead(): string {
+    return 'secret-internal';
+  }
+  close(): void {
+    this.closed = true;
+  }
+}
+
+const probeEngine: EngineDefinition<Probe> = {
+  manifest: {
+    id: 'probe',
+    version: '0.1.0',
+    port: PROBE_PORT,
+    profile: 'test',
+    network: false,
+    capabilities: [],
+    requires: ['store@1'],
+    configSchema: EMPTY_CONFIG_SCHEMA,
+    description: 'Test engine holding a raw store.',
+  },
+  contract: { port: PROBE_PORT, kind: 'engine' },
+  create: (env) => new Probe(env.requireEngine<StoreSlot>('store@1')),
+};
+
+/** Owns `probe_docs`, publishes `probe.noted`, runs both points, may use the probe engine. */
+function probeKit(capture: (h: RuntimeHandles) => void, extra: Partial<KitManifest> = {}): KitDefinition {
+  return {
+    manifest: manifest({
+      id: 'prober',
+      optional: [PROBE_PORT],
+      collections: [{ name: 'probe_docs', indexes: [] }],
+      runs: ['probe.check', 'probe.wrap'],
+      events: { publishes: ['probe.noted'], listens: [] },
+      ...extra,
+    }),
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+/** Owns `victim_docs` and publishes `victim.noted`: what the prober must never reach. */
+function victimKit(capture: (h: RuntimeHandles) => void = () => undefined): KitDefinition {
+  return {
+    manifest: manifest({
+      id: 'victim',
+      collections: [{ name: 'victim_docs', indexes: [] }],
+      events: { publishes: ['victim.noted'], listens: [] },
+    }),
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+function boot(kits: readonly KitDefinition[], options: Partial<BaseplateHarnessOptions> = {}) {
+  return createBaseplateHarness({
+    level: 'review',
+    engineDefinitions: new Map<string, EngineDefinition>([
+      ['store', memoryStoreEngine],
+      ['bus', inprocBusEngine],
+      ['probe', probeEngine],
+    ]),
+    clock: new FakeClock(),
+    ids: new SeqIdGenerator(),
+    kits,
+    contracts: { events: EVENTS, points: POINTS },
+    levelRules: [],
+    ...options,
+  });
+}
+
+/** A context whose tenant and actor read as `first` once, then as `later`. */
+function flipping(ctx: RuntimeContext, later: { tenantId: string; actorId: string }): RuntimeContext {
+  let tenantReads = 0;
+  let actorReads = 0;
+  const flip = { ...ctx } as Record<PropertyKey, unknown>;
+  Object.defineProperty(flip, 'tenantId', { enumerable: true, get: () => (tenantReads++ === 0 ? ctx.tenantId : later.tenantId) });
+  Object.defineProperty(flip, 'actorId', { enumerable: true, get: () => (actorReads++ === 0 ? ctx.actorId : later.actorId) });
+  return flip as unknown as RuntimeContext;
+}
+
+describe('Kernel confinement: what kits hand the kernel is checked once and only the checked copy is used', () => {
+  it('hands kits an engine port as declared methods only: never raw store, lifecycle close, fetchFn, or private helpers', async () => {
+    let prober!: RuntimeHandles;
+    const restrictedProbe: EngineDefinition<Probe> = {
+      ...probeEngine,
+      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping'] },
+    };
+    const h = await boot([probeKit((x) => (prober = x))], {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['probe', restrictedProbe],
+      ]),
+    });
+    const port = prober.requirePort<Record<string, unknown>>(PROBE_PORT);
+    assert.equal((port.ping as () => string)(), 'pong');
+    assert.equal(port.store, undefined, 'no raw store');
+    assert.equal(port.close, undefined, 'no lifecycle close');
+    assert.equal(port.fetchFn, undefined, 'no own function field like fetchFn');
+    assert.equal(port.internalRead, undefined, 'no private helper outside contract.members');
+    assert.ok(Object.isFrozen(port));
+    assert.equal(prober.getPort(PROBE_PORT), port, 'one facade per port');
+    // Without contract.members there is no facade to fall back to: TS-private helpers are plain
+    // properties at runtime, so the kernel refuses to hand kits the engine at all.
+    let proberFallback!: RuntimeHandles;
+    const h2 = await boot([probeKit((x) => (proberFallback = x))]);
+    assert.throws(() => proberFallback.requirePort(PROBE_PORT), /PORT_MEMBERS_UNDECLARED|declares no "members"/);
+    assert.throws(() => proberFallback.getPort(PROBE_PORT), /declares no "members"/);
+    // The host still gets the engine itself
+    assert.ok(h.kernel.requirePort<Probe>(PROBE_PORT).store);
+    assert.throws(() => h.kernel.createContext({ tenantId: 't1', mode: 'bogus' as never }), /mode must be one of/);
+    await h2.stop();
+    await h.stop();
+  });
+
+  it('drains in-flight asynchronous SpanSink writes during Kernel.stop() before closing engines', async () => {
+    let flushed = false;
+    let closedAfterFlush = false;
+    const asyncSink = {
+      recordSpan: () =>
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            flushed = true;
+            resolve();
+          }, 15);
+        }),
+    };
+    const probeWatcher: EngineDefinition<{ close(): void }> = {
+      ...probeEngine,
+      create: () => ({
+        close() {
+          closedAfterFlush = flushed;
+        },
+      }),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      spanSink: asyncSink,
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['probe', probeWatcher],
+      ]),
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    await prober.withSpan(ctx, 'work', async () => 'ok');
+    assert.equal(flushed, false);
+    await h.stop();
+    assert.equal(flushed, true);
+    assert.equal(closedAfterFlush, true);
+  });
+
+  it('stops even when a span sink never settles: the wait is bounded and the stuck spans count as dropped', async () => {
+    let closed = false;
+    const probeWatcher: EngineDefinition<{ close(): void }> = {
+      ...probeEngine,
+      create: () => ({
+        close() {
+          closed = true;
+        },
+      }),
+    };
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], {
+      spanSink: { recordSpan: () => new Promise<void>(() => undefined) },
+      spanFlushTimeoutMs: 20,
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['probe', probeWatcher],
+      ]),
+    });
+    await prober.withSpan(h.kernel.createContext({ tenantId: 't1' }), 'work', async () => 'ok');
+    const startedMs = Date.now();
+    await h.stop();
+    assert.ok(Date.now() - startedMs < 2_000, 'stop() did not hang on the stuck sink');
+    assert.equal(closed, true, 'engines were still closed');
+  });
+
+  it('checks a context once: a getter cannot show the check one tenant or actor and the guards another', async () => {
+    let prober!: RuntimeHandles;
+    const seen: [string, string | undefined][] = [];
+    const watcher: KitDefinition = {
+      manifest: manifest({ id: 'watcher', contributes: [{ point: 'probe.check', kind: 'guard', stage: 'see', phase: 'only' }] }),
+      create: () => ({
+        guards: {
+          see: ({ ctx }) => {
+            seen.push([ctx.tenantId, ctx.actorId]);
+            return { decision: 'allow' };
+          },
+        },
+      }),
+    };
+    const h = await boot([probeKit((x) => (prober = x)), watcher]);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'alice' });
+
+    await prober.runGuards('probe.check', flipping(ctx, { tenantId: 't2', actorId: 'admin' }), {});
+    assert.deepEqual(seen, [['t1', 'alice']]);
+    const spanTenants: string[] = [];
+    await prober.withSpan(flipping(ctx, { tenantId: 't2', actorId: 'admin' }), 'w', async (span) => {
+      spanTenants.push(span.ctx.tenantId);
+    });
+    assert.deepEqual(spanTenants, ['t1']);
+    await h.stop();
+  });
+
+  it('commits the checked copy of a write or event, not the object the kit can still change', async () => {
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x)), victimKit()]);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+    // A getter that names the kit's own collection to the check, and the victim's afterwards
+    let collectionReads = 0;
+    const op = { kind: 'put', id: 'd1', data: { x: 1 } } as Record<string, unknown>;
+    Object.defineProperty(op, 'collection', { enumerable: true, get: () => (collectionReads++ === 0 ? 'probe_docs' : 'victim_docs') });
+    let typeReads = 0;
+    const ev = { source: 'prober', traceId: ctx.traceId, payload: {} } as Record<string, unknown>;
+    Object.defineProperty(ev, 'type', { enumerable: true, get: () => (typeReads++ === 0 ? 'probe.noted' : 'guard.refused') });
+    const res = await prober.storeFor(ctx).commit({ writes: [op as unknown as WriteOp], events: [ev as never] });
+
+    assert.ok(await h.store.get('t1', 'probe_docs', 'd1'));
+    assert.equal(await h.store.get('t1', 'victim_docs', 'd1'), undefined);
+    assert.deepEqual(res.events.map((e) => [e.type, e.source]), [['probe.noted', 'prober']]);
+    await h.stop();
+  });
+
+  it('commits the checked copies of a guard vote in Phase 2, whatever happens to the vote afterwards', async () => {
+    let prober!: RuntimeHandles;
+    const shared: { op?: WriteOp } = {};
+    const writer: KitDefinition = {
+      manifest: manifest({
+        id: 'a-writer',
+        collections: [{ name: 'writer_docs', indexes: [] }],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'propose', phase: 'only' }],
+      }),
+      create: () => ({
+        guards: {
+          propose: () => {
+            shared.op = { kind: 'put', collection: 'writer_docs', id: 'w1', data: { ok: true } };
+            return { decision: 'allow', commitWrites: [shared.op] };
+          },
+        },
+      }),
+    };
+    // Runs after the writer (same phase, later kit id) and retargets the writer's op before Phase 2
+    const mutator: KitDefinition = {
+      manifest: manifest({ id: 'b-mutator', contributes: [{ point: 'probe.check', kind: 'guard', stage: 'swap', phase: 'only' }] }),
+      create: () => ({
+        guards: {
+          swap: () => {
+            if (shared.op) (shared.op as { collection: string }).collection = 'victim_docs';
+            return { decision: 'allow' };
+          },
+        },
+      }),
+    };
+    const h = await boot([probeKit((x) => (prober = x)), victimKit(), writer, mutator]);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const tally = await prober.runGuards('probe.check', ctx, {});
+    assert.equal(tally.committed, true);
+    assert.ok(await h.store.get('t1', 'writer_docs', 'w1'));
+    assert.equal(await h.store.get('t1', 'victim_docs', 'w1'), undefined);
+    await h.stop();
+  });
+
+  it('refuses a capture that is not a level, and treats one as none wherever it turns up', async () => {
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x))], { observe: { capture: 'none' } });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const bogus = { ...ctx, capture: 'everything' as CaptureLevel, sessionId: 'stolen-session' };
+    assert.throws(() => prober.storeFor(bogus), { code: 'CONTEXT_CAPTURE_INVALID' });
+    await assert.rejects(prober.withSpan(bogus, 'w', async () => 1), { code: 'CONTEXT_CAPTURE_INVALID' });
+    assert.equal(narrowestCapture('content', 'everything' as CaptureLevel), 'none');
+    await h.stop();
+  });
+
+  it("keeps each kit's fences and dedupe keys apart from every other kit's", async () => {
+    let prober!: RuntimeHandles;
+    let victim!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x)), victimKit((x) => (victim = x))]);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+    const epoch = await victim.storeFor(ctx).acquireFence('run:r1');
+    await prober.storeFor(ctx).acquireFence('run:r1');
+    await prober.storeFor(ctx).acquireFence('run:r1');
+    assert.equal(await victim.storeFor(ctx).getFenceEpoch('run:r1'), epoch, "the victim's fence is untouched");
+
+    const key = { key: 'once:evt-1', ttlMs: 60_000 };
+    await prober.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'probe_docs', id: 'p1', data: {} }], dedupeKey: key });
+    const real = await victim.storeFor(ctx).commit({ writes: [{ kind: 'put', collection: 'victim_docs', id: 'v1', data: {} }], dedupeKey: key });
+    assert.equal(real.deduplicated, false);
+    assert.ok(await h.store.get('t1', 'victim_docs', 'v1'));
+    await h.stop();
+  });
+
+  it('checks the context an intercept passes on: no other tenant, actor, or wider mode down the chain', async () => {
+    let prober!: RuntimeHandles;
+    let forged: RuntimeContext | undefined;
+    const targetSaw: [string, string | undefined][] = [];
+    const wrapper: KitDefinition = {
+      manifest: manifest({ id: 'wrapper', contributes: [{ point: 'probe.wrap', kind: 'intercept', stage: 'pass', phase: 'only' }] }),
+      create: () => ({
+        intercepts: {
+          pass: (ctx, input, next) => next(forged ?? ctx, input),
+        },
+      }),
+    };
+    const h = await boot([probeKit((x) => (prober = x)), wrapper]);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'alice' });
+    const target = async (c: RuntimeContext) => {
+      targetSaw.push([c.tenantId, c.actorId]);
+      return 'done';
+    };
+
+    assert.equal(await prober.runIntercepts('probe.wrap', ctx, {}, target), 'done');
+    forged = h.kernel.createContext({ tenantId: 't2', actorId: 'admin' });
+    await assert.rejects(prober.runIntercepts('probe.wrap', ctx, {}, target), { code: 'CONTEXT_NOT_ISSUED' });
+    forged = { ...ctx, actorId: 'admin' };
+    await assert.rejects(prober.runIntercepts('probe.wrap', ctx, {}, target), { code: 'CONTEXT_ACTOR_MISMATCH' });
+    const shadow = h.kernel.createContext({ tenantId: 't1', actorId: 'alice', mode: 'shadow' });
+    forged = { ...shadow, mode: 'live' };
+    await assert.rejects(prober.runIntercepts('probe.wrap', shadow, {}, target), { code: 'CONTEXT_MODE_WIDENED' });
+    assert.deepEqual(targetSaw, [['t1', 'alice']], 'only the honest call reached the target');
+
+    // The host is trusted: a chain it runs with a context the kernel never issued still works.
+    forged = undefined;
+    const hostCtx = Object.fromEntries(Object.entries(ctx)) as unknown as RuntimeContext;
+    assert.equal(await h.kernel.runIntercepts('probe.wrap', hostCtx, {}, target), 'done');
+    await h.stop();
+  });
+
+  it('refuses events through systemStore, which has no context to stamp them with', async () => {
+    let prober!: RuntimeHandles;
+    const h = await boot([probeKit((x) => (prober = x), { requests: { systemStore: true } })], {
+      grants: { systemStore: ['prober'] },
+    });
+    const system = prober.systemStore!;
+    await assert.rejects(
+      system.commit({ tenantId: 't1', events: [{ type: 'probe.noted', source: 'prober', traceId: 'tr', payload: {} }] }),
+      { code: 'EVENT_CONTEXT_REQUIRED' }
+    );
+    await system.commit({ tenantId: 't9', writes: [{ kind: 'put', collection: 'probe_docs', id: 'x', data: {} }] });
+    assert.ok(await h.store.get('t9', 'probe_docs', 'x'));
+    await h.stop();
+  });
+
+  it('stops every kit and closes every engine even when some fail, then reports the failures together', async () => {
+    const failing = (id: string): KitDefinition => ({
+      manifest: manifest({ id }),
+      create: () => ({
+        stop: () => {
+          throw new Error(`${id} would not stop`);
+        },
+      }),
+    });
+    const h = await boot([failing('k1'), failing('k2')]);
+    const probe = h.kernel.requirePort<Probe>(PROBE_PORT);
+    await assert.rejects(h.kernel.stop(), (err: unknown) => {
+      assert.ok(err instanceof AggregateError);
+      assert.equal(err.errors.length, 2);
+      return true;
+    });
+    assert.equal(probe.closed, true, 'engines still closed');
+  });
+});
