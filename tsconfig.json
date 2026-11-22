@@ -201,6 +201,9 @@
     },
     {
       "path": "./contracts/approvals"
+    },
+    {
+      "path": "./engines/notifier/cli"
     }
   ]
 }
