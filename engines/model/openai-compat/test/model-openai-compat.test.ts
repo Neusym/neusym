@@ -103,6 +103,70 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
     assert.equal(tool!.tool_call_id, 'call_1');
   });
 
+  it('survives malformed tool calls: decoded or odd arguments, no name, no id; and charges a content_filter stop', async () => {
+    const respond = (body: unknown): typeof fetch => async () => new Response(JSON.stringify(body), { status: 200 });
+    const make = (fetchFn: typeof fetch) =>
+      createOpenAiCompatModel({ baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-llm', fetchFn, inputUsdPerMillion: 1_000_000 });
+
+    const res = await make(
+      respond({
+        choices: [
+          {
+            finish_reason: 'tool_calls',
+            message: {
+              content: null,
+              tool_calls: [
+                { function: { name: 'read_item', arguments: { id: '7' } } },
+                { function: { name: 'read_item', arguments: 42 } },
+                { id: 'x9', function: { arguments: '{}' } },
+              ],
+            },
+          },
+        ],
+      })
+    ).propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx());
+    assert.deepEqual(res.toolCalls[0]!.args, { id: '7' }, 'already-decoded arguments are accepted');
+    assert.equal(res.toolCalls[0]!.argsParseError, undefined);
+    assert.ok(res.toolCalls[1]!.argsParseError, 'a non-object, non-string value is reported, not thrown');
+    assert.equal(res.toolCalls[2]!.toolName, '');
+    assert.ok(res.toolCalls[2]!.argsParseError);
+    assert.notEqual(res.toolCalls[0]!.id, res.toolCalls[1]!.id);
+    // Fallback ids do not repeat on the next step either.
+    const again = await make(
+      respond({ choices: [{ finish_reason: 'tool_calls', message: { tool_calls: [{ function: { name: 'read_item', arguments: '{}' } }] } }] })
+    ).propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx());
+    assert.notEqual(again.toolCalls[0]!.id, res.toolCalls[0]!.id);
+
+    // The nameless call is echoed back under a placeholder, never an empty name.
+    let sent: { messages: Array<{ tool_calls?: Array<{ function: { name: string } }> }> } | undefined;
+    const capture: typeof fetch = async (_url, init) => {
+      sent = JSON.parse(String(init?.body));
+      return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: 'ok' } }] }), { status: 200 });
+    };
+    await make(capture).propose(
+      {
+        messages: [
+          { role: 'user', content: 'hi' },
+          { role: 'assistant', content: '', toolCalls: [{ id: 'x9', toolName: '', args: {} }] },
+          { role: 'tool', content: 'invalid', toolCallId: 'x9' },
+        ],
+      },
+      makeCtx()
+    );
+    assert.equal(sent!.messages[1]!.tool_calls![0]!.function.name, 'malformed_tool_call');
+
+    // A content_filter stop throws, carrying the spent usage so it can be charged.
+    await assert.rejects(
+      () =>
+        make(respond({ choices: [{ finish_reason: 'content_filter', message: {} }], usage: { prompt_tokens: 3, completion_tokens: 2 } })).propose(
+          { messages: [{ role: 'user', content: 'hi' }] },
+          makeCtx()
+        ),
+      (err: { code?: string; usage?: { inputTokens: number; outputTokens: number; costUsd: number } }) =>
+        err.code === 'MODEL_CONTENT_FILTERED' && err.usage?.inputTokens === 3 && err.usage.outputTokens === 2 && err.usage.costUsd === 3
+    );
+  });
+
   it('reports arguments that are not a JSON object instead of throwing', async () => {
     const badArgsFetch = (rawArguments: string): typeof fetch => async () =>
       new Response(

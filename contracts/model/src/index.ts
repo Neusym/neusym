@@ -8,6 +8,7 @@ export const MODEL_CONTRACT: PortContract = {
   port: MODEL_PORT,
   kind: 'engine',
   capabilities: contractJson.capabilities,
+  members: contractJson.members,
   description: contractJson.description,
 };
 

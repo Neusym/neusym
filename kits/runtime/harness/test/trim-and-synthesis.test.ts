@@ -1,0 +1,313 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+import { MODEL_CONTRACT, type ModelEngine, type ModelMessage, type ModelRequest, type ModelResponse } from '@nsym/contract-model';
+import {
+  TASKS_PORT,
+  type CompleteTaskPayload,
+  type CreateTaskInput,
+  type RunCheckpoint,
+  type RunRecord,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type RuntimeContext } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import harnessKit, {
+  buildSynthesisMessages,
+  compactToolContent,
+  MAX_STEPS_SYNTHESIS_NOTE,
+  trimSeenToolMessages,
+} from '../src/index.js';
+
+function createRecordingModelEngine(
+  handler: (request: ModelRequest, callIndex: number) => ModelResponse
+): { engine: EngineDefinition<ModelEngine>; requests: ModelRequest[] } {
+  const requests: ModelRequest[] = [];
+  const engine: EngineDefinition<ModelEngine> = {
+    manifest: {
+      id: 'model-recording-test',
+      version: '0.1.0',
+      port: 'model@1',
+      profile: 'test',
+      network: false,
+      capabilities: ['tool-calling'],
+      requires: [],
+      configSchema: EMPTY_CONFIG_SCHEMA,
+      description: 'Test model engine recording outbound requests.',
+    },
+    contract: MODEL_CONTRACT,
+    create() {
+      return {
+        id: 'model-recording-test',
+        async propose(request) {
+          const idx = requests.length;
+          requests.push(request);
+          return handler(request, idx);
+        },
+      };
+    },
+  };
+  return { engine, requests };
+}
+
+function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationResult) {
+  let executor: ExecutorPort | undefined;
+  let toolCallCount = 0;
+  const tasksMap = new Map<string, TaskRecord>();
+  const runsMap = new Map<string, RunRecord>();
+  const completions: CompleteTaskPayload[] = [];
+  const toolsList: ToolDescriptor[] = [
+    { name: 'fetch_doc', description: 'Fetch document', effect: 'read', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } },
+  ];
+
+  const tasksPort: TasksPort = {
+    registerExecutor() {},
+    async createTask(ctx, input: CreateTaskInput) {
+      const id = input.id ?? ctx.nextId('task');
+      const task: TaskRecord = {
+        id,
+        tenantId: ctx.tenantId,
+        status: 'queued',
+        prompt: input.prompt,
+        contextItems: input.contextItems ?? [],
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      tasksMap.set(id, task);
+      return task;
+    },
+    async getTask(_ctx, taskId) {
+      return tasksMap.get(taskId);
+    },
+    async runTask(ctx, taskId) {
+      const task = tasksMap.get(taskId)!;
+      const runId = ctx.nextId('run');
+      const run: RunRecord = {
+        id: runId,
+        taskId,
+        tenantId: ctx.tenantId,
+        status: 'running',
+        checkpoint: { step: 0, tainted: false },
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      runsMap.set(runId, run);
+      task.activeRunId = runId;
+      task.status = 'running';
+      return executor!.executeTask({ ...ctx, taskId, runId }, task, run);
+    },
+    async saveCheckpoint(_ctx, runId, checkpoint: RunCheckpoint) {
+      const run = runsMap.get(runId)!;
+      run.checkpoint = checkpoint;
+      return run;
+    },
+    async transitionTask(_ctx, taskId, status, patch = {}) {
+      const task = tasksMap.get(taskId)!;
+      task.status = status;
+      if (patch.haltCode !== undefined) task.haltCode = patch.haltCode;
+      if (patch.haltReason !== undefined) task.haltReason = patch.haltReason;
+      return task;
+    },
+    async completeTask(_ctx, taskId, payload) {
+      completions.push(payload);
+      const task = tasksMap.get(taskId)!;
+      task.status = 'completed';
+      task.output = payload.output;
+      if (task.activeRunId && payload.finalCheckpoint) {
+        const run = runsMap.get(task.activeRunId)!;
+        run.checkpoint = payload.finalCheckpoint;
+        run.status = 'completed';
+      }
+      return { completed: true, task };
+    },
+    async getRun(_ctx, runId) {
+      return runsMap.get(runId);
+    },
+    async getLatestRunForTask(_ctx, taskId) {
+      return [...runsMap.values()].filter((r) => r.taskId === taskId).at(-1);
+    },
+  };
+
+  const toolsPort: ToolsPort = {
+    registerTool() {},
+    listTools() {
+      return toolsList;
+    },
+    getTool(name) {
+      return toolsList.find((t) => t.name === name);
+    },
+    async invoke() {
+      return toolResultFactory(toolCallCount++);
+    },
+  };
+
+  return {
+    ports: { [TASKS_PORT]: tasksPort, [TOOLS_PORT]: toolsPort },
+    setExecutor(exec: ExecutorPort) {
+      executor = exec;
+    },
+    completions,
+    runsMap,
+  };
+}
+
+describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
+  it('trimSeenToolMessages trims earlier oversized tool outputs while preserving the latest turn intact', () => {
+    const big1 = 'A'.repeat(600);
+    const big2 = 'B'.repeat(600);
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'Inspect both docs' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', toolName: 'fetch_doc', args: { id: '1' } }] },
+      { role: 'tool', toolCallId: 'c1', name: 'fetch_doc', content: big1 },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c2', toolName: 'fetch_doc', args: { id: '2' } }] },
+      { role: 'tool', toolCallId: 'c2', name: 'fetch_doc', content: big2 },
+    ];
+
+    const trimmed = trimSeenToolMessages(messages, 200);
+    assert.notEqual(trimmed, messages);
+    // Earlier tool message (already read by assistant turn 2) is compacted into valid JSON.
+    const parsed = JSON.parse(trimmed[2]!.content) as { _trimmed: boolean; originalChars: number; preview: string };
+    assert.equal(parsed._trimmed, true);
+    assert.equal(parsed.originalChars, 600);
+    assert.ok(parsed.preview.startsWith('AAA'));
+    // Most recent tool message (fresh for the upcoming model call) is untouched.
+    assert.equal(trimmed[4]!.content, big2);
+    // Original message array is never mutated.
+    assert.equal(messages[2]!.content, big1);
+    // Setting maxSeenToolChars to 0 disables trimming.
+    assert.equal(trimSeenToolMessages(messages, 0), messages);
+    assert.equal(compactToolContent('short', 200), 'short');
+  });
+
+  it('buildSynthesisMessages appends MAX_STEPS_SYNTHESIS_NOTE and trims seen tool outputs', () => {
+    const messages: ModelMessage[] = [
+      { role: 'user', content: 'Summarize' },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', toolName: 'fetch_doc', args: { id: '1' } }] },
+      { role: 'tool', toolCallId: 'c1', name: 'fetch_doc', content: 'X'.repeat(500) },
+      { role: 'assistant', content: 'Still checking...' },
+    ];
+    const out = buildSynthesisMessages(messages, 150);
+    assert.equal(out.length, messages.length + 1);
+    assert.equal(out.at(-1)!.role, 'user');
+    assert.equal(out.at(-1)!.content, MAX_STEPS_SYNTHESIS_NOTE);
+    const parsed = JSON.parse(out[2]!.content) as { _trimmed: boolean };
+    assert.equal(parsed._trimmed, true);
+  });
+
+  it('harness compacts seen oversized tool outputs in outbound requests while keeping full checkpoint content', async () => {
+    const bigPayload = 'Z'.repeat(500);
+    const { engine: recModel, requests } = createRecordingModelEngine((_req, idx) => {
+      if (idx === 0) {
+        return {
+          modelId: 'm1',
+          toolCalls: [{ id: 'c1', toolName: 'fetch_doc', args: { id: '1' } }],
+          usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+          finishReason: 'tool_calls',
+        };
+      }
+      if (idx === 1) {
+        return {
+          modelId: 'm1',
+          toolCalls: [{ id: 'c2', toolName: 'fetch_doc', args: { id: '2' } }],
+          usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+          finishReason: 'tool_calls',
+        };
+      }
+      return {
+        modelId: 'm1',
+        text: 'Both documents inspected.',
+        toolCalls: [],
+        usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+        finishReason: 'stop',
+      };
+    });
+
+    const stubs = createStubs(() => ({ status: 'ok', data: { body: bigPayload }, untrusted: false }));
+    const harness = await bootKitInIsolation(harnessKit, {
+      kitConfig: { maxSteps: 5, maxSeenToolChars: 180 },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['model', recModel],
+      ]),
+      stubPorts: stubs.ports,
+    });
+    try {
+      stubs.setExecutor(harness.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT));
+      const ctx: RuntimeContext = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Check two docs' });
+      const final = await tasks.runTask(ctx, task.id);
+
+      assert.equal(final.status, 'completed');
+      assert.equal(requests.length, 3);
+      // On call #2 (step 1), c1 was fresh -> sent in full.
+      const call1Tool = requests[1]!.messages.find((m) => m.role === 'tool' && m.toolCallId === 'c1')!;
+      assert.ok(call1Tool.content.includes(bigPayload));
+      // On call #3 (step 2), c1 was already seen -> trimmed; c2 is fresh -> sent in full.
+      const call2Tool1 = requests[2]!.messages.find((m) => m.role === 'tool' && m.toolCallId === 'c1')!;
+      const call2Tool2 = requests[2]!.messages.find((m) => m.role === 'tool' && m.toolCallId === 'c2')!;
+      assert.equal((JSON.parse(call2Tool1.content) as { _trimmed?: boolean })._trimmed, true);
+      assert.ok(call2Tool2.content.includes(bigPayload));
+      // Stored checkpoint still retains the full untrimmed payload.
+      const run = [...stubs.runsMap.values()][0]!;
+      const savedMessages = (run.checkpoint.executorState as { messages: ModelMessage[] }).messages;
+      assert.ok(savedMessages.find((m) => m.toolCallId === 'c1')!.content.includes(bigPayload));
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('synthesizeOnMaxSteps runs one tools-off synthesis call through completeTask when maxSteps is hit', async () => {
+    const { engine: recModel, requests } = createRecordingModelEngine((req, idx) => {
+      if (idx === 0) {
+        return {
+          modelId: 'm1',
+          toolCalls: [{ id: 'c1', toolName: 'fetch_doc', args: { id: '1' } }],
+          usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+          finishReason: 'tool_calls',
+        };
+      }
+      // Final synthesis call must have tools disabled and carry MAX_STEPS_SYNTHESIS_NOTE.
+      assert.equal(req.tools, undefined);
+      assert.equal(req.messages.at(-1)!.content, MAX_STEPS_SYNTHESIS_NOTE);
+      return {
+        modelId: 'm1',
+        text: 'Synthesized answer from gathered doc.',
+        toolCalls: [],
+        usage: { inputTokens: 12, outputTokens: 8, costUsd: 0 },
+        finishReason: 'stop',
+      };
+    });
+
+    const stubs = createStubs(() => ({ status: 'ok', data: { metric: 42 }, untrusted: false }));
+    const harness = await bootKitInIsolation(harnessKit, {
+      kitConfig: { maxSteps: 1, synthesizeOnMaxSteps: true },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['model', recModel],
+      ]),
+      stubPorts: stubs.ports,
+    });
+    try {
+      stubs.setExecutor(harness.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT));
+      const ctx: RuntimeContext = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Gather and answer' });
+      const final = await tasks.runTask(ctx, task.id);
+
+      assert.equal(final.status, 'completed');
+      assert.equal(final.output, 'Synthesized answer from gathered doc.');
+      assert.equal(requests.length, 2);
+      assert.equal(stubs.completions.length, 1);
+      assert.deepEqual(stubs.completions[0]!.evidenceIds, ['c1']);
+    } finally {
+      await harness.stop();
+    }
+  });
+});

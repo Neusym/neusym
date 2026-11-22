@@ -3,8 +3,10 @@ import {
   CONTEXT_KIND_TOOL_OUTPUT,
   EXECUTOR_POINTS,
   TRUSTED_CONTEXT_SOURCES,
+  toolContextSource,
   type ContextBuildInput,
 } from '@nsym/contract-executor';
+import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
 import type { ContextItem, KitDefinition, KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -20,15 +22,21 @@ const TRUSTED_SOURCES: ReadonlySet<string> = new Set(TRUSTED_CONTEXT_SOURCES);
  */
 function isGatewayResult(input: ContextBuildInput | undefined, item: ContextItem): boolean {
   const toolResult = input?.toolResult;
-  return toolResult !== undefined && item.kind === CONTEXT_KIND_TOOL_OUTPUT && item.id === toolResult.callId;
+  return (
+    toolResult !== undefined &&
+    item.kind === CONTEXT_KIND_TOOL_OUTPUT &&
+    item.id === toolResult.callId &&
+    item.source === toolContextSource(toolResult.toolName)
+  );
 }
 
 export const injectionGuardKit: KitDefinition = {
   manifest: INJECTION_GUARD_KIT,
   contracts: {
+    ports: [TASKS_CONTRACT],
     points: [...EXECUTOR_POINTS, ...TOOLS_POINTS],
   },
-  create(_handles, config) {
+  create(handles, config) {
     const blockTaintedWrites = config.blockTaintedWrites as boolean;
 
     return {
@@ -46,8 +54,21 @@ export const injectionGuardKit: KitDefinition = {
           }),
       },
       guards: {
-        'taint-write-guard': (_evalCtx, proposal: ActionAuthorizeInput) => {
-          if (blockTaintedWrites && proposal.tainted === true && proposal.effect !== 'read') {
+        'taint-write-guard': async ({ ctx }, proposal: ActionAuthorizeInput) => {
+          if (!blockTaintedWrites || proposal.effect === 'read') {
+            return { decision: 'abstain' };
+          }
+          let tainted = proposal.tainted === true;
+          if (!tainted && ctx.runId !== undefined) {
+            // Cross-check the persisted run checkpoint so a caller omitting `proposal.tainted`
+            // cannot bypass taint protection once a run has ingested untrusted data.
+            const tasks = handles.getPort<TasksPort>(TASKS_PORT);
+            if (tasks) {
+              const run = await tasks.getRun(ctx, ctx.runId);
+              if (run?.checkpoint.tainted === true) tainted = true;
+            }
+          }
+          if (tainted) {
             return {
               decision: 'deny',
               code: 'TAINTED_WRITE_BLOCKED',

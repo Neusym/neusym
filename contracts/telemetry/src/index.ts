@@ -8,6 +8,7 @@ export const TELEMETRY_CONTRACT: PortContract = {
   port: TELEMETRY_PORT,
   kind: 'engine',
   capabilities: contractJson.capabilities,
+  members: contractJson.members,
   description: contractJson.description,
 };
 

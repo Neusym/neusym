@@ -8,6 +8,7 @@ export const VAULT_CONTRACT: PortContract = {
   port: VAULT_PORT,
   kind: 'engine',
   capabilities: contractJson.capabilities,
+  members: contractJson.members,
   description: contractJson.description,
 };
 

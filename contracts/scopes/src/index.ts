@@ -32,10 +32,17 @@ export interface ScopeRecord {
 /**
  * Actor scopes inside one tenant. Every method acts on `ctx.tenantId` only. Cross-tenant data-loss
  * markers are not part of this port: they are registered by the operator through `dlp@1`.
+ *
+ * An actor may hold several scopes, each its own grant with its own id, revoked on its own. Every
+ * decision weighs all of them: an actor with no scope is unrestricted; otherwise something is allowed
+ * only when an active scope allows it, and a revoked scope never allows anything.
  */
 export interface ScopesPort {
   grantScope(ctx: RuntimeContext, scope: Omit<ScopeRecord, 'revoked'>): Promise<ScopeRecord>;
   revokeScope(ctx: RuntimeContext, scopeId: string): Promise<void>;
+  /** Every scope granted to the actor, active and revoked, by id. */
+  listActorScopes(ctx: RuntimeContext, actorId: string): Promise<readonly ScopeRecord[]>;
+  /** One of the actor's scopes: an active one when it has any (lowest id first), else a revoked one. */
   getActorScope(ctx: RuntimeContext, actorId: string): Promise<ScopeRecord | undefined>;
   isProducerAllowed(ctx: RuntimeContext, producerId: string): Promise<boolean>;
 }
@@ -90,6 +97,33 @@ export function buildScopesContractCases(
           await scopes.revokeScope(actorCtx, 'sc-1');
           assert.equal((await scopes.getActorScope(actorCtx, 'actor-1'))?.revoked, true);
           assert.equal(await scopes.isProducerAllowed(actorCtx, 'cli'), false);
+        }),
+    },
+    {
+      name: 'weighs every scope of an actor: an active one allows, a revoked one never does',
+      run: () =>
+        withFixture(async ({ scopes, ctx, actorCtx }) => {
+          await scopes.grantScope(actorCtx, { id: 'sc-a', tenantId: ctx.tenantId, actorId: 'actor-1', allowedProducers: ['cli'] });
+          await scopes.grantScope(actorCtx, { id: 'sc-b', tenantId: ctx.tenantId, actorId: 'actor-1', allowedProducers: ['webhook'] });
+          assert.equal(await scopes.isProducerAllowed(actorCtx, 'cli'), true);
+          assert.equal(await scopes.isProducerAllowed(actorCtx, 'webhook'), true);
+
+          // Revoking one scope takes away what only it allowed, and nothing the other allows.
+          await scopes.revokeScope(actorCtx, 'sc-b');
+          assert.equal(await scopes.isProducerAllowed(actorCtx, 'webhook'), false);
+          assert.equal(await scopes.isProducerAllowed(actorCtx, 'cli'), true);
+          assert.equal((await scopes.getActorScope(actorCtx, 'actor-1'))?.id, 'sc-a');
+          assert.deepEqual(
+            (await scopes.listActorScopes(actorCtx, 'actor-1')).map((sc) => [sc.id, sc.revoked]),
+            [
+              ['sc-a', false],
+              ['sc-b', true],
+            ]
+          );
+
+          await scopes.revokeScope(actorCtx, 'sc-a');
+          assert.equal(await scopes.isProducerAllowed(actorCtx, 'cli'), false);
+          assert.equal((await scopes.getActorScope(actorCtx, 'actor-1'))?.revoked, true);
         }),
     },
     {

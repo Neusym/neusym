@@ -12,6 +12,9 @@
       "path": "../../../contracts/executor"
     },
     {
+      "path": "../../../contracts/tasks"
+    },
+    {
       "path": "../../../contracts/tools"
     },
     {

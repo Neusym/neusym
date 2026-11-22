@@ -30,6 +30,20 @@ export interface EvalCompletedPayload {
   readonly fixed: number;
 }
 
+/** Deterministic zero-LLM turn check outcome. */
+export type TurnCheckName = 'grounded_numbers' | 'errors_handled';
+
+export type TurnCheckStatus = 'pass' | 'fail' | 'na';
+
+export interface TurnCheckResult {
+  readonly check: TurnCheckName;
+  readonly status: TurnCheckStatus;
+  readonly note: string;
+  readonly groundedRatio?: number;
+  readonly ungrounded?: readonly string[];
+  readonly unmentionedTools?: readonly string[];
+}
+
 /** What a replay must achieve. Every check given must hold for the attempt to pass. */
 export interface EvalExpectation {
   /** The task status the replay must end in (default `completed`). */
@@ -42,20 +56,36 @@ export interface EvalExpectation {
   forbidHaltCodes?: readonly string[];
   /** Most model steps the replay may take. */
   maxSteps?: number;
+  /**
+   * When `true` (default 0.9) or a ratio in `(0, 1]`, requires that at least that fraction of
+   * numeric claims in the answer appear in the run's recorded tool outputs, prompt, or context.
+   */
+  requireGroundedNumbers?: boolean | number;
+  /**
+   * When `true`, requires every unrecovered failed/filtered tool call to be acknowledged in the
+   * final answer (by tool name/segment or explicit failure disclosure).
+   */
+  requireErrorsHandled?: boolean;
 }
 
 /**
- * One tool execution of a live run, as the tool itself returned it (redacted when `secrets@1` is
- * bound). Recorded at `action.execute`, so it does not depend on how any executor keeps its
- * conversation. Calls refused before they ran are not recorded: in a replay the guards refuse them again,
- * and the gateway re-checks every replayed result exactly as it checked the live one.
+ * One tool execution of a live run, as the run's model was shown it: redacted when `secrets@1` is
+ * bound, and passed through the same `context.build` filters the executor applies to a tool result,
+ * so a recording never keeps data the model was kept from (another tenant's, for one). Recorded at
+ * `action.execute`, so it does not depend on how any executor keeps its conversation. Calls refused
+ * before they ran are not recorded: in a replay the guards refuse them again, and the gateway
+ * re-checks every replayed result exactly as it checked the live one.
  */
 export interface RecordedToolCall {
   toolName: string;
   args: Record<string, unknown>;
-  /** `ok`: the tool returned a result; `error`: it threw. */
-  status: 'ok' | 'error';
-  /** The tool's raw `data`, as returned (a replay hands back the same payload). */
+  /**
+   * `ok`: the tool returned a result; `error`: it threw; `filtered`: a `context.build` filter kept
+   * its result from the model, so neither data nor reason is kept, and a replay treats the call as
+   * one the recording never made.
+   */
+  status: 'ok' | 'error' | 'filtered';
+  /** The tool's `data` as the model was shown it (a replay hands back the same payload). */
   data?: unknown;
   /** How old the data was when the tool returned it, when the tool gave `fetchedAtMs`. */
   ageMs?: number;
@@ -161,7 +191,8 @@ export interface EvalsPort {
    * Captures a recorded run (its input, the tool calls it executed with their results, and how it
    * ended) as a case in `suite`. Tool calls are those this provider recorded while the run was live,
    * so a run executed while no `evals@1` provider was loaded is captured without them. A run is
-   * captured at most once per suite.
+   * captured at most once per suite. The prompt, context items, answer and expected texts a case
+   * keeps are redacted when `secrets@1` is bound, like its tool data.
    */
   captureCase(ctx: RuntimeContext, input: CaptureCaseInput): Promise<EvalCase>;
   listSuites(ctx: RuntimeContext): Promise<readonly EvalSuiteSummary[]>;
@@ -169,8 +200,9 @@ export interface EvalsPort {
   listCases(ctx: RuntimeContext, suite: string): Promise<readonly EvalCase[]>;
   /**
    * Replays every case of `suite` as a new task in `shadow` mode: tool calls are answered from the
-   * case's recorded results and never reach the live tool, while every guard still runs. Cases run in
-   * capture order, each case's attempts back to back. Publishes `eval.completed`.
+   * case's recorded results and never reach the live tool, while every guard still runs. A replay
+   * task stays bound to its case, so it never reaches a live tool whatever context later resumes it.
+   * Cases run in capture order, each case's attempts back to back. Publishes `eval.completed`.
    */
   runSuite(ctx: RuntimeContext, suite: string, options?: RunSuiteOptions): Promise<EvalRunReport>;
   getReport(ctx: RuntimeContext, evalRunId: string): Promise<EvalRunReport | undefined>;

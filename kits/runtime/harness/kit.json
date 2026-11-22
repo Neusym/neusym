@@ -57,6 +57,23 @@
         "type": "integer",
         "minimum": 1,
         "default": 3
+      },
+      "maxTokenRequeues": {
+        "description": "Times in a row a run's step may be requeued because other runs hold the rest of its token budget (TOKENS_RESERVED) before the task is halted (REQUEUE_LIMIT_EXCEEDED).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 10
+      },
+      "maxSeenToolChars": {
+        "description": "Compacts previously-seen tool messages longer than this many characters in outbound model prompts (0 disables trimming; full results remain in checkpoints).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 4000
+      },
+      "synthesizeOnMaxSteps": {
+        "description": "When true, reaching maxSteps runs one final tools-off synthesis call (still subject to step guards and completion gates) instead of immediately halting.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

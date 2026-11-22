@@ -7,9 +7,9 @@ import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import { buildDlpContractCases, DLP_PORT, type DlpPort } from '@nsym/contract-dlp';
 import { buildScopesContractCases, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
+import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
+import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@nsym/testkit';
 import tenancyKit, { PLATFORM_TENANT_ID } from '../src/index.js';
 
 /** Tenancy keeps its cross-tenant DLP registry in systemStore, which a workspace must grant. */
@@ -109,6 +109,86 @@ describe('@nsym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', 
     // The refusal is stored on the task this tenant reads: it names neither the other tenant nor the marker.
     assert.ok(!dlp.reason?.includes('tenant-b'));
     assert.ok(!dlp.reason?.includes('TENANT_B_SECRET_42'));
+
+    // Every reserved id is refused at every entry point, not only __platform__ at authorize.
+    const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
+    for (const reservedId of [PLATFORM_TENANT_ID, '__registry__', '__queue__']) {
+      const rctx = h.kernel.createContext({ tenantId: reservedId, actorId: 'actor-1' });
+      const release = await h.kernel.runGuards(POINT_OUTPUT_RELEASE, rctx, { text: 'hello' });
+      assert.equal(release.code, 'RESERVED_TENANT', `${reservedId} release`);
+      const authorize = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, rctx, { toolName: 'read_doc', effect: 'read', args: {} });
+      assert.equal(authorize.code, 'RESERVED_TENANT', `${reservedId} authorize`);
+      const items = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, rctx, {}, [
+        { id: '1', source: 'system', tenantId: reservedId, kind: 'note', content: 'x' },
+      ]);
+      assert.deepEqual(items, [], `${reservedId} context`);
+      assert.equal(await scopes.isProducerAllowed(rctx, 'cli'), false);
+      await assert.rejects(() => scopes.listActorScopes(rctx, 'actor-1'), /reserved tenant/);
+      await assert.rejects(() => scopes.getActorScope(rctx, 'actor-1'), /reserved tenant/);
+      await assert.rejects(() => scopes.revokeScope(rctx, 'sc-x'), /reserved tenant/);
+    }
+    await h.stop();
+  });
+
+  it('decides on every scope an actor holds, whichever was granted or revoked first', async () => {
+    for (const revoked of ['sc-a', 'sc-b']) {
+      const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+      const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
+      const actor = h.kernel.createContext({ tenantId: 't1', actorId: 'actor-1' });
+      await scopes.grantScope(actor, { id: 'sc-a', tenantId: 't1', actorId: 'actor-1', allowedProducers: ['cli'] });
+      await scopes.grantScope(actor, { id: 'sc-b', tenantId: 't1', actorId: 'actor-1', allowedProducers: ['webhook'] });
+      await scopes.revokeScope(actor, revoked);
+      const stillActive = revoked === 'sc-a' ? 'webhook' : 'cli';
+      const admit = (source: string) =>
+        h.kernel.runGuards(POINT_TRIGGER_ADMIT, actor, { source, eventId: `e-${source}`, declaredTenantId: 't1', prompt: 'x' });
+
+      // One active scope is left: the actor may still act, through the producer it allows only.
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, actor, { toolName: 'w', effect: 'read', args: {} })).decision, 'allow');
+      assert.equal((await admit(stillActive)).decision, 'allow');
+      const refused = await admit(revoked === 'sc-a' ? 'cli' : 'webhook');
+      assert.deepEqual([refused.decision, refused.code], ['deny', 'PRODUCER_NOT_ALLOWED']);
+
+      // With every scope revoked, nothing is allowed.
+      await scopes.revokeScope(actor, revoked === 'sc-a' ? 'sc-b' : 'sc-a');
+      const action = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, actor, { toolName: 'w', effect: 'read', args: {} });
+      assert.deepEqual([action.decision, action.code], ['deny', 'SCOPE_REVOKED']);
+      assert.equal((await admit(stillActive)).code, 'SCOPE_REVOKED');
+      await h.stop();
+    }
+  });
+
+  it('registers DLP markers one registration at a time, so racing registrations of one marker cannot both succeed', async () => {
+    // Every commit waits a turn of the event loop, so both registrations finish their checks before
+    // either one writes: the second must notice the first when it commits.
+    const base = createMemoryStore({ clock: new FakeClock(), ids: new SeqIdGenerator() });
+    const store = new Proxy(base, {
+      get(target, prop) {
+        if (prop === 'commit') {
+          return async (...args: Parameters<StoreSlot['commit']>) => {
+            await new Promise((resolve) => setImmediate(resolve));
+            return target.commit(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as StoreSlot;
+    const h = await bootKitInIsolation(tenancyKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
+        ['bus', inprocBusEngine],
+      ]),
+      grants: TENANCY_GRANTS,
+    });
+    const dlp = h.kernel.requirePort<DlpPort>(DLP_PORT);
+    const a = h.kernel.createContext({ tenantId: 'tenant-a' });
+    const b = h.kernel.createContext({ tenantId: 'tenant-b' });
+    const raced = await Promise.allSettled([
+      dlp.registerTenantMarkers(a, ['SHARED_ACCOUNT_1']),
+      dlp.registerTenantMarkers(b, ['SHARED_ACCOUNT_1']),
+    ]);
+    assert.deepEqual(raced.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+    assert.equal([...(await dlp.listTenantMarkers(a)), ...(await dlp.listTenantMarkers(b))].length, 1);
     await h.stop();
   });
 });

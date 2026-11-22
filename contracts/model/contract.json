@@ -8,5 +8,9 @@
   "capabilities": [
     "tool-calling",
     "deterministic"
+  ],
+  "members": [
+    "id",
+    "propose"
   ]
 }

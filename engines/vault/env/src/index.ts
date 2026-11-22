@@ -1,5 +1,5 @@
 import { VAULT_CONTRACT, type SecretLease, type VaultEngine } from '@nsym/contract-vault';
-import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@nsym/sdk';
+import { redactSecrets, type Clock, type EngineDefinition, type EngineManifest, type IdGenerator } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const ENV_VAULT_MANIFEST: EngineManifest = engineJson as EngineManifest;
@@ -27,7 +27,7 @@ export class EnvVault implements VaultEngine {
     const lookupKey = this.prefix ? `${this.prefix}${key}` : key;
     const value = this.env[lookupKey];
     if (value === undefined || value.length === 0) {
-      throw new Error(`Secret "${key}" not found in vault-env.`);
+      throw Object.assign(new Error(`Secret "${key}" not found in vault-env.`), { code: 'VAULT_KEY_NOT_FOUND' });
     }
     this.leasedValues.add(value);
     const nowMs = this.options.clock ? this.options.clock.nowMs() : Date.now();
@@ -40,14 +40,9 @@ export class EnvVault implements VaultEngine {
     };
   }
 
+  /** Longest secret first, so one leased value inside another never leaves the rest of it behind. */
   redact(input: string): string {
-    let out = input;
-    for (const secret of this.leasedValues) {
-      if (secret.length > 0 && out.includes(secret)) {
-        out = out.split(secret).join('[REDACTED]');
-      }
-    }
-    return out;
+    return redactSecrets(input, this.leasedValues);
   }
 }
 

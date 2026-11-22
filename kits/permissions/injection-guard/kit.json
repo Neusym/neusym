@@ -6,7 +6,9 @@
   },
   "provides": [],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "tasks@1"
+  ],
   "owns": [],
   "collections": [],
   "runs": [],

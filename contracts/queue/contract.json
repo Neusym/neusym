@@ -9,5 +9,14 @@
     "durable",
     "lease",
     "fencing"
+  ],
+  "members": [
+    "enqueue",
+    "lease",
+    "heartbeat",
+    "complete",
+    "fail",
+    "getJob",
+    "listJobs"
   ]
 }

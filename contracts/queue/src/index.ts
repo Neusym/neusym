@@ -8,6 +8,7 @@ export const QUEUE_CONTRACT: PortContract = {
   port: QUEUE_PORT,
   kind: 'engine',
   capabilities: contractJson.capabilities,
+  members: contractJson.members,
   description: contractJson.description,
 };
 
@@ -136,6 +137,12 @@ export interface QueueContractFixture {
   clock: Clock & { advance(ms: number): void };
   /** For durable engines: a new engine over the same storage (a process restart). */
   reopen?: () => Promise<QueueEngine> | QueueEngine;
+  /**
+   * For engines whose storage several engines can share at once (two processes on one database): a
+   * second engine over the fixture engine's storage whose every storage read first awaits
+   * `beforeRead()`. The suite holds one of its reads open to run the fixture engine's calls in between.
+   */
+  twin?: (beforeRead: () => Promise<void>) => QueueEngine;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -144,6 +151,54 @@ export type QueueContractFixtureBuilder = () => Promise<QueueContractFixture> | 
 export interface QueueContractCase {
   name: string;
   run(): Promise<void>;
+}
+
+type Twin = NonNullable<QueueContractFixture['twin']>;
+type Settled<R> = { status: 'fulfilled'; value: R } | { status: 'rejected'; reason: unknown };
+interface Interleaved<R> {
+  stalled: boolean;
+  outcome: Settled<R>;
+}
+
+/**
+ * Runs `call` on a twin engine held at its `stallAt`-th storage read and, while it is held, runs
+ * `meanwhile`; then lets the twin go on. `stalled` is false when the twin finished in fewer reads
+ * (`meanwhile` did not run): every read point has been tried.
+ */
+async function interleave<R>(
+  twin: Twin,
+  stallAt: number,
+  call: (engine: QueueEngine) => Promise<R>,
+  meanwhile: () => Promise<void>
+): Promise<Interleaved<R>> {
+  let reads = 0;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let reached!: () => void;
+  const held = new Promise<'held'>((resolve) => (reached = () => resolve('held')));
+  const engine = twin(async () => {
+    if (++reads !== stallAt) return;
+    reached();
+    await gate;
+  });
+  const pending: Promise<Settled<R>> = call(engine).then(
+    (value) => ({ status: 'fulfilled', value }),
+    (reason: unknown) => ({ status: 'rejected', reason })
+  );
+  const first = await Promise.race([held, pending.then(() => 'finished' as const)]);
+  try {
+    if (first === 'held') await meanwhile();
+  } finally {
+    release();
+  }
+  const outcome = await pending;
+  await engine.close?.();
+  return { stalled: first === 'held', outcome };
+}
+
+function fulfilled<R>(outcome: Settled<R>, label: string): R {
+  if (outcome.status === 'rejected') assert.fail(`${label}: ${String(outcome.reason)}`);
+  return outcome.value;
 }
 
 async function expectQueueError(fn: () => Promise<unknown>, code: QueueErrorCode): Promise<void> {
@@ -299,6 +354,72 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           assert.deepEqual((await queue.listJobs('work', { tenantId: 't2' })).map((j) => j.id), [b.id]);
           assert.deepEqual((await queue.listJobs('work', { status: 'leased' })).map((j) => j.id), [a.id]);
           assert.deepEqual(await queue.listJobs('nothing-here'), []);
+        }),
+    },
+    {
+      name: 'an enqueue held up while its key\'s job closes and the key is enqueued again still leaves one open job (shared storage)',
+      run: () =>
+        withFixture(async ({ queue, twin: maybeTwin }) => {
+          if (!maybeTwin) return;
+          // Annotated, so the loop below needs no narrowing of it
+          const twin: Twin = maybeTwin;
+          for (let stallAt = 1; ; stallAt++) {
+            const input = { ...job('t1', 'k'), queue: `race-${stallAt}` };
+            const first = (await queue.enqueue(input)).job;
+            const [held] = await queue.lease(input.queue, { workerId: 'w1' });
+            let again: QueueJob | undefined;
+            const { stalled, outcome } = await interleave<{ job: QueueJob; deduplicated: boolean }>(
+              twin,
+              stallAt,
+              (q) => q.enqueue(input),
+              async () => {
+                assert.equal((await queue.complete(held!)).status, 'done');
+                again = (await queue.enqueue(input)).job;
+              }
+            );
+            if (!stalled) {
+              assert.ok(stallAt > 1, 'the twin engine reads its storage');
+              break;
+            }
+            const label = `held at read ${stallAt}`;
+            const answer = fulfilled(outcome, label);
+            const open = (await queue.listJobs(input.queue)).filter((j) => j.status === 'ready' || j.status === 'leased');
+            assert.deepEqual(open.map((j) => j.id), [again!.id], `${label}: one open job for the key`);
+            // The held enqueue answers with the job open when it looked, never a job of its own
+            assert.ok([first.id, again!.id].includes(answer.job.id), `${label}: answered ${answer.job.id}`);
+            assert.equal(answer.deduplicated, true, label);
+            assert.equal((await queue.lease(input.queue, { workerId: 'w2', limit: 5 })).length, 1, label);
+          }
+        }),
+    },
+    {
+      name: 'a complete or fail held up while the same holder heartbeats still goes through (shared storage)',
+      run: () =>
+        withFixture(async ({ queue, twin: maybeTwin }) => {
+          if (!maybeTwin) return;
+          // Annotated, so the loop below needs no narrowing of it
+          const twin: Twin = maybeTwin;
+          for (const op of ['complete', 'fail'] as const) {
+            for (let stallAt = 1; ; stallAt++) {
+              const input = { ...job('t1', 'k', { maxAttempts: 1 }), queue: `hb-${op}-${stallAt}` };
+              await queue.enqueue(input);
+              const [held] = await queue.lease(input.queue, { workerId: 'w1', leaseMs: 1_000 });
+              const { stalled, outcome } = await interleave<QueueJob>(
+                twin,
+                stallAt,
+                (q) => (op === 'complete' ? q.complete(held!) : q.fail(held!, { error: 'boom' })),
+                async () => {
+                  assert.equal((await queue.heartbeat(held!, 1_000)).epoch, held!.epoch);
+                }
+              );
+              if (!stalled) break;
+              const label = `${op} held at read ${stallAt}`;
+              const closed = fulfilled(outcome, label);
+              const expected = op === 'complete' ? 'done' : 'dead';
+              assert.equal(closed.status, expected, label);
+              assert.equal((await queue.getJob('t1', held!.job.id))?.status, expected, label);
+            }
+          }
         }),
     },
     {

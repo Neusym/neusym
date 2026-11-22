@@ -25,7 +25,9 @@ export interface DlpPort {
   /**
    * Adds markers for `ctx.tenantId`; they are persisted, so the checks hold after a restart and for
    * every kernel sharing the store. Throws on a marker shorter than `MIN_DLP_MARKER_LENGTH`, and on a
-   * marker another tenant already registered (each tenant would then block the other).
+   * marker that equals, contains or is contained in a marker another tenant registered (one tenant's
+   * own data would then be blocked as the other's). The check and the write are one atomic step:
+   * of two registrations racing to add overlapping markers for different tenants, one is refused.
    */
   registerTenantMarkers(ctx: RuntimeContext, markers: readonly string[]): Promise<void>;
   /** Removes markers of `ctx.tenantId`; unknown markers are ignored. */
@@ -80,6 +82,24 @@ export function buildDlpContractCases(createFixture: DlpContractFixtureBuilder):
           await dlp.registerTenantMarkers(ctx, ['SHARED_MARKER_1']);
           await assert.rejects(() => dlp.registerTenantMarkers(otherTenantCtx, ['SHARED_MARKER_1']), /another tenant/);
           assert.deepEqual(await dlp.listTenantMarkers(otherTenantCtx), []);
+        }),
+    },
+    {
+      name: 'refuses a marker inside, or around, another tenant\'s marker, also when both are registered at once',
+      run: () =>
+        withFixture(async ({ dlp, ctx, otherTenantCtx }) => {
+          await dlp.registerTenantMarkers(ctx, ['ACCOUNT_991_X']);
+          await assert.rejects(() => dlp.registerTenantMarkers(otherTenantCtx, ['ACCOUNT_991']), /another tenant/);
+          await assert.rejects(() => dlp.registerTenantMarkers(otherTenantCtx, ['PREFIX_ACCOUNT_991_X']), /another tenant/);
+          assert.deepEqual(await dlp.listTenantMarkers(otherTenantCtx), []);
+
+          const raced = await Promise.allSettled([
+            dlp.registerTenantMarkers(ctx, ['RACED_MARKER']),
+            dlp.registerTenantMarkers(otherTenantCtx, ['RACED_MARKER_2']),
+          ]);
+          assert.deepEqual(raced.map((r) => r.status).sort(), ['fulfilled', 'rejected']);
+          const held = [...(await dlp.listTenantMarkers(ctx)), ...(await dlp.listTenantMarkers(otherTenantCtx))];
+          assert.equal(held.filter((m) => m.startsWith('RACED_MARKER')).length, 1);
         }),
     },
   ];

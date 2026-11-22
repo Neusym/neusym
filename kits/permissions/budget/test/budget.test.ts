@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import { EVENT_MODEL_CALLED, POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { BUDGET_PORT, buildBudgetContractCases, type BudgetPort } from '@nsym/contract-budget';
+import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetPort } from '@nsym/contract-budget';
 import { POINT_DELEGATION_SPAWN } from '@nsym/contract-points';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import { EVENT_TASK_CHANGED } from '@nsym/contract-tasks';
+import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import budgetKit from '../src/index.js';
 
@@ -15,6 +16,31 @@ function engines(): Map<string, EngineDefinition> {
     ['store', memoryStoreEngine],
     ['bus', inprocBusEngine],
   ]);
+}
+
+/** The memory store engine, calling `afterGet` after every `get` (to commit a concurrent write in between). */
+function hookedStore(
+  afterGet: (store: StoreSlot, tenantId: string, collection: string, id: string, doc: { data: unknown; version: number } | undefined) => Promise<void>
+): EngineDefinition {
+  return {
+    ...memoryStoreEngine,
+    async create(env, config) {
+      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      return new Proxy(inner, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          if (typeof value !== 'function') return value;
+          const bound = (value as (...args: unknown[]) => unknown).bind(target);
+          if (prop !== 'get') return bound;
+          return async (tenantId: string, collection: string, id: string) => {
+            const doc = await target.get(tenantId, collection, id);
+            await afterGet(target, tenantId, collection, id, doc);
+            return doc;
+          };
+        },
+      });
+    },
+  };
 }
 
 describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
@@ -75,6 +101,199 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     const updated = await budget.getScopeBudget(ctx, 'task-1');
     assert.equal(updated?.usedTokens, 110);
 
+    await h.stop();
+  });
+
+  it('reserves each step\'s tokens, so concurrent runs on one scope never spend past its limit together', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const base = h.kernel.createContext({ tenantId: 't1' });
+    const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+    const runB = { ...base, taskId: 'task-b', runId: 'run-b' };
+    await budget.setScopeBudget(base, 'goal-1', { maxTokens: 1_000 });
+    const step = (ctx: typeof base, n: number) => h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'goal-1', step: n });
+    const allowance = async (runId: string, n: number) => modelCallAllowance((await budget.getScopeBudget(base, 'goal-1'))!, runId, n);
+
+    // Both runs pass their step checks before either model call returns: the first reserves what is
+    // left, and the second is refused instead of being handed the same 1000 tokens.
+    assert.equal((await step(runA, 0)).decision, 'allow');
+    assert.equal(await allowance('run-a', 0), 1_000);
+    const refused = await step(runB, 0);
+    assert.equal(refused.decision, 'deny');
+    assert.equal(refused.code, 'TOKENS_RESERVED');
+
+    // Run A's call spends 300 of them: the charge settles its reservation, and run B gets the rest.
+    const afterA = await budget.recordModelUsage(runA, 'goal-1', { inputTokens: 0, outputTokens: 300, costUsd: 0 }, 'a-1');
+    assert.deepEqual([afterA?.usedTokens, afterA?.reservations], [300, undefined]);
+    assert.equal((await step(runB, 0)).decision, 'allow');
+    assert.equal(await allowance('run-b', 0), 700);
+    // Run A's next step may only use what run B has not reserved.
+    assert.equal((await step(runA, 1)).code, 'TOKENS_RESERVED');
+
+    // The model.called event can arrive before the synchronous charge: the call is counted once, and
+    // the charge still frees run B's reservation.
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          id: 'ev-b1',
+          type: EVENT_MODEL_CALLED,
+          source: 'test',
+          traceId: base.traceId,
+          payload: { goalId: 'goal-1', runId: 'run-b', step: 0, usageKey: 'b-1', modelId: 'm', inputTokens: 0, outputTokens: 200, costUsd: 0 },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.equal(Object.keys((await budget.getScopeBudget(base, 'goal-1'))!.reservations ?? {}).length, 1);
+    const afterB = await budget.recordModelUsage(runB, 'goal-1', { inputTokens: 0, outputTokens: 200, costUsd: 0 }, 'b-1');
+    assert.deepEqual([afterB?.usedTokens, afterB?.reservations], [500, undefined]);
+
+    // A call that fails frees what its step reserved.
+    assert.equal((await step(runA, 1)).decision, 'allow');
+    assert.equal(await allowance('run-a', 1), 500);
+    await budget.releaseTokenReservation(runA, 'goal-1');
+    assert.equal((await budget.getScopeBudget(base, 'goal-1'))!.reservations, undefined);
+
+    // A reservation that is never freed (its process died mid-call) lapses after the configured time.
+    assert.equal((await step(runA, 2)).decision, 'allow');
+    assert.equal((await step(runB, 1)).code, 'TOKENS_RESERVED');
+    h.clock.advance(900_000);
+    assert.equal((await step(runB, 1)).decision, 'allow');
+    assert.equal(await allowance('run-b', 1), 500);
+    await h.stop();
+  });
+
+  it('refuses to spawn sub-tasks under the kill switch or once any limit of the scope is spent', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1', taskId: 'parent' });
+    const spawn = (scopeId: string) => h.kernel.runGuards(POINT_DELEGATION_SPAWN, ctx, { scopeId });
+
+    assert.equal((await spawn('no-budget')).decision, 'allow');
+    await budget.setKillSwitch(ctx, true, 'stop');
+    const killed = await spawn('no-budget');
+    assert.deepEqual([killed.decision, killed.code], ['deny', 'KILL_SWITCH_ACTIVE']);
+    await budget.setKillSwitch(ctx, false);
+
+    await budget.setScopeBudget(ctx, 'tokens', { maxTokens: 100 });
+    assert.equal((await spawn('tokens')).decision, 'allow');
+    await budget.recordModelUsage(ctx, 'tokens', { inputTokens: 60, outputTokens: 40, costUsd: 0 }, 'k1');
+    assert.deepEqual([(await spawn('tokens')).decision, (await spawn('tokens')).code], ['deny', 'BUDGET_EXCEEDED']);
+
+    await budget.setScopeBudget(ctx, 'actions', { maxActions: 1 });
+    assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, { ...ctx, taskId: 'actions' }, { toolName: 'r', effect: 'read', args: {} })).decision, 'allow');
+    assert.equal((await spawn('actions')).code, 'BUDGET_EXCEEDED');
+    await h.stop();
+  });
+
+  it('supports maxTokensPerCall slices for concurrent runs, validates limits, emits budget.exceeded on steps/actions, and skips 0-usage errors', async () => {
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { maxTokensPerCall: 400 },
+    });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const base = h.kernel.createContext({ tenantId: 't1' });
+    const runA = { ...base, taskId: 'ta', runId: 'ra' };
+    const runB = { ...base, taskId: 'tb', runId: 'rb' };
+    const runC = { ...base, taskId: 'tc', runId: 'rc' };
+
+    await assert.rejects(() => budget.setScopeBudget(base, 'bad', { maxCostUsd: Number.NaN }), /finite non-negative/);
+    await assert.rejects(() => budget.setScopeBudget(base, 'bad', { maxSteps: -1 }), /finite non-negative/);
+
+    await budget.setScopeBudget(base, 'g-conc', { maxTokens: 1_000, maxSteps: 2 });
+    // Two concurrent runs each reserve a 400-token slice; both proceed without halting each other.
+    assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-conc', step: 0 })).decision, 'allow');
+    assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runB, { goalId: 'g-conc', step: 0 })).decision, 'allow');
+    const ledger = (await budget.getScopeBudget(base, 'g-conc'))!;
+    assert.equal(modelCallAllowance(ledger, 'ra', 0), 400);
+    assert.equal(modelCallAllowance(ledger, 'rb', 0), 400);
+    // Hitting maxSteps emitted budget.exceeded once.
+    const exceededEvents = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'budget.exceeded');
+    assert.equal(exceededEvents.length, 1);
+    assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runC, { goalId: 'g-conc', step: 0 })).code, 'BUDGET_STEPS_EXCEEDED');
+
+    // A 0-token status:'error' model.called event does not mutate the ledger.
+    const beforeDoc = await h.store.get('t1', 'budget_ledgers', 'g-conc');
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          id: 'ev-err-0',
+          type: EVENT_MODEL_CALLED,
+          source: 'test',
+          traceId: base.traceId,
+          payload: { goalId: 'g-conc', modelId: 'm', status: 'error', inputTokens: 0, outputTokens: 0, costUsd: 0 },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const afterDoc = await h.store.get('t1', 'budget_ledgers', 'g-conc');
+    assert.equal(afterDoc?.version, beforeDoc?.version);
+    await h.stop();
+  });
+  it('setKillSwitch retries when another writer changes the switch between its read and its write', async () => {
+    let raceOnce = true;
+    const store = hookedStore(async (raw, tenantId, collection, id, doc) => {
+      if (!raceOnce || collection !== 'budget_ledgers' || id !== '__kill_switch__') return;
+      raceOnce = false;
+      await raw.commit({
+        tenantId,
+        writes: [
+          {
+            kind: 'put',
+            collection,
+            id,
+            data: { scopeId: id, enabled: false, reason: 'another operator' },
+            expectedVersion: doc?.version ?? 0,
+          },
+        ],
+      });
+    });
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', store],
+        ['bus', inprocBusEngine],
+      ]),
+    });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    await budget.setKillSwitch(ctx, true, 'incident');
+    assert.equal(raceOnce, false, 'the concurrent write happened');
+    assert.equal(await budget.isKillSwitchEnabled(ctx), true);
+    const changes = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'kill_switch.changed');
+    assert.deepEqual(changes.map((e) => e.payload), [{ enabled: true, reason: 'incident' }]);
+    await h.stop();
+  });
+
+  it("frees a run's reserved tokens when its task reaches a terminal state, not when it is requeued", async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const base = h.kernel.createContext({ tenantId: 't1' });
+    await budget.setScopeBudget(base, 'goal-r', { maxTokens: 1_000 });
+    const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+    assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'goal-r', step: 0 })).decision, 'allow');
+    const reserved = async () => Object.keys((await budget.getScopeBudget(base, 'goal-r'))!.reservations ?? {});
+    assert.deepEqual(await reserved(), ['run-a']);
+
+    const taskChanged = async (status: string) => {
+      await h.store.commit({
+        tenantId: 't1',
+        events: [
+          {
+            type: EVENT_TASK_CHANGED,
+            source: 'tasks',
+            traceId: base.traceId,
+            payload: { taskId: 'task-a', runId: 'run-a', goalId: 'goal-r', status },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('t1');
+    };
+    await taskChanged('queued');
+    assert.deepEqual(await reserved(), ['run-a']);
+    await taskChanged('failed');
+    assert.deepEqual(await reserved(), []);
     await h.stop();
   });
 });

@@ -46,7 +46,17 @@ export function budgetScopeFor(target: BudgetTarget): string | undefined {
 
 /** Halt codes a `budget@1` provider's step guard refuses a step with. */
 export const HALT_KILL_SWITCH_ACTIVE = 'KILL_SWITCH_ACTIVE' as const;
-/** Prefix of every limit a step guard can find exhausted (`BUDGET_STEPS_EXCEEDED`, `BUDGET_TOKENS_EXCEEDED`, ...). */
+/**
+ * Refusal code when every output token a scope has left is reserved by other runs' model calls in
+ * flight. Transient, not exhaustion: an executor requeues the run (with backoff) instead of halting
+ * it, which is why it deliberately does not start with `BUDGET_HALT_CODE_PREFIX`.
+ */
+export const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED' as const;
+/**
+ * Prefix of every limit a step guard can find exhausted (`BUDGET_STEPS_EXCEEDED`,
+ * `BUDGET_TOKENS_EXCEEDED`, ...), so code matching it reads "the budget is spent". Transient refusals
+ * (`HALT_TOKENS_RESERVED`) never carry it.
+ */
 export const BUDGET_HALT_CODE_PREFIX = 'BUDGET_' as const;
 
 export interface BudgetLimits {
@@ -63,6 +73,44 @@ export interface BudgetLedger {
   usedActions: number;
   usedTokens: number;
   usedCostUsd: number;
+  /**
+   * Output tokens set aside for model calls in flight, by run id (a run makes one model call at a
+   * time). A provider's `harness.step` guard reserves them before the call, and `recordModelUsage`
+   * (or `releaseTokenReservation`, for a call that failed) frees them, so runs sharing a scope never
+   * ask for the same tokens at once.
+   */
+  reservations?: Readonly<Record<string, TokenReservation>>;
+}
+
+/** Output tokens one run has set aside on a scope for the model call it is about to make. */
+export interface TokenReservation {
+  readonly tokens: number;
+  /** The executor step that reserved them. */
+  readonly step: number;
+  /** When they were reserved (`ctx.nowMs()`); a provider lets a reservation that is never freed lapse. */
+  readonly reservedAtMs: number;
+}
+
+/** Output tokens reserved on a scope by every run except `exceptRunId`. */
+export function reservedTokens(ledger: BudgetLedger, exceptRunId?: string): number {
+  let total = 0;
+  for (const [runId, r] of Object.entries(ledger.reservations ?? {})) {
+    if (runId !== exceptRunId) total += r.tokens;
+  }
+  return total;
+}
+
+/**
+ * The most output tokens a run's model call at `step` may ask for on a scope with a token limit
+ * (`undefined` without one): what the run reserved for that step, else what the scope has neither
+ * used nor reserved for other calls. Never below 1, since a model request needs a positive limit.
+ */
+export function modelCallAllowance(ledger: BudgetLedger, runId: string | undefined, step: number): number | undefined {
+  const max = ledger.limits.maxTokens;
+  if (max === undefined) return undefined;
+  const own = runId !== undefined ? ledger.reservations?.[runId] : undefined;
+  if (own !== undefined && own.step === step) return Math.max(1, own.tokens);
+  return Math.max(1, max - ledger.usedTokens - reservedTokens(ledger, runId));
 }
 
 export interface ModelUsageRecord {
@@ -78,9 +126,10 @@ export interface BudgetPort {
   isKillSwitchEnabled(ctx: RuntimeContext): Promise<boolean>;
   /**
    * Adds one model call's tokens and cost to a scope's ledger right away, so the next step's
-   * budget check already sees them. `usageKey` identifies the call: recording the same key again
-   * (including through the `model.called` event that carries it) counts nothing. Returns the ledger
-   * after the call, or `undefined` when the scope has no budget.
+   * budget check already sees them, and frees the tokens `ctx.runId` reserved for the call.
+   * `usageKey` identifies the call: recording the same key again (including through the
+   * `model.called` event that carries it) counts nothing, though the reservation is still freed.
+   * Returns the ledger after the call, or `undefined` when the scope has no budget.
    */
   recordModelUsage(
     ctx: RuntimeContext,
@@ -88,6 +137,8 @@ export interface BudgetPort {
     usage: ModelUsageRecord,
     usageKey: string
   ): Promise<BudgetLedger | undefined>;
+  /** Frees the tokens `ctx.runId` reserved on a scope, for a model call that failed and used none. */
+  releaseTokenReservation(ctx: RuntimeContext, scopeId: string): Promise<void>;
 }
 
 export interface BudgetContractFixture {

@@ -8,5 +8,10 @@
   "capabilities": [
     "redact",
     "dynamic-lease"
+  ],
+  "members": [
+    "lease",
+    "revoke",
+    "redact"
   ]
 }

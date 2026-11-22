@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildQueueContractCases } from '@nsym/contract-queue';
+import type { StoreSlot } from '@nsym/contract-store';
 import { createMemoryStore } from '@nsym/engine-store-memory';
 import { createSqliteStore } from '@nsym/engine-store-sqlite';
 import { createSqliteQueue } from '../src/index.js';
@@ -23,6 +24,22 @@ function createIds() {
   return { next: (p = 'id') => `${p}_${String(++n).padStart(4, '0')}` };
 }
 
+/** The store, with every document read waiting for `beforeRead()` first (to interleave two engines). */
+function withReadHook(store: StoreSlot, beforeRead: () => Promise<void>): StoreSlot {
+  return new Proxy(store, {
+    get(target, prop) {
+      const value: unknown = Reflect.get(target, prop, target);
+      if (typeof value !== 'function') return value;
+      const method = value as (...args: unknown[]) => unknown;
+      if (prop !== 'get' && prop !== 'query') return method.bind(target);
+      return async (...args: unknown[]) => {
+        await beforeRead();
+        return method.apply(target, args);
+      };
+    },
+  });
+}
+
 describe('@nsym/engine-queue-sqlite (queue@1 contract suite on a SQLite store)', () => {
   const cases = buildQueueContractCases(() => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-queue-'));
@@ -37,6 +54,12 @@ describe('@nsym/engine-queue-sqlite (queue@1 contract suite on a SQLite store)',
         const store = createSqliteStore({ path, clock, ids });
         stores.push(store);
         return createSqliteQueue({ store, clock, ids });
+      },
+      // Another connection to the same file: a second process
+      twin: (beforeRead) => {
+        const store = createSqliteStore({ path, clock, ids });
+        stores.push(store);
+        return createSqliteQueue({ store: withReadHook(store, beforeRead), clock, ids });
       },
       cleanup: async () => {
         for (const s of stores) await s.close();
@@ -53,7 +76,12 @@ describe('@nsym/engine-queue-sqlite (same contract on the memory store: it needs
   const cases = buildQueueContractCases(() => {
     const clock = createClock();
     const ids = createIds();
-    return { queue: createSqliteQueue({ store: createMemoryStore({ clock, ids }), clock, ids }), clock };
+    const store = createMemoryStore({ clock, ids });
+    return {
+      queue: createSqliteQueue({ store, clock, ids }),
+      clock,
+      twin: (beforeRead) => createSqliteQueue({ store: withReadHook(store, beforeRead), clock, ids }),
+    };
   });
   for (const c of cases) {
     it(c.name, () => c.run());

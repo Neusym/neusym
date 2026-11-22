@@ -10,5 +10,11 @@
     "cost",
     "otlp",
     "read"
+  ],
+  "members": [
+    "recordSpan",
+    "recordEvent",
+    "recordCost",
+    "readSpans"
   ]
 }

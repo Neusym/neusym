@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   MODEL_CONTRACT,
   type ModelEngine,
@@ -7,6 +8,25 @@ import {
 } from '@nsym/contract-model';
 import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
+import {
+  estimateTokenCostUsd,
+  isRetryableHttpStatus,
+  lookupModelPricing,
+  MODEL_PRICING_CATALOG,
+  resolveModelPricing,
+  type ModelPricing,
+  type ResolvedModelPricing,
+} from './pricing.js';
+
+export {
+  estimateTokenCostUsd,
+  isRetryableHttpStatus,
+  lookupModelPricing,
+  MODEL_PRICING_CATALOG,
+  resolveModelPricing,
+  type ModelPricing,
+  type ResolvedModelPricing,
+};
 
 export const OPENAI_COMPAT_MODEL_MANIFEST: EngineManifest = engineJson as EngineManifest;
 
@@ -26,11 +46,21 @@ export interface OpenAiCompatModelOptions {
 const DEFAULT_TIMEOUT_MS = 120_000;
 
 /** Parses a tool call's raw arguments; a non-object or invalid JSON is reported, not thrown. */
-function parseToolArguments(raw: string | undefined): {
+function parseToolArguments(raw: unknown): {
   args: Record<string, unknown>;
   argsParseError?: string;
 } {
-  if (raw === undefined || raw.trim().length === 0) return { args: {} };
+  if (raw === undefined || raw === null) return { args: {} };
+  // Some compatible servers send the arguments already decoded.
+  if (typeof raw === 'object') {
+    return Array.isArray(raw)
+      ? { args: {}, argsParseError: 'Tool arguments must be a JSON object.' }
+      : { args: raw as Record<string, unknown> };
+  }
+  if (typeof raw !== 'string') {
+    return { args: {}, argsParseError: `Tool arguments must be a JSON object, got ${typeof raw}.` };
+  }
+  if (raw.trim().length === 0) return { args: {} };
   try {
     const parsed: unknown = JSON.parse(raw);
     if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -43,6 +73,17 @@ function parseToolArguments(raw: string | undefined): {
   }
 }
 
+/** The name a nameless (malformed) tool call is echoed back under. */
+const MALFORMED_TOOL_NAME = 'malformed_tool_call';
+
+/**
+ * An id for a tool call the server sent without one. `call_<index>` alone repeats on every step, so
+ * tool_call_ids (and the context items keyed by them) would collide across a conversation.
+ */
+function fallbackCallId(prefix: string, index: number): string {
+  return `${prefix}_${index}_${randomUUID().slice(0, 8)}`;
+}
+
 interface OpenAiChatResponse {
   model?: string;
   choices?: Array<{
@@ -53,7 +94,7 @@ interface OpenAiChatResponse {
         id: string;
         function: {
           name: string;
-          arguments: string;
+          arguments: unknown;
         };
       }>;
     };
@@ -102,7 +143,9 @@ export class OpenAiCompatModel implements ModelEngine {
               tool_calls: m.toolCalls.map((tc) => ({
                 id: tc.id,
                 type: 'function',
-                function: { name: tc.toolName, arguments: JSON.stringify(tc.args ?? {}) },
+                // A malformed call (no name) is echoed under a placeholder: strict servers reject an
+                // empty function name, and the tool answer that follows must still match its id.
+                function: { name: tc.toolName || MALFORMED_TOOL_NAME, arguments: JSON.stringify(tc.args ?? {}) },
               })),
             }
           : {}),
@@ -138,24 +181,66 @@ export class OpenAiCompatModel implements ModelEngine {
 
     if (!resp.ok) {
       const errText = await resp.text();
-      throw new Error(`OpenAI-compat request failed (${resp.status}): ${errText}`);
+      const retryable = isRetryableHttpStatus(resp.status);
+      const code =
+        resp.status === 429
+          ? 'MODEL_RATE_LIMITED'
+          : resp.status === 408
+            ? 'MODEL_TIMEOUT'
+            : resp.status >= 400 && resp.status < 500
+              ? 'MODEL_HTTP_CLIENT_ERROR'
+              : 'MODEL_HTTP_SERVER_ERROR';
+      throw Object.assign(new Error(`OpenAI-compat request failed (${resp.status}): ${errText}`), {
+        code,
+        statusCode: resp.status,
+        retryable,
+      });
     }
 
     const json = (await resp.json()) as OpenAiChatResponse;
     const choice = json.choices?.[0];
+    const resolvedModelId = json.model ?? model;
+    const pricing = resolveModelPricing(resolvedModelId, this.options);
+    if (choice?.finish_reason === 'content_filter') {
+      // The tokens were still spent: the error carries the usage so the caller can charge it.
+      const inTok = json.usage?.prompt_tokens ?? 0;
+      const outTok = json.usage?.completion_tokens ?? 0;
+      throw Object.assign(
+        new Error(`OpenAI-compat response for model "${resolvedModelId}" was blocked by content_filter.`),
+        {
+          code: 'MODEL_CONTENT_FILTERED',
+          retryable: false,
+          modelId: resolvedModelId,
+          usage: {
+            inputTokens: inTok,
+            outputTokens: outTok,
+            costUsd: estimateTokenCostUsd(inTok, outTok, pricing),
+          },
+        }
+      );
+    }
     const msg = choice?.message;
 
-    const toolCalls: ModelToolCallProposal[] = (msg?.tool_calls ?? []).map((tc) => ({
-      id: tc.id,
-      toolName: tc.function.name,
-      ...parseToolArguments(tc.function.arguments),
-    }));
+    const toolCalls: ModelToolCallProposal[] = (msg?.tool_calls ?? []).map((tc, index) => {
+      const fn = tc?.function;
+      if (!fn || typeof fn.name !== 'string' || fn.name.length === 0) {
+        return {
+          id: typeof tc?.id === 'string' && tc.id.length > 0 ? tc.id : fallbackCallId('malformed', index),
+          toolName: '',
+          args: {},
+          argsParseError: 'Malformed tool call in model response: missing function.name.',
+        };
+      }
+      return {
+        id: typeof tc.id === 'string' && tc.id.length > 0 ? tc.id : fallbackCallId('call', index),
+        toolName: fn.name,
+        ...parseToolArguments(fn.arguments),
+      };
+    });
 
     const inputTokens = json.usage?.prompt_tokens ?? 0;
     const outputTokens = json.usage?.completion_tokens ?? 0;
-    const inRate = this.options.inputUsdPerMillion ?? 0;
-    const outRate = this.options.outputUsdPerMillion ?? 0;
-    const costUsd = (inputTokens * inRate + outputTokens * outRate) / 1_000_000;
+    const costUsd = estimateTokenCostUsd(inputTokens, outputTokens, pricing);
 
     let structured: unknown;
     const text = msg?.content ?? undefined;

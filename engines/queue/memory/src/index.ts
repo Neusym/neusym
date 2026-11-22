@@ -49,6 +49,10 @@ export class MemoryQueue implements QueueEngine {
   }
 
   async enqueue<T>(input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }> {
+    const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_JOB_ATTEMPTS;
+    if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
+      throw new Error(`Queue enqueue maxAttempts must be a positive integer, got ${maxAttempts}.`);
+    }
     const existing = this.open.get(openKey(input.tenantId, input.queue, input.key));
     if (existing) return { job: structuredClone(existing) as QueueJob<T>, deduplicated: true };
     const nowIso = this.options.clock.nowIso();
@@ -141,7 +145,7 @@ export class MemoryQueue implements QueueEngine {
   private held(lease: JobLease<unknown>): Job {
     const job = this.jobs.find((j) => j.id === lease.job.id);
     if (!job) throw new QueueError('JOB_NOT_FOUND', `Job "${lease.job.id}" does not exist.`, { jobId: lease.job.id });
-    if (job.status !== 'leased' || job.epoch !== lease.epoch) {
+    if (job.status !== 'leased' || job.epoch !== lease.epoch || job.leasedBy !== lease.workerId) {
       throw new QueueError('LEASE_LOST', `The lease on job "${job.id}" (epoch ${lease.epoch}) is no longer held.`, {
         jobId: job.id,
         epoch: lease.epoch,
