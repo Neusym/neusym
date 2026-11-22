@@ -50,25 +50,31 @@ export function isValidSessionId(value: unknown): value is string {
   return typeof value === 'string' && SESSION_ID_PATTERN.test(value);
 }
 
+/** A level's place on the scale; anything that is not a level counts as `none` (it allows nothing). */
 function rank(level: CaptureLevel): number {
-  return CAPTURE_LEVELS.indexOf(level);
+  return Math.max(0, CAPTURE_LEVELS.indexOf(level));
 }
 
 /** The lowest of the levels given (absent ones are ignored); `content` when none is given. */
 export function narrowestCapture(...levels: readonly (CaptureLevel | undefined)[]): CaptureLevel {
   let out: CaptureLevel = 'content';
   for (const level of levels) {
-    if (level !== undefined && rank(level) < rank(out)) out = level;
+    if (level === undefined) continue;
+    // A value that is not a level is a ceiling of `none`, never a way past the others.
+    const known: CaptureLevel = isCaptureLevel(level) ? level : 'none';
+    if (rank(known) < rank(out)) out = known;
   }
   return out;
 }
 
 /** Whether `level` (absent means `content`) allows keeping what `needed` describes. */
 export function captureAllows(level: CaptureLevel | undefined, needed: CaptureLevel): boolean {
-  return rank(level ?? 'content') >= rank(needed);
+  // An unknown `needed` asks for the most (`content`); an unknown `level` allows only `none`.
+  return rank(level ?? 'content') >= (isCaptureLevel(needed) ? rank(needed) : rank('content'));
 }
 
 /** What a context may capture: its `capture`, or `content` when it has none. */
 export function captureOf(ctx: Pick<RuntimeContext, 'capture'>): CaptureLevel {
-  return ctx.capture ?? 'content';
+  if (ctx.capture === undefined) return 'content';
+  return isCaptureLevel(ctx.capture) ? ctx.capture : 'none';
 }

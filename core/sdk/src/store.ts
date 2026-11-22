@@ -21,6 +21,10 @@ export type StoreErrorCode =
   | 'CONTEXT_TENANT_MISMATCH'
   | 'CONTEXT_ACTOR_MISMATCH'
   | 'CONTEXT_CAPTURE_WIDENED'
+  | 'CONTEXT_MODE_WIDENED'
+  | 'PORT_MEMBERS_UNDECLARED'
+  | 'CONTEXT_CAPTURE_INVALID'
+  | 'EVENT_CONTEXT_REQUIRED'
   | 'EVENT_DEPTH_EXCEEDED';
 
 export class StoreError extends Error {
@@ -222,6 +226,20 @@ export interface RecordDeliveryFailureOptions {
    * `dead_lettered` and the consumer's cursor moves past it, in one atomic step.
    */
   deadLetterAfter?: number;
+  /**
+   * Counts the failure only while this fence, in the failure's tenant, is still at `epoch`; otherwise
+   * fails with `FENCE_STALE` and records nothing. A bus passes its delivery claim, so a delivery
+   * another process took over cannot count an attempt.
+   */
+  fence?: FenceCheck;
+}
+
+export interface AdvanceCursorOptions {
+  /**
+   * Moves the cursor only while this fence, in the cursor's tenant, is still at `epoch`; otherwise
+   * fails with `FENCE_STALE` and changes nothing (a bus passes its delivery claim).
+   */
+  fence?: FenceCheck;
 }
 
 export interface ListDeliveryFailuresOptions {
@@ -264,7 +282,7 @@ export interface StoreSlot {
    * Moves a consumer's cursor forward (never back) and clears its `retrying` failures at or
    * below `lastSeq`, atomically.
    */
-  advanceCursor(tenantId: string, consumerId: string, lastSeq: number): Promise<void>;
+  advanceCursor(tenantId: string, consumerId: string, lastSeq: number, options?: AdvanceCursorOptions): Promise<void>;
   /** Counts one failed delivery of an event to a consumer and returns the failure as recorded. */
   recordDeliveryFailure(
     failure: DeliveryFailureInput,

@@ -12,6 +12,10 @@ export const AUTHORITY_LEVEL_ORDER: readonly WorkspaceLevel[] = [
   'commit',
 ];
 
+export function isWorkspaceLevel(value: unknown): value is WorkspaceLevel {
+  return typeof value === 'string' && (AUTHORITY_LEVEL_ORDER as readonly string[]).includes(value);
+}
+
 export function compareWorkspaceLevel(a: WorkspaceLevel, b: WorkspaceLevel): number {
   return AUTHORITY_LEVEL_ORDER.indexOf(a) - AUTHORITY_LEVEL_ORDER.indexOf(b);
 }

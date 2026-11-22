@@ -10,6 +10,7 @@ import {
   StoreError,
   validateConfig,
   validateConfigSchemaDefaults,
+  validateJsonValue,
   type CompositionPlan,
   type ConfigSchema,
 } from '../src/index.js';
@@ -149,6 +150,49 @@ describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
     assert.equal(badDefaults.length, 1);
   });
 
+  it('fills nested defaults in object and array defaults, and refuses bad patterns, NaN and bad additionalProperties defaults', () => {
+    const schema: ConfigSchema = {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        retry: {
+          type: 'object',
+          additionalProperties: false,
+          properties: { attempts: { type: 'integer', default: 2 }, delayMs: { type: 'integer', default: 100 } },
+          default: { attempts: 5 },
+        },
+        routes: {
+          type: 'array',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: { path: { type: 'string' }, weight: { type: 'integer', default: 1 } },
+          },
+          default: [{ path: '/a' }],
+        },
+      },
+    };
+    assert.deepEqual(validateConfigSchemaDefaults(schema), []);
+    const res = validateConfig(schema, {});
+    assert.equal(res.ok, true);
+    if (res.ok) {
+      assert.deepEqual(res.value, { retry: { attempts: 5, delayMs: 100 }, routes: [{ path: '/a', weight: 1 }] });
+    }
+
+    // An invalid regex pattern is reported, never thrown.
+    assert.ok(validateJsonValue({ type: 'string', pattern: '([' } as never, 'x').length > 0, 'refused, not thrown');
+    assert.ok(validateConfigSchemaDefaults({ type: 'object', properties: { p: { type: 'string', pattern: '([' } } } as never).length > 0);
+    // NaN is not a JSON value, even where the schema names no type.
+    assert.ok(validateJsonValue({} as never, Number.NaN).length > 0);
+    // A default that breaks the additionalProperties schema is caught at plan time.
+    assert.ok(
+      validateConfigSchemaDefaults({
+        type: 'object',
+        properties: { m: { type: 'object', additionalProperties: { type: 'integer' }, default: { a: 'x' } } },
+      } as never).length > 0
+    );
+  });
+
   it('preserves structured StoreError codes', () => {
     const err = new StoreError('CAS_CONFLICT', 'version mismatch', { expected: 1, actual: 2 });
     assert.equal(err.code, 'CAS_CONFLICT');
@@ -158,5 +202,21 @@ describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
   it('rejects unsatisfiable empty type lists in JsonSchema', () => {
     const issues = findUnsupportedJsonSchema({ type: [] });
     assert.ok(issues.some((m) => m.includes('must not be empty')));
+  });
+
+  it('computes standard FIPS 180-4 SHA-256 hex digests deterministically', async () => {
+    const { createHash } = await import('node:crypto');
+    const { sha256Hex } = await import('../src/index.js');
+    assert.equal(sha256Hex(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');
+    assert.equal(sha256Hex('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+    assert.equal(
+      sha256Hex('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'),
+      '248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1'
+    );
+    // Cross-verify padding boundary lengths (55, 56, 63, 64, 65, 128) and multi-byte UTF-8 against OpenSSL
+    for (const sample of ['a'.repeat(55), 'a'.repeat(56), 'b'.repeat(63), 'b'.repeat(64), 'c'.repeat(65), 'd'.repeat(128), 'ğüşiöç-🔒-neusym']) {
+      const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
+      assert.equal(sha256Hex(sample), expected, `mismatch for sample of length ${sample.length}`);
+    }
   });
 });

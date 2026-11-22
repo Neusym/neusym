@@ -31,6 +31,11 @@ export interface PortContract {
    */
   readonly audience?: 'kits' | 'host';
   readonly capabilities?: readonly string[];
+  /**
+   * Public method and readonly property names exposed to kits on an engine port facade.
+   * Keeps engine internals (private helpers, injected callbacks, lifecycle methods) unreachable.
+   */
+  readonly members?: readonly string[];
   readonly rules?: readonly CompositionRule[];
   readonly description?: string;
 }

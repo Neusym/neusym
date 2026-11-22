@@ -86,8 +86,16 @@ function validateValue(
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push(`${path}: length ${value.length} is less than minLength ${schema.minLength}.`);
     }
-    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
-      errors.push(`${path}: value ${JSON.stringify(value)} does not match pattern ${schema.pattern}.`);
+    if (schema.pattern !== undefined) {
+      let re: RegExp | undefined;
+      try {
+        re = new RegExp(schema.pattern);
+      } catch {
+        errors.push(`${path}: invalid schema pattern ${JSON.stringify(schema.pattern)}.`);
+      }
+      if (re && !re.test(value)) {
+        errors.push(`${path}: value ${JSON.stringify(value)} does not match pattern ${schema.pattern}.`);
+      }
     }
   }
 
@@ -120,7 +128,13 @@ function validateValue(
       if (Object.hasOwn(value, k) && value[k] !== undefined) {
         out[k] = validateValue(propSchema, value[k], `${path}.${k}`, errors);
       } else if ('default' in propSchema && propSchema.default !== undefined) {
-        out[k] = structuredClone(propSchema.default);
+        const cloned = structuredClone(propSchema.default);
+        // A default goes through the same path as a supplied value, so nested defaults (inside an
+        // object default, or in the items of an array default) are filled in either way.
+        out[k] =
+          (propSchema.type === 'object' && isPlainObject(cloned)) || (propSchema.type === 'array' && Array.isArray(cloned))
+            ? validateValue(propSchema, cloned, `${path}.${k}`, errors)
+            : cloned;
       }
     }
 
@@ -352,16 +366,29 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
       if (typeof node.maxLength === 'number' && v.length > node.maxLength) {
         errors.push(`${at}: length ${v.length} is greater than maxLength ${node.maxLength}.`);
       }
-      if (typeof node.pattern === 'string' && !new RegExp(node.pattern).test(v)) {
-        errors.push(`${at}: value ${JSON.stringify(v)} does not match pattern ${node.pattern}.`);
+      if (typeof node.pattern === 'string') {
+        let re: RegExp | undefined;
+        try {
+          re = new RegExp(node.pattern);
+        } catch {
+          // A schema with a broken pattern fails closed: the value is refused, never let through.
+          errors.push(`${at}: invalid schema pattern ${JSON.stringify(node.pattern)}.`);
+        }
+        if (re && !re.test(v)) {
+          errors.push(`${at}: value ${JSON.stringify(v)} does not match pattern ${node.pattern}.`);
+        }
       }
     }
     if (typeof v === 'number') {
-      if (typeof node.minimum === 'number' && v < node.minimum) {
-        errors.push(`${at}: value ${v} is less than minimum ${node.minimum}.`);
-      }
-      if (typeof node.maximum === 'number' && v > node.maximum) {
-        errors.push(`${at}: value ${v} is greater than maximum ${node.maximum}.`);
+      if (!Number.isFinite(v)) {
+        errors.push(`${at}: expected a finite number, got ${v}.`);
+      } else {
+        if (typeof node.minimum === 'number' && v < node.minimum) {
+          errors.push(`${at}: value ${v} is less than minimum ${node.minimum}.`);
+        }
+        if (typeof node.maximum === 'number' && v > node.maximum) {
+          errors.push(`${at}: value ${v} is greater than maximum ${node.maximum}.`);
+        }
       }
     }
     if (Array.isArray(v)) {
@@ -401,6 +428,13 @@ export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'
 export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'configSchema'): readonly string[] {
   const errors: string[] = [];
   const checkProp = (prop: ConfigPropertySchema, path: string): void => {
+    if (prop.pattern !== undefined) {
+      try {
+        new RegExp(prop.pattern);
+      } catch {
+        errors.push(`${path}.pattern: invalid regular expression ${JSON.stringify(prop.pattern)}.`);
+      }
+    }
     if ('default' in prop && prop.default !== undefined) {
       validateValue(prop, prop.default, `${path}.default`, errors);
     }
@@ -409,6 +443,9 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
       for (const [k, child] of Object.entries(prop.properties)) {
         checkProp(child, `${path}.properties.${k}`);
       }
+    }
+    if (typeof prop.additionalProperties === 'object' && prop.additionalProperties !== null) {
+      checkProp(prop.additionalProperties, `${path}.additionalProperties`);
     }
   };
   for (const [k, prop] of Object.entries(schema.properties ?? {})) {

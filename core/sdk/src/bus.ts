@@ -57,6 +57,11 @@ export interface BusDeliveryReport {
    * events: most likely an event loop. What is left is delivered on the next drain.
    */
   roundLimitReached?: boolean;
+  /**
+   * Set when another bus on the same store took the tenant's delivery over (it drains it now):
+   * this one stopped at its next step without counting a failure or moving a cursor.
+   */
+  yielded?: boolean;
 }
 
 /**
@@ -66,7 +71,9 @@ export interface BusDeliveryReport {
  * Every engine delivers at least once, in `seq` order per consumer, and:
  * - delivers until quiet: events committed by handlers during a drain are delivered in the same
  *   drain, whatever order the consumers subscribed in;
- * - runs one delivery at a time per tenant, so concurrent drains never deliver an event twice;
+ * - runs one delivery at a time per tenant, so concurrent drains never deliver an event twice: in one
+ *   process they queue, and across processes sharing a store the latest delivery holds the tenant and
+ *   an earlier one yields (`yielded`) without counting failures or moving cursors;
  * - follows each subscription's `startAt` and `onFailure`.
  */
 export interface BusSlot {
