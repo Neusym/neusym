@@ -8,5 +8,10 @@
   "capabilities": [
     "inbox",
     "webhook"
+  ],
+  "members": [
+    "notify",
+    "listNotices",
+    "acknowledge"
   ]
 }
