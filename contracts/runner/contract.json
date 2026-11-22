@@ -9,5 +9,8 @@
     "offline-container",
     "microvm",
     "test-only"
+  ],
+  "members": [
+    "exec"
   ]
 }
