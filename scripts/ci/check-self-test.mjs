@@ -1,0 +1,310 @@
+// Self-test for the GATE 4 source checks (scripts/ci/source-scan.mjs, used by run-check.mjs).
+// Each fixture is source code run through checkSourceFile under one layer rule from
+// scripts/boundaries/rules.json; `expect` lists the failures it must report (each a "line: substring"),
+// and nothing else may be reported. Run: node scripts/ci/check-self-test.mjs
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const rules = JSON.parse(readFileSync(join(ROOT, 'scripts/boundaries/rules.json'), 'utf8'));
+const DET = parseForbiddenGlobals(rules.forbiddenGlobalsInDeterministicLayers);
+const KNOWN = new Set(['model.called', 'task.changed', 'action.authorize', 'budget@1']);
+
+const kit = {
+  pkgRel: 'kits/x/k',
+  rule: rules.layers['kits/*/*'],
+  pkgDeps: new Set(['@nsym/sdk', '@nsym/contract-tasks']),
+  netAllowed: false,
+  knownLiterals: KNOWN,
+};
+const contract = {
+  pkgRel: 'contracts/c',
+  rule: rules.layers['contracts/*'],
+  pkgDeps: new Set(['@nsym/sdk', '@nsym/contract-tasks']),
+  netAllowed: false,
+  knownLiterals: null,
+};
+
+const fixtures = [
+  {
+    name: 'audit evasion file (kits/assurance/observability/src/evade.ts)',
+    layer: kit,
+    code: `import { budgetKit } from'@nsym/kit-budget';
+const req = process.getBuiltinModule('module').createRequire(import.meta.url);
+const https = process.getBuiltinModule('https');
+export const stamp = () => new Date;
+export const day = () => Date();
+export const evt = \`model.called\`;
+export const ping = (url: string) => fetch.call(undefined, url);
+export { budgetKit, req, https };
+`,
+    expect: [
+      '1: disallowed import "@nsym/kit-budget"',
+      '2: disallowed import "node:module" via process.getBuiltinModule()',
+      '2: runtime module loading (process.getBuiltinModule)',
+      '2: runtime module loading (createRequire)',
+      '3: disallowed import "node:https" via process.getBuiltinModule()',
+      '3: runtime module loading (process.getBuiltinModule)',
+      '3: network usage (process.getBuiltinModule() "https")',
+      '4: "new Date()" (as `new Date`)',
+      '5: "Date()" (as `Date()`)',
+      '6: raw connection string literal "model.called"',
+      '7: network usage (fetch)',
+    ],
+  },
+  {
+    name: 'import spellings',
+    layer: kit,
+    code: `import { a } from'@nsym/kit-a';
+import { b } from"node:module";
+import { c /* it's */ } from '@nsym/kit-c';
+import {
+  d, // it's
+} from
+  '@nsym/kit-d';
+import '@nsym/kit-e';
+export * from '@nsym/kit-f';
+export { g } from'@nsym/kit-g';
+import h = require('@nsym/kit-h');
+const i = await import ('@nsym/kit-i');
+const j = await import /* c */ (\`@nsym/kit-j\`);
+import type { T } from '@nsym/contract-tasks';
+import { TASK } from '@nsym/contract-tasks';
+import { sdk } from '@nsym/sdk';
+`,
+    expect: [
+      '1: disallowed import "@nsym/kit-a"',
+      '2: disallowed import "node:module"',
+      '3: disallowed import "@nsym/kit-c"',
+      '7: disallowed import "@nsym/kit-d"',
+      '8: disallowed import "@nsym/kit-e"',
+      '9: disallowed import "@nsym/kit-f"',
+      '10: disallowed import "@nsym/kit-g"',
+      '11: disallowed import "@nsym/kit-h" via require()',
+      '11: runtime module loading (require)',
+      '12: disallowed import "@nsym/kit-i" via import()',
+      '12: runtime module loading (import())',
+      '13: disallowed import "@nsym/kit-j" via import()',
+      '13: runtime module loading (import())',
+    ],
+  },
+  {
+    name: 'module loading and network spellings',
+    layer: kit,
+    code: `const r = require;
+const m = globalThis.process['getBuiltinModule']('fs');
+const w = new WebSocket(url);
+const f = globalThis['fetch'];
+const g = self.fetch(url);
+const h = \\u0066etch(url);
+const o = { fetch };
+const s = 'node:https';
+const b = process.binding('fs');
+const e = new EventSource(url);
+const gb = Reflect.get(process, 'getBuiltinModule');
+if (ok) { x(); }
+fetch(url)
+{ x(); }
+`,
+    expect: [
+      '1: runtime module loading (require)',
+      '2: disallowed import "node:fs" via process.getBuiltinModule()',
+      '2: runtime module loading (process.getBuiltinModule)',
+      '3: network usage (WebSocket)',
+      '4: network usage (fetch)',
+      '5: network usage (fetch)',
+      '6: network usage (fetch)',
+      '7: network usage (fetch)',
+      '8: network usage ("node:https")',
+      '9: runtime module loading (process.binding)',
+      '10: network usage (EventSource)',
+      '11: runtime module loading ("getBuiltinModule")',
+      '13: network usage (fetch)',
+    ],
+  },
+  {
+    name: 'code built at runtime: eval and the Function constructor',
+    layer: kit,
+    code: `const a = eval('1');
+const b = globalThis.eval;
+const c = globalThis['eval']('2');
+const d = (0, eval)('3');
+const e = new Function('return 1');
+const f = Function('return 2');
+const g = Function.call(null, 'return 3');
+const h = Reflect.construct(Function, ['return 4']);
+const i = new globalThis.Function('return 5');
+const j = new Function;
+`,
+    expect: [
+      '1: code built at runtime (eval)',
+      '2: code built at runtime (eval)',
+      '3: code built at runtime (eval)',
+      '4: code built at runtime (eval)',
+      '5: code built at runtime (new Function)',
+      '6: code built at runtime (Function())',
+      '7: code built at runtime (Function.call)',
+      '8: code built at runtime (Reflect.construct(Function, …))',
+      '9: code built at runtime (new Function)',
+      '10: code built at runtime (new Function)',
+    ],
+  },
+  {
+    name: 'contracts: eval and Function are forbidden there too',
+    layer: contract,
+    code: `export const run = (s: string) => eval(s);
+export const make = (s: string) => new Function(s);
+`,
+    expect: ['1: code built at runtime (eval)', '2: code built at runtime (new Function)'],
+  },
+  {
+    name: 'determinism spellings',
+    layer: kit,
+    code: `const a = new Date;
+const b = new Date ( );
+const c = Date ();
+const d = new globalThis.Date();
+const e = Date['now']();
+const f = globalThis.Math.random();
+const g = crypto.randomUUID();
+const h = Date.call(null);
+const i = Reflect.construct(Date, []);
+const j = performance.now();
+const k = new Date().getTime();
+`,
+    expect: [
+      '1: "new Date()" (as `new Date`)',
+      '2: "new Date()" (as `new Date()`)',
+      '3: "Date()" (as `Date()`)',
+      '4: "new Date()" (as `new Date()`)',
+      '5: "Date.now" (as `Date.now`)',
+      '6: "Math.random" (as `Math.random`)',
+      '7: "crypto.randomUUID" (as `crypto.randomUUID`)',
+      '8: "Date()" (as `Date.call`)',
+      '9: "new Date()" (as `Reflect.construct(Date, [])`)',
+      '10: "performance.now" (as `performance.now`)',
+      '11: "new Date()" (as `new Date()`)',
+    ],
+  },
+  {
+    name: 'scanner keeps its place after apostrophes, URLs, regexes and templates',
+    layer: kit,
+    code: `const a = "it's"; const b = 'task.changed';
+const u = 'http://x'; const p = 'action.authorize';
+const re = /['"\`]/g; const q = 'budget@1';
+const t = \`outer \${\`inner \${x} it's\` + "}"} // not a comment\`; const v = \`model.called\`;
+const w = a / b / 'task.changed'.length;
+`,
+    expect: [
+      '1: raw connection string literal "task.changed"',
+      '2: raw connection string literal "action.authorize"',
+      '3: raw connection string literal "budget@1"',
+      '4: raw connection string literal "model.called"',
+      '5: raw connection string literal "task.changed"',
+    ],
+  },
+  {
+    name: 'legitimate kit code reports nothing',
+    layer: kit,
+    code: `#!/usr/bin/env node
+import { defineKit } from '@nsym/sdk';
+import type { TasksPort } from '@nsym/contract-tasks';
+import { TASK_CHANGED } from '@nsym/contract-tasks';
+import manifest from '../kit.json' with { type: 'json' };
+import { helper } from './helper.js';
+// fetch(url) Date.now() new Date() import('x') require('y') 'task.changed' \`model.called\`
+/* process.getBuiltinModule('https') createRequire(import.meta.url) */
+const here = new URL('.', import.meta.url);
+const when = new Date(ctx.nowMs() - 5).toISOString();
+const utc = Date.UTC(2020, 0, 1) + Date.parse('2020-01-01');
+const ok = x instanceof Date;
+type D = Date;
+function f(d: Date): Date { return d; }
+const obj = { fetch: 1, require: 2, Date: 3, readonly: true };
+interface P { readonly fetch?: boolean; require: string }
+interface Port { fetch(ctx: Ctx, id: string): Promise<Doc>; require<T>(ctx: Ctx): T }
+const impl = { async fetch(ctx, id) { return id; }, require(ctx) { return 1; } };
+class C { fetch(ctx: Ctx): void {} static WebSocket() {} }
+ctx.fetch(url); store.require; x.WebSocket; this.#fetch; ctx.createRequired;
+const label = "it's a 'test'"; const link = 'https://example.com/a//b';
+const longer = 'model.called.extra'; const prefix = \`task.\${kind}\`;
+const ratio = a / b / c;
+const cb: Function = noop; type F = Function; const isFn = x instanceof Function;
+ctx.eval(x); const ev = { eval: 1 }; const name = 'eval.completed'; // eval('x') new Function()
+`,
+    expect: [],
+  },
+  {
+    name: 'src/ code stays in src/',
+    layer: kit,
+    code: `import { x } from '../test/helpers.js';
+import { y } from '../../other-kit/src/index.js';
+import { z } from './inner/z.js';
+`,
+    expect: [
+      '1: relative import "../test/helpers.js" leaves kits/x/k/src',
+      '2: relative import "../../other-kit/src/index.js" leaves kits/x/k/src',
+    ],
+  },
+  {
+    name: 'contracts: type-only contract imports, no runtime module loading or network',
+    layer: contract,
+    code: `import type { T } from '@nsym/contract-tasks';
+import { V } from '@nsym/contract-tasks';
+const m = await import('@nsym/sdk');
+const f = fetch;
+`,
+    expect: [
+      '2: disallowed import "@nsym/contract-tasks"',
+      '3: runtime module loading (import())',
+      '4: network usage (fetch)',
+    ],
+  },
+  {
+    name: 'a manifest network declaration allows network globals',
+    layer: { ...kit, netAllowed: true, knownLiterals: null },
+    code: `const r = await fetch(url);
+const s = new WebSocket(url);
+`,
+    expect: [],
+  },
+];
+
+let failed = 0;
+for (const fx of fixtures) {
+  const fileRel = `${fx.layer.pkgRel}/src/fixture.ts`;
+  const pkgDir = `/${fx.layer.pkgRel}`;
+  const srcDir = `${pkgDir}/src`;
+  const got = checkSourceFile({
+    code: fx.code,
+    fileRel,
+    deterministic: DET,
+    ...fx.layer,
+    relativeTargetOk: (spec) => {
+      const target = new URL(spec, `file://${srcDir}/fixture.ts`).pathname;
+      return target.startsWith(`${srcDir}/`) || (target.startsWith(`${pkgDir}/`) && target.endsWith('.json'));
+    },
+  });
+  const unmatched = [...got];
+  const missing = [];
+  for (const want of fx.expect) {
+    const [line, ...rest] = want.split(': ');
+    const needle = rest.join(': ');
+    const at = unmatched.findIndex((msg) => msg.startsWith(`${fileRel}:${line}: `) && msg.includes(needle));
+    if (at < 0) missing.push(want);
+    else unmatched.splice(at, 1);
+  }
+  if (missing.length || unmatched.length) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    for (const m of missing) console.error(`    missing:    ${m}`);
+    for (const u of unmatched) console.error(`    unexpected: ${u}`);
+  }
+}
+if (failed) {
+  console.error(`FAIL check-self-test (${failed} of ${fixtures.length} fixture(s))`);
+  process.exit(1);
+}
+console.log(`PASS check-self-test (${fixtures.length} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; legitimate code clean).`);

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const errors = [];
@@ -78,11 +79,24 @@ function validateSchema(schema, value, filePath, ptr = '$') {
 }
 
 function validateConfigSchemaDefaults(configSchema, filePath, ptr = '$.configSchema') {
+  const checkProp = (propSchema, propPtr) => {
+    if (!propSchema || typeof propSchema !== 'object') return;
+    if ('default' in propSchema && propSchema.default !== undefined) {
+      validateSchema(propSchema, propSchema.default, filePath, `${propPtr}.default`);
+    }
+    if (propSchema.items) checkProp(propSchema.items, `${propPtr}.items`);
+    if (propSchema.properties) {
+      for (const [k, child] of Object.entries(propSchema.properties)) {
+        checkProp(child, `${propPtr}.properties.${k}`);
+      }
+    }
+    if (propSchema.additionalProperties && typeof propSchema.additionalProperties === 'object') {
+      checkProp(propSchema.additionalProperties, `${propPtr}.additionalProperties`);
+    }
+  };
   const props = configSchema?.properties || {};
   for (const [k, propSchema] of Object.entries(props)) {
-    if ('default' in propSchema && propSchema.default !== undefined) {
-      validateSchema(propSchema, propSchema.default, filePath, `${ptr}.properties.${k}.default`);
-    }
+    checkProp(propSchema, `${ptr}.properties.${k}`);
   }
 }
 
@@ -418,9 +432,13 @@ for (const [, { manifest: m, rel, pkg, pkgRel }] of kitMap) {
     if (eventOwner.has(ev)) manifestContractNames.add(eventOwner.get(ev));
   }
 
-  // A host-only port (contract audience "host") is never listed by a kit (Z1)
+  // Kernel slots (slotKind "kernel-slot") and host-only ports (audience "host") are never listed by a kit (Z1)
   for (const portSpec of [...m.requires, ...m.optional]) {
-    if (portContractBySpec.get(portSpec)?.audience === 'host') {
+    const pc = portContractBySpec.get(portSpec);
+    if (pc?.slotKind === 'kernel-slot') {
+      fail(`${rel} lists kernel slot "${portSpec}" (kits use handles.storeFor and declarative events instead)`);
+    }
+    if (pc?.audience === 'host') {
       fail(`${rel} lists host-only port "${portSpec}" (its contract's audience is "host")`);
     }
   }
@@ -759,15 +777,11 @@ if (!sqlitePragmas.pragmas.some((p) => /synchronous\s*=\s*FULL/i.test(p))) {
 // -------------------------------------------------------------------------
 // GATE 4: Source-level static import allow-list, determinism, network & no-string-literal check
 // -------------------------------------------------------------------------
+// Every check reads tokens from scripts/ci/source-scan.mjs (comments skipped, strings, templates and
+// escapes understood), never raw text; scripts/ci/check-self-test.mjs pins the evasions it catches.
 const boundaryRules = readJson('scripts/boundaries/rules.json');
-const CODE_EXT = /\.(ts|mts|js|mjs)$/;
-const IMPORT_RE = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
-const DET_GLOBALS = boundaryRules.forbiddenGlobalsInDeterministicLayers.map((g) => ({
-  label: g,
-  re: new RegExp(g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\(\\\)$/, '\\s*\\(\\s*\\)')),
-}));
-const NETWORK_USAGE_RE = /\bfetch\s*\(|['"]node:(?:http|http2|https|net|tls|dgram|dns)['"]/;
-const STRING_LITERAL_RE = /['"]([^'"\n\\]+)['"]/g;
+const CODE_EXT = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const DET_GLOBALS = parseForbiddenGlobals(boundaryRules.forbiddenGlobalsInDeterministicLayers);
 
 const KNOWN_CONNECTION_LITERALS = new Set([
   ...pointsRegistry.keys(),
@@ -799,29 +813,7 @@ function manifestAllowsNetwork(pkgRel) {
   return false;
 }
 
-const isRelativeSpec = (spec) => spec.startsWith('./') || spec.startsWith('../');
 const isInside = (target, dir) => target === dir || target.startsWith(dir + sep);
-
-/** `import type ...` / `export type ...`: erased at compile time, so it carries no code across. */
-const isTypeOnlyStatement = (statement) => /^(?:import|export)\s+type\b/.test(statement);
-
-function isImportAllowed(spec, allowImports, pkgDeps, statement) {
-  for (const pat of allowImports) {
-    if (pat === spec) return true;
-    if (pat === 'contracts/*' && spec.startsWith('@nsym/contract-')) return true;
-    if (pat === 'declared:deps' && pkgDeps.has(spec)) return true;
-    if (pat.startsWith('declared-type:')) {
-      const prefix = pat.slice('declared-type:'.length).replace(/\*$/, '');
-      if (spec.startsWith(prefix) && pkgDeps.has(spec) && isTypeOnlyStatement(statement)) return true;
-      continue;
-    }
-    if (pat.startsWith('declared:')) {
-      const prefix = pat.slice('declared:'.length).replace(/\*$/, '');
-      if (spec.startsWith(prefix) && pkgDeps.has(spec)) return true;
-    }
-  }
-  return false;
-}
 
 function walkCodeFiles(dir) {
   const out = [];
@@ -846,55 +838,23 @@ for (const [, { rel, pkg }] of allPackages) {
 
   for (const file of walkCodeFiles(srcDir)) {
     scannedSourceFiles++;
-    const fileRel = relative(ROOT, file);
-    const code = readFileSync(file, 'utf8');
-
-    if (rule.dynamicImport === false && /\bimport\s*\(/.test(code)) {
-      fail(`${fileRel}: dynamic import() is not allowed in ${rel}`);
-    }
-
-    let m;
-    IMPORT_RE.lastIndex = 0;
-    while ((m = IMPORT_RE.exec(code)) !== null) {
-      const spec = m[1] || m[2];
-      if (isRelativeSpec(spec)) {
-        if (!isInside(resolve(dirname(file), spec), pkgDir)) {
-          fail(`${fileRel}: relative import "${spec}" leaves the package ${rel}`);
-        }
-        continue;
-      }
-      if (!isImportAllowed(spec, rule.allowImports, pkgDeps, m[0])) {
-        fail(`${fileRel}: disallowed import "${spec}" (not in allow-list for ${rel})`);
-      }
-    }
-
-    if (rule.allowNonDeterminism === false) {
-      for (const g of DET_GLOBALS) {
-        if (g.re.test(code)) {
-          fail(`${fileRel}: forbidden non-deterministic global "${g.label}" in deterministic layer (${rel})`);
-        }
-      }
-    }
-
-    if (!netAllowed && NETWORK_USAGE_RE.test(code)) {
-      fail(`${fileRel}: network usage found without manifest network declaration in ${rel}`);
-    }
-
-    // Rule 3: No raw port, event, or extension-point string literals in kit code
-    if (rel.startsWith('kits/')) {
-      // Strip single-line and block comments so prose comments don't false-positive
-      const stripped = code
-        .replace(/\/\*[\s\S]*?\*\//g, '')
-        .replace(/\/\/.*$/gm, '');
-      STRING_LITERAL_RE.lastIndex = 0;
-      let lit;
-      while ((lit = STRING_LITERAL_RE.exec(stripped)) !== null) {
-        const val = lit[1];
-        if (KNOWN_CONNECTION_LITERALS.has(val)) {
-          fail(`${fileRel}: raw connection string literal "${val}" in kit code (import constant from @nsym/contract-* instead; Rule 3)`);
-        }
-      }
-    }
+    const messages = checkSourceFile({
+      code: readFileSync(file, 'utf8'),
+      fileRel: relative(ROOT, file),
+      pkgRel: rel,
+      rule,
+      pkgDeps,
+      netAllowed,
+      deterministic: DET_GLOBALS,
+      // Rule 3: no raw port, event, or extension-point string literals in kit code
+      knownLiterals: rel.startsWith('kits/') ? KNOWN_CONNECTION_LITERALS : null,
+      // src/ code stays in src/ (test/ code may import anything); it may read its own .json manifests.
+      relativeTargetOk: (spec) => {
+        const target = resolve(dirname(file), spec);
+        return isInside(target, srcDir) || (isInside(target, pkgDir) && target.endsWith('.json'));
+      },
+    });
+    for (const msg of messages) fail(msg);
   }
 }
 
@@ -914,4 +874,5 @@ console.log(
 );
 execFileSync(process.execPath, [join(ROOT, 'scripts/ci/domain-free.mjs')], { stdio: 'inherit' });
 execFileSync(process.execPath, [join(ROOT, 'scripts/ci/sync-docs.mjs'), '--check'], { stdio: 'inherit' });
+execFileSync(process.execPath, [join(ROOT, 'scripts/ci/check-self-test.mjs')], { stdio: 'inherit' });
 console.log('ALL CHECKS PASSED ✓');
