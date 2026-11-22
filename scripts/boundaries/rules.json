@@ -1,6 +1,6 @@
 {
   "mode": "allow-list",
-  "description": "Every package layer may import ONLY what is explicitly listed in allowImports. A relative import must stay inside its package. Network access requires an explicit manifest declaration.",
+  "description": "Every package layer may import ONLY what is explicitly listed in allowImports (static import/export, import(), require() and process.getBuiltinModule() alike). Code under src/ stays inside src/, reaching outside it only for the package's own .json manifests. Network access (fetch, WebSocket, EventSource, XMLHttpRequest, network modules) requires an explicit manifest declaration. \"dynamicImport\": false forbids every runtime module load (import(), require, createRequire, process.getBuiltinModule, process.binding) and code built at runtime (eval, new Function, Function(), Function.call/apply/bind, Reflect.construct/apply(Function, ...)). Checked on tokens by scripts/ci/source-scan.mjs.",
   "layers": {
     "core/sdk": {
       "allowImports": [
@@ -51,6 +51,7 @@
         "node:assert",
         "node:assert/strict"
       ],
+      "dynamicImport": false,
       "allowNetwork": false,
       "allowNonDeterminism": false,
       "description": "A contract imports @nsym/sdk, and other contract packages only as declared, type-only (`import type`) dependencies with no cycle between contracts: contracts share types, never code."
@@ -64,7 +65,9 @@
         "node:path",
         "node:url",
         "node:crypto",
-        "node:sqlite"
+        "node:sqlite",
+        "node:child_process",
+        "node:os"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true
@@ -88,7 +91,9 @@
         "node:fs",
         "node:path",
         "node:url",
-        "node:module"
+        "node:module",
+        "node:http",
+        "node:crypto"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true
@@ -102,10 +107,15 @@
       "allowNonDeterminism": false
     }
   },
+  "forbiddenGlobalsNotation": "\"A.b\" forbids reading member b of global A in any spelling (A.b, A?.b, A['b'], globalThis.A.b). \"new A()\" forbids constructing A with no arguments (new A, new A(), Reflect.construct(A, [])); new A(x) stays allowed. \"A()\" forbids calling A as a function (A(), A.call/apply/bind, Reflect.apply(A, ...)).",
   "forbiddenGlobalsInDeterministicLayers": [
     "Date.now",
     "new Date()",
+    "Date()",
     "Math.random",
-    "crypto.randomUUID"
+    "crypto.randomUUID",
+    "crypto.getRandomValues",
+    "performance.now",
+    "process.hrtime"
   ]
 }
