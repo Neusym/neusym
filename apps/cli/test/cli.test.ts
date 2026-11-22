@@ -121,8 +121,14 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
       };
 
       // A designed-but-unbuilt kit has a kit.json and no code: it must not plan cleanly.
-      write((ws) => ws.kits.push('@nsym/kit-rules@0.1.0'));
-      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /kit-rules.*no runnable entry point/);
+      const scaffold = join(dir, 'node_modules', 'manifest-only-fixture');
+      mkdirSync(scaffold, { recursive: true });
+      writeFileSync(join(scaffold, 'package.json'), JSON.stringify({
+        name: 'manifest-only-fixture', version: '0.1.0', exports: { './kit.json': './kit.json' },
+      }));
+      cpSync(join(repoRoot, 'kits/tasks/tasks/kit.json'), join(scaffold, 'kit.json'));
+      write((ws) => ws.kits.push('manifest-only-fixture@0.1.0'));
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /manifest-only-fixture.*no runnable entry point/);
 
       // A requested version the installed package does not have is an error, not ignored.
       write((ws) => {
