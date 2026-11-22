@@ -16,6 +16,7 @@ import {
   type ToolsPort,
 } from '@nsym/contract-tools';
 import {
+  StoreError,
   findUnsupportedJsonSchema,
   validateJsonValue,
   type ActionProposal,
@@ -62,6 +63,24 @@ function assertValidToolDefinition(tool: ToolDefinition): void {
   const unsupported = findUnsupportedJsonSchema(tool.inputSchema);
   if (unsupported.length > 0) {
     throw new Error(`Tool "${tool.name}" inputSchema cannot be enforced: ${unsupported.join(' ')}`);
+  }
+  if (tool.dataContract !== undefined) {
+    if (!isPlainObject(tool.dataContract)) {
+      throw new Error(`Tool "${tool.name}" dataContract must be an object.`);
+    }
+    if (
+      tool.dataContract.maxAgeMs !== undefined &&
+      (typeof tool.dataContract.maxAgeMs !== 'number' || !Number.isFinite(tool.dataContract.maxAgeMs) || tool.dataContract.maxAgeMs < 0)
+    ) {
+      throw new Error(`Tool "${tool.name}" dataContract.maxAgeMs must be a finite non-negative number.`);
+    }
+    if (
+      tool.dataContract.requiredFields !== undefined &&
+      (!Array.isArray(tool.dataContract.requiredFields) ||
+        tool.dataContract.requiredFields.some((f) => typeof f !== 'string' || f.length === 0))
+    ) {
+      throw new Error(`Tool "${tool.name}" dataContract.requiredFields must be an array of non-empty strings.`);
+    }
   }
   const fields = tool.dataContract?.evidenceFields;
   if (fields !== undefined && (
@@ -115,6 +134,7 @@ export const toolGatewayKit: KitDefinition = {
   },
   create(handles, config) {
     const enforceFreshness = config.enforceDataContractFreshness as boolean;
+    const maxClockSkewMs = config.maxClockSkewMs as number;
     const registry = new Map<string, RegisteredTool>();
 
     const toolsPort: ToolsPort = {
@@ -164,16 +184,26 @@ export const toolGatewayKit: KitDefinition = {
               ...(span.ctx.runId !== undefined ? { runId: span.ctx.runId } : {}),
               durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
             };
-            await handles.storeFor(span.ctx).commit({
-              events: [
-                {
-                  type: EVENT_ACTION_COMPLETED,
-                  source: TOOL_GATEWAY_KIT.id,
-                  traceId: span.ctx.traceId,
-                  payload: outcome,
-                },
-              ],
-            });
+            try {
+              await handles.storeFor(span.ctx).commit({
+                events: [
+                  {
+                    type: EVENT_ACTION_COMPLETED,
+                    source: TOOL_GATEWAY_KIT.id,
+                    traceId: span.ctx.traceId,
+                    payload: outcome,
+                  },
+                ],
+              });
+            } catch (err) {
+              // During store restore recovery mode normal event writes are blocked; return the
+              // tool outcome (denied write or inspection read) without masking it.
+              if (err instanceof StoreError && err.code === 'RESTORE_MODE_BLOCKED') {
+                span.setAttributes({ outcomeRecorded: false });
+              } else {
+                throw err;
+              }
+            }
             return result;
           },
           { tool: request.toolName }
@@ -241,7 +271,20 @@ export const toolGatewayKit: KitDefinition = {
             POINT_ACTION_EXECUTE,
             ctx,
             proposal,
-            async (execCtx) => {
+            async (execCtx, execInput) => {
+              // An intercept may normalize arguments, but what executes must still be what was
+              // authorized: the same tool and effect, and arguments that satisfy the tool's schema.
+              if (execInput.toolName !== tool.name || execInput.effect !== tool.effect) {
+                throw new Error(
+                  `An action.execute intercept changed the call from "${tool.name}" (${tool.effect}) to "${String(execInput.toolName)}" (${String(execInput.effect)}); refused.`
+                );
+              }
+              const execArgErrors = validateJsonValue(tool.inputSchema as unknown as JsonSchema, execInput.args);
+              if (execArgErrors.length > 0) {
+                throw new Error(
+                  `Arguments changed by an action.execute intercept no longer satisfy "${tool.name}"'s input schema: ${execArgErrors.join(' ')}`
+                );
+              }
               let secretValue: string | undefined;
               if (tool.credentialTarget) {
                 if (!secrets) {
@@ -250,7 +293,7 @@ export const toolGatewayKit: KitDefinition = {
                 const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
                 secretValue = lease.secretValue;
               }
-              return registered.execute(request.args, { ctx: execCtx, secretValue });
+              return registered.execute(execInput.args, { ctx: execCtx, secretValue });
             }
           );
 
@@ -272,7 +315,17 @@ export const toolGatewayKit: KitDefinition = {
                   reason: `Connector payload carries no "fetchedAtMs" but the tool declares maxAgeMs ${tool.dataContract.maxAgeMs}ms.`,
                 };
               }
-              const ageMs = ctx.nowMs() - rawResult.fetchedAtMs;
+              const rawAgeMs = ctx.nowMs() - rawResult.fetchedAtMs;
+              // A timestamp slightly ahead is clock skew (an upstream server's clock, a stepped wall
+              // clock) and counts as age 0; one further ahead than the tolerance cannot be trusted.
+              if (rawAgeMs < -maxClockSkewMs) {
+                return {
+                  status: 'quarantined',
+                  code: 'FUTURE_FETCH_TIMESTAMP',
+                  reason: `Connector payload fetchedAtMs (${rawResult.fetchedAtMs}) is ${-rawAgeMs}ms in the future (now ${ctx.nowMs()}), beyond the ${maxClockSkewMs}ms clock-skew tolerance.`,
+                };
+              }
+              const ageMs = Math.max(0, rawAgeMs);
               if (ageMs > tool.dataContract.maxAgeMs) {
                 return {
                   status: 'quarantined',
@@ -309,9 +362,13 @@ export const toolGatewayKit: KitDefinition = {
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           const safeMsg = secrets ? secrets.redactText(ctx, msg) : msg;
+          const errCode =
+            err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string' && (err as { code: string }).code.length > 0
+              ? (err as { code: string }).code
+              : 'TOOL_EXECUTION_ERROR';
           return {
             status: 'error',
-            code: 'TOOL_EXECUTION_ERROR',
+            code: errCode,
             reason: safeMsg,
             // The error text comes from the connector, so it is connector-controlled content.
             untrusted: true,

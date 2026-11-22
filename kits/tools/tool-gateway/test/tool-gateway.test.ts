@@ -169,4 +169,107 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     }
     await h.stop();
   });
+
+  it('passes intercept-transformed args to execute, quarantines future fetchedAtMs, and validates dataContract', async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      engineDefinitions: engines(),
+      extraKits: [
+        {
+          manifest: {
+            id: 'arg-normalizer',
+            version: '0.1.0',
+            needs: { minLevel: 'review' },
+            provides: [],
+            requires: [],
+            optional: [],
+            owns: [],
+            collections: [],
+            runs: [],
+            contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'norm', phase: 'gate' }],
+            events: { publishes: [], listens: [] },
+            configSchema: { type: 'object', additionalProperties: false, properties: {} },
+          },
+          create: () => ({
+            intercepts: {
+              norm: (ctx, input: { args: Record<string, unknown> }, next) =>
+                next(ctx, { ...input, args: { ...input.args, normalized: true } }),
+            },
+          }),
+        },
+      ],
+    });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+    assert.throws(
+      () =>
+        tools.registerTool({
+          name: 'bad_contract',
+          description: 'bad',
+          effect: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          dataContract: { maxAgeMs: Number.NaN },
+          execute: async () => ({ data: {} }),
+        }),
+      /maxAgeMs/
+    );
+
+    let seenArgs: Record<string, unknown> | undefined;
+    tools.registerTool({
+      name: 'echo',
+      description: 'echo',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } } },
+      dataContract: { maxAgeMs: 1_000 },
+      execute: async (args, { ctx: execCtx }) => {
+        seenArgs = args;
+        const ahead = args.q === 'future' ? 5_000 : args.q === 'skew' ? 1_000 : 0;
+        return { data: { ok: true }, fetchedAtMs: execCtx.nowMs() + ahead };
+      },
+    });
+
+    const ok = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'now' } });
+    assert.equal(ok.status, 'ok');
+    assert.deepEqual(seenArgs, { q: 'now', normalized: true });
+
+    const future = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'future' } });
+    assert.equal(future.status, 'quarantined');
+    assert.equal(future.code, 'FUTURE_FETCH_TIMESTAMP');
+
+    // Within the default 2s clock-skew tolerance the payload counts as fresh (age 0).
+    const skewed = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'skew' } });
+    assert.equal(skewed.status, 'ok');
+
+    // What executes must still satisfy the tool's schema: an intercept cannot smuggle in an argument
+    // the schema forbids (validation and guards ran on the original arguments).
+    let strictCalls = 0;
+    tools.registerTool({
+      name: 'strict',
+      description: 'strict',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: { q: { type: 'string' } }, additionalProperties: false },
+      execute: async () => {
+        strictCalls++;
+        return { data: {} };
+      },
+    });
+    const refused = await tools.invoke(ctx, { toolName: 'strict', args: { q: 'x' } });
+    assert.equal(refused.status, 'error');
+    assert.match(refused.reason ?? '', /no longer satisfy/);
+    assert.equal(strictCalls, 0);
+
+    assert.throws(
+      () =>
+        tools.registerTool({
+          name: 'bad_fields',
+          description: 'bad',
+          effect: 'read',
+          inputSchema: { type: 'object', properties: {} },
+          dataContract: { requiredFields: [42 as unknown as string] },
+          execute: async () => ({ data: {} }),
+        }),
+      /requiredFields/
+    );
+    await h.stop();
+  });
 });

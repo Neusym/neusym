@@ -31,6 +31,12 @@
       "enforceDataContractFreshness": {
         "type": "boolean",
         "default": true
+      },
+      "maxClockSkewMs": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 2000,
+        "description": "How far a connector's fetchedAtMs may lie in the future (clock skew) before the payload is quarantined as FUTURE_FETCH_TIMESTAMP."
       }
     }
   }
