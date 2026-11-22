@@ -8,5 +8,11 @@
   "capabilities": [
     "content-addressed",
     "durable"
+  ],
+  "members": [
+    "put",
+    "get",
+    "has",
+    "delete"
   ]
 }
