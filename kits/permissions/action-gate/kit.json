@@ -25,6 +25,12 @@
             "goalId",
             "goalRevision"
           ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
     },
@@ -35,6 +41,12 @@
           "name": "by_work_kind",
           "fields": [
             "workKind"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
           ]
         }
       ]

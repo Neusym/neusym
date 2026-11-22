@@ -188,6 +188,9 @@
       "path": "./contracts/audit"
     },
     {
+      "path": "./kits/permissions/action-gate"
+    },
+    {
       "path": "./kits/assurance/audit-ledger"
     }
   ]
