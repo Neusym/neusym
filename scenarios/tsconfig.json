@@ -150,7 +150,22 @@
       "path": "../kits/tasks/completion-gate"
     },
     {
+      "path": "../contracts/grants"
+    },
+    {
       "path": "../contracts/operations"
+    },
+    {
+      "path": "../contracts/audit"
+    },
+    {
+      "path": "../kits/permissions/action-gate"
+    },
+    {
+      "path": "../kits/runtime/operation-journal"
+    },
+    {
+      "path": "../kits/assurance/audit-ledger"
     }
   ],
   "include": [

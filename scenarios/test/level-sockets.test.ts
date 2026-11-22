@@ -3,23 +3,32 @@ import { describe, it } from 'node:test';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DLP_PORT, type DlpPort } from '@nsym/contract-dlp';
 import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
 import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { POINT_OUTPUT_RELEASE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
+import { POINT_OUTPUT_RELEASE, POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, POINT_ACTION_EXECUTE, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import envVaultEngine from '@nsym/engine-vault-env';
+import actionGateKit from '@nsym/kit-action-gate';
+import artifactsKit from '@nsym/kit-artifacts';
+import auditLedgerKit from '@nsym/kit-audit-ledger';
 import budgetKit from '@nsym/kit-budget';
+import completionGateKit from '@nsym/kit-completion-gate';
+import goalsKit from '@nsym/kit-goals';
 import harnessKit from '@nsym/kit-harness';
 import injectionGuardKit from '@nsym/kit-injection-guard';
 import intakeKit from '@nsym/kit-intake';
 import observabilityKit from '@nsym/kit-observability';
+import operationJournalKit from '@nsym/kit-operation-journal';
 import secretsKit from '@nsym/kit-secrets';
 import tasksKit from '@nsym/kit-tasks';
 import tenancyKit from '@nsym/kit-tenancy';
 import toolGatewayKit from '@nsym/kit-tool-gateway';
+import validatorsKit from '@nsym/kit-validators';
 import { phaseSocketKey, type EngineDefinition, type KitDefinition, type RuntimeContext, type WorkspaceLevel } from '@nsym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
 
@@ -152,6 +161,125 @@ const PROBES: Readonly<Record<string, SocketProbe>> = {
       assert.equal(res.decision, 'deny');
     },
   },
+  [phaseSocketKey(POINT_TASK_COMPLETE, 'guard', 'authority')]: {
+    level: 'draft',
+    async run(h, ctx) {
+      const res = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-probe',
+        output: 'Claimed done with no evidence',
+        evidenceIds: [],
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+  [phaseSocketKey(POINT_TASK_COMPLETE, 'guard', 'validate')]: {
+    level: 'draft',
+    async run(h, ctx) {
+      const res = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-probe',
+        output: '   ',
+        evidenceIds: [],
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+  [phaseSocketKey(POINT_ACTION_AUTHORIZE, 'guard', 'validate')]: {
+    level: 'draft',
+    async run(h, ctx) {
+      const res = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'probe_read',
+        effect: 'read',
+        args: {},
+        goalRevision: 0,
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+  [phaseSocketKey(POINT_ACTION_AUTHORIZE, 'guard', 'precheck')]: {
+    level: 'execute',
+    async run(h, ctx) {
+      await h.store.setRecoveryMode('restore');
+      const res = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'probe_write',
+        effect: 'execute',
+        args: {},
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+  [phaseSocketKey(POINT_ACTION_AUTHORIZE, 'guard', 'authority')]: {
+    level: 'execute',
+    async run(h, ctx) {
+      const res = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'probe_write',
+        effect: 'execute',
+        args: {},
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+  [phaseSocketKey(POINT_ACTION_EXECUTE, 'intercept', 'journal')]: {
+    level: 'execute',
+    async run(h, ctx) {
+      let calls = 0;
+      const runOnce = () =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'probe_write', effect: 'execute', args: { id: '1' }, opKey: 'probe-op-1' },
+          async () => {
+            calls++;
+            return { untrusted: false, data: { ok: true } };
+          }
+        );
+      await runOnce();
+      await runOnce();
+      assert.equal(calls, 1, 'journal intercept must deduplicate repeated opKey');
+    },
+  },
+  [phaseSocketKey(POINT_TASK_COMPLETE, 'guard', 'precheck')]: {
+    level: 'execute',
+    async run(h, ctx) {
+      const taskCtx = h.kernel.createContext({ tenantId: ctx.tenantId, taskId: 'task-open-op', runId: 'run-1' });
+      await assert.rejects(() =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          taskCtx,
+          { toolName: 'probe_write', effect: 'execute', args: { id: '2' }, opKey: 'probe-op-unknown' },
+          async () => {
+            throw new Error('timeout');
+          }
+        )
+      );
+      const res = await h.kernel.runGuards(POINT_TASK_COMPLETE, taskCtx, {
+        taskId: 'task-open-op',
+        output: 'done',
+        evidenceIds: [],
+      });
+      assert.equal(res.decision, 'deny');
+    },
+  },
+};
+
+const DRAFT_KITS: readonly KitDefinition[] = [goalsKit, artifactsKit, validatorsKit, completionGateKit];
+const EXECUTE_KITS: readonly KitDefinition[] = [actionGateKit, operationJournalKit, auditLedgerKit];
+
+const STUB_GOALS: GoalsPort = {
+  async createGoal() {
+    throw new Error('stub');
+  },
+  async getGoal() {
+    return undefined;
+  },
+  async listGoals() {
+    return [];
+  },
+  async reviseGoal() {
+    throw new Error('stub');
+  },
+  async setGoalStatus() {
+    throw new Error('stub');
+  },
 };
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -159,43 +287,57 @@ const engines = (): Map<string, EngineDefinition> =>
     ['store', memoryStoreEngine],
     ['bus', inprocBusEngine],
     ['vault', envVaultEngine],
+    ['blobs', memoryBlobsEngine],
   ]);
 
 const reviewSockets = PLATFORM_LEVEL_POLICY.review.phases.map((p) => phaseSocketKey(p.point, p.kind, p.phase));
+const draftSockets = PLATFORM_LEVEL_POLICY.draft.phases.map((p) => phaseSocketKey(p.point, p.kind, p.phase));
+const executeSockets = PLATFORM_LEVEL_POLICY.execute.phases.map((p) => phaseSocketKey(p.point, p.kind, p.phase));
 
 describe('Level sockets have behaviour behind them (Rule 8)', () => {
-  it('defines what every socket the review level requires must do', () => {
+  it('defines what every socket the review, draft and execute levels require must do', () => {
     assert.deepEqual(
-      reviewSockets.filter((key) => !PROBES[key]),
+      [...reviewSockets, ...draftSockets, ...executeSockets].filter((key) => !PROBES[key]),
       [],
       'a required socket without a probe could be filled by a stage that does nothing'
     );
   });
 
-  for (const req of PLATFORM_LEVEL_POLICY.review.phases) {
-    const key = phaseSocketKey(req.point, req.kind, req.phase);
-    const fillers = REVIEW_KITS.filter((k) =>
-      k.manifest.contributes.some((c) => c.point === req.point && c.kind === req.kind && c.phase === req.phase)
-    );
-    it(`${key} is filled by a review kit that does what it must`, async () => {
-      assert.ok(fillers.length > 0, `no shipped review kit fills ${key}`);
-      const probe = PROBES[key];
-      assert.ok(probe, `no probe for ${key}`);
-      for (const kit of fillers) {
-        const h = await bootKitInIsolation(kit, {
-          engineDefinitions: engines(),
-          runtimeOverrides: { vault: { env: { PROBE_KEY: PROBE_SECRET } } },
-          ...(probe.level ? { level: probe.level } : {}),
-          ...(kit.manifest.requests?.systemStore ? { grants: { systemStore: [kit.manifest.id] } } : {}),
-        });
-        try {
-          await probe.run(h, h.kernel.createContext({ tenantId: 'probe-tenant' }));
-        } catch (err) {
-          throw new Error(`${kit.manifest.id} fills ${key} but fails its probe: ${(err as Error).message}`);
-        } finally {
-          await h.stop();
+  for (const [levelName, reqs, kits] of [
+    ['review', PLATFORM_LEVEL_POLICY.review.phases, REVIEW_KITS],
+    ['draft', PLATFORM_LEVEL_POLICY.draft.phases, DRAFT_KITS],
+    ['execute', PLATFORM_LEVEL_POLICY.execute.phases, EXECUTE_KITS],
+  ] as const) {
+    for (const req of reqs) {
+      const key = phaseSocketKey(req.point, req.kind, req.phase);
+      const fillers = kits.filter((k) =>
+        k.manifest.contributes.some((c) => c.point === req.point && c.kind === req.kind && c.phase === req.phase)
+      );
+      it(`${key} is filled by a ${levelName} kit that does what it must`, async () => {
+        assert.ok(fillers.length > 0, `no shipped ${levelName} kit fills ${key}`);
+        const probe = PROBES[key];
+        assert.ok(probe, `no probe for ${key}`);
+        for (const kit of fillers) {
+          const stubPorts: Record<string, unknown> = {};
+          if (kit.manifest.requires.includes(GOALS_PORT)) {
+            stubPorts[GOALS_PORT] = STUB_GOALS;
+          }
+          const h = await bootKitInIsolation(kit, {
+            engineDefinitions: engines(),
+            runtimeOverrides: { vault: { env: { PROBE_KEY: PROBE_SECRET } } },
+            ...(probe.level ? { level: probe.level } : {}),
+            ...(Object.keys(stubPorts).length > 0 ? { stubPorts } : {}),
+            ...(kit.manifest.requests?.systemStore ? { grants: { systemStore: [kit.manifest.id] } } : {}),
+          });
+          try {
+            await probe.run(h, h.kernel.createContext({ tenantId: 'probe-tenant' }));
+          } catch (err) {
+            throw new Error(`${kit.manifest.id} fills ${key} but fails its probe: ${(err as Error).message}`);
+          } finally {
+            await h.stop();
+          }
         }
-      }
-    });
+      });
+    }
   }
 });
