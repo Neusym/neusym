@@ -8,6 +8,7 @@
     { "path": "../../../core/sdk" },
     { "path": "../../../core/testkit" },
     { "path": "../../../contracts/queue" },
+    { "path": "../../../contracts/secrets" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/workers" },
     { "path": "../../tasks/tasks" },

@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TASK_QUEUE, WORKERS_PORT, type TaskJobPayload, type WorkersPort } from '@nsym/contract-workers';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
@@ -50,13 +52,95 @@ function starterKit(capture: (h: RuntimeHandles) => void): KitDefinition {
   };
 }
 
-async function boot(extraKits: readonly KitDefinition[] = [], workerConfig?: Record<string, unknown>) {
+/** Publishes `signal.resolved`, as an approvals kit would for the approver who answered. */
+function resolverKit(capture: (h: RuntimeHandles) => void): KitDefinition {
+  return {
+    manifest: {
+      id: 'resolver',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [EVENT_SIGNAL_RESOLVED], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+type QueueCall = (...args: unknown[]) => Promise<unknown>;
+
+/** The memory queue engine with some of its calls wrapped (`hook(next, ...args)` decides what happens). */
+function hookedQueue(hooks: Partial<Record<keyof QueueEngine, (next: QueueCall, ...args: unknown[]) => Promise<unknown>>>): EngineDefinition {
+  return {
+    ...memoryQueueEngine,
+    async create(env, config) {
+      const inner = (await memoryQueueEngine.create(env, config)) as QueueEngine;
+      return new Proxy(inner, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          if (typeof value !== 'function') return value;
+          const next = (value as QueueCall).bind(target);
+          const hook = hooks[prop as keyof QueueEngine];
+          return hook ? (...args: unknown[]) => hook(next, ...args) : next;
+        },
+      });
+    },
+  };
+}
+
+const SECRET = 'sk-live-0123456789';
+
+/** Provides secrets@1 (the worker pool's optional port), redacting one known secret. */
+function secretsKit(): KitDefinition {
+  const secrets: SecretsPort = {
+    registerRef: async () => {},
+    leaseForTarget: async () => {
+      throw new Error('unused');
+    },
+    redactText: (_ctx, text) => text.split(SECRET).join('[REDACTED]'),
+    redactValue: (_ctx, value) => value,
+    containsSecret: (_ctx, text) => text.includes(SECRET),
+  };
+  return {
+    manifest: {
+      id: 'fake-secrets',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [SECRETS_PORT],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { ports: [SECRETS_CONTRACT] },
+    create: () => ({ ports: { [SECRETS_PORT]: secrets } }),
+  };
+}
+
+async function boot(
+  extraKits: readonly KitDefinition[] = [],
+  workerConfig?: Record<string, unknown>,
+  queueEngine: EngineDefinition = memoryQueueEngine
+) {
   const h = await createBaseplateHarness({
     level: 'review',
     engineDefinitions: new Map<string, EngineDefinition>([
       ['store', memoryStoreEngine],
       ['bus', inprocBusEngine],
-      ['queue', memoryQueueEngine],
+      ['queue', queueEngine],
     ]),
     kits: [tasksKit, workerPoolKit, ...extraKits],
     grants: { contextIssuer: ['worker-pool'] },
@@ -124,6 +208,96 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await h.stop();
   });
 
+  it("resumes a task woken by another actor's signal for the task's own actor, never the resolver", async () => {
+    let resolver!: RuntimeHandles;
+    const { h, tasks, workers } = await boot([resolverKit((x) => (resolver = x))]);
+    const seen: RuntimeContext[] = [];
+    tasks.registerExecutor(async (ctx, task) => {
+      seen.push(ctx);
+      if (task.signal === undefined) {
+        return tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-1' } });
+      }
+      return (await tasks.completeTask(ctx, task.id, { output: 'approved' })).task;
+    });
+    const requester = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(requester, { prompt: 'needs approval' });
+    await h.kernel.drainEvents('t1');
+    assert.deepEqual((await workers.runPending()).outcomes.map((o) => o.outcome), ['waiting']);
+
+    // The approver resolves the wait: the wake is committed in the approver's delivery
+    const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'approver' });
+    const resolution = await resolver.storeFor(approver).commit({
+      events: [
+        {
+          type: EVENT_SIGNAL_RESOLVED,
+          source: 'resolver',
+          traceId: approver.traceId,
+          payload: { kind: 'approval', ref: 'apr-1', outcome: 'approved' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const woken = await tasks.getTask(requester, task.id);
+    assert.deepEqual(woken?.signal, {
+      kind: 'approval',
+      ref: 'apr-1',
+      outcome: 'approved',
+      resolvedBy: 'approver',
+      resolutionId: resolution.events[0]!.id,
+    });
+
+    const report = await workers.runPending();
+    assert.deepEqual(report.outcomes.map((o) => o.outcome), ['completed']);
+    assert.deepEqual(seen.map((c) => c.actorId), ['u1', 'u1'], 'both runs act for the requester');
+    const changes = await h.kernel.readEvents('t1', { taskId: task.id, types: [EVENT_TASK_CHANGED] });
+    const completed = changes.find((e) => (e.payload as { status?: string }).status === 'completed');
+    assert.equal(completed?.actorId, 'u1');
+    await h.stop();
+  });
+
+  it('a wake that arrives while the job is still leased is not lost: the task gets a job of its own', async () => {
+    let resolver!: RuntimeHandles;
+    const { h, tasks, workers } = await boot([resolverKit((x) => (resolver = x))]);
+    const requester = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'approver' });
+    tasks.registerExecutor(async (ctx, task) => {
+      if (task.signal !== undefined) return (await tasks.completeTask(ctx, task.id, { output: 'approved' })).task;
+      const parked = await tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-1' } });
+      // The approval lands while this worker still holds the task's job
+      await resolver.storeFor(approver).commit({
+        events: [{ type: EVENT_SIGNAL_RESOLVED, source: 'resolver', traceId: approver.traceId, payload: { kind: 'approval', ref: 'apr-1', outcome: 'ok' } }],
+      });
+      await h.kernel.drainEvents('t1');
+      return parked;
+    });
+    const task = await tasks.createTask(requester, { prompt: 'needs approval' });
+    await h.kernel.drainEvents('t1');
+
+    await workers.runPending();
+    assert.equal((await tasks.getTask(requester, task.id))?.status, 'queued');
+    const second = await workers.runPending();
+    assert.deepEqual(second.outcomes.map((o) => o.outcome), ['completed']);
+    await h.stop();
+  });
+
+  it('fails a task whose job died with its worker on the last attempt, instead of leaving it pending', async () => {
+    const { h, tasks, workers, queue } = await boot([], { maxAttempts: 1, leaseMs: 1_000 });
+    tasks.registerExecutor(async (ctx, task) => (await tasks.completeTask(ctx, task.id, { output: 'never' })).task);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+
+    // A worker takes the job and dies without answering
+    assert.equal((await queue.lease(TASK_QUEUE, { workerId: 'crashed', limit: 1, leaseMs: 1_000 })).length, 1);
+    h.clock.advance(2_000);
+    const report = await workers.runPending();
+    assert.equal(report.leased, 0);
+    assert.equal((await queue.listJobs(TASK_QUEUE))[0]?.status, 'dead');
+    const failed = await tasks.getTask(ctx, task.id);
+    assert.deepEqual([failed?.status, failed?.haltCode], ['failed', RETRIES_EXHAUSTED]);
+    await h.stop();
+  });
+
   it('retries a run that throws from its checkpoint, then marks the task failed after maxAttempts', async () => {
     const { h, tasks, workers, queue } = await boot([], { maxAttempts: 2, retryAfterMs: 1_000 });
     let calls = 0;
@@ -181,5 +355,216 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
       }),
       /requests contextIssuer, but the workspace does not grant it/
     );
+  });
+
+  it('does not fence-kill a live successor run when a stale final-attempt worker hits LEASE_LOST', async () => {
+    const { h, tasks, workers, queue } = await boot([], { maxAttempts: 1, leaseMs: 1_000 });
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((r) => {
+      tasks.registerExecutor(async () => {
+        r();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+        throw new Error('stale worker failed');
+      });
+    });
+
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const task = await tasks.createTask(ctx, { prompt: 'race' });
+    await h.kernel.drainEvents('t1');
+
+    // Start worker 1 on the only allowed attempt, then expire its lease and give the task a new open job.
+    const firstPending = workers.runPending();
+    await firstEntered;
+    h.clock.advance(2_000);
+    await queue.lease(TASK_QUEUE, { workerId: 'sweeper', limit: 1, leaseMs: 1_000 });
+    await queue.enqueue({
+      tenantId: 't1',
+      queue: TASK_QUEUE,
+      key: task.id,
+      payload: { taskId: task.id, origin: { traceId: ctx.traceId, depth: 0 } },
+      maxAttempts: 2,
+    });
+
+    releaseFirst();
+    const report = await firstPending;
+    assert.equal(report.outcomes[0]?.outcome, 'lease_lost');
+    // Neither `runJob` (stale worker) nor `failAbandoned` (task has a newer open job) killed the running task.
+    assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running');
+    await h.stop();
+  });
+  it('a run another executor holds (FENCE_STALE) settles the job: no retry that takes the fence back, no give-up that kills the run', async () => {
+    for (const maxAttempts of [1, 2]) {
+      const { h, tasks, workers, queue } = await boot([], { maxAttempts });
+      tasks.registerExecutor(async () => {
+        // What `tasks` throws at this worker once `nsym run --resume` (or another worker) took the run's fence
+        throw Object.assign(new Error('Stale fence epoch for scope "run:x"'), { code: 'FENCE_STALE' });
+      });
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const task = await tasks.createTask(ctx, { prompt: 'p' });
+      await h.kernel.drainEvents('t1');
+
+      const report = await workers.runPending();
+      assert.deepEqual(report.outcomes.map((o) => o.outcome), ['skipped'], `maxAttempts ${maxAttempts}`);
+      assert.deepEqual((await queue.listJobs(TASK_QUEUE)).map((j) => j.status), ['done']);
+      assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running', 'left to the executor that holds the run');
+      h.clock.advance(60_000);
+      assert.equal((await workers.runPending()).leased, 0, 'never leased again to take the fence back');
+      assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running');
+      await h.stop();
+    }
+  });
+
+  it('leaves a task alone whose run was picked up again after its job died', async () => {
+    const { h, tasks, workers, queue } = await boot([], { maxAttempts: 1, leaseMs: 1_000 });
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let resumedEntered!: () => void;
+    const entered = new Promise<void>((r) => (resumedEntered = r));
+    tasks.registerExecutor(async (runCtx, t) => {
+      calls++;
+      if (calls === 1) throw new Error('first run broke');
+      resumedEntered();
+      await gate;
+      return (await tasks.completeTask(runCtx, t.id, { output: 'resumed' })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+    await assert.rejects(tasks.runTask(ctx, task.id), /first run broke/);
+
+    // A worker takes the job and dies; the next lease finds the job expired on its last attempt.
+    await queue.lease(TASK_QUEUE, { workerId: 'crashed', limit: 1, leaseMs: 1_000 });
+    h.clock.advance(2_000);
+    await queue.lease(TASK_QUEUE, { workerId: 'sweeper', limit: 1, leaseMs: 1_000 });
+    assert.equal((await queue.listJobs(TASK_QUEUE))[0]?.status, 'dead');
+
+    // Meanwhile `nsym run --resume` claims the run again and is still running it.
+    h.clock.advance(1_000);
+    const resumed = tasks.runTask(ctx, task.id);
+    await entered;
+    const report = await workers.runPending();
+    assert.equal(report.leased, 0);
+    assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running', 'the dead job no longer speaks for the run');
+    release();
+    assert.equal((await resumed).status, 'completed');
+    await h.stop();
+  });
+
+  it('a task requeued on a transient refusal keeps a job, backs off longer each time up to the ceiling, and is never failed for it', async () => {
+    const { h, tasks, workers, queue } = await boot([], { maxAttempts: 2, retryAfterMs: 1_000, maxRetryAfterMs: 3_000 });
+    let requeues = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      if (requeues < 4) {
+        requeues++;
+        // What the harness does when the budget's step guard answers TOKENS_RESERVED
+        return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'TOKENS_RESERVED', haltReason: 'busy', requeues });
+      }
+      return (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+
+    for (let n = 1; n <= 4; n++) {
+      const report = await workers.runPending();
+      assert.deepEqual(report.outcomes.map((o) => o.outcome), ['queued'], `requeue ${n}`);
+      await h.kernel.drainEvents('t1');
+      const stored = await tasks.getTask(ctx, task.id);
+      assert.deepEqual([stored?.status, stored?.requeues], ['queued', n]);
+      // Exactly one open job at every moment (every second requeue uses the job's last attempt: it
+      // dies and is replaced by a fresh one, never leaving the task without a job or failing it).
+      const open = (await queue.listJobs(TASK_QUEUE)).filter((j) => j.status === 'ready' || j.status === 'leased');
+      assert.equal(open.length, 1, `requeue ${n}`);
+      const delay = open[0]!.availableAtMs - h.clock.nowMs();
+      const base = Math.min(3_000, 1_000 * 2 ** (n - 1));
+      assert.ok(delay >= base / 2 && delay <= base, `requeue ${n}: delay ${delay} outside [${base / 2}, ${base}]`);
+      if (delay > 0) assert.equal((await workers.runPending()).leased, 0, 'not before its backoff');
+      h.clock.advance(delay);
+    }
+    const last = await workers.runPending();
+    assert.deepEqual(last.outcomes.map((o) => o.outcome), ['completed']);
+    assert.equal((await tasks.getTask(ctx, task.id))?.status, 'completed');
+    await h.stop();
+  });
+
+  it('a failure answering the job does not fail a task whose run ended well (waiting)', async () => {
+    let failNextComplete = false;
+    const queueEngine = hookedQueue({
+      complete: async (next, ...args) => {
+        if (failNextComplete) {
+          failNextComplete = false;
+          throw new Error('queue storage unavailable');
+        }
+        return next(...args);
+      },
+    });
+    const { h, tasks, workers } = await boot([], { maxAttempts: 1 }, queueEngine);
+    tasks.registerExecutor(async (runCtx, t) =>
+      tasks.transitionTask(runCtx, t.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-1' } })
+    );
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+
+    failNextComplete = true;
+    const report = await workers.runPending();
+    assert.deepEqual(report.outcomes.map((o) => [o.outcome, o.error]), [['skipped', 'queue storage unavailable']]);
+    const stored = await tasks.getTask(ctx, task.id);
+    assert.deepEqual([stored?.status, stored?.haltCode], ['waiting', undefined], 'never RETRIES_EXHAUSTED');
+    await h.stop();
+  });
+
+  it('stops and awaits the heartbeat before answering the job, and redacts errors through secrets@1', async () => {
+    const calls: string[] = [];
+    const queueEngine = hookedQueue({
+      heartbeat: async (next, ...args) => {
+        calls.push('heartbeat:start');
+        await sleep(40);
+        calls.push('heartbeat:end');
+        return next(...args);
+      },
+      complete: async (next, ...args) => {
+        calls.push('complete');
+        return next(...args);
+      },
+      fail: async (next, ...args) => {
+        calls.push('fail');
+        return next(...args);
+      },
+    });
+    const { h, tasks, workers, queue } = await boot([secretsKit()], { maxAttempts: 1, leaseMs: 30 }, queueEngine);
+    tasks.registerExecutor(async (runCtx, t) => {
+      await sleep(25); // a heartbeat (every 10 ms) is in flight when the run ends
+      if (t.prompt === 'leaks') throw new Error(`upstream rejected key ${SECRET}`);
+      return (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+
+    const answered = (call: 'complete' | 'fail') => {
+      const at = calls.indexOf(call);
+      assert.ok(at > 0, `${call} after a heartbeat: ${calls.join(', ')}`);
+      assert.equal(calls[at - 1], 'heartbeat:end', `the heartbeat settled before ${call}: ${calls.join(', ')}`);
+      assert.ok(!calls.slice(at).includes('heartbeat:start'), `no heartbeat after ${call}: ${calls.join(', ')}`);
+    };
+
+    await tasks.createTask(ctx, { prompt: 'fine' });
+    await h.kernel.drainEvents('t1');
+    assert.deepEqual((await workers.runPending()).outcomes.map((o) => o.outcome), ['completed']);
+    answered('complete');
+
+    calls.length = 0;
+    const leaking = await tasks.createTask(ctx, { prompt: 'leaks' });
+    await h.kernel.drainEvents('t1');
+    const report = await workers.runPending();
+    answered('fail');
+    assert.deepEqual(report.outcomes.map((o) => [o.outcome, o.error]), [['gave_up', 'upstream rejected key [REDACTED]']]);
+    const failed = await tasks.getTask(ctx, leaking.id);
+    assert.deepEqual([failed?.haltCode, failed?.haltReason], [RETRIES_EXHAUSTED, 'upstream rejected key [REDACTED]']);
+    const job = (await queue.listJobs(TASK_QUEUE)).find((j) => j.key === leaking.id);
+    assert.equal(job?.lastError, 'upstream rejected key [REDACTED]');
+    await h.stop();
   });
 });

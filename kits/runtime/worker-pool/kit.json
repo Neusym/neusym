@@ -17,7 +17,9 @@
     "tasks@1",
     "queue@1"
   ],
-  "optional": [],
+  "optional": [
+    "secrets@1"
+  ],
   "requests": {
     "contextIssuer": true
   },
@@ -64,6 +66,12 @@
         "type": "integer",
         "minimum": 0,
         "default": 5000
+      },
+      "maxRetryAfterMs": {
+        "description": "Ceiling on the wait before a task requeued on a transient refusal (TOKENS_RESERVED) is leased again; the wait starts at retryAfterMs and doubles with each requeue in a row, with jitter.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 300000
       }
     }
   }
