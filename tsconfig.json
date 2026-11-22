@@ -170,6 +170,9 @@
       "path": "./kits/collaboration/artifacts"
     },
     {
+      "path": "./kits/reasoning/validators"
+    },
+    {
       "path": "./contracts/operations"
     }
   ]
