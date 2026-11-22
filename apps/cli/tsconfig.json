@@ -27,6 +27,12 @@
       "path": "../../contracts/tools"
     },
     {
+      "path": "../../contracts/approvals"
+    },
+    {
+      "path": "../../contracts/operations"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {

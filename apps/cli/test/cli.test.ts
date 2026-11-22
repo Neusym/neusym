@@ -4,8 +4,9 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import type { StoredEvent } from '@nsym/sdk';
-import { executeCommand, openWorkspace, planWorkspaceDir, runCli } from '../src/index.js';
+import { executeCommand, openWorkspace, planWorkspaceDir, runCli, type WorkspaceSession } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
@@ -267,6 +268,85 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
     }
   });
 
+  it('`work --watch` keeps working a full queue without pausing, and stops after the current batch on Ctrl-C', async () => {
+    /** A session whose queue is never empty (or always empty), stopped with SIGINT after `stopAfter` batches. */
+    const watch = async (leased: number, stopAfter: number) => {
+      let batches = 0;
+      const workers: WorkersPort = {
+        async runPending() {
+          batches++;
+          if (batches === stopAfter) process.emit('SIGINT');
+          return { leased, outcomes: [] };
+        },
+      };
+      const session = {
+        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }) },
+        port: (name: string) => (name === WORKERS_PORT ? workers : undefined),
+      } as unknown as WorkspaceSession;
+      const startedMs = Date.now();
+      const result = await executeCommand(session, 'work', ['--watch', '--interval', '60000', '--json']);
+      return { batches, result, elapsedMs: Date.now() - startedMs };
+    };
+
+    // Only the command's own handler may see the simulated Ctrl-C (not the test runner's).
+    const others = process.listeners('SIGINT');
+    process.removeAllListeners('SIGINT');
+    try {
+      // Busy: no 60 s pause after round 50, and Ctrl-C ends the loop after the batch it came in.
+      const busy = await watch(1, 60);
+      assert.equal(busy.batches, 60);
+      assert.equal(busy.result.exitCode, 0);
+      assert.ok(busy.elapsedMs < 10_000, `took ${busy.elapsedMs} ms`);
+      // Idle: Ctrl-C during the wait between polls ends it at once.
+      const idleStop = setTimeout(() => process.emit('SIGINT'), 50);
+      const idle = await watch(0, -1);
+      clearTimeout(idleStop);
+      assert.equal(idle.batches, 1);
+      assert.ok(idle.elapsedMs < 10_000, `took ${idle.elapsedMs} ms`);
+      assert.equal(process.listenerCount('SIGINT'), 0);
+
+      // A transient delivery error (a busy database) is reported, and the watcher keeps working.
+      let polls = 0;
+      let failOnce = true;
+      const flaky = {
+        kernel: { settleEvents: async () => {}, drainEvents: async () => ({ failures: [] }) },
+        takeDeliveryFailures: () => {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('Event delivery failed: SQLITE_BUSY');
+          }
+          return [];
+        },
+        port: (name: string) =>
+          name === WORKERS_PORT
+            ? {
+                async runPending() {
+                  polls++;
+                  if (polls === 3) process.emit('SIGINT');
+                  return { leased: 1, outcomes: [] };
+                },
+              }
+            : undefined,
+      } as unknown as WorkspaceSession;
+      const stderrWrite = process.stderr.write;
+      let stderr = '';
+      process.stderr.write = ((chunk: string) => {
+        stderr += chunk;
+        return true;
+      }) as typeof process.stderr.write;
+      try {
+        const kept = await executeCommand(flaky, 'work', ['--watch', '--json']);
+        assert.equal(kept.exitCode, 0);
+      } finally {
+        process.stderr.write = stderrWrite;
+      }
+      assert.equal(polls, 3, 'kept polling after the delivery error');
+      assert.match(stderr, /SQLITE_BUSY \(continuing\)/);
+    } finally {
+      for (const listener of others) process.on('SIGINT', listener);
+    }
+  });
+
   it('keeps runs across separate invocations on a durable store, and reports an interrupted run as resumable', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-loop-'));
     try {
@@ -362,6 +442,9 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
       assert.doesNotMatch(none.stdout, /^trace /m);
       assert.doesNotMatch(none.stdout, /^summary: /m);
       assert.match(none.stdout, /· completed/);
+
+      // Unknown CLI flags fail loudly instead of silently returning unfiltered data
+      await assert.rejects(() => runCli(['runs', dir, '--categry', 'loop'], repoRoot), /Unknown option "--categry"/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

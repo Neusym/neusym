@@ -24,6 +24,7 @@
     "@nsym/contract-tools": "^0.1.0",
     "@nsym/contract-approvals": "^0.1.0",
     "@nsym/contract-audit": "^0.1.0",
+    "@nsym/contract-operations": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-evals": "^0.1.0",
     "@nsym/contract-workers": "^0.1.0",

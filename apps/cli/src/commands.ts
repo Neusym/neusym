@@ -29,6 +29,7 @@ import {
   renderWorkOutcomes,
 } from './render.js';
 import type { WorkspaceSession } from './session.js';
+import { collectCliWaiting, renderWaiting } from './waiting.js';
 
 export interface CommandResult {
   exitCode: number;
@@ -48,6 +49,49 @@ const SWITCHES = new Set(['json', 'full', 'shadow', 'failures', 'redeliver', 'wa
 
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
 const MAX_WORK_ROUNDS = 50;
+
+/** Rolling cap for retained outcomes/failures in long-running `nsym work --watch` mode. */
+const MAX_WATCH_HISTORY = 500;
+
+/** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
+const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
+  run: { values: ['session', 'resume'], switches: ['full', 'json'] },
+  runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
+  report: { values: ['by'], switches: ['shadow', 'json'] },
+  feedback: { values: ['task', 'comment', 'correction', 'label', 'source'], switches: ['json'] },
+  'eval:capture': {
+    values: ['suite', 'run', 'task', 'name', 'expect-includes', 'expect-excludes', 'expect-status', 'max-steps'],
+    switches: ['json'],
+  },
+  'eval:run': { values: ['repeats', 'session'], switches: ['json'] },
+  'eval:list': { values: [], switches: ['json'] },
+  'eval:prune': { values: ['days'], switches: ['json'] },
+  events: {
+    values: ['run', 'task', 'trace', 'session', 'cause', 'type', 'after', 'limit', 'consumer', 'seq'],
+    switches: ['failures', 'redeliver', 'json'],
+  },
+  work: { values: ['interval'], switches: ['watch', 'json'] },
+  waiting: { values: [], switches: ['json'] },
+  session: { values: ['limit'], switches: ['full', 'json'] },
+  sessions: { values: ['limit'], switches: ['json'] },
+};
+
+function assertAllowedFlags(commandKey: string, args: ParsedArgs): void {
+  const spec = COMMAND_FLAGS[commandKey];
+  if (!spec) return;
+  const allowedValues = new Set(spec.values);
+  const allowedSwitches = new Set(spec.switches);
+  for (const name of args.values.keys()) {
+    if (!allowedValues.has(name)) {
+      throw new Error(`Unknown option "--${name}" for command "${commandKey.replace(':', ' ')}".`);
+    }
+  }
+  for (const name of args.switches) {
+    if (!allowedSwitches.has(name)) {
+      throw new Error(`Unknown option "--${name}" for command "${commandKey.replace(':', ' ')}".`);
+    }
+  }
+}
 
 /** Events `nsym events` lists when no `--limit` is given. */
 const DEFAULT_EVENT_LIMIT = 200;
@@ -107,8 +151,11 @@ async function createTask(session: WorkspaceSession, ctx: RuntimeContext, prompt
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const intake = session.port<IntakePort>(INTAKE_PORT);
   if (!intake) return tasks.createTask(ctx, { prompt });
-  const token = `cli-${ctx.nextId('token')}`;
-  intake.registerTrustedProducer('cli', token);
+  let token = session.cliProducerToken;
+  if (!token) {
+    token = `cli-${ctx.nextId('token')}`;
+    intake.registerTrustedProducer('cli', token);
+  }
   const decision = await intake.admit(ctx, {
     source: 'cli',
     producerToken: token,
@@ -142,11 +189,15 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
   // With workers loaded, a new task goes through the queue like any queued task: the worker runs it
   // under the task's origin (same actor and trace). `--resume` is an operator's explicit inline run.
   const workers = session.port<WorkersPort>(WORKERS_PORT);
+  // Whether a worker took this task at all: one that did and left it `queued` re-enqueued it with a
+  // delay (a budget reservation, a backoff), and running it inline here would skip that delay.
+  let workerTouched = false;
   if (workers && resume === undefined) {
     for (let round = 0; round < MAX_WORK_ROUNDS; round++) {
       deliveryFailures.push(...((await session.flushEvents()).failures ?? []));
       const report = await workers.runPending();
       const mine = report.outcomes.filter((o) => o.taskId === taskId);
+      if (mine.length > 0) workerTouched = true;
       error = mine.find((o) => o.error !== undefined)?.error ?? error;
       const status = (await tasks.getTask(ctx, taskId))?.status;
       // Done, parked or stopped; interrupted (the worker retries it later); or not in the queue
@@ -155,7 +206,11 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
       }
     }
   }
-  if ((await tasks.getTask(ctx, taskId))?.status === 'queued' || resume !== undefined || !workers) {
+  if (
+    !workers ||
+    resume !== undefined ||
+    (!workerTouched && error === undefined && (await tasks.getTask(ctx, taskId))?.status === 'queued')
+  ) {
     try {
       await tasks.runTask(ctx, taskId);
     } catch (err) {
@@ -190,40 +245,77 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
 
 /**
  * `nsym work <dir> [--watch] [--interval ms] [--json]`: runs queued tasks for every tenant until none
- * is left (each round lets events deliver first, which is how new tasks reach the queue). `--watch`
- * keeps polling every `--interval` ms (default 1000) until the process is interrupted.
+ * is left (each round lets events deliver first, which is how new tasks reach the queue), for at most
+ * `MAX_WORK_ROUNDS` rounds. `--watch` keeps going while jobs keep coming, polls every `--interval` ms
+ * (default 1000) once the queue is empty, and stops after the current batch on Ctrl-C.
  */
 async function work(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const workers = requirePort<WorkersPort>(session, WORKERS_PORT);
   const watch = args.switches.has('watch');
   const intervalMs = positiveInt(args, 'interval') ?? 1000;
   let stopped = false;
+  let wake: (() => void) | undefined;
   const stop = (): void => {
     stopped = true;
+    wake?.();
   };
   if (watch) process.once('SIGINT', stop);
   const outcomes: WorkOutcome[] = [];
   const deliveryFailures: BusDeliveryFailure[] = [];
+  let totalOutcomes = 0;
+  let anyGaveUp = false;
+  const pushBounded = <T>(list: T[], items: readonly T[]): void => {
+    list.push(...items);
+    if (watch && list.length > MAX_WATCH_HISTORY) {
+      list.splice(0, list.length - MAX_WATCH_HISTORY);
+    }
+  };
   try {
-    for (let round = 0; ; round++) {
+    for (let round = 1; ; round++) {
       await session.kernel.settleEvents();
-      deliveryFailures.push(...((await session.kernel.drainEvents()).failures ?? []));
+      let autoDeadLetters: readonly BusDeliveryFailure[] = [];
+      try {
+        autoDeadLetters = session.takeDeliveryFailures?.() ?? [];
+      } catch (err) {
+        // A long-running worker outlives transient delivery errors (a busy database, a peer process
+        // holding the delivery fence): report it and keep working. A one-shot run still fails on it.
+        if (!watch) throw err;
+        process.stderr.write(`${err instanceof Error ? err.message : String(err)} (continuing)\n`);
+      }
+      const drained = (await session.kernel.drainEvents()).failures ?? [];
+      pushBounded(deliveryFailures, [...autoDeadLetters, ...drained]);
       const report = await workers.runPending();
-      outcomes.push(...report.outcomes);
+      totalOutcomes += report.outcomes.length;
+      if (report.outcomes.some((o) => o.outcome === 'gave_up')) anyGaveUp = true;
+      pushBounded(outcomes, report.outcomes);
       if (watch && report.outcomes.length > 0) process.stdout.write(`${renderWorkOutcomes(report.outcomes)}\n`);
-      if (report.leased > 0 && round < MAX_WORK_ROUNDS) continue;
-      if (!watch || stopped) break;
-      await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (stopped) break;
+      if (report.leased > 0) {
+        if (!watch && round >= MAX_WORK_ROUNDS) break;
+        // A full queue is worked without pausing; yielding a turn lets Ctrl-C reach `stop`.
+        if (watch) await new Promise((resolve) => setImmediate(resolve));
+        if (stopped) break;
+        continue;
+      }
+      if (!watch) break;
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, intervalMs);
+        wake = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+      });
+      wake = undefined;
       if (stopped) break;
     }
   } finally {
     process.removeListener('SIGINT', stop);
   }
-  const exitCode = outcomes.some((o) => o.outcome === 'gave_up') ? 1 : 0;
+  const exitCode = anyGaveUp ? 1 : 0;
   if (args.switches.has('json')) return { exitCode, stdout: JSON.stringify({ outcomes, deliveryFailures }, null, 2) };
   return {
     exitCode,
-    stdout: [watch ? `stopped after ${outcomes.length} job(s)` : renderWorkOutcomes(outcomes), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    stdout: [watch ? `stopped after ${totalOutcomes} job(s)` : renderWorkOutcomes(outcomes), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
   };
 }
 
@@ -464,6 +556,12 @@ async function listSessions(session: WorkspaceSession, args: ParsedArgs): Promis
   return args.switches.has('json') ? json(sessions) : { exitCode: 0, stdout: renderSessions(sessions) };
 }
 
+/** `nsym waiting <dir> [--json]`: unified view of pending approvals, unresolved operations, and delivery failures. */
+async function showWaiting(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const snapshot = await collectCliWaiting(session);
+  return args.switches.has('json') ? json(snapshot) : { exitCode: 0, stdout: renderWaiting(snapshot) };
+}
+
 /** Commands that open a workspace session. `eval` takes a subcommand before the directory. */
 export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'run',
@@ -473,6 +571,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
   'events',
   'work',
+  'waiting',
   'session',
   'sessions',
 ]);
@@ -488,6 +587,8 @@ export async function executeCommand(
   sub?: string
 ): Promise<CommandResult> {
   const args = parseArgs(argv);
+  const flagKey = command === 'eval' && sub !== undefined ? `eval:${sub}` : command;
+  assertAllowedFlags(flagKey, args);
   switch (command) {
     case 'run':
       return runTask(session, args);
@@ -503,6 +604,8 @@ export async function executeCommand(
       return listEvents(session, args);
     case 'work':
       return work(session, args);
+    case 'waiting':
+      return showWaiting(session, args);
     case 'session':
       return showSession(session, args);
     case 'sessions':

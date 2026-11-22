@@ -13,14 +13,18 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspaceContracts,
+  mergeProfileBinding,
   resolvePackageEntry,
   selectNeededEnginePorts,
 } from '@nsym/loader';
 import {
   CAPTURE_LEVELS,
+  SPAN_DETAILS,
   compareWorkspaceLevel,
   isCaptureLevel,
+  isSpanDetail,
   validateConfig,
+  validateConfigSchemaDefaults,
   type CaptureLevel,
   type CompositionPlan,
 } from '@nsym/sdk';
@@ -46,6 +50,23 @@ export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: stri
   const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
 
   const ws = loadWorkspaceConfig(wsDir);
+  // Validate workspace `observe` settings at plan time (same rules as Kernel boot).
+  if (ws.observe) {
+    if (ws.observe.capture !== undefined && !isCaptureLevel(ws.observe.capture)) {
+      throw new Error(`observe.capture must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(ws.observe.capture)}.`);
+    }
+    if (ws.observe.spans !== undefined && !isSpanDetail(ws.observe.spans)) {
+      throw new Error(`observe.spans must be one of ${SPAN_DETAILS.join(', ')}, got ${JSON.stringify(ws.observe.spans)}.`);
+    }
+    if (ws.observe.sessions !== undefined && typeof ws.observe.sessions !== 'boolean') {
+      throw new Error(`observe.sessions must be true or false, got ${JSON.stringify(ws.observe.sessions)}.`);
+    }
+    for (const [tenantId, level] of Object.entries(ws.observe.tenantCapture ?? {})) {
+      if (!isCaptureLevel(level)) {
+        throw new Error(`observe.tenantCapture["${tenantId}"] must be one of ${CAPTURE_LEVELS.join(', ')}, got ${JSON.stringify(level)}.`);
+      }
+    }
+  }
   const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
   // Manifests are checked against the requested `@version`, and every kit must have code to run:
   // a manifest-only scaffold would plan cleanly and then fail at boot.
@@ -61,6 +82,7 @@ export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: stri
     levelPolicy: PLATFORM_LEVEL_POLICY,
     kits,
     bindingOverrides: ws.bindingOverrides,
+    ...(ws.observe ? { observe: ws.observe } : {}),
     getEngineManifest: (_port, driverSpec) =>
       loadEngineManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
@@ -68,18 +90,21 @@ export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: stri
   // Rule 11: Validate selected engine configs against each engine's configSchema
   const engineSpecs: string[] = [];
   for (const [portName, engineManifest] of engines) {
-    const driver = ws.bindingOverrides?.[portName]?.driver ?? profile.bindings[portName]?.driver;
-    if (driver) {
-      resolvePackageEntry(driver, wsDir, fallbackDirs, 'Engine');
-      engineSpecs.push(driver);
+    const merged = mergeProfileBinding(profile.bindings[portName], ws.bindingOverrides?.[portName]);
+    if (merged.driver) {
+      resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Engine');
+      engineSpecs.push(merged.driver);
     }
-    const mergedCfg = {
-      ...(profile.bindings[portName]?.config ?? {}),
-      ...(ws.bindingOverrides?.[portName]?.config ?? {}),
-    };
+    const defaultErrors = validateConfigSchemaDefaults(
+      engineManifest.configSchema,
+      `${engineManifest.id}.configSchema`
+    );
+    if (defaultErrors.length > 0) {
+      throw new Error(`Invalid engine configSchema for "${engineManifest.id}": ${defaultErrors.join('; ')}`);
+    }
     const cfgRes = validateConfig(
       engineManifest.configSchema,
-      mergedCfg,
+      merged.config,
       `profile.bindings.${portName}.config`
     );
     if (!cfgRes.ok) {
@@ -148,6 +173,7 @@ export const USAGE = [
   '  nsym events <dir> --failures [--json]',
   '  nsym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
   '  nsym work <dir> [--watch] [--interval ms] [--json]',
+  '  nsym waiting <dir> [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
 ].join('\n');
@@ -238,6 +264,7 @@ export async function runCli(
 export { executeCommand, parseArgs, SESSION_COMMANDS, type CommandResult } from './commands.js';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
+export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
 
 /** True when this file is the process entry point (the `nsym` bin, also through a symlink), not an import. */
 function isEntryPoint(): boolean {

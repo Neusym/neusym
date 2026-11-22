@@ -1,4 +1,5 @@
 import { dirname, resolve } from 'node:path';
+import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { selectSpans, type SpanQuery, type TelemetryEngine } from '@nsym/contract-telemetry';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
@@ -11,15 +12,19 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
 } from '@nsym/loader';
-import type {
-  BusDeliveryReport,
-  CaptureLevel,
-  Clock,
-  IdGenerator,
-  RuntimeContext,
-  SpanRecord,
-  SpanSink,
-  WorkspaceLevel,
+import {
+  compareWorkspaceLevel,
+  validateConfig,
+  validateConfigSchemaDefaults,
+  type BusDeliveryFailure,
+  type BusDeliveryReport,
+  type CaptureLevel,
+  type Clock,
+  type IdGenerator,
+  type RuntimeContext,
+  type SpanRecord,
+  type SpanSink,
+  type WorkspaceLevel,
 } from '@nsym/sdk';
 
 /** Wall-clock time for a real process (the deterministic layers never read it themselves). */
@@ -31,7 +36,7 @@ export const systemClock: Clock = {
 /** Time-ordered, process-unique ids: a run started later sorts later. */
 export function createProcessIds(): IdGenerator {
   let counter = 0;
-  const nonce = Math.random().toString(36).slice(2, 6);
+  const nonce = crypto.randomUUID().replace(/-/g, '').slice(0, 8);
   return {
     next(prefix = 'id') {
       counter++;
@@ -75,6 +80,10 @@ export interface WorkspaceSession {
    * can read (`read` capability); otherwise only the spans recorded while this session was open.
    */
   readSpans(query: Omit<SpanQuery, 'tenantId'>): Promise<readonly SpanRecord[]>;
+  /** Stable per-session producer token registered once for `cli` on `intake@1`, if loaded. */
+  readonly cliProducerToken?: string;
+  /** Drains and returns any dead-lettered failures collected by automatic background delivery. */
+  takeDeliveryFailures?(): readonly BusDeliveryFailure[];
   /**
    * Events are delivered automatically after every commit. This waits for those deliveries, delivers
    * anything still pending for the tenant, and reports what failed since the last call: failures the
@@ -108,6 +117,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     fromDir: wsDir,
     fallbackDirs,
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
+    ...(ws.observe ? { observe: ws.observe } : {}),
     clock,
     ids,
     bootstrapSecrets: env,
@@ -128,31 +138,70 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
 
   // Listeners run as events are committed, not only when a command remembers to drain.
   const deliveryIssues: DeliveryIssue[] = [];
-  const kernel = await bootKernel({
-    level: ws.level,
-    profile,
-    kits,
-    engines: loaded.engines,
-    engineOrder: loaded.orderedPorts,
-    clock,
-    ids,
-    ...(ws.grants ? { grants: ws.grants } : {}),
-    ...(ws.kitConfigs ? { kitConfigs: ws.kitConfigs } : {}),
-    levelRules: PLATFORM_LEVEL_RULES,
-    spanSink,
-    eventDelivery: 'auto',
-    onDeliveryIssue: (issue) => deliveryIssues.push(issue),
-    ...(ws.observe ? { observe: ws.observe } : {}),
-  });
-
+  let kernel: Kernel;
   try {
+    kernel = await bootKernel({
+      level: ws.level,
+      profile,
+      kits,
+      engines: loaded.engines,
+      engineOrder: loaded.orderedPorts,
+      clock,
+      ids,
+      ...(ws.grants ? { grants: ws.grants } : {}),
+      ...(ws.kitConfigs ? { kitConfigs: ws.kitConfigs } : {}),
+      levelRules: PLATFORM_LEVEL_RULES,
+      spanSink,
+      eventDelivery: 'auto',
+      onDeliveryIssue: (issue) => deliveryIssues.push(issue),
+      ...(ws.observe ? { observe: ws.observe } : {}),
+    });
+  } catch (err) {
+    await loaded.stop().catch(() => undefined);
+    throw err;
+  }
+
+  let cliProducerToken: string | undefined;
+  try {
+    const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
+    if (intake) {
+      cliProducerToken = `cli-${ids.next('token')}`;
+      intake.registerTrustedProducer('cli', cliProducerToken);
+    }
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
     for (const packRel of ws.packs ?? []) {
       const packPath = resolve(wsDir, packRel);
       const pack = loadPackManifest(packPath);
+      if (pack.minLevel && compareWorkspaceLevel(kernel.plan.level, pack.minLevel) < 0) {
+        throw new Error(
+          `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${kernel.plan.level}".`
+        );
+      }
+      for (const reqPort of pack.needsPorts ?? []) {
+        if (!kernel.plan.portProviders.has(reqPort)) {
+          throw new Error(
+            `Pack "${pack.id}" requires port "${reqPort}", which has no provider in this workspace.`
+          );
+        }
+      }
       for (const spec of Object.values(pack.connectors ?? {})) {
         const connector = await loadConnectorDefinition<ToolDefinition>(spec, dirname(packPath), fallbackDirs);
-        for (const tool of await connector.create({})) tools?.registerTool(tool);
+        const defaultErrors = validateConfigSchemaDefaults(
+          connector.manifest.configSchema,
+          `${connector.manifest.id}.configSchema`
+        );
+        if (defaultErrors.length > 0) {
+          throw new Error(
+            `Invalid connector configSchema for "${connector.manifest.id}": ${defaultErrors.join('; ')}`
+          );
+        }
+        const cfgRes = validateConfig(connector.manifest.configSchema, {}, `${connector.manifest.id}.config`);
+        if (!cfgRes.ok) {
+          throw new Error(
+            `Invalid config for connector "${connector.manifest.id}": ${cfgRes.errors.join('; ')}`
+          );
+        }
+        for (const tool of await connector.create(cfgRes.value)) tools?.registerTool(tool);
       }
     }
   } catch (err) {
@@ -161,11 +210,22 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   }
 
   const tenantId = options.tenantId ?? 'default';
+  const takeDeliveryFailures = (): readonly BusDeliveryFailure[] => {
+    const earlier = deliveryIssues.splice(0);
+    const broken = earlier.find((issue) => issue.error !== undefined);
+    if (broken) {
+      throw new Error(
+        `Event delivery failed: ${broken.error instanceof Error ? broken.error.message : String(broken.error)}`
+      );
+    }
+    return earlier.flatMap((issue) => issue.report?.failures ?? []).filter((f) => f.deadLettered);
+  };
   return {
     kernel,
     level: ws.level,
     tenantId,
     spans,
+    ...(cliProducerToken !== undefined ? { cliProducerToken } : {}),
     newContext: (opts = {}) =>
       kernel.createContext({
         tenantId,
@@ -179,18 +239,12 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       if (typeof telemetry?.readSpans === 'function') return telemetry.readSpans(full);
       return selectSpans(spans, full);
     },
+    takeDeliveryFailures,
     async flushEvents() {
       await kernel.settleEvents();
       const final = await kernel.drainEvents(tenantId);
-      const earlier = deliveryIssues.splice(0);
-      const broken = earlier.find((issue) => issue.error !== undefined);
-      if (broken) {
-        throw new Error(
-          `Event delivery failed: ${broken.error instanceof Error ? broken.error.message : String(broken.error)}`
-        );
-      }
       // A failure an earlier delivery still retries shows up in the final one; a dead letter does not.
-      const setAside = earlier.flatMap((issue) => issue.report?.failures ?? []).filter((f) => f.deadLettered);
+      const setAside = takeDeliveryFailures();
       const failures = [...setAside, ...(final.failures ?? [])];
       return { ...final, failed: failures.length, failures };
     },
