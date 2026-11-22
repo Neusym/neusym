@@ -215,6 +215,9 @@
       "path": "./contracts/runner"
     },
     {
+      "path": "./engines/runner/process"
+    },
+    {
       "path": "./engines/runner/docker"
     }
   ]
