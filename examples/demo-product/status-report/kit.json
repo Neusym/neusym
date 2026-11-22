@@ -1,0 +1,21 @@
+{
+  "id": "status-report",
+  "version": "0.1.0",
+  "needs": { "minLevel": "review" },
+  "provides": [],
+  "requires": ["tasks@1"],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [
+    { "point": "context.build", "kind": "collect", "phase": "skills", "stage": "report-instructions" },
+    { "point": "task.complete", "kind": "guard", "phase": "validate", "stage": "verify-status" }
+  ],
+  "events": { "publishes": [], "listens": [] },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": { "maxEvidenceAgeMs": { "type": "integer", "minimum": 0, "default": 60000 } }
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@nsym/example-status-report",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": { "types": "./dist/src/index.d.ts", "default": "./dist/src/index.js" },
+    "./kit.json": "./kit.json"
+  },
+  "dependencies": {
+    "@nsym/contract-executor": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/sdk": "^0.1.0"
+  }
+}

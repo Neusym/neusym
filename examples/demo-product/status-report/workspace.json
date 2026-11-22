@@ -1,0 +1,33 @@
+{
+  "level": "review",
+  "profile": "test",
+  "packs": [
+    "../pack.json"
+  ],
+  "kits": [
+    "@nsym/kit-intake@0.1.0",
+    "@nsym/kit-tasks@0.1.0",
+    "@nsym/kit-harness@0.1.0",
+    "@nsym/kit-tool-gateway@0.1.0",
+    "@nsym/kit-secrets@0.1.0",
+    "@nsym/kit-budget@0.1.0",
+    "@nsym/kit-tenancy@0.1.0",
+    "@nsym/kit-injection-guard@0.1.0",
+    "@nsym/kit-observability@0.1.0",
+    "@nsym/kit-worker-pool@0.1.0",
+    "@nsym/example-status-report@0.1.0"
+  ],
+  "grants": {
+    "systemStore": [
+      "tenancy"
+    ],
+    "contextIssuer": [
+      "worker-pool"
+    ]
+  },
+  "kitConfigs": {
+    "status-report": {
+      "maxEvidenceAgeMs": 60000
+    }
+  }
+}
