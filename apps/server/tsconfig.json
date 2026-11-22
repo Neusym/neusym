@@ -1,0 +1,49 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../core/sdk"
+    },
+    {
+      "path": "../../core/kernel"
+    },
+    {
+      "path": "../../core/loader"
+    },
+    {
+      "path": "../../contracts/levels"
+    },
+    {
+      "path": "../../contracts/intake"
+    },
+    {
+      "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/tools"
+    },
+    {
+      "path": "../../contracts/approvals"
+    },
+    {
+      "path": "../../contracts/operations"
+    },
+    {
+      "path": "../../contracts/audit"
+    },
+    {
+      "path": "../../contracts/diagnostics"
+    },
+    {
+      "path": "../../contracts/workers"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

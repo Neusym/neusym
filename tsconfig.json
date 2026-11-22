@@ -207,6 +207,9 @@
     },
     {
       "path": "./kits/permissions/approvals"
+    },
+    {
+      "path": "./apps/server"
     }
   ]
 }

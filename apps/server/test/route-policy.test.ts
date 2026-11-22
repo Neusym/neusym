@@ -1,0 +1,145 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
+import type { Kernel } from '@nsym/kernel';
+import type { DeliveryFailureRecord, RuntimeContext } from '@nsym/sdk';
+import {
+  collectWaitingSnapshot,
+  matchRoutePolicy,
+  SERVER_ERROR_CODES,
+  SERVER_ROUTES,
+} from '../src/index.js';
+
+const serverSourcePath = resolve(import.meta.dirname, '../../src/server.ts');
+
+describe('@nsym/server closed-table route & error-code policy', () => {
+  it('routes every declared policy entry unambiguously and rejects unknown paths/methods', () => {
+    const seenKeys = new Set<string>();
+    for (const route of SERVER_ROUTES) {
+      const key = `${route.method} /${route.segments.join('/')}`;
+      assert.ok(!seenKeys.has(key), `Duplicate route in SERVER_ROUTES: ${key}`);
+      seenKeys.add(key);
+
+      const sampleSegments = route.segments.map((s) => (s.startsWith(':') ? 'sample-id' : s));
+      const matched = matchRoutePolicy(route.method, sampleSegments);
+      assert.ok(matched, `Route failed to match itself: ${key}`);
+      assert.equal(matched.policy.id, route.id);
+    }
+
+    assert.equal(matchRoutePolicy('GET', ['unknown']), undefined);
+    assert.equal(matchRoutePolicy('DELETE', ['tasks', 't1']), undefined);
+    assert.equal(matchRoutePolicy('POST', ['health']), undefined);
+
+    // Every write endpoint must require either bearer auth or HMAC webhook signing (never public).
+    for (const route of SERVER_ROUTES) {
+      if (route.access === 'write') {
+        assert.notEqual(route.auth, 'public', `Write route ${route.id} cannot be public`);
+      }
+    }
+  });
+
+  it('registers every HttpError and mapped domain error code from server.ts in SERVER_ERROR_CODES', () => {
+    const source = readFileSync(serverSourcePath, 'utf8');
+    const emitted = new Set<string>();
+
+    for (const m of source.matchAll(/new HttpError\(\s*\d+\s*,\s*(?:[^',)]+\?\?\s*)?'([A-Z0-9_]+)'/g)) {
+      emitted.add(m[1]!);
+    }
+    for (const m of source.matchAll(/case '([A-Z0-9_]+)':/g)) {
+      emitted.add(m[1]!);
+    }
+    for (const m of source.matchAll(/:\s*'([A-Z0-9_]+)'/g)) {
+      if (m[1] === 'INTERNAL_ERROR') emitted.add(m[1]!);
+    }
+
+    const missing = [...emitted].filter((code) => !SERVER_ERROR_CODES.has(code));
+    assert.deepEqual(missing, [], `Unregistered server error code(s): ${missing.join(', ')}`);
+
+    const unused = [...SERVER_ERROR_CODES].filter((code) => !emitted.has(code));
+    assert.deepEqual(unused, [], `Unused SERVER_ERROR_CODES entries: ${unused.join(', ')}`);
+  });
+
+  it('collectWaitingSnapshot aggregates pending approvals, unresolved operations, and delivery failures', async () => {
+    const approvals: ApprovalRecord[] = [
+      {
+        id: 'apr_1',
+        tenantId: 't1',
+        status: 'pending',
+        toolName: 'wire.send',
+        args: { amount: 100 },
+        paramsHash: 'p1',
+        bindingHash: 'b1',
+        policyVersion: 'v1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const opsUnknown: OperationRecord[] = [
+      {
+        id: 'op_rec_1',
+        opKey: 'op_1',
+        tenantId: 't1',
+        toolName: 'ticket.create',
+        effect: 'execute',
+        paramsHash: 'h1',
+        status: 'UNKNOWN',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const failures: DeliveryFailureRecord[] = [
+      {
+        tenantId: 't1',
+        consumerId: 'evals',
+        seq: 7,
+        eventId: 'ev_7',
+        eventType: 'feedback.recorded',
+        attempts: 3,
+        status: 'dead_lettered',
+        message: 'boom',
+        firstFailedAt: '2026-01-01T00:00:00.000Z',
+        lastFailedAt: '2026-01-01T00:00:01.000Z',
+      },
+    ];
+
+    const approvalsPort: Partial<ApprovalsPort> = {
+      async listApprovals(_ctx, filter) {
+        return filter?.status === 'pending' ? approvals : [];
+      },
+    };
+    const operationsPort: Partial<OperationsPort> = {
+      async listOperations(_ctx, filter) {
+        return filter?.status === 'UNKNOWN' ? opsUnknown : [];
+      },
+    };
+    const fakeKernel = {
+      getPort(port: string) {
+        if (port === APPROVALS_PORT) return approvalsPort;
+        if (port === OPERATIONS_PORT) return operationsPort;
+        return undefined;
+      },
+      async listDeliveryFailures() {
+        return failures;
+      },
+    } as unknown as Kernel;
+
+    const ctx: RuntimeContext = {
+      tenantId: 't1',
+      traceId: 'tr-1',
+      mode: 'live',
+      level: 'commit',
+      nowMs: () => 1_767_225_600_000,
+      nowIso: () => '2026-01-01T00:00:00.000Z',
+      nextId: (p = 'id') => `${p}_1`,
+    };
+
+    const snap = await collectWaitingSnapshot(fakeKernel, ctx);
+    assert.deepEqual(snap.counts, { approvals: 1, operations: 1, deliveryFailures: 1, total: 3 });
+    assert.equal(snap.approvals[0]!.id, 'apr_1');
+    assert.equal(snap.operations[0]!.opKey, 'op_1');
+    assert.equal(snap.deliveryFailures[0]!.consumerId, 'evals');
+  });
+});

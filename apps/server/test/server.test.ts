@@ -1,0 +1,244 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
+
+const repoRoot = resolve(import.meta.dirname, '../../../..');
+
+function createTempCommitWorkspace(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ws-'));
+  writeFileSync(
+    join(dir, 'workspace.json'),
+    JSON.stringify(
+      {
+        level: 'commit',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-diagnostics@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-action-gate@0.1.0',
+          '@nsym/kit-operation-journal@0.1.0',
+          '@nsym/kit-audit-ledger@0.1.0',
+          '@nsym/kit-approvals@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      },
+      null,
+      2
+    )
+  );
+  return dir;
+}
+
+describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)', () => {
+  it('enforces Bearer auth, authenticated session-id binding, approval API, audit verify, and HMAC replay-checked webhooks', async () => {
+    const wsDir = createTempCommitWorkspace();
+    let nowMs = 1_750_000_000_000;
+    const fakeClock = {
+      nowMs: () => nowMs,
+      nowIso: () => new Date(nowMs).toISOString(),
+    };
+
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      clock: fakeClock,
+      runtimeOverrides: {
+        model: { turns: [{ text: 'ok' }] },
+        vault: { env: {} },
+      },
+    });
+    const webhookSecret = 'whsec_test_signing_key';
+    const crmProducerToken = 'prod_crm_secret';
+
+    const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    intake.registerTrustedProducer('crm', crmProducerToken);
+
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      clock: fakeClock,
+      tokens: {
+        'tok-alice': { tenantId: 'tenant-a', actorId: 'alice', roles: ['client'] },
+        'tok-bob': { tenantId: 'tenant-a', actorId: 'bob', roles: ['approver', 'operator', 'client'] },
+      },
+      webhooks: {
+        crm: { secret: webhookSecret, tenantId: 'tenant-a', producerToken: crmProducerToken },
+      },
+    });
+
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+
+      // 1. Public health endpoint
+      const health = await fetch(`${url}/health`);
+      assert.equal(health.status, 200);
+      const healthBody = (await health.json()) as { level: string };
+      assert.equal(healthBody.level, 'commit');
+
+      // 2. Unauthenticated request is refused with 401
+      const noAuth = await fetch(`${url}/approvals`);
+      assert.equal(noAuth.status, 401);
+
+      // 3. Authenticated session-id binding (§7 #17): Alice mints a session; Bob cannot hijack it
+      const createRes = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-alice', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Inspect account 1' }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as { task: { id: string }; sessionId: string };
+      assert.ok(created.sessionId);
+
+      // Alice can reuse her own session
+      const reuseOwn = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer tok-alice',
+          'content-type': 'application/json',
+          'x-session-id': created.sessionId,
+        },
+        body: JSON.stringify({ prompt: 'Follow-up in same session' }),
+      });
+      assert.equal(reuseOwn.status, 201);
+
+      // Bob trying to post into Alice's session is rejected with 403 SESSION_OWNER_MISMATCH
+      const hijack = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer tok-bob',
+          'content-type': 'application/json',
+          'x-session-id': created.sessionId,
+        },
+        body: JSON.stringify({ prompt: 'Injected into foreign session' }),
+      });
+      assert.equal(hijack.status, 403);
+      assert.equal(((await hijack.json()) as { error: string }).error, 'SESSION_OWNER_MISMATCH');
+
+      // 4. Approval inbox & decision via HTTP
+      const approvalsPort = ws.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const aliceCtx = ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice', taskId: created.task.id });
+      const reqApr = await approvalsPort.requestApproval(aliceCtx, {
+        toolName: 'bank.send_payment',
+        args: { to: 'vendor-9', amount: 120 },
+        reason: 'Pay invoice 9',
+      });
+
+      const listRes = await fetch(`${url}/approvals?status=pending`, {
+        headers: { authorization: 'Bearer tok-bob' },
+      });
+      assert.equal(listRes.status, 200);
+      const listJson = (await listRes.json()) as { approvals: { id: string }[] };
+      assert.equal(listJson.approvals.length, 1);
+      assert.equal(listJson.approvals[0]?.id, reqApr.id);
+
+      // Alice lacks approver role -> 403
+      const aliceDecide = await fetch(`${url}/approvals/${reqApr.id}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-alice', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(aliceDecide.status, 403);
+
+      // Bob approves -> 200 with grantId
+      const bobDecide = await fetch(`${url}/approvals/${reqApr.id}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(bobDecide.status, 200);
+      const decidedJson = (await bobDecide.json()) as { approval: { status: string; grantId?: string } };
+      assert.equal(decidedJson.approval.status, 'approved');
+      assert.ok(decidedJson.approval.grantId);
+
+      // 5. Audit verification via HTTP
+      const verifyRes = await fetch(`${url}/audit/verify`, {
+        headers: { authorization: 'Bearer tok-bob' },
+      });
+      assert.equal(verifyRes.status, 200);
+      const verified = (await verifyRes.json()) as { verification: { valid: boolean; count: number } };
+      assert.equal(verified.verification.valid, true);
+      assert.ok(verified.verification.count >= 2);
+
+      // 6. HMAC-signed replay-checked webhook intake
+      const rawWebhook = JSON.stringify({ prompt: 'Handle CRM lead #88', payload: { leadId: 88 } });
+      const validSig = signWebhookPayload(webhookSecret, nowMs, rawWebhook, { source: 'crm', eventId: 'wh-88' });
+
+      // Bad signature -> 401
+      const badSigRes = await fetch(`${url}/webhooks/crm`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(nowMs),
+          'x-nsym-signature': 'sha256=' + '0'.repeat(64),
+          'x-nsym-event-id': 'wh-1',
+        },
+        body: rawWebhook,
+      });
+      assert.equal(badSigRes.status, 401);
+
+      // Expired timestamp (10 minutes old) -> 401
+      const oldTs = nowMs - 600_000;
+      const oldSig = signWebhookPayload(webhookSecret, oldTs, rawWebhook, { source: 'crm', eventId: 'wh-old' });
+      const expiredRes = await fetch(`${url}/webhooks/crm`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(oldTs),
+          'x-nsym-signature': oldSig,
+          'x-nsym-event-id': 'wh-old',
+        },
+        body: rawWebhook,
+      });
+      assert.equal(expiredRes.status, 401);
+
+      // Valid signed webhook -> 202 accepted with taskId
+      const okWebhook = await fetch(`${url}/webhooks/crm`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(nowMs),
+          'x-nsym-signature': validSig,
+          'x-nsym-event-id': 'wh-88',
+        },
+        body: rawWebhook,
+      });
+      assert.equal(okWebhook.status, 202);
+      const whJson = (await okWebhook.json()) as { accepted: boolean; taskId: string };
+      assert.equal(whJson.accepted, true);
+      assert.ok(whJson.taskId);
+
+      // Replay of exact same eventId -> 409 WEBHOOK_REPLAY
+      const replayRes = await fetch(`${url}/webhooks/crm`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(nowMs),
+          'x-nsym-signature': validSig,
+          'x-nsym-event-id': 'wh-88',
+        },
+        body: rawWebhook,
+      });
+      assert.equal(replayRes.status, 409);
+      assert.equal(((await replayRes.json()) as { error: string }).error, 'WEBHOOK_REPLAY');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+});
