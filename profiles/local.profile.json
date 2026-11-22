@@ -55,7 +55,7 @@
         "defaultModel": "local-default"
       },
       "secrets": {
-        "apiKey": "vault:MODEL_API_KEY"
+        "apiKey": "vault?:MODEL_API_KEY"
       }
     },
     "telemetry": {
