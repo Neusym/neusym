@@ -159,6 +159,9 @@
     },
     {
       "path": "./contracts/artifacts"
+    },
+    {
+      "path": "./contracts/operations"
     }
   ]
 }

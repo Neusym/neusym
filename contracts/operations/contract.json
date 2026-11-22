@@ -2,7 +2,7 @@
   "port": "operations@1",
   "kind": "kit",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "External effect journal (PREPARED..CONFIRMED/REJECTED/UNKNOWN) and outcome reconciliation.",
   "capabilities": [],
   "events": [
