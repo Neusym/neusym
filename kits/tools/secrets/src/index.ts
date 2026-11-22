@@ -8,7 +8,7 @@ import {
 } from '@nsym/contract-secrets';
 import { TASKS_POINTS, type OutputReleaseInput } from '@nsym/contract-tasks';
 import { VAULT_CONTRACT, VAULT_PORT, type VaultEngine } from '@nsym/contract-vault';
-import { collectStrings, type ContextItem, type KitDefinition, type KitManifest } from '@nsym/sdk';
+import { collectStrings, redactSecrets, type ContextItem, type KitDefinition, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const SECRETS_KIT: KitManifest = kitJson as KitManifest;
@@ -22,44 +22,113 @@ export const secretsKit: KitDefinition = {
   create(handles, config) {
     const vault = handles.requirePort<VaultEngine>(VAULT_PORT);
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
-    const activeSecrets = new Set<string>();
+    // Secrets leased through this kit are scoped per tenant so one tenant's leased value never
+    // acts as an output-blocking oracle against another tenant.
+    const activeSecretsByTenant = new Map<string, Set<string>>();
 
-    const redactText = (text: string): string => {
-      let out = vault.redact(text);
-      for (const s of activeSecrets) {
-        if (s.length > 0 && out.includes(s)) {
-          out = out.split(s).join('[REDACTED]');
-        }
+    const secretsForTenant = (tenantId: string): ReadonlySet<string> =>
+      activeSecretsByTenant.get(tenantId) ?? new Set<string>();
+
+    /**
+     * Values this kit leased for other tenants only. The vault's own `redact` knows every value
+     * leased in the process (including platform secrets such as a model key, which every tenant's
+     * output must have scrubbed), so another tenant's leased value is masked from it: otherwise
+     * whether tenant B's text gets redacted or blocked would tell B that it guessed A's secret.
+     */
+    const foreignSecretsFor = (tenantId: string): string[] => {
+      const own = secretsForTenant(tenantId);
+      const foreign = new Set<string>();
+      for (const [other, values] of activeSecretsByTenant) {
+        if (other === tenantId) continue;
+        for (const v of values) if (v.length > 0 && !own.has(v)) foreign.add(v);
       }
-      return out;
+      // Longest first, so a foreign value containing another is masked whole.
+      return [...foreign].sort((a, b) => b.length - a.length);
     };
 
-    const redactValue = <T>(value: T): T => {
+    /** `vault.redact` with other tenants' leased values left as they were, unless part of a longer platform secret. */
+    const vaultRedactFor = (tenantId: string, text: string): string => {
+      const foreign = foreignSecretsFor(tenantId);
+      if (foreign.length === 0) return vault.redact(text);
+      // Private-use sentinels the text itself cannot forge (any already present are escaped first).
+      const ESC = '\uE000';
+      const OPEN = '\uE001';
+      const CLOSE = '\uE002';
+      let masked = text.split(ESC).join(`${ESC}${ESC}`).split(OPEN).join(`${ESC}o`).split(CLOSE).join(`${ESC}c`);
+      const baseUnredactedLen = vault.redact(masked).split('[REDACTED]').join('').length;
+      foreign.forEach((value, i) => {
+        if (!masked.includes(value)) return;
+        const sentinel = `${OPEN}${i}${CLOSE}`;
+        // Mask only occurrences of `value` that do not break a longer platform secret in `vault.redact`.
+        let pos = 0;
+        while ((pos = masked.indexOf(value, pos)) !== -1) {
+          const candidate = masked.slice(0, pos) + sentinel + masked.slice(pos + value.length);
+          const candidateUnredactedLen = vault
+            .redact(candidate)
+            .replace(new RegExp(`${OPEN}\\d+${CLOSE}`, 'g'), '')
+            .split('[REDACTED]')
+            .join('').length;
+          if (candidateUnredactedLen <= baseUnredactedLen) {
+            masked = candidate;
+            pos += sentinel.length;
+          } else {
+            pos += value.length;
+          }
+        }
+      });
+      let out = vault.redact(masked);
+      out = out.replace(new RegExp(`${OPEN}(\\d+)${CLOSE}`, 'g'), (_m, i: string) => foreign[Number(i)]!);
+      return out.replace(new RegExp(`${ESC}(${ESC}|o|c)`, 'g'), (_m, c: string) => (c === 'o' ? OPEN : c === 'c' ? CLOSE : ESC));
+    };
+
+    // Leased values for this tenant first (longest first, so a secret inside another is not left
+    // half-shown), then whatever else the vault knows to scrub (never another tenant's value).
+    const redactTextFor = (tenantId: string, text: string): string =>
+      vaultRedactFor(tenantId, redactSecrets(text, secretsForTenant(tenantId)));
+
+    /**
+     * Scrubs every string a value carries, as `collectStrings` sees them: strings, the text of numbers,
+     * booleans and bigints (a numeric PIN is still a secret), and object keys. Two keys that redact to
+     * the same text are both kept, under distinct names.
+     */
+    const redactValueFor = <T>(tenantId: string, value: T, seen = new WeakSet<object>()): T => {
       if (typeof value === 'string') {
-        return redactText(value) as T;
+        return redactTextFor(tenantId, value) as T;
+      }
+      if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+        const text = String(value);
+        const redacted = redactTextFor(tenantId, text);
+        return (redacted === text ? value : redacted) as T;
       }
       if (Array.isArray(value)) {
-        return value.map((item) => redactValue(item)) as T;
+        if (seen.has(value)) return [] as unknown as T;
+        seen.add(value);
+        return value.map((item) => redactValueFor(tenantId, item, seen)) as T;
       }
       if (value !== null && typeof value === 'object') {
+        if (seen.has(value)) return {} as unknown as T;
+        seen.add(value);
         const out: Record<string, unknown> = {};
         for (const [k, v] of Object.entries(value)) {
-          out[k] = redactValue(v);
+          let key = redactTextFor(tenantId, k);
+          for (let n = 2; key !== k && Object.hasOwn(out, key); n++) key = `${redactTextFor(tenantId, k)}#${n}`;
+          out[key] = redactValueFor(tenantId, v, seen);
         }
         return out as T;
       }
       return value;
     };
 
-    const containsSecret = (text: string): boolean => {
-      for (const s of activeSecrets) {
+    const containsSecretFor = (tenantId: string, text: string): boolean => {
+      for (const s of secretsForTenant(tenantId)) {
         if (s.length > 0 && text.includes(s)) return true;
       }
-      return vault.redact(text) !== text;
+      return vaultRedactFor(tenantId, text) !== text;
     };
 
     /** Checks every string a value carries (see `collectStrings`), so escaping cannot hide a secret. */
-    const valueContainsSecret = (value: unknown): boolean => collectStrings(value).some(containsSecret);
+    const valueContainsSecretFor = (tenantId: string, value: unknown): boolean =>
+      collectStrings(value).some((s) => containsSecretFor(tenantId, s));
 
     const secretsPort: SecretsPort = {
       async registerRef(ctx, ref) {
@@ -76,15 +145,19 @@ export const secretsKit: KitDefinition = {
       },
 
       async leaseForTarget(ctx, target): Promise<LeasedCredential> {
-        const docs = await handles
-          .storeFor(ctx)
-          .query<CredentialRef>('credential_refs', { index: 'by_target', values: [target] });
+        const store = handles.storeFor(ctx);
+        const docs = await store.query<CredentialRef>('credential_refs', { index: 'by_target', values: [target] });
         const ref = docs[0]?.data;
         if (!ref) {
           throw new Error(`No credential_ref registered for target "${target}".`);
         }
         const lease = await vault.lease(ref.vaultKey, ref.ttlSeconds ?? defaultTtl);
-        activeSecrets.add(lease.value);
+        let tenantSecrets = activeSecretsByTenant.get(store.tenantId);
+        if (!tenantSecrets) {
+          tenantSecrets = new Set<string>();
+          activeSecretsByTenant.set(store.tenantId, tenantSecrets);
+        }
+        tenantSecrets.add(lease.value);
         return {
           leaseId: lease.leaseId,
           refId: ref.id,
@@ -94,25 +167,23 @@ export const secretsKit: KitDefinition = {
         };
       },
 
-      // Leased values are held for the whole process today; the context is where per-tenant
-      // scoping plugs in (see the deferred secrets restart and tenancy work).
-      redactText: (_ctx, text) => redactText(text),
-      redactValue: (_ctx, value) => redactValue(value),
-      containsSecret: (_ctx, text) => containsSecret(text),
+      redactText: (ctx, text) => redactTextFor(handles.storeFor(ctx).tenantId, text),
+      redactValue: (ctx, value) => redactValueFor(handles.storeFor(ctx).tenantId, value),
+      containsSecret: (ctx, text) => containsSecretFor(handles.storeFor(ctx).tenantId, text),
     };
 
     return {
       ports: { [SECRETS_PORT]: secretsPort },
       filters: {
-        'secret-redact': (_ctx, _input, items: readonly ContextItem[]) =>
+        'secret-redact': (ctx, _input, items: readonly ContextItem[]) =>
           items.map((item) => ({
             ...item,
-            content: redactValue(item.content),
+            content: redactValueFor(ctx.tenantId, item.content),
           })),
       },
       guards: {
-        'secret-leak-guard': (_evalCtx, output: OutputReleaseInput) => {
-          if (containsSecret(output.text ?? '') || valueContainsSecret(output.structured)) {
+        'secret-leak-guard': ({ ctx }, output: OutputReleaseInput) => {
+          if (containsSecretFor(ctx.tenantId, output.text ?? '') || valueContainsSecretFor(ctx.tenantId, output.structured)) {
             return {
               decision: 'deny',
               code: 'SECRET_LEAK_BLOCKED',
