@@ -76,6 +76,8 @@ export interface ToolObservation {
   /** When the connector fetched the data, if it said. */
   fetchedAtMs?: number;
   untrusted: boolean;
+  /** Connector-declared scalar fields from a trusted result that survived context filtering unchanged. */
+  evidence?: Readonly<Record<string, string | number | boolean | null>>;
   /** The harness step that made the call. */
   step: number;
 }
