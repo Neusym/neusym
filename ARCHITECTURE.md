@@ -98,10 +98,10 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `reasoning` (Reasoning) | 4 | — | `rules`, `validators` | `reasoner`, `solver` |
 | `permissions` (Permissions) | 7 | `budget`, `injection-guard`, `tenancy` | `action-gate`, `approvals`, `policy-engine`, `supply-chain` | — |
 | `tools` (Tools) | 5 | `secrets`, `tool-gateway` | — | `browser-agent`, `mcp-bridge`, `simulation` |
-| `collaboration` (Collaboration) | 5 | — | `artifacts`, `delegation`, `workspace-ui` | `a2a-bridge`, `blackboard` |
+| `collaboration` (Collaboration) | 5 | `artifacts` | `delegation`, `workspace-ui` | `a2a-bridge`, `blackboard` |
 | `assurance` (Assurance) | 5 | `diagnostics`, `evals`, `observability` | `audit-ledger`, `release-manager` | — |
 
-**Catalog accounting (auto-checked):** **12** kits built + **25** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **13** kits built + **24** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---

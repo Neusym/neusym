@@ -1,0 +1,41 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/artifacts"
+    },
+    {
+      "path": "../../../contracts/blobs"
+    },
+    {
+      "path": "../../../contracts/secrets"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/blobs/memory"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

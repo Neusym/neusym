@@ -11,6 +11,7 @@
     "blobs@1"
   ],
   "optional": [
+    "secrets@1",
     "tools@1"
   ],
   "owns": [
@@ -25,8 +26,30 @@
           "fields": [
             "sha256"
           ]
+        },
+        {
+          "name": "by_key",
+          "fields": [
+            "key"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
+    },
+    {
+      "name": "artifact_heads",
+      "indexes": []
     }
   ],
   "runs": [],

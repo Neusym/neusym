@@ -1,0 +1,336 @@
+import {
+  ARTIFACTS_CONTRACT,
+  ARTIFACTS_PORT,
+  type ArtifactKind,
+  type ArtifactRecord,
+  type ArtifactWithContent,
+  type ArtifactsPort,
+  type ListArtifactsFilter,
+  type SaveArtifactInput,
+  type SaveArtifactResult,
+} from '@nsym/contract-artifacts';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import {
+  StoreError,
+  stableHash,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+} from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const ARTIFACTS_KIT: KitManifest = kitJson as KitManifest;
+
+const ARTIFACTS_COLLECTION = 'artifacts' as const;
+const ARTIFACT_HEADS_COLLECTION = 'artifact_heads' as const;
+const VALID_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
+const MAX_CAS_RETRIES = 6;
+
+interface ArtifactHead {
+  readonly key: string;
+  readonly latestVersion: number;
+  readonly latestArtifactId: string;
+  readonly latestSha256: string;
+  readonly latestKind: ArtifactKind;
+  readonly updatedAt: string;
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+function headDocId(key: string): string {
+  return `head_${stableHash(key)}`;
+}
+
+function isTextContentType(contentType: string): boolean {
+  const lower = contentType.toLowerCase();
+  return lower.startsWith('text/') || lower.includes('json') || lower.includes('xml') || lower.includes('yaml');
+}
+
+export const artifactsKit: KitDefinition = {
+  manifest: ARTIFACTS_KIT,
+  contracts: {
+    ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+  },
+  create(handles) {
+    const blobs = handles.requirePort<BlobsEngine>(BLOBS_PORT);
+
+    const artifactsPort: ArtifactsPort = {
+      async saveArtifact(ctx: RuntimeContext, input: SaveArtifactInput): Promise<SaveArtifactResult> {
+        const key = input.key.trim();
+        if (key.length === 0) {
+          throw new Error('Artifact key must be a non-empty string.');
+        }
+        const kind: ArtifactKind = input.kind ?? 'draft';
+        if (!VALID_KINDS.has(kind)) {
+          throw new Error(`Invalid artifact kind "${String(kind)}".`);
+        }
+
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        let safeContent: string | Uint8Array = input.content;
+        if (secrets) {
+          if (typeof input.content === 'string') {
+            safeContent = secrets.redactText(ctx, input.content);
+          } else if (input.contentType === undefined || isTextContentType(input.contentType)) {
+            const decoded = new TextDecoder().decode(input.content);
+            const redacted = secrets.redactText(ctx, decoded);
+            if (redacted !== decoded) {
+              safeContent = new TextEncoder().encode(redacted);
+            }
+          }
+        }
+        const safeMetadata =
+          input.metadata !== undefined
+            ? secrets
+              ? (secrets.redactValue(ctx, input.metadata) as Readonly<Record<string, unknown>>)
+              : { ...input.metadata }
+            : undefined;
+
+        const storedBlob = await blobs.put(
+          safeContent,
+          input.contentType !== undefined ? { contentType: input.contentType } : undefined
+        );
+
+        const store = handles.storeFor(ctx);
+        const hId = headDocId(key);
+
+        for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+          const existingHead = await store.get<ArtifactHead>(ARTIFACT_HEADS_COLLECTION, hId);
+
+          // Content-addressed deduplication: identical content & kind on latest version returns existing version.
+          if (
+            existingHead &&
+            existingHead.data.latestSha256 === storedBlob.sha256 &&
+            existingHead.data.latestKind === kind
+          ) {
+            const latest = await store.get<ArtifactRecord>(ARTIFACTS_COLLECTION, existingHead.data.latestArtifactId);
+            if (latest) {
+              return { artifact: latest.data, deduplicated: true };
+            }
+          }
+
+          const nextVersion = (existingHead?.data.latestVersion ?? 0) + 1;
+          const id = `art_${stableHash([key, nextVersion, storedBlob.sha256]).slice(0, 16)}`;
+          const now = ctx.nowIso();
+          const taskId = input.taskId ?? ctx.taskId;
+          const runId = input.runId ?? ctx.runId;
+
+          const record: ArtifactRecord = {
+            id,
+            key,
+            version: nextVersion,
+            tenantId: ctx.tenantId,
+            kind,
+            contentType: storedBlob.contentType,
+            sha256: storedBlob.sha256,
+            sizeBytes: storedBlob.sizeBytes,
+            ...(taskId !== undefined ? { taskId } : {}),
+            ...(runId !== undefined ? { runId } : {}),
+            ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
+            ...(input.evidenceIds !== undefined ? { evidenceIds: [...input.evidenceIds] } : {}),
+            ...(safeMetadata !== undefined ? { metadata: safeMetadata } : {}),
+            ...(existingHead ? { previousVersionId: existingHead.data.latestArtifactId } : {}),
+            createdAt: now,
+          };
+
+          const nextHead: ArtifactHead = {
+            key,
+            latestVersion: nextVersion,
+            latestArtifactId: id,
+            latestSha256: storedBlob.sha256,
+            latestKind: kind,
+            updatedAt: now,
+          };
+
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: ARTIFACTS_COLLECTION,
+                  id,
+                  data: record as unknown as Record<string, unknown>,
+                  expectedVersion: 0,
+                },
+                {
+                  kind: 'put',
+                  collection: ARTIFACT_HEADS_COLLECTION,
+                  id: hId,
+                  data: nextHead as unknown as Record<string, unknown>,
+                  expectedVersion: existingHead?.version ?? 0,
+                },
+              ],
+            });
+            return { artifact: record, deduplicated: false };
+          } catch (err) {
+            if (isCasConflict(err)) continue;
+            throw err;
+          }
+        }
+
+        throw new Error(`Failed to save artifact "${key}" after ${MAX_CAS_RETRIES} concurrent CAS attempts.`);
+      },
+
+      async getArtifact(ctx: RuntimeContext, id: string): Promise<ArtifactRecord | undefined> {
+        const doc = await handles.storeFor(ctx).get<ArtifactRecord>(ARTIFACTS_COLLECTION, id);
+        return doc?.data;
+      },
+
+      async getArtifactContent(ctx: RuntimeContext, id: string): Promise<ArtifactWithContent | undefined> {
+        const artifact = await artifactsPort.getArtifact(ctx, id);
+        if (!artifact) return undefined;
+        const blob = await blobs.get(artifact.sha256);
+        if (!blob) return undefined;
+        return {
+          artifact,
+          content: blob.data,
+          ...(isTextContentType(artifact.contentType) ? { text: new TextDecoder().decode(blob.data) } : {}),
+        };
+      },
+
+      async getLatestByKey(ctx: RuntimeContext, key: string): Promise<ArtifactRecord | undefined> {
+        const store = handles.storeFor(ctx);
+        const trimmedKey = key.trim();
+        const head = await store.get<ArtifactHead>(ARTIFACT_HEADS_COLLECTION, headDocId(trimmedKey));
+        if (!head) return undefined;
+        const doc = await store.get<ArtifactRecord>(ARTIFACTS_COLLECTION, head.data.latestArtifactId);
+        return doc?.data;
+      },
+
+      async listVersions(ctx: RuntimeContext, key: string): Promise<readonly ArtifactRecord[]> {
+        const trimmedKey = key.trim();
+        const docs = await handles
+          .storeFor(ctx)
+          .query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_key', values: [trimmedKey] });
+        return docs.map((d) => d.data).sort((a, b) => a.version - b.version);
+      },
+
+      async listArtifacts(ctx: RuntimeContext, filter?: ListArtifactsFilter): Promise<readonly ArtifactRecord[]> {
+        const store = handles.storeFor(ctx);
+        const filterKey = filter?.key?.trim();
+        const docs =
+          filterKey !== undefined
+            ? await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_key', values: [filterKey] })
+            : filter?.taskId !== undefined
+              ? await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_task', values: [filter.taskId] })
+              : await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, {
+                  index: 'by_tenant',
+                  values: [ctx.tenantId],
+                });
+
+        return docs
+          .map((d) => d.data)
+          .filter((a) => {
+            if (filterKey !== undefined && a.key !== filterKey) return false;
+            if (filter?.taskId !== undefined && a.taskId !== filter.taskId) return false;
+            if (filter?.goalId !== undefined && a.goalId !== filter.goalId) return false;
+            if (filter?.kind !== undefined && a.kind !== filter.kind) return false;
+            return true;
+          })
+          .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.version - b.version));
+      },
+    };
+
+    return {
+      ports: {
+        [ARTIFACTS_PORT]: artifactsPort,
+      },
+      start() {
+        const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
+        if (!tools) return;
+
+        if (!tools.getTool('artifacts.save')) {
+          tools.registerTool({
+            name: 'artifacts.save',
+            description: 'Save a versioned immutable draft or evidence artifact (deduplicates identical content).',
+            effect: 'draft',
+            inputSchema: {
+              type: 'object',
+              required: ['key', 'content'],
+              additionalProperties: false,
+              properties: {
+                key: { type: 'string', minLength: 1 },
+                content: { type: 'string' },
+                kind: { type: 'string', enum: ['draft', 'evidence', 'report', 'data'] },
+                contentType: { type: 'string', minLength: 1 },
+                goalId: { type: 'string', minLength: 1 },
+              },
+            },
+            async execute(args, env) {
+              const saved = await artifactsPort.saveArtifact(env.ctx, {
+                key: args.key as string,
+                content: args.content as string,
+                ...(args.kind !== undefined ? { kind: args.kind as ArtifactKind } : {}),
+                ...(args.contentType !== undefined ? { contentType: args.contentType as string } : {}),
+                ...(args.goalId !== undefined ? { goalId: args.goalId as string } : {}),
+              });
+              return {
+                untrusted: false,
+                data: {
+                  artifactId: saved.artifact.id,
+                  key: saved.artifact.key,
+                  version: saved.artifact.version,
+                  kind: saved.artifact.kind,
+                  sha256: saved.artifact.sha256,
+                  deduplicated: saved.deduplicated,
+                },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool('artifacts.read')) {
+          tools.registerTool({
+            name: 'artifacts.read',
+            description: 'Read a stored artifact by id or latest version by key.',
+            effect: 'read',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                id: { type: 'string', minLength: 1 },
+                key: { type: 'string', minLength: 1 },
+              },
+            },
+            async execute(args, env) {
+              const id =
+                typeof args.id === 'string'
+                  ? args.id
+                  : typeof args.key === 'string'
+                    ? (await artifactsPort.getLatestByKey(env.ctx, args.key))?.id
+                    : undefined;
+              if (!id) {
+                return { untrusted: false, data: { found: false } };
+              }
+              const loaded = await artifactsPort.getArtifactContent(env.ctx, id);
+              if (!loaded) {
+                return { untrusted: false, data: { found: false } };
+              }
+              return {
+                untrusted: false,
+                data: {
+                  found: true,
+                  artifactId: loaded.artifact.id,
+                  key: loaded.artifact.key,
+                  version: loaded.artifact.version,
+                  kind: loaded.artifact.kind,
+                  sha256: loaded.artifact.sha256,
+                  ...(loaded.text !== undefined ? { text: loaded.text } : {}),
+                },
+              };
+            },
+          });
+        }
+      },
+    };
+  },
+};
+
+export function createArtifactsKit(): KitDefinition {
+  return artifactsKit;
+}
+
+export default artifactsKit;
