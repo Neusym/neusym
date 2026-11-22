@@ -2,7 +2,7 @@
   "port": "approvals@1",
   "kind": "kit",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Human approval inbox bound to exact parameters, goal revision, and target state.",
   "capabilities": []
 }

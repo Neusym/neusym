@@ -195,6 +195,9 @@
     },
     {
       "path": "./kits/assurance/audit-ledger"
+    },
+    {
+      "path": "./contracts/approvals"
     }
   ]
 }

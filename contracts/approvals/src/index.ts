@@ -1,0 +1,195 @@
+import assert from 'node:assert/strict';
+import { sha256Hex, stableJson, type PortContract, type RuntimeContext } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const APPROVALS_PORT = 'approvals@1' as const;
+
+export const APPROVALS_CONTRACT: PortContract = {
+  port: APPROVALS_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'expired';
+
+export interface ApprovalRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly status: ApprovalStatus;
+  readonly toolName: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  /** SHA-256 digest of `{ toolName, args }` so approvals bind strictly to exact parameters. */
+  readonly paramsHash: string;
+  /** SHA-256 digest binding parameters, goal, goalRevision, and optional targetStateHash. */
+  readonly bindingHash: string;
+  readonly opKey?: string;
+  readonly goalId?: string;
+  readonly goalRevision?: number;
+  readonly targetStateHash?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly policyVersion: string;
+  readonly requestedBy?: string;
+  readonly reason?: string;
+  /** Single-use `commit` grant id issued via `grants@1` when approved. */
+  readonly grantId?: string;
+  /** Number of times this approval has been consumed by an authorized commit action. */
+  readonly usedCount?: number;
+  readonly decidedBy?: string;
+  readonly decisionReason?: string;
+  readonly staleReason?: string;
+  readonly expiresAtMs?: number;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly decidedAt?: string;
+}
+
+export interface RequestApprovalInput {
+  id?: string;
+  toolName: string;
+  args: Readonly<Record<string, unknown>>;
+  opKey?: string;
+  goalId?: string;
+  goalRevision?: number;
+  targetStateHash?: string;
+  taskId?: string;
+  runId?: string;
+  policyVersion?: string;
+  reason?: string;
+  expiresAtMs?: number;
+}
+
+export interface DecideApprovalInput {
+  decision: 'approved' | 'rejected';
+  reason?: string;
+  /** Current target-state hash verified against `approval.targetStateHash` if bound. */
+  currentTargetStateHash?: string;
+}
+
+export interface ListApprovalsFilter {
+  status?: ApprovalStatus;
+  goalId?: string;
+  taskId?: string;
+}
+
+export function approvalParamsHash(toolName: string, args: Readonly<Record<string, unknown>>): string {
+  return sha256Hex(stableJson({ toolName, args }));
+}
+
+export function approvalBindingHash(input: {
+  toolName: string;
+  args: Readonly<Record<string, unknown>>;
+  goalId?: string;
+  goalRevision?: number;
+  targetStateHash?: string;
+}): string {
+  return sha256Hex(
+    stableJson({
+      toolName: input.toolName,
+      args: input.args,
+      goalId: input.goalId ?? null,
+      goalRevision: input.goalRevision ?? null,
+      targetStateHash: input.targetStateHash ?? null,
+    })
+  );
+}
+
+export interface ApprovalsPort {
+  requestApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord>;
+  decideApproval(ctx: RuntimeContext, approvalId: string, input: DecideApprovalInput): Promise<ApprovalRecord>;
+  getApproval(ctx: RuntimeContext, approvalId: string): Promise<ApprovalRecord | undefined>;
+  listApprovals(ctx: RuntimeContext, filter?: ListApprovalsFilter): Promise<readonly ApprovalRecord[]>;
+}
+
+export interface ApprovalsContractFixture {
+  approvals: ApprovalsPort;
+  requesterCtx: RuntimeContext;
+  approverCtx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  cleanup?: () => Promise<void> | void;
+}
+
+export interface ApprovalsContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildApprovalsContractCases(
+  createFixture: () => Promise<ApprovalsContractFixture> | ApprovalsContractFixture
+): readonly ApprovalsContractCase[] {
+  return [
+    {
+      name: 'creates bound pending approval, refuses self-approval, and approves via distinct actor with grant',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const req = await fixture.approvals.requestApproval(fixture.requesterCtx, {
+            toolName: 'bank.send_payment',
+            args: { to: 'vendor-1', amount: 500 },
+            opKey: 'pay:1',
+            targetStateHash: 'state-v1',
+            reason: 'Monthly invoice payout',
+          });
+          assert.equal(req.status, 'pending');
+          assert.equal(req.paramsHash, approvalParamsHash('bank.send_payment', { to: 'vendor-1', amount: 500 }));
+
+          // Tenant isolation
+          assert.equal(await fixture.approvals.getApproval(fixture.otherTenantCtx, req.id), undefined);
+
+          // Self-approval forbidden by default
+          await assert.rejects(
+            () => fixture.approvals.decideApproval(fixture.requesterCtx, req.id, { decision: 'approved' }),
+            /self-approval/i
+          );
+
+          // Approver approves with matching targetStateHash
+          const approved = await fixture.approvals.decideApproval(fixture.approverCtx, req.id, {
+            decision: 'approved',
+            currentTargetStateHash: 'state-v1',
+          });
+          assert.equal(approved.status, 'approved');
+          assert.equal(approved.decidedBy, fixture.approverCtx.actorId);
+          assert.ok(approved.grantId, 'approving must issue a bound grantId');
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'marks approval stale when targetStateHash mismatches on decision and records rejection reason',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const req1 = await fixture.approvals.requestApproval(fixture.requesterCtx, {
+            toolName: 'bank.send_payment',
+            args: { to: 'vendor-2', amount: 200 },
+            targetStateHash: 'hash-before',
+          });
+          await assert.rejects(
+            () =>
+              fixture.approvals.decideApproval(fixture.approverCtx, req1.id, {
+                decision: 'approved',
+                currentTargetStateHash: 'hash-after',
+              }),
+            /target state/i
+          );
+          assert.equal((await fixture.approvals.getApproval(fixture.approverCtx, req1.id))?.status, 'stale');
+
+          const req2 = await fixture.approvals.requestApproval(fixture.requesterCtx, {
+            toolName: 'bank.send_payment',
+            args: { to: 'vendor-3', amount: 900 },
+          });
+          const rejected = await fixture.approvals.decideApproval(fixture.approverCtx, req2.id, {
+            decision: 'rejected',
+            reason: 'Amount exceeds vendor PO',
+          });
+          assert.equal(rejected.status, 'rejected');
+          assert.equal(rejected.decisionReason, 'Amount exceeds vendor PO');
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+  ];
+}
