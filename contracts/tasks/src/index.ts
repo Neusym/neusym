@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type {
   CaptureLevel,
+  ExecutionMode,
   ContextItem,
   EventContract,
   ExtensionPointContract,
@@ -29,6 +30,21 @@ export const EVENT_TASK_CHANGED = 'task.changed' as const;
  * timers, child tasks) and consumed by `tasks@1`, which owns the wait/signal protocol.
  */
 export const EVENT_SIGNAL_RESOLVED = 'signal.resolved' as const;
+
+/**
+ * Guard denial code returned on `task.complete` when an external operation for the task has an
+ * unresolved (`UNKNOWN` or `PREPARED`) outcome. `tasks@1` `completeTask` transitions a running
+ * task to `reconciling` on this code rather than failing or completing it.
+ */
+export const COMPLETION_NEEDS_RECONCILIATION = 'OPERATION_OUTCOME_UNKNOWN' as const;
+
+/**
+ * Context item kind reserved for a task's own prompt, which the executor adds itself. `createTask`
+ * refuses context items of this kind or with an id starting `TASK_PROMPT_ITEM_ID_PREFIX`, so no
+ * context item can pose as the prompt.
+ */
+export const TASK_PROMPT_CONTEXT_KIND = 'prompt' as const;
+export const TASK_PROMPT_ITEM_ID_PREFIX = 'prompt:' as const;
 
 /** The extension points this contract owns. */
 export const TASKS_POINTS: readonly ExtensionPointContract[] =
@@ -118,8 +134,28 @@ export interface TaskRecord {
    * names one) wakes it: it goes back to `queued`, keeping its open run, and is resumed from there.
    */
   waitingFor?: { kind: string; ref: string };
-  /** The signal that last woke the task, so its run can see the outcome (an approval's answer). */
-  signal?: { kind: string; ref: string; outcome?: string };
+  /**
+   * The signal that last woke the task, so its run can see the outcome (an approval's answer), and
+   * `resolvedBy`, the actor the `signal.resolved` was committed for (the approver). The resolver is
+   * on the record only: the woken run still acts for the task's own `actorId`. `resolutionId` names
+   * the resolution (the `signal.resolved` event id), so a second resolution of the same kind and ref
+   * reads as new. One resolution wakes a task once: a later park on the same kind and ref waits for
+   * a new one.
+   */
+  signal?: { kind: string; ref: string; outcome?: string; resolvedBy?: string; resolutionId?: string };
+  /**
+   * How many times in a row the executor put the running task back in the queue on a transient
+   * refusal (`running` -> `queued` with a `haltCode`, such as `TOKENS_RESERVED`), as it counted
+   * them. Set only while the task is queued that way; a worker backs off longer each time.
+   */
+  requeues?: number;
+  /**
+   * The actor the task was created for (from the creating context). Every run acts for this actor,
+   * whoever resumes it: a worker running a task woken by someone else's `signal.resolved` acts for
+   * the requester, never for the resolver, and `runTask` refuses a context for another actor
+   * (`TASK_ACTOR_MISMATCH`).
+   */
+  actorId?: string;
   /**
    * JSON Schema (the subset `@nsym/sdk` `validateJsonValue` enforces) the structured output must
    * match. When set, `completeTask` refuses a completion without matching `structuredOutput`.
@@ -137,6 +173,12 @@ export interface TaskRecord {
    * most this, whoever resumes it.
    */
   capture?: CaptureLevel;
+  /**
+   * The mode the task was created in, when not `live` (an `evals` replay is `shadow`). Every run of
+   * the task runs in this mode, whoever resumes it, so a replay task resumed by a live caller still
+   * has its tool calls answered from the recording and never reaches a live tool.
+   */
+  mode?: ExecutionMode;
   createdAt: string;
   updatedAt: string;
 }
@@ -207,6 +249,8 @@ export interface TaskChangedPayload {
   readonly status: TaskStatus;
   readonly runId?: string;
   readonly haltCode?: string;
+  /** The task's goal, if it has one (with `taskId`, what `budgetScopeFor` charges the task to). */
+  readonly goalId?: string;
 }
 
 export interface SignalResolvedPayload {
@@ -232,12 +276,13 @@ export interface TasksPort {
    * Moves a task along the task state machine. Illegal moves throw (terminal states never change),
    * and `completed` is not accepted here: completion goes through `completeTask` so the
    * `output.release` and `task.complete` guards always run. Output is never stored here either.
+   * `requeues` (a non-negative integer) is accepted only with `queued`.
    */
   transitionTask(
     ctx: RuntimeContext,
     taskId: string,
     status: TaskStatus,
-    patch?: Partial<Pick<TaskRecord, 'haltReason' | 'haltCode' | 'waitingFor'>>
+    patch?: Partial<Pick<TaskRecord, 'haltReason' | 'haltCode' | 'waitingFor' | 'requeues'>>
   ): Promise<TaskRecord>;
   /**
    * The only way to finish a task with an answer. Refuses an empty answer, structured output that
