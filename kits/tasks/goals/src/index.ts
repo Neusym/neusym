@@ -1,0 +1,260 @@
+import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
+import {
+  EVENT_GOAL_REVISED,
+  GOALS_CONTRACT,
+  GOALS_EVENTS,
+  GOALS_PORT,
+  type CreateGoalInput,
+  type GoalKind,
+  type GoalRecord,
+  type GoalRevisedPayload,
+  type GoalStatus,
+  type GoalsPort,
+  type ReviseGoalInput,
+} from '@nsym/contract-goals';
+import {
+  StoreError,
+  type ContextItem,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+} from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const GOALS_KIT: KitManifest = kitJson as KitManifest;
+
+const GOALS_COLLECTION = 'goals' as const;
+const GOAL_KINDS: ReadonlySet<GoalKind> = new Set(['finite', 'continuous']);
+const GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
+
+function validateCriteria(criteria: readonly { id: string; description: string; minEvidenceCount?: number }[] | undefined): void {
+  if (!criteria) return;
+  const seen = new Set<string>();
+  for (const c of criteria) {
+    if (typeof c.id !== 'string' || c.id.trim().length === 0 || seen.has(c.id)) {
+      throw new Error(`Goal acceptanceCriteria must have unique non-empty ids (invalid: "${String(c.id)}").`);
+    }
+    seen.add(c.id);
+    if (c.minEvidenceCount !== undefined && (!Number.isInteger(c.minEvidenceCount) || c.minEvidenceCount < 0)) {
+      throw new Error(`Goal criterion "${c.id}" minEvidenceCount must be a non-negative integer.`);
+    }
+  }
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+export const goalsKit: KitDefinition = {
+  manifest: GOALS_KIT,
+  contracts: {
+    ports: [GOALS_CONTRACT],
+    points: [...EXECUTOR_POINTS],
+    events: [...GOALS_EVENTS],
+  },
+  create(handles) {
+    const goalsPort: GoalsPort = {
+      async createGoal(ctx: RuntimeContext, input: CreateGoalInput): Promise<GoalRecord> {
+        const title = input.title.trim();
+        if (title.length === 0) {
+          throw new Error('Goal title must be a non-empty string.');
+        }
+        const kind: GoalKind = input.kind ?? 'finite';
+        if (!GOAL_KINDS.has(kind)) {
+          throw new Error(`Invalid goal kind "${String(kind)}".`);
+        }
+        validateCriteria(input.acceptanceCriteria);
+
+        const store = handles.storeFor(ctx);
+        const id = input.id?.trim() || handles.ids.next('goal');
+        const now = ctx.nowIso();
+        const record: GoalRecord = {
+          id,
+          tenantId: ctx.tenantId,
+          title,
+          ...(input.description !== undefined ? { description: input.description } : {}),
+          kind,
+          status: 'active',
+          revision: 1,
+          scope: input.scope ? { ...input.scope } : {},
+          acceptanceCriteria: input.acceptanceCriteria ? input.acceptanceCriteria.map((c) => ({ ...c })) : [],
+          requireEvidence: input.requireEvidence ?? true,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: GOALS_COLLECTION,
+              id,
+              data: record as unknown as Record<string, unknown>,
+              expectedVersion: 0,
+            },
+          ],
+        });
+        return record;
+      },
+
+      async getGoal(ctx: RuntimeContext, goalId: string): Promise<GoalRecord | undefined> {
+        const doc = await handles.storeFor(ctx).get<GoalRecord>(GOALS_COLLECTION, goalId);
+        return doc?.data;
+      },
+
+      async listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus }): Promise<readonly GoalRecord[]> {
+        const store = handles.storeFor(ctx);
+        const docs =
+          filter?.status !== undefined
+            ? await store.query<GoalRecord>(GOALS_COLLECTION, { index: 'by_status', values: [filter.status] })
+            : await store.query<GoalRecord>(GOALS_COLLECTION, { index: 'by_tenant', values: [ctx.tenantId] });
+        return docs.map((d) => d.data);
+      },
+
+      async reviseGoal(ctx: RuntimeContext, goalId: string, patch: ReviseGoalInput): Promise<GoalRecord> {
+        validateCriteria(patch.acceptanceCriteria);
+        const store = handles.storeFor(ctx);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const existing = await store.get<GoalRecord>(GOALS_COLLECTION, goalId);
+          if (!existing) {
+            throw new Error(`Goal "${goalId}" was not found.`);
+          }
+          if (existing.data.status === 'cancelled') {
+            throw new Error(`Goal "${goalId}" is cancelled and cannot be revised.`);
+          }
+          if (patch.expectedRevision !== undefined && existing.data.revision !== patch.expectedRevision) {
+            throw new Error(
+              `Goal "${goalId}" revision conflict: expected revision ${patch.expectedRevision}, actual ${existing.data.revision}.`
+            );
+          }
+          const nextTitle = patch.title !== undefined ? patch.title.trim() : existing.data.title;
+          if (nextTitle.length === 0) {
+            throw new Error('Goal title must be a non-empty string.');
+          }
+          const previousRevision = existing.data.revision;
+          const nextRevision = previousRevision + 1;
+          const updated: GoalRecord = {
+            ...existing.data,
+            title: nextTitle,
+            ...(patch.description !== undefined ? { description: patch.description } : {}),
+            scope: patch.scope !== undefined ? { ...patch.scope } : existing.data.scope,
+            acceptanceCriteria:
+              patch.acceptanceCriteria !== undefined
+                ? patch.acceptanceCriteria.map((c) => ({ ...c }))
+                : existing.data.acceptanceCriteria,
+            requireEvidence:
+              patch.requireEvidence !== undefined ? patch.requireEvidence : existing.data.requireEvidence,
+            revision: nextRevision,
+            updatedAt: ctx.nowIso(),
+          };
+          const payload: GoalRevisedPayload = {
+            goalId,
+            revision: nextRevision,
+            previousRevision,
+          };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: GOALS_COLLECTION,
+                  id: goalId,
+                  data: updated as unknown as Record<string, unknown>,
+                  expectedVersion: existing.version,
+                },
+              ],
+              events: [
+                {
+                  type: EVENT_GOAL_REVISED,
+                  source: GOALS_KIT.id,
+                  traceId: ctx.traceId,
+                  payload,
+                },
+              ],
+            });
+            return updated;
+          } catch (err) {
+            if (isCasConflict(err) && patch.expectedRevision === undefined) continue;
+            throw err;
+          }
+        }
+        throw new Error(`Goal "${goalId}" could not be revised after repeated concurrent updates.`);
+      },
+
+      async setGoalStatus(ctx: RuntimeContext, goalId: string, status: GoalStatus): Promise<GoalRecord> {
+        if (!GOAL_STATUSES.has(status)) {
+          throw new Error(`Invalid goal status "${String(status)}".`);
+        }
+        const store = handles.storeFor(ctx);
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const existing = await store.get<GoalRecord>(GOALS_COLLECTION, goalId);
+          if (!existing) {
+            throw new Error(`Goal "${goalId}" was not found.`);
+          }
+          const updated: GoalRecord = {
+            ...existing.data,
+            status,
+            updatedAt: ctx.nowIso(),
+          };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: GOALS_COLLECTION,
+                  id: goalId,
+                  data: updated as unknown as Record<string, unknown>,
+                  expectedVersion: existing.version,
+                },
+              ],
+            });
+            return updated;
+          } catch (err) {
+            if (isCasConflict(err)) continue;
+            throw err;
+          }
+        }
+        throw new Error(`Goal "${goalId}" status update failed after repeated concurrent updates.`);
+      },
+    };
+
+    return {
+      ports: {
+        [GOALS_PORT]: goalsPort,
+      },
+      collectors: {
+        'goal-summary': async (ctx: RuntimeContext, input: ContextBuildInput): Promise<readonly ContextItem[]> => {
+          if (!input?.goalId) return [];
+          const goal = await goalsPort.getGoal(ctx, input.goalId);
+          if (!goal) return [];
+          return [
+            {
+              id: `goal:${goal.id}:r${goal.revision}`,
+              source: 'system',
+              tenantId: ctx.tenantId,
+              kind: 'goal_summary',
+              content: {
+                goalId: goal.id,
+                title: goal.title,
+                ...(goal.description !== undefined ? { description: goal.description } : {}),
+                kind: goal.kind,
+                status: goal.status,
+                revision: goal.revision,
+                scope: goal.scope,
+                acceptanceCriteria: goal.acceptanceCriteria,
+                requireEvidence: goal.requireEvidence,
+              },
+              tainted: false,
+            },
+          ];
+        },
+      },
+    };
+  },
+};
+
+export function createGoalsKit(): KitDefinition {
+  return goalsKit;
+}
+
+export default goalsKit;

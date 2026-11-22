@@ -92,7 +92,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | Section (`kits/<section>/`) | Kits | Built | Designed, not built | Optional or shelved |
 |---|---:|---|---|---|
 | `runtime` (Runtime) | 8 | `harness`, `worker-pool` | `operation-journal`, `resilience`, `sandbox`, `scheduler` | `outbox` *(shelved)*, `saga` |
-| `tasks` (Tasks) | 5 | `completion-gate`, `intake`, `tasks` | `goals`, `planner` | — |
+| `tasks` (Tasks) | 5 | `completion-gate`, `goals`, `intake`, `tasks` | `planner` | — |
 | `knowledge` (Knowledge) | 11 | — | `ingestion`, `lineage`, `memory`, `ontology`, `retrieval`, `search-keyword` | `digital-twin`, `knowledge-graph`, `memory-consolidation`, `search-graph`, `search-vector` |
 | `model` (Model) | 3 | — | `skills` | `model-registry`, `model-router` |
 | `reasoning` (Reasoning) | 4 | `validators` | `rules` | `reasoner`, `solver` |
@@ -101,7 +101,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `collaboration` (Collaboration) | 5 | `artifacts` | `delegation`, `workspace-ui` | `a2a-bridge`, `blackboard` |
 | `assurance` (Assurance) | 5 | `diagnostics`, `evals`, `observability` | `audit-ledger`, `release-manager` | — |
 
-**Catalog accounting (auto-checked):** **15** kits built + **22** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **16** kits built + **21** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---

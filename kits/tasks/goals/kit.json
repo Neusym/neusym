@@ -21,6 +21,12 @@
           "fields": [
             "status"
           ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
     }

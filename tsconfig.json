@@ -167,6 +167,9 @@
       "path": "./engines/blobs/fs"
     },
     {
+      "path": "./kits/tasks/goals"
+    },
+    {
       "path": "./kits/collaboration/artifacts"
     },
     {
