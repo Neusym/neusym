@@ -15,6 +15,9 @@
       "path": "../../../contracts/evals"
     },
     {
+      "path": "../../../contracts/executor"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {

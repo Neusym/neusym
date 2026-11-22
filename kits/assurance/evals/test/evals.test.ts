@@ -4,11 +4,15 @@ import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@nsym/co
 import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@nsym/contract-diagnostics';
 import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@nsym/contract-evals';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import {
+  collectStrings,
   EMPTY_CONFIG_SCHEMA,
   type ActionProposal,
+  type ContextItem,
   type EngineDefinition,
   type KitDefinition,
   type RuntimeContext,
@@ -169,15 +173,92 @@ function createWorld() {
   };
 }
 
-async function bootEvals(kitConfig?: Record<string, unknown>) {
+/** A `context.build` filter that keeps every tool result mentioning `marker` from the model, as tenancy's DLP does. */
+function dlpFilterKit(marker: string): KitDefinition {
+  return {
+    manifest: {
+      id: 'dlp-stub',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [{ point: POINT_CONTEXT_BUILD, kind: 'filter', stage: 'drop-foreign', phase: 'isolate', optional: true }],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { points: EXECUTOR_POINTS },
+    create() {
+      return {
+        filters: {
+          'drop-foreign': (_ctx: RuntimeContext, _input: unknown, items: readonly ContextItem[]) =>
+            items.filter((item) => !collectStrings(item.content).some((text) => text.includes(marker))),
+        },
+      };
+    },
+  };
+}
+
+/** A `context.build` filter that fails (as a store read inside a real filter can) on what evals records. */
+function throwingFilterKit(): KitDefinition {
+  const base = dlpFilterKit('unused');
+  return {
+    ...base,
+    manifest: {
+      ...base.manifest,
+      id: 'throwing-filter',
+      contributes: [{ point: POINT_CONTEXT_BUILD, kind: 'filter', stage: 'explode', phase: 'isolate', optional: true }],
+    },
+    create() {
+      return {
+        filters: {
+          explode: (_ctx: RuntimeContext, _input: unknown, items: readonly ContextItem[]) => {
+            if (items.some((item) => item.id.startsWith('recorded:'))) throw new Error('filter store unavailable');
+            return items;
+          },
+        },
+      };
+    },
+  };
+}
+
+/** A `secrets@1` stand-in that scrubs one leased value. */
+function fakeSecrets(secret: string): SecretsPort {
+  const scrub = (text: string) => text.split(secret).join('[REDACTED]');
+  const scrubValue = (value: unknown): unknown =>
+    typeof value === 'string'
+      ? scrub(value)
+      : Array.isArray(value)
+        ? value.map(scrubValue)
+        : value !== null && typeof value === 'object'
+          ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, scrubValue(v)]))
+          : value;
+  return {
+    async registerRef() {},
+    async leaseForTarget() {
+      throw new Error('unused');
+    },
+    redactText: (_ctx, text) => scrub(text),
+    redactValue: <T>(_ctx: RuntimeContext, value: T) => scrubValue(value) as T,
+    containsSecret: (_ctx, text) => text.includes(secret),
+  };
+}
+
+async function bootEvals(
+  kitConfig?: Record<string, unknown>,
+  extra: { stubPorts?: Record<string, unknown>; extraKits?: KitDefinition[] } = {}
+) {
   const world = createWorld();
   const h = await bootKitInIsolation(evalsKit, {
     engineDefinitions: new Map<string, EngineDefinition>([
       ['store', memoryStoreEngine],
       ['bus', inprocBusEngine],
     ]),
-    stubPorts: { [TASKS_PORT]: world.tasksPort },
-    extraKits: [world.gatewayKit],
+    stubPorts: { [TASKS_PORT]: world.tasksPort, ...extra.stubPorts },
+    extraKits: [world.gatewayKit, ...(extra.extraKits ?? [])],
     ...(kitConfig ? { kitConfig } : {}),
   });
   const record = async (ctx: RuntimeContext, prompt: string, turns: readonly EvalsScriptTurn[]) => {
@@ -338,6 +419,209 @@ describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
     assert.equal((await evals.captureCase(ctx, { suite: 'later', runId: recent.runId })).recordedTools.length, 1);
     h.clock.advance(1);
     assert.equal((await evals.pruneRecordings(ctx, { olderThanDays: 0 })).removed, 1);
+    await h.stop();
+  });
+
+  it('records a tool result the context filters kept from the model as filtered, never its data, and replays it as a miss', async () => {
+    const MARKER = 'TENANT_B_SECRET_42';
+    const { h, world, record, evals } = await bootEvals(undefined, { extraKits: [dlpFilterKit(MARKER)] });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    world.setLiveTool((_ctx, args) => {
+      if (args.id === 'shared') return { data: { id: args.id, note: `record mentions ${MARKER}` }, untrusted: false };
+      if (args.id === 'boom') throw new Error(`lookup failed near ${MARKER}`);
+      return { data: { id: args.id }, untrusted: false };
+    });
+    const calls = [
+      { id: 'c1', toolName: 'lookup', args: { id: 'shared' } },
+      { id: 'c2', toolName: 'lookup', args: { id: 'boom' } },
+      { id: 'c3', toolName: 'lookup', args: { id: 'own' } },
+    ];
+    const rec = await record(ctx, 'Look it up', [{ toolCalls: calls }, { text: 'done' }]);
+    const evalCase = await evals.captureCase(ctx, { suite: 's', runId: rec.runId });
+    assert.deepEqual(evalCase.recordedTools, [
+      { toolName: 'lookup', args: { id: 'shared' }, status: 'filtered' },
+      { toolName: 'lookup', args: { id: 'boom' }, status: 'filtered' },
+      { toolName: 'lookup', args: { id: 'own' }, status: 'ok', data: { id: 'own' }, untrusted: false },
+    ]);
+    assert.ok(!JSON.stringify(await evals.listCases(ctx, 's')).includes(MARKER));
+
+    // A filtered call is one the recording never made: refused, and never sent to the live tool.
+    const liveBefore = world.liveToolCalls();
+    world.raws.length = 0;
+    world.script([{ toolCalls: [calls[0]!, calls[2]!] }, { text: 'done' }]);
+    const report = await evals.runSuite(ctx, 's');
+    assert.equal(report.cases[0]!.attempts[0]!.passed, true);
+    assert.equal(world.liveToolCalls(), liveBefore);
+    assert.deepEqual(world.raws, [{ data: { id: 'own' }, untrusted: false }]);
+    await h.stop();
+  });
+
+  it('answers a replay task from its recording, and records nothing, even when a live context resumes it', async () => {
+    const { h, world, record, evals } = await bootEvals();
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const rec = await record(ctx, 'Check item 7', [{ toolCalls: [{ id: 'c1', toolName: 'lookup', args: { id: '7' } }] }, { text: 'ok' }]);
+    await evals.captureCase(ctx, { suite: 's', runId: rec.runId });
+
+    // The replay's model call fails after its tool call: the shadow task stays resumable.
+    world.script([{ toolCalls: [{ id: 'r1', toolName: 'lookup', args: { id: '7' } }] }]);
+    const report = await evals.runSuite(ctx, 's');
+    const attempt = report.cases[0]!.attempts[0]!;
+    assert.ok(attempt.error !== undefined);
+    const liveBefore = world.liveToolCalls();
+
+    // Resumed under a live context, its calls are still answered from the recording or refused.
+    world.script([
+      { toolCalls: [{ id: 'r2', toolName: 'lookup', args: { id: '7' } }] },
+      { toolCalls: [{ id: 'r3', toolName: 'lookup', args: { id: '8' } }] },
+      { text: 'ok' },
+    ]);
+    await world.tasksPort.runTask(h.kernel.createContext({ tenantId: 't1' }), attempt.taskId);
+    assert.equal(world.liveToolCalls(), liveBefore);
+    const resumed = await world.tasksPort.getLatestRunForTask(ctx, attempt.taskId);
+    assert.equal(await h.store.get('t1', 'eval_recordings', resumed!.id), undefined);
+    await h.stop();
+  });
+
+  it('redacts the prompt, context items, answer and expected text a case keeps, and the answers a report keeps', async () => {
+    const SECRET = 'sk-live-77';
+    const { h, world, evals } = await bootEvals(
+      { autoCaptureSuite: 'rated-down' },
+      { stubPorts: { [SECRETS_PORT]: fakeSecrets(SECRET) } }
+    );
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const task = await world.tasksPort.createTask(ctx, {
+      prompt: `Rotate ${SECRET}`,
+      contextItems: [{ id: 'k', source: 'user', tenantId: 't1', kind: 'note', content: { key: SECRET }, tainted: false }],
+    });
+    world.script([{ text: `Rotated ${SECRET}` }]);
+    await world.tasksPort.runTask(ctx, task.id);
+    const run = await world.tasksPort.getLatestRunForTask(ctx, task.id);
+
+    const payload: FeedbackRecordedPayload = { feedbackId: 'fb-1', runId: run!.id, rating: 'down', labels: [], hasCorrection: false };
+    await world.gateway().storeFor(ctx).commit({
+      events: [{ type: EVENT_FEEDBACK_RECORDED, source: 'gateway-stub', traceId: ctx.traceId, payload }],
+    });
+    assert.equal((await h.kernel.drainEvents('t1')).failed, 0);
+    await evals.captureCase(ctx, { suite: 'manual', runId: run!.id, name: `about ${SECRET}`, expect: { outputIncludes: [SECRET] } });
+
+    world.script([{ text: `Rotated ${SECRET} again` }]);
+    const report = await evals.runSuite(ctx, 'rated-down');
+    const kept = JSON.stringify([
+      await evals.listCases(ctx, 'rated-down'),
+      await evals.listCases(ctx, 'manual'),
+      await evals.getReport(ctx, report.id),
+    ]);
+    assert.ok(!kept.includes(SECRET));
+    const [autoCase] = await evals.listCases(ctx, 'rated-down');
+    assert.deepEqual(
+      [autoCase!.input.prompt, autoCase!.baseline.output, autoCase!.expect.outputExcludes],
+      ['Rotate [REDACTED]', 'Rotated [REDACTED]', ['Rotated [REDACTED]']]
+    );
+    assert.equal(autoCase!.baselinePassed, false);
+    assert.equal(report.cases[0]!.attempts[0]!.outcome.output, 'Rotated [REDACTED] again');
+    await h.stop();
+  });
+
+  it('replays repeated identical tool calls in order, never calls live read for filtered entries, and rejects NaN repeats', async () => {
+    const MARKER = 'FOREIGN_TENANT_99';
+    const { h, world, record, evals } = await bootEvals(
+      { liveReadsOnMiss: true },
+      { extraKits: [dlpFilterKit(MARKER)] }
+    );
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    let pollCount = 0;
+    world.setLiveTool((_ctx, args) => {
+      if (args.id === 'poll') {
+        pollCount++;
+        return { data: { id: 'poll', state: pollCount === 1 ? 'pending' : 'ready' }, untrusted: false };
+      }
+      if (args.id === 'secret-foreign') {
+        return { data: { id: 'secret-foreign', note: MARKER }, untrusted: false };
+      }
+      return { data: { id: args.id }, untrusted: false };
+    });
+    const rec = await record(ctx, 'Poll twice', [
+      {
+        toolCalls: [
+          { id: 'c1', toolName: 'lookup', args: { id: 'poll' } },
+          { id: 'c2', toolName: 'lookup', args: { id: 'poll' } },
+          { id: 'c3', toolName: 'lookup', args: { id: 'secret-foreign' } },
+        ],
+      },
+      { text: 'ready' },
+    ]);
+    await evals.captureCase(ctx, { suite: 'seq', runId: rec.runId });
+
+    // Repeats: NaN must throw instead of running 0 attempts
+    await assert.rejects(() => evals.runSuite(ctx, 'seq', { repeats: Number.NaN }), /positive finite/);
+
+    // Replay: repeated identical calls get 'pending' then 'ready', and filtered entry NEVER calls live tool even with liveReadsOnMiss: true
+    const liveBefore = world.liveToolCalls();
+    world.raws.length = 0;
+    world.script([
+      {
+        toolCalls: [
+          { id: 'r1', toolName: 'lookup', args: { id: 'poll' } },
+          { id: 'r2', toolName: 'lookup', args: { id: 'poll' } },
+          { id: 'r3', toolName: 'lookup', args: { id: 'secret-foreign' } },
+          // Repeats past the recorded entries: the filtered call stays refused (never live, even with
+          // liveReadsOnMiss), and a third poll gets the last recorded answer again.
+          { id: 'r4', toolName: 'lookup', args: { id: 'secret-foreign' } },
+          { id: 'r5', toolName: 'lookup', args: { id: 'poll' } },
+        ],
+      },
+      { text: 'ready' },
+    ]);
+    const report = await evals.runSuite(ctx, 'seq');
+    assert.equal(report.cases[0]!.attempts[0]!.passed, true);
+    assert.equal(world.liveToolCalls(), liveBefore, 'filtered entry must never call live read tool');
+    assert.deepEqual(world.raws, [
+      { data: { id: 'poll', state: 'pending' }, untrusted: false },
+      { data: { id: 'poll', state: 'ready' }, untrusted: false },
+      { data: { id: 'poll', state: 'ready' }, untrusted: false },
+    ]);
+    await h.stop();
+  });
+
+  it('keeps the replay cursor on the binding, so a replay resumed later continues where it stopped', async () => {
+    const { h, world, record, evals } = await bootEvals();
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    let pollCount = 0;
+    world.setLiveTool(() => {
+      pollCount++;
+      return { data: { state: pollCount === 1 ? 'pending' : 'ready' }, untrusted: false };
+    });
+    const poll = { toolName: 'lookup', args: { id: 'poll' } };
+    const rec = await record(ctx, 'Poll until ready', [
+      { toolCalls: [{ id: 'c1', ...poll }] },
+      { toolCalls: [{ id: 'c2', ...poll }] },
+      { text: 'ready' },
+    ]);
+    await evals.captureCase(ctx, { suite: 'resume', runId: rec.runId });
+
+    // The replay polls once, then its model call fails: the shadow task stays resumable.
+    world.raws.length = 0;
+    world.script([{ toolCalls: [{ id: 'r1', ...poll }] }]);
+    const attempt = (await evals.runSuite(ctx, 'resume')).cases[0]!.attempts[0]!;
+    assert.ok(attempt.error !== undefined);
+    assert.deepEqual(world.raws, [{ data: { state: 'pending' }, untrusted: false }]);
+
+    // Resumed later, its next poll gets the second recorded answer, not the first one again.
+    world.raws.length = 0;
+    world.script([{ toolCalls: [{ id: 'r2', ...poll }] }, { text: 'ready' }]);
+    await world.tasksPort.runTask(h.kernel.createContext({ tenantId: 't1' }), attempt.taskId);
+    assert.deepEqual(world.raws, [{ data: { state: 'ready' }, untrusted: false }]);
+    await h.stop();
+  });
+
+  it('never lets a failing recording (a context filter that throws) break or mask the live tool call', async () => {
+    const { h, world, record } = await bootEvals(undefined, { extraKits: [throwingFilterKit()] });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    world.setLiveTool((_ctx, args) => ({ data: { id: args.id }, untrusted: false }));
+    world.raws.length = 0;
+    const rec = await record(ctx, 'Look it up', [{ toolCalls: [{ id: 'c1', toolName: 'lookup', args: { id: '1' } }] }, { text: 'done' }]);
+    assert.deepEqual(world.raws, [{ data: { id: '1' }, untrusted: false }], 'the live result still reaches the run');
+    assert.equal(await h.store.get('t1', 'eval_recordings', rec.runId), undefined, 'nothing recorded for the failed call');
     await h.stop();
   });
 });

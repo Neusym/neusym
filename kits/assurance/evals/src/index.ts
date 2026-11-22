@@ -18,12 +18,27 @@ import {
   type EvalVerdict,
   type RecordedToolCall,
 } from '@nsym/contract-evals';
+import {
+  CONTEXT_KIND_TOOL_OUTPUT,
+  EXECUTOR_POINTS,
+  POINT_CONTEXT_BUILD,
+  toolContextSource,
+  type ContextBuildInput,
+} from '@nsym/contract-executor';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import {
+  isTerminalTaskStatus,
+  TASKS_CONTRACT,
+  TASKS_PORT,
+  type RunRecord,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import {
   TOOLS_POINTS,
   type ActionExecuteInput,
   type ActionExecuteOutput,
+  type ToolInvocationResult,
 } from '@nsym/contract-tools';
 import {
   captureAllows,
@@ -31,11 +46,29 @@ import {
   narrowestCapture,
   stableJson,
   StoreError,
+  type ContextItem,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import {
+  checkErrorsHandled,
+  checkGroundedNumbers,
+  extractNumericClaims,
+  flattenSourceText,
+  runDeterministicTurnChecks,
+  type TurnCheckInput,
+} from './turn-checks.js';
+
+export {
+  checkErrorsHandled,
+  checkGroundedNumbers,
+  extractNumericClaims,
+  flattenSourceText,
+  runDeterministicTurnChecks,
+  type TurnCheckInput,
+};
 
 export const EVALS_KIT: KitManifest = kitJson as KitManifest;
 
@@ -68,6 +101,12 @@ interface EvalBinding {
   taskId: string;
   caseId: string;
   evalRunId: string;
+  /**
+   * How many recorded entries each distinct call (`toolName\0argsKey`) has consumed. Kept on the
+   * binding, not in memory, so a replay that parks (`waiting`) and resumes later, or in another
+   * process, continues where it stopped instead of re-reading the first entry.
+   */
+  cursors?: Record<string, number>;
 }
 
 /** The tool executions of one live run, in call order. */
@@ -96,8 +135,18 @@ function round(n: number): number {
   return Math.round(n * 1e6) / 1e6;
 }
 
+export interface ScoreOutcomeContext {
+  readonly prompt?: string;
+  readonly contextItems?: readonly ContextItem[];
+  readonly recordedTools?: readonly RecordedToolCall[];
+}
+
 /** Each expectation the outcome misses, in a sentence. Empty means the outcome passes. */
-export function scoreOutcome(expect: EvalExpectation, outcome: EvalOutcome): string[] {
+export function scoreOutcome(
+  expect: EvalExpectation,
+  outcome: EvalOutcome,
+  context?: ScoreOutcomeContext
+): string[] {
   const failures: string[] = [];
   const output = outcome.output ?? '';
   if (expect.status !== undefined && outcome.status !== expect.status) {
@@ -115,6 +164,22 @@ export function scoreOutcome(expect: EvalExpectation, outcome: EvalOutcome): str
   if (expect.maxSteps !== undefined && outcome.steps > expect.maxSteps) {
     failures.push(`took ${outcome.steps} steps, at most ${expect.maxSteps} allowed`);
   }
+  if (expect.requireGroundedNumbers !== undefined && expect.requireGroundedNumbers !== false) {
+    const minRatio = typeof expect.requireGroundedNumbers === 'number' ? expect.requireGroundedNumbers : undefined;
+    const sources: unknown[] = [
+      ...(context?.prompt !== undefined ? [context.prompt] : []),
+      ...(context?.contextItems ?? []).map((item) => item.content),
+      ...(context?.recordedTools ?? [])
+        .filter((t) => t.status === 'ok' && t.data !== undefined)
+        .map((t) => t.data),
+    ];
+    const check = checkGroundedNumbers(output, sources, minRatio !== undefined ? { minRatio } : {});
+    if (check.status === 'fail') failures.push(`grounded_numbers: ${check.note}`);
+  }
+  if (expect.requireErrorsHandled === true) {
+    const check = checkErrorsHandled(output, context?.recordedTools ?? []);
+    if (check.status === 'fail') failures.push(`errors_handled: ${check.note}`);
+  }
   return failures;
 }
 
@@ -124,8 +189,14 @@ function verdictOf(baselinePassed: boolean, passedAll: boolean): EvalVerdict {
 }
 
 function outcomeOf(task: TaskRecord, run: RunRecord | undefined): EvalOutcome {
+  // The same choice auto-capture makes for the rejected answer: an empty text falls back to the
+  // structured output, so a baseline rated down fails its own case.
   const output =
-    task.output ?? (task.structuredOutput !== undefined ? JSON.stringify(task.structuredOutput) : undefined);
+    task.output !== undefined && task.output.trim() !== ''
+      ? task.output
+      : task.structuredOutput !== undefined
+        ? JSON.stringify(task.structuredOutput)
+        : task.output;
   return {
     status: task.status,
     ...(task.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
@@ -138,11 +209,14 @@ export const evalsKit: KitDefinition = {
   manifest: EVALS_KIT,
   contracts: {
     ports: [EVALS_CONTRACT, TASKS_CONTRACT, SECRETS_CONTRACT],
-    points: TOOLS_POINTS,
+    points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
     events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS],
   },
   create(handles, config) {
     const autoCaptureSuite = config.autoCaptureSuite as string;
+    if (autoCaptureSuite !== '' && !SUITE_NAME.test(autoCaptureSuite)) {
+      throw new Error(`evals autoCaptureSuite "${autoCaptureSuite}" must be empty or match ${SUITE_NAME}.`);
+    }
     const maxRepeats = config.maxRepeats as number;
     const liveReadsOnMiss = config.liveReadsOnMiss as boolean;
     const recordLiveCalls = config.recordLiveCalls as boolean;
@@ -155,6 +229,47 @@ export const evalsKit: KitDefinition = {
     const redactValue = <T>(ctx: RuntimeContext, value: T): T => {
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
       return secrets ? secrets.redactValue(ctx, value) : value;
+    };
+    /** An outcome as a case or report keeps it: the answer redacted. */
+    const redactOutcome = (ctx: RuntimeContext, outcome: EvalOutcome): EvalOutcome =>
+      outcome.output !== undefined ? { ...outcome, output: redactValue(ctx, outcome.output) } : outcome;
+
+    /** The case a replay task is bound to; a task bound to one is a replay whatever context resumes it. */
+    const bindingFor = async (ctx: RuntimeContext): Promise<EvalBinding | undefined> =>
+      ctx.taskId === undefined ? undefined : (await handles.storeFor(ctx).get<EvalBinding>(BINDINGS, ctx.taskId))?.data;
+
+    /**
+     * What the model is shown of one tool result: the result as the executor hands it to the
+     * `context.build` filters (secret redaction, tenant isolation and DLP, taint), or `undefined` when
+     * a filter dropped it. A recording keeps no more than this, so a case never holds data the run's
+     * model was kept from (another tenant's, for one).
+     */
+    const asModelSees = async (
+      ctx: RuntimeContext,
+      input: ActionExecuteInput,
+      result: ToolInvocationResult
+    ): Promise<ToolInvocationResult | undefined> => {
+      const id = `recorded:${input.toolName}`;
+      const source = toolContextSource(input.toolName);
+      const item: ContextItem = {
+        id,
+        source,
+        tenantId: ctx.tenantId,
+        kind: CONTEXT_KIND_TOOL_OUTPUT,
+        content: result,
+        tainted: result.untrusted === true,
+      };
+      const buildInput: ContextBuildInput = {
+        ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+        ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
+        toolResult: { callId: id, toolName: input.toolName },
+      };
+      const filtered = await handles.runContextFilters(POINT_CONTEXT_BUILD, ctx, buildInput, [item]);
+      const survived = filtered.find((fi) => fi.id === id && fi.kind === CONTEXT_KIND_TOOL_OUTPUT && fi.source === source);
+      const content = survived?.content;
+      return content !== null && typeof content === 'object' && !Array.isArray(content)
+        ? (content as ToolInvocationResult)
+        : undefined;
     };
 
     /** The tool executions recorded for a live run (empty when nothing was recorded). */
@@ -221,13 +336,18 @@ export const evalsKit: KitDefinition = {
         );
       }
 
-      const baseline = outcomeOf(task, run);
-      const expect: EvalExpectation = {
+      // Content the case keeps (prompt, context items, answer, expected text) is redacted like the
+      // recorded tool data, and the baseline is scored on what is kept, as every replay is.
+      const prompt = redactValue(ctx, task.prompt);
+      const contextItems = redactValue(ctx, task.contextItems);
+      const baseline = redactOutcome(ctx, outcomeOf(task, run));
+      const expect: EvalExpectation = redactValue(ctx, {
         status: 'completed',
         ...(baseline.haltCode !== undefined ? { forbidHaltCodes: [baseline.haltCode] } : {}),
         ...input.expect,
-      };
-      const baselinePassed = scoreOutcome(expect, baseline).length === 0;
+      });
+      const recordedTools = await recordedToolCalls(ctx, run.id);
+      const baselinePassed = scoreOutcome(expect, baseline, { prompt, contextItems, recordedTools }).length === 0;
       const id = `case:${input.suite}:${run.id}`;
       const store = handles.storeFor(ctx);
 
@@ -244,14 +364,14 @@ export const evalsKit: KitDefinition = {
           id,
           suite: input.suite,
           seq: suite.cases + 1,
-          name: input.name ?? `${task.prompt.slice(0, 60)} (${run.id})`,
+          name: input.name !== undefined ? redactValue(ctx, input.name) : `${prompt.slice(0, 60)} (${run.id})`,
           source: { runId: run.id, taskId: task.id },
           input: {
-            prompt: task.prompt,
-            contextItems: task.contextItems,
+            prompt,
+            contextItems,
             ...(task.outputSchema !== undefined ? { outputSchema: task.outputSchema } : {}),
           },
-          recordedTools: await recordedToolCalls(ctx, run.id),
+          recordedTools,
           baseline,
           expect,
           baselinePassed,
@@ -298,7 +418,6 @@ export const evalsKit: KitDefinition = {
       await handles.storeFor(shadow).commit({
         writes: [{ kind: 'put', collection: BINDINGS, id: task.id, data: binding as unknown as Record<string, unknown>, expectedVersion: 0 }],
       });
-
       let final: TaskRecord | undefined;
       let error: string | undefined;
       try {
@@ -306,10 +425,28 @@ export const evalsKit: KitDefinition = {
       } catch (err) {
         error = redact(shadow, err instanceof Error ? err.message : String(err));
         final = await tasks.getTask(shadow, task.id);
+      } finally {
+        // Clean up the binding once the replay task reaches a terminal state (waiting tasks keep it if resumed).
+        if (final && isTerminalTaskStatus(final.status)) {
+          try {
+            const store = handles.storeFor(shadow);
+            const doc = await store.get<EvalBinding>(BINDINGS, task.id);
+            if (doc) {
+              await store.commit({ writes: [{ kind: 'delete', collection: BINDINGS, id: task.id, expectedVersion: doc.version }] });
+            }
+          } catch {
+            // Best-effort cleanup; never hide the replay result.
+          }
+        }
       }
       const run = await tasks.getLatestRunForTask(shadow, task.id);
-      const outcome = outcomeOf(final ?? task, run);
-      const failures = scoreOutcome(evalCase.expect, outcome);
+      // The report keeps the replay's answer, so it is redacted like the case it is scored against.
+      const outcome = redactOutcome(shadow, outcomeOf(final ?? task, run));
+      const failures = scoreOutcome(evalCase.expect, outcome, {
+        prompt: evalCase.input.prompt,
+        contextItems: evalCase.input.contextItems,
+        recordedTools: evalCase.recordedTools,
+      });
       return {
         taskId: task.id,
         ...(run !== undefined ? { runId: run.id } : {}),
@@ -338,7 +475,11 @@ export const evalsKit: KitDefinition = {
       async runSuite(ctx, suite, options = {}) {
         const cases = await listCases(ctx, suite);
         if (cases.length === 0) throw new Error(`Suite "${suite}" has no cases.`);
-        const repeats = Math.min(Math.max(1, Math.floor(options.repeats ?? 1)), maxRepeats);
+        const rawRepeats = options.repeats ?? 1;
+        if (typeof rawRepeats !== 'number' || !Number.isFinite(rawRepeats) || rawRepeats < 1) {
+          throw new Error(`runSuite repeats must be a positive finite number, got ${rawRepeats}.`);
+        }
+        const repeats = Math.min(Math.max(1, Math.floor(rawRepeats)), maxRepeats);
         const evalRunId = ctx.nextId('evalrun');
         const startedAt = ctx.nowIso();
         // Shadow mode: the replay intercept answers tool calls from the recording, and every event
@@ -445,60 +586,124 @@ export const evalsKit: KitDefinition = {
       ports: { [EVALS_PORT]: port },
       intercepts: {
         /**
-         * In a live run, records what each tool execution returned (redacted), so the run can later be
-         * captured as a case. Calls refused before execution never get here, and a replay's guards
-         * refuse them again.
+         * In a live run, records what each tool execution returned as the run's model was shown it
+         * (redacted, and through the `context.build` filters), so the run can later be captured as a
+         * case. Calls refused before execution never get here, and a replay's guards refuse them again.
          */
         'record-calls': async (ctx, input: ActionExecuteInput, next) => {
           // Tool arguments and results are content: kept only when recording is on and the run allows it.
           if (ctx.mode !== 'live' || ctx.runId === undefined) return next(ctx, input);
           if (!recordLiveCalls || !captureAllows(captureOf(ctx), 'content')) return next(ctx, input);
-          const startedMs = ctx.nowMs();
-          const args = redactValue(ctx, input.args);
+          // A replay task resumed under a live context is still a replay: `replay-recorded` answers it.
+          if (await bindingFor(ctx)) return next(ctx, input);
+          const runId = ctx.runId;
+          /**
+           * Recording is an observer: building what the model saw (the `context.build` filters can
+           * read the store) and appending it must never break, or mask the outcome of, a live tool
+           * execution whose side effect has already happened. Any failure just skips the recording.
+           */
+          const safeRecord = async (build: () => Promise<RecordedToolCall>): Promise<void> => {
+            try {
+              await appendRecording(ctx, runId, await build());
+            } catch {
+              // Skipped: the run is simply not replayable for this call.
+            }
+          };
           let result: ActionExecuteOutput;
           try {
             result = (await next(ctx, input)) as ActionExecuteOutput;
           } catch (err) {
-            await appendRecording(ctx, ctx.runId, {
-              toolName: input.toolName,
-              args,
-              status: 'error',
-              reason: redact(ctx, err instanceof Error ? err.message : String(err)),
+            await safeRecord(async () => {
+              const args = redactValue(ctx, input.args);
+              const reason = redact(ctx, err instanceof Error ? err.message : String(err));
+              const seen = await asModelSees(ctx, input, { status: 'error', code: 'TOOL_EXECUTION_ERROR', reason, untrusted: true });
+              return seen === undefined
+                ? { toolName: input.toolName, args, status: 'filtered' }
+                : { toolName: input.toolName, args, status: 'error', reason: typeof seen.reason === 'string' ? seen.reason : reason };
             });
             throw err;
           }
-          const fetchedAtMs = (result as { fetchedAtMs?: unknown } | undefined)?.fetchedAtMs;
-          await appendRecording(ctx, ctx.runId, {
-            toolName: input.toolName,
-            args,
-            status: 'ok',
-            data: redactValue(ctx, (result as { data?: unknown } | undefined)?.data),
-            ...(typeof fetchedAtMs === 'number' && Number.isFinite(fetchedAtMs)
-              ? { ageMs: Math.max(0, startedMs - fetchedAtMs) }
-              : {}),
-            ...(typeof result?.untrusted === 'boolean' ? { untrusted: result.untrusted } : {}),
+          const completedMs = ctx.nowMs();
+          await safeRecord(async () => {
+            const args = redactValue(ctx, input.args);
+            const raw = result as { data?: unknown; fetchedAtMs?: unknown; untrusted?: unknown } | undefined;
+            const fetchedAtMs = typeof raw?.fetchedAtMs === 'number' && Number.isFinite(raw.fetchedAtMs) ? raw.fetchedAtMs : undefined;
+            const seen = await asModelSees(ctx, input, {
+              status: 'ok',
+              data: redactValue(ctx, raw?.data) as Record<string, unknown>,
+              ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+              untrusted: raw?.untrusted !== false,
+            });
+            return seen === undefined
+              ? { toolName: input.toolName, args, status: 'filtered' }
+              : {
+                  toolName: input.toolName,
+                  args,
+                  status: 'ok',
+                  data: seen.data,
+                  ...(fetchedAtMs !== undefined ? { ageMs: completedMs - fetchedAtMs } : {}),
+                  ...(typeof raw?.untrusted === 'boolean' ? { untrusted: raw.untrusted } : {}),
+                };
           });
           return result;
         },
 
         /**
          * In a replay, answers each tool call from the case's recording instead of the live tool.
+         * A task bound to a case is a replay whatever context runs it (a live one resuming it, too).
          * Guards have already run (they sit before execution), so replays exercise the full safety
          * stack; only the side effect is replaced. The recorded payload comes back as the tool returned
          * it, with its original age, so the gateway's data-contract checks decide exactly as they did
-         * live. A call the recording never made is refused, never sent live (unless `liveReadsOnMiss`
-         * allows a read).
+         * live. A call whose recorded result was filtered (`filtered`) is always refused (never sent
+         * live even when `liveReadsOnMiss` is on); an unrecorded call is refused unless `liveReadsOnMiss`
+         * allows a read.
          */
         'replay-recorded': async (ctx, input: ActionExecuteInput, next) => {
-          if (ctx.mode === 'live' || ctx.taskId === undefined) return next(ctx, input);
+          if (ctx.taskId === undefined) return next(ctx, input);
           const store = handles.storeFor(ctx);
-          const binding = await store.get<EvalBinding>(BINDINGS, ctx.taskId);
-          if (!binding) return next(ctx, input);
-          const evalCase = (await store.get<EvalCase>(CASES, binding.data.caseId))?.data;
-          const argsKey = stableJson(input.args);
-          const match = evalCase?.recordedTools.find(
+          const bindingDoc = await store.get<EvalBinding>(BINDINGS, ctx.taskId);
+          if (!bindingDoc) return next(ctx, input);
+          const evalCase = (await store.get<EvalCase>(CASES, bindingDoc.data.caseId))?.data;
+          const argsKey = stableJson(redactValue(ctx, input.args));
+          const callKey = `${input.toolName}\u0000${argsKey}`;
+          const matches = (evalCase?.recordedTools ?? []).filter(
             (r) => r.toolName === input.toolName && stableJson(r.args) === argsKey
           );
+          /**
+           * Identical calls consume the recording in order, through a cursor kept on the binding (so a
+           * replay that parks and resumes continues). Once the recorded entries run out, a repeat gets
+           * the last one again: the case recorded what this call returns, and a `filtered` result in
+           * particular must never turn into a live read just because the call was repeated.
+           */
+          let match: RecordedToolCall | undefined;
+          if (matches.length > 0) {
+            let doc = bindingDoc;
+            for (let attempt = 1; ; attempt++) {
+              const idx = doc.data.cursors?.[callKey] ?? 0;
+              match = matches[Math.min(idx, matches.length - 1)];
+              if (idx >= matches.length - 1 && idx > 0) break; // Already on the last entry: nothing to advance.
+              try {
+                await store.commit({
+                  writes: [
+                    {
+                      kind: 'put',
+                      collection: BINDINGS,
+                      id: ctx.taskId,
+                      data: { ...doc.data, cursors: { ...(doc.data.cursors ?? {}), [callKey]: idx + 1 } } as unknown as Record<string, unknown>,
+                      expectedVersion: doc.version,
+                    },
+                  ],
+                });
+                break;
+              } catch (err) {
+                if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+                const fresh = await store.get<EvalBinding>(BINDINGS, ctx.taskId);
+                if (!fresh) throw err;
+                doc = fresh;
+              }
+            }
+          }
+
           if (match?.status === 'ok') {
             const replayed = {
               data: match.data,
@@ -510,6 +715,11 @@ export const evalsKit: KitDefinition = {
           if (match?.status === 'error') {
             throw new Error(match.reason ?? `Recorded call of "${input.toolName}" failed.`);
           }
+          if (match?.status === 'filtered') {
+            throw new Error(
+              `Recorded result for "${input.toolName}" was filtered out by policy; the live tool is not called.`
+            );
+          }
           if (liveReadsOnMiss && input.effect === 'read') return next(ctx, input);
           throw new Error(
             `Replay has no recorded result for "${input.toolName}" with these arguments; the live tool is not called.`
@@ -517,9 +727,9 @@ export const evalsKit: KitDefinition = {
         },
       },
       events: {
-        /** With `autoCaptureSuite` set, every run rated down becomes a case in that suite. */
+        /** With `autoCaptureSuite` set, every live run rated down becomes a case in that suite. */
         [EVENT_FEEDBACK_RECORDED]: async (ev, ctx) => {
-          if (autoCaptureSuite === '') return;
+          if (autoCaptureSuite === '' || (ev.mode ?? 'live') !== 'live') return;
           // The delivery carries the rated run's capture: a run that may not keep content is not captured.
           if (!captureAllows(captureOf(ctx), 'content')) return;
           const p = (ev.payload ?? {}) as Partial<FeedbackRecordedPayload>;
@@ -529,7 +739,13 @@ export const evalsKit: KitDefinition = {
             // back, so the recorded baseline fails its own case and a replay passes only by changing it.
             const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
             const run = await tasks.getRun(ctx, p.runId);
-            const rejected = run ? (await tasks.getTask(ctx, run.taskId))?.output : undefined;
+            const task = run ? await tasks.getTask(ctx, run.taskId) : undefined;
+            const rejected =
+              task?.output !== undefined && task.output.trim() !== ''
+                ? task.output
+                : task?.structuredOutput !== undefined
+                  ? JSON.stringify(task.structuredOutput)
+                  : undefined;
             await captureCase(ctx, {
               suite: autoCaptureSuite,
               runId: p.runId,
