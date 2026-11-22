@@ -180,6 +180,9 @@
     },
     {
       "path": "./contracts/operations"
+    },
+    {
+      "path": "./contracts/audit"
     }
   ]
 }

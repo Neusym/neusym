@@ -2,7 +2,7 @@
   "port": "audit@1",
   "kind": "kit",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Append-only hash-chained decision and action audit ledger.",
   "capabilities": []
 }
