@@ -63,6 +63,14 @@ function assertValidToolDefinition(tool: ToolDefinition): void {
   if (unsupported.length > 0) {
     throw new Error(`Tool "${tool.name}" inputSchema cannot be enforced: ${unsupported.join(' ')}`);
   }
+  const fields = tool.dataContract?.evidenceFields;
+  if (fields !== undefined && (
+    !Array.isArray(fields) || fields.length === 0 ||
+    fields.some((field) => typeof field !== 'string' || field.length === 0) ||
+    new Set(fields).size !== fields.length
+  )) {
+    throw new Error(`Tool "${tool.name}" dataContract.evidenceFields must list distinct non-empty field names.`);
+  }
   if (typeof tool.execute !== 'function') {
     throw new Error(`Tool "${tool.name}" must implement execute().`);
   }
