@@ -1,0 +1,410 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  APPROVALS_CONTRACT,
+  APPROVALS_PORT,
+  type ApprovalsPort,
+} from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
+import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
+import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
+import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
+import cliNotifierEngine from '@nsym/engine-notifier-cli';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
+import envVaultEngine from '@nsym/engine-vault-env';
+import { CompositionError } from '@nsym/kernel';
+import actionGateKit from '@nsym/kit-action-gate';
+import approvalsKit from '@nsym/kit-approvals';
+import artifactsKit from '@nsym/kit-artifacts';
+import auditLedgerKit from '@nsym/kit-audit-ledger';
+import completionGateKit from '@nsym/kit-completion-gate';
+import diagnosticsKit from '@nsym/kit-diagnostics';
+import goalsKit from '@nsym/kit-goals';
+import operationJournalKit from '@nsym/kit-operation-journal';
+import validatorsKit from '@nsym/kit-validators';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type EngineDefinition,
+  type KitDefinition,
+} from '@nsym/sdk';
+import { createBaseplateHarness } from '@nsym/testkit';
+import { createReviewKits } from './review-acceptance.test.js';
+
+function createCommitKits(): readonly KitDefinition[] {
+  return [
+    ...createReviewKits(),
+    diagnosticsKit,
+    goalsKit,
+    artifactsKit,
+    validatorsKit,
+    completionGateKit,
+    actionGateKit,
+    operationJournalKit,
+    auditLedgerKit,
+    approvalsKit,
+  ];
+}
+
+async function bootCommitWorkspace(opts?: {
+  kits?: readonly KitDefinition[];
+  turns?: readonly ScriptedTurn[];
+  omitNotifier?: boolean;
+  kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+}) {
+  const engineDefinitions = new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['vault', envVaultEngine],
+    ['blobs', memoryBlobsEngine],
+    ['model', scriptedModelEngine],
+    ['telemetry', memoryTelemetryEngine],
+  ]);
+  if (!opts?.omitNotifier) {
+    engineDefinitions.set('notifier', cliNotifierEngine);
+  }
+
+  return createBaseplateHarness({
+    level: 'commit',
+    kits: opts?.kits ?? createCommitKits(),
+    engineDefinitions,
+    levelRules: PLATFORM_LEVEL_RULES,
+    grants: { systemStore: ['tenancy'] },
+    ...(opts?.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
+    runtimeOverrides: {
+      model: { turns: opts?.turns ?? [] },
+      vault: { env: {} },
+    },
+  });
+}
+
+describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
+  it('v5-03: goal scope revision makes pending approval stale', async () => {
+    const h = await bootCommitWorkspace();
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+
+      let wireCalls = 0;
+      tools.registerTool({
+        name: 'bank.wire_transfer',
+        description: 'Execute final bank wire transfer',
+        effect: 'commit',
+        inputSchema: {
+          type: 'object',
+          required: ['vendor', 'amount'],
+          additionalProperties: false,
+          properties: {
+            vendor: { type: 'string', minLength: 1 },
+            amount: { type: 'number', minimum: 1 },
+          },
+        },
+        execute(args) {
+          wireCalls++;
+          return { untrusted: false, data: { wireId: `wire-${wireCalls}`, vendor: args.vendor, amount: args.amount } };
+        },
+      });
+
+      // 1. Create goal at rev 1 and request approval bound to rev 1
+      const goal = await goals.createGoal(agentCtx, {
+        title: 'Vendor payout',
+        scope: { maxUsd: 1000, vendor: 'acme' },
+      });
+      assert.equal(goal.revision, 1);
+
+      const pending = await approvals.requestApproval(agentCtx, {
+        toolName: 'bank.wire_transfer',
+        args: { vendor: 'acme', amount: 800 },
+        goalId: goal.id,
+        goalRevision: goal.revision,
+        opKey: 'wire:acme:1',
+        reason: 'Pay Acme Q3 invoice',
+      });
+      assert.equal(pending.status, 'pending');
+
+      // 2. Revise goal scope to rev 2 -> emits goal.revised -> pending approval becomes STALE
+      const revised = await goals.reviseGoal(approverCtx, goal.id, {
+        scope: { maxUsd: 500, vendor: 'acme' },
+      });
+      assert.equal(revised.revision, 2);
+      await h.kernel.drainEvents('tenant-a');
+
+      const afterRev = await approvals.getApproval(approverCtx, pending.id);
+      assert.equal(afterRev?.status, 'stale');
+
+      // Notifier received both initial request and stale notice
+      const notices = await notifier.listNotices({ tenantId: 'tenant-a' });
+      assert.ok(notices.some((n) => n.kind === 'approval_requested' && n.ref === pending.id));
+      assert.ok(notices.some((n) => n.kind === 'approval_stale' && n.ref === pending.id));
+
+      // 3. Attempting to approve the stale approval MUST fail with APPROVAL_STALE
+      await assert.rejects(
+        () => approvals.decideApproval(approverCtx, pending.id, { decision: 'approved' }),
+        (err: unknown) => (err as { code?: string }).code === 'APPROVAL_STALE'
+      );
+
+      // 4. Attempting to invoke the commit tool under stale approval is denied
+      const denied = await tools.invoke(agentCtx, {
+        toolName: 'bank.wire_transfer',
+        args: { vendor: 'acme', amount: 800 },
+        goalId: goal.id,
+        goalRevision: 1,
+        opKey: 'wire:acme:1',
+      });
+      assert.equal(denied.status, 'denied');
+      assert.equal(denied.code, 'APPROVAL_STALE');
+      assert.equal(wireCalls, 0);
+
+      // 5. A fresh approval bound to rev 2 works cleanly
+      const fresh = await approvals.requestApproval(agentCtx, {
+        toolName: 'bank.wire_transfer',
+        args: { vendor: 'acme', amount: 450 },
+        goalId: goal.id,
+        goalRevision: 2,
+        opKey: 'wire:acme:2',
+      });
+      await approvals.decideApproval(approverCtx, fresh.id, { decision: 'approved' });
+      const ok = await tools.invoke(agentCtx, {
+        toolName: 'bank.wire_transfer',
+        args: { vendor: 'acme', amount: 450 },
+        goalId: goal.id,
+        goalRevision: 2,
+        opKey: 'wire:acme:2',
+      });
+      assert.equal(ok.status, 'ok');
+      assert.equal(wireCalls, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('v5-05: payment tool times out with unknown outcome; reconciled before retry', async () => {
+    const h = await bootCommitWorkspace({
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+    });
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-treasurer' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      let bankAttempts = 0;
+      tools.registerTool({
+        name: 'bank.send_payment',
+        description: 'Commit payment through external bank rail',
+        effect: 'commit',
+        inputSchema: {
+          type: 'object',
+          required: ['invoiceId', 'amount'],
+          additionalProperties: false,
+          properties: {
+            invoiceId: { type: 'string', minLength: 1 },
+            amount: { type: 'number', minimum: 1 },
+          },
+        },
+        execute() {
+          bankAttempts++;
+          // Simulate gateway timeout after sending request — outcome at bank is unknown!
+          throw new Error('504 bank gateway timeout — transfer outcome unknown');
+        },
+      });
+
+      const task = await tasks.createTask(agentCtx, { prompt: 'Pay invoice INV-99' });
+      await tasks.transitionTask(agentCtx, task.id, 'running');
+      const taskCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: task.id, runId: 'run-pay-1' });
+
+      // 1. Human approves the exact payment
+      const apr = await approvals.requestApproval(taskCtx, {
+        toolName: 'bank.send_payment',
+        args: { invoiceId: 'INV-99', amount: 2500 },
+        opKey: 'pay:INV-99',
+        taskId: task.id,
+      });
+      await approvals.decideApproval(approverCtx, apr.id, { decision: 'approved' });
+
+      // 2. First attempt hits timeout -> operation journal records UNKNOWN
+      const attempt1 = await tools.invoke(taskCtx, {
+        toolName: 'bank.send_payment',
+        args: { invoiceId: 'INV-99', amount: 2500 },
+        opKey: 'pay:INV-99',
+      });
+      assert.equal(attempt1.status, 'error');
+      assert.equal(bankAttempts, 1);
+      assert.equal((await operations.getByOpKey(taskCtx, 'pay:INV-99'))?.status, 'UNKNOWN');
+
+      // 3. Blind retry BEFORE reconciliation is BLOCKED by operation-journal (no double payment!)
+      const blindRetry = await tools.invoke(taskCtx, {
+        toolName: 'bank.send_payment',
+        args: { invoiceId: 'INV-99', amount: 2500 },
+        opKey: 'pay:INV-99',
+      });
+      assert.equal(blindRetry.status, 'denied');
+      assert.equal(blindRetry.code, 'OPERATION_OUTCOME_UNKNOWN');
+      assert.equal(bankAttempts, 1);
+
+      // 4. Attempting to close the task while UNKNOWN transitions task to `reconciling`
+      const prematureClose = await tasks.completeTask(taskCtx, task.id, { output: 'Paid INV-99' });
+      assert.equal(prematureClose.completed, false);
+      assert.equal(prematureClose.code, COMPLETION_NEEDS_RECONCILIATION);
+      assert.equal(prematureClose.task.status, 'reconciling');
+
+      // 5. Operator checks bank statement and reconciles pay:INV-99 as CONFIRMED
+      const reconciled = await operations.reconcileOperation(approverCtx, 'pay:INV-99', {
+        status: 'CONFIRMED',
+        result: { untrusted: false, data: { bankRef: 'BNK-9901', settled: true } },
+        note: 'Verified settled on bank statement',
+      });
+      assert.equal(reconciled.status, 'CONFIRMED');
+
+      // 6. Task resumes from reconciling and completes cleanly with evidence; bank was never called twice!
+      await artifacts.saveArtifact(taskCtx, {
+        key: 'evidence/bank-settlement-INV-99.json',
+        kind: 'evidence',
+        content: JSON.stringify({ bankRef: 'BNK-9901' }),
+        taskId: task.id,
+      });
+      await tasks.transitionTask(agentCtx, task.id, 'running');
+      const finalRes = await tasks.completeTask(taskCtx, task.id, {
+        output: 'Invoice INV-99 reconciled and confirmed (BNK-9901).',
+      });
+      assert.equal(finalRes.completed, true);
+      assert.equal(finalRes.task.status, 'completed');
+      assert.equal(bankAttempts, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('wakes waiting tasks via signal.resolved on approval and records rejection reasons as diagnostics feedback', async () => {
+    const h = await bootCommitWorkspace({
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      turns: [{ text: 'Proceeded after human approval.' }],
+    });
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-lead' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const diagnostics = h.kernel.requirePort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+
+      // 1. Waiting task parked on approval signal wakes back to queued once approved
+      const task1 = await tasks.createTask(agentCtx, { prompt: 'Run approved workflow' });
+      await tasks.transitionTask(agentCtx, task1.id, 'running');
+      const apr1 = await approvals.requestApproval(
+        h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: task1.id }),
+        { toolName: 'bank.send_payment', args: { id: 'p1' }, taskId: task1.id }
+      );
+      await tasks.transitionTask(agentCtx, task1.id, 'waiting', {
+        waitingFor: { kind: 'approval', ref: apr1.id },
+      });
+      assert.equal((await tasks.getTask(agentCtx, task1.id))?.status, 'waiting');
+
+      await approvals.decideApproval(approverCtx, apr1.id, { decision: 'approved' });
+      await h.kernel.drainEvents('tenant-a');
+
+      const woken = await tasks.getTask(agentCtx, task1.id);
+      assert.equal(woken?.status, 'queued');
+      assert.equal(woken?.signal?.outcome, 'approved');
+      assert.equal(woken?.signal?.resolvedBy, 'human-lead');
+
+      // 2. Rejecting an approval tied to a run records thumbs-down feedback in diagnostics@1
+      const runTask = await tasks.createTask(agentCtx, { prompt: 'Draft payout' });
+      await tasks.runTask(agentCtx, runTask.id);
+      await h.kernel.drainEvents('tenant-a');
+      const runId = (await tasks.getTask(agentCtx, runTask.id))!.activeRunId!;
+
+      const apr2 = await approvals.requestApproval(
+        h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: runTask.id, runId }),
+        { toolName: 'bank.send_payment', args: { id: 'p2' }, taskId: runTask.id, runId }
+      );
+      await approvals.decideApproval(approverCtx, apr2.id, {
+        decision: 'rejected',
+        reason: 'Wrong vendor bank routing number',
+      });
+      await h.kernel.drainEvents('tenant-a');
+
+      const feedback = await diagnostics.listFeedback(approverCtx, runId);
+      assert.equal(feedback.length, 1);
+      assert.equal(feedback[0]?.rating, 'down');
+      assert.equal(feedback[0]?.comment, 'Wrong vendor bank routing number');
+      assert.deepEqual(feedback[0]?.labels, ['approval_rejected']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('Rule 8: kernel refuses level commit when approvals kit or notifier@1 engine is omitted', async () => {
+    const withoutApprovals = createCommitKits().filter((k) => k.manifest.id !== 'approvals');
+    await assert.rejects(
+      () => bootCommitWorkspace({ kits: withoutApprovals }),
+      (err: unknown) => err instanceof CompositionError
+    );
+
+    await assert.rejects(
+      () => bootCommitWorkspace({ omitNotifier: true }),
+      (err: unknown) => err instanceof CompositionError
+    );
+  });
+
+  it('Rule 12 (Swap): replaces approvals with an alternative approvals@1 kit', async () => {
+    const altApprovals: KitDefinition = {
+      manifest: {
+        id: 'alt-approvals',
+        version: '0.1.0',
+        needs: { minLevel: 'commit' },
+        provides: [APPROVALS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: {
+        ports: [APPROVALS_CONTRACT],
+      },
+      create() {
+        const stub: ApprovalsPort = {
+          async requestApproval() {
+            throw new Error('stub');
+          },
+          async decideApproval() {
+            throw new Error('stub');
+          },
+          async getApproval() {
+            return undefined;
+          },
+          async listApprovals() {
+            return [];
+          },
+        };
+        return { ports: { [APPROVALS_PORT]: stub } };
+      },
+    };
+
+    const swapped = createCommitKits().map((k) => (k.manifest.id === 'approvals' ? altApprovals : k));
+    const h = await bootCommitWorkspace({ kits: swapped });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      assert.deepEqual(await h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT).listApprovals(ctx), []);
+    } finally {
+      await h.stop();
+    }
+  });
+});

@@ -166,6 +166,18 @@
     },
     {
       "path": "../kits/assurance/audit-ledger"
+    },
+    {
+      "path": "../contracts/notifier"
+    },
+    {
+      "path": "../contracts/approvals"
+    },
+    {
+      "path": "../engines/notifier/cli"
+    },
+    {
+      "path": "../kits/permissions/approvals"
     }
   ],
   "include": [
