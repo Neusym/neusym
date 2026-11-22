@@ -121,6 +121,36 @@
     },
     {
       "path": "../kits/runtime/worker-pool"
+    },
+    {
+      "path": "../contracts/blobs"
+    },
+    {
+      "path": "../contracts/goals"
+    },
+    {
+      "path": "../contracts/artifacts"
+    },
+    {
+      "path": "../engines/blobs/memory"
+    },
+    {
+      "path": "../engines/blobs/fs"
+    },
+    {
+      "path": "../kits/tasks/goals"
+    },
+    {
+      "path": "../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../kits/reasoning/validators"
+    },
+    {
+      "path": "../kits/tasks/completion-gate"
+    },
+    {
+      "path": "../contracts/operations"
     }
   ],
   "include": [
