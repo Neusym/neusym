@@ -53,6 +53,8 @@ export interface ToolDataContract {
   maxAgeMs?: number;
   /** Top-level fields that MUST be present (non-undefined) in connector payload `data`. */
   requiredFields?: readonly string[];
+  /** Opt-in scalar result fields a verifier may read from the successful, policy-visible run observation. */
+  evidenceFields?: readonly string[];
 }
 
 export interface ToolRawResult {
