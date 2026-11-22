@@ -116,6 +116,20 @@ function readState(checkpoint: RunCheckpoint): HarnessState | undefined {
   return state as unknown as HarnessState;
 }
 
+/** Retain only explicitly declared scalar facts. Missing or unsupported values leave the observation unverified. */
+function selectEvidence(fields: readonly string[] | undefined, data: unknown): ToolObservation['evidence'] {
+  if (!fields?.length || !data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const entries: [string, string | number | boolean | null][] = [];
+  for (const field of fields) {
+    const value = (data as Record<string, unknown>)[field];
+    if (!Object.hasOwn(data, field)) return undefined;
+    if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' &&
+        !(typeof value === 'number' && Number.isFinite(value))) return undefined;
+    entries.push([field, value]);
+  }
+  return Object.fromEntries(entries);
+}
+
 /** How many times in a row the last entry of `signatures` equals `signature`. */
 function countTrailing(signatures: readonly string[], signature: string): number {
   let count = 0;
@@ -160,7 +174,11 @@ export const harnessKit: KitDefinition = {
           .map((t) => ({
             name: t.name,
             effect: t.effect,
-            specHash: stableHash({ description: t.description, inputSchema: t.inputSchema }),
+            specHash: stableHash({
+              description: t.description,
+              inputSchema: t.inputSchema,
+              ...(t.dataContract?.evidenceFields ? { evidenceFields: t.dataContract.evidenceFields } : {}),
+            }),
           }))
           .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
         ...(task.outputSchema !== undefined ? { outputSchemaHash: stableHash(task.outputSchema) } : {}),
@@ -478,6 +496,10 @@ export const harnessKit: KitDefinition = {
               goalId: task.goalId,
               toolResult: { callId: tc.id, toolName: tc.toolName },
             };
+            const evidenceFields = tools.getTool(tc.toolName)?.dataContract?.evidenceFields;
+            const sourceEvidence = result.status === 'ok' && result.untrusted === false
+              ? selectEvidence(evidenceFields, result.data)
+              : undefined;
             const filteredToolItems = await handles.runContextFilters(
               POINT_CONTEXT_BUILD,
               stepCtx,
@@ -497,7 +519,14 @@ export const harnessKit: KitDefinition = {
               name: tc.toolName,
               content: JSON.stringify(survived ? survived.content : { status: 'filtered' }),
             });
+            const visible = survived?.content as Partial<ToolInvocationResult> | undefined;
+            const visibleEvidence = sourceEvidence && visible?.status === 'ok' && visible.untrusted === false &&
+              survived?.tenantId === stepCtx.tenantId && !survived.tainted
+              ? selectEvidence(evidenceFields, visible.data)
+              : undefined;
+            const matchesSource = visibleEvidence !== undefined && stableJson(visibleEvidence) === stableJson(sourceEvidence);
             observations.push({
+              ...(matchesSource ? { evidence: visibleEvidence } : {}),
               id: tc.id,
               toolName: tc.toolName,
               status: survived ? result.status : 'filtered',

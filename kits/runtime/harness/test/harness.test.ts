@@ -38,12 +38,18 @@ function harnessMessages(checkpoint: RunCheckpoint | undefined): readonly { role
 }
 
 /** In-memory tasks@1 and tools@1 stand-ins; the harness under test is reached through executor@1. */
-function createStubs(toolResult: ToolInvocationResult = { status: 'ok', data: { echo: true }, untrusted: false }) {
+function createStubs(
+  toolResult: ToolInvocationResult = { status: 'ok', data: { echo: true }, untrusted: false },
+  evidenceFields?: readonly string[]
+) {
   let executor: Executor | undefined;
   const tasksMap = new Map<string, TaskRecord>();
   const runsMap = new Map<string, RunRecord>();
   const completions: CompleteTaskPayload[] = [];
-  const toolsList: ToolDescriptor[] = [{ name: 'ping', description: 'Ping', effect: 'read', inputSchema: { type: 'object', properties: {} } }];
+  const toolsList: ToolDescriptor[] = [{
+    name: 'ping', description: 'Ping', effect: 'read', inputSchema: { type: 'object', properties: {} },
+    ...(evidenceFields ? { dataContract: { evidenceFields } } : {}),
+  }];
 
   const tasksPort: TasksPort = {
     async createTask(ctx, input: CreateTaskInput) {
@@ -342,6 +348,38 @@ describe('@nsym/kit-harness (standalone)', () => {
     await h.stop();
   });
 
+  it('records only declared trusted facts that the context filters preserve', async () => {
+    const filter: KitDefinition = {
+      manifest: {
+        id: 'mask-field', version: '0.1.0', needs: { minLevel: 'review' },
+        provides: [], requires: [], optional: [], owns: [], collections: [], runs: [],
+        contributes: [{ point: POINT_CONTEXT_BUILD, kind: 'filter', phase: 'redact', stage: 'mask' }],
+        events: { publishes: [], listens: [] }, configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: EXECUTOR_POINTS },
+      create: () => ({ filters: { mask: (_ctx, _input, items) => items.map((item) =>
+        item.kind === 'tool_output'
+          ? { ...item, content: { status: 'ok', data: { value: 'redacted' }, untrusted: false } }
+          : item
+      ) } }),
+    };
+    for (const mask of [false, true]) {
+      const stubs = createStubs({ status: 'ok', data: { value: 'original', other: 'omit' }, untrusted: false }, ['value']);
+      const { h, ctx } = await bootHarness(stubs, [
+        { toolCalls: [{ id: 'check', toolName: 'ping', args: {} }] }, { text: 'Done' },
+      ], { extraKits: mask ? [filter] : [] });
+      try {
+        const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Check' });
+        await stubs.tasksPort.runTask(ctx, task.id);
+        const observation = stubs.completions[0]!.finalCheckpoint?.observations?.[0];
+        assert.equal(observation?.status, 'ok');
+        assert.deepEqual(observation.evidence, mask ? undefined : { value: 'original' });
+      } finally {
+        await h.stop();
+      }
+    }
+  });
+
   it('answers a tool call with its own filtered result only, never with collector context', async () => {
     let collected = 0;
     const contextKit: KitDefinition = {
@@ -375,7 +413,7 @@ describe('@nsym/kit-harness (standalone)', () => {
         },
       }),
     };
-    const stubs = createStubs({ status: 'ok', data: { secret: 'cross-tenant' }, untrusted: false });
+    const stubs = createStubs({ status: 'ok', data: { secret: 'cross-tenant' }, untrusted: false }, ['secret']);
     const { h, ctx, model } = await bootHarness(
       stubs,
       [{ toolCalls: [{ id: 'tc1', toolName: 'ping', args: {} }] }, { text: 'Answered without the tool data.' }],
@@ -393,6 +431,7 @@ describe('@nsym/kit-harness (standalone)', () => {
     // A filtered observation is not evidence.
     assert.deepEqual(stubs.completions[0]!.evidenceIds, []);
     assert.equal(stubs.completions[0]!.finalCheckpoint?.observations?.[0]?.status, 'filtered');
+    assert.equal(stubs.completions[0]!.finalCheckpoint?.observations?.[0]?.evidence, undefined);
     await h.stop();
   });
 
