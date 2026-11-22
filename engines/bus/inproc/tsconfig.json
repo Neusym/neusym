@@ -16,6 +16,9 @@
     },
     {
       "path": "../../store/memory"
+    },
+    {
+      "path": "../../store/sqlite"
     }
   ],
   "include": [

@@ -18,6 +18,7 @@
     "@nsym/contract-store": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/engine-store-memory": "^0.1.0"
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/engine-store-sqlite": "^0.1.0"
   }
 }

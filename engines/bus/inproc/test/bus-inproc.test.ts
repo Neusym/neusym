@@ -1,7 +1,12 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildBusContractCases } from '@nsym/contract-bus';
 import { createMemoryStore } from '@nsym/engine-store-memory';
-import { createInprocBus } from '../src/index.js';
+import { createSqliteStore, type SqliteStore } from '@nsym/engine-store-sqlite';
+import { createInprocBus, DELIVERY_FENCE_SCOPE, type InprocBus } from '../src/index.js';
 
 function createClock() {
   let ms = 1_767_225_600_000;
@@ -32,4 +37,124 @@ describe('@nsym/engine-bus-inproc (contract suite)', () => {
   for (const c of cases) {
     it(c.name, () => c.run());
   }
+});
+
+describe('@nsym/engine-bus-inproc (contract suite on a SQLite file; a recreated bus opens its own connection, like another process)', () => {
+  const cases = buildBusContractCases(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-'));
+    const path = join(dir, 'state.db');
+    const clock = createClock();
+    const ids = createIds();
+    const store = createSqliteStore({ path, clock, ids });
+    const others: SqliteStore[] = [];
+    return {
+      store,
+      bus: createInprocBus({ store, clock, ids }),
+      recreateBus: () => {
+        const connection = createSqliteStore({ path, clock, ids });
+        others.push(connection);
+        return createInprocBus({ store: connection, clock, ids });
+      },
+      cleanup: async () => {
+        for (const s of others) await s.close();
+        rmSync(dir, { recursive: true, force: true });
+      },
+    };
+  });
+
+  for (const c of cases) {
+    it(c.name, () => c.run());
+  }
+});
+
+describe('@nsym/engine-bus-inproc (two processes on one SQLite file)', () => {
+  /** Two connections to one file, each with its own bus: `nsym work --watch` beside `nsym run`. */
+  async function withTwoProcesses(
+    body: (p: { stores: [SqliteStore, SqliteStore]; buses: (fail: boolean) => [InprocBus, InprocBus]; calls: string[] }) => Promise<void>
+  ): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-2p-'));
+    const path = join(dir, 'state.db');
+    const clock = createClock();
+    const ids = createIds();
+    const stores: [SqliteStore, SqliteStore] = [createSqliteStore({ path, clock, ids }), createSqliteStore({ path, clock, ids })];
+    const calls: string[] = [];
+    const busOf = (store: SqliteStore, who: string, fail: boolean): InprocBus => {
+      const bus = createInprocBus({ store, clock, ids });
+      bus.subscribe({
+        consumerId: 'kit:reactor',
+        eventTypes: ['job'],
+        onFailure: 'dead-letter',
+        maxAttempts: 2,
+        handler: async (ev) => {
+          calls.push(`${who}:${ev.seq}`);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          if (fail) throw new Error('boom');
+        },
+      });
+      return bus;
+    };
+    try {
+      await body({ stores, buses: (fail) => [busOf(stores[0], 'P1', fail), busOf(stores[1], 'P2', fail)], calls });
+    } finally {
+      for (const s of stores) await s.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('concurrent drains in two processes run the handler once per event', () =>
+    withTwoProcesses(async ({ stores, buses, calls }) => {
+      const [b1, b2] = buses(false);
+      await b1.start();
+      await b2.start();
+      const { events } = await stores[0].commit({ tenantId: 't1', events: [{ type: 'job', source: 'x', traceId: 'tr', payload: {} }] });
+      const reports = await Promise.all([b1.drain('t1'), b2.drain('t1')]);
+      assert.equal(calls.length, 1, `one handler call, got ${calls.join(', ')}`);
+      assert.deepEqual(reports.map((r) => r.yielded === true).sort(), [false, true]);
+      assert.equal(reports.reduce((n, r) => n + r.delivered, 0), 1);
+      assert.equal(await stores[1].getCursor('t1', 'kit:reactor'), events[0]!.seq);
+      // Each drain took the tenant's delivery fence once
+      assert.equal(await stores[0].getFenceEpoch('t1', DELIVERY_FENCE_SCOPE), 2);
+    }));
+
+  it('a failing dead-letter consumer gets one failure counted per attempt, not one per process', () =>
+    withTwoProcesses(async ({ stores, buses, calls }) => {
+      const [b1, b2] = buses(true);
+      await b1.start();
+      await b2.start();
+      await stores[0].commit({ tenantId: 't2', events: [{ type: 'job', source: 'x', traceId: 'tr', payload: {} }] });
+      const reports = await Promise.all([b1.drain('t2'), b2.drain('t2')]);
+      assert.deepEqual(
+        reports.flatMap((r) => r.failures ?? []).map((f) => [f.attempts, f.deadLettered]),
+        [[1, false]]
+      );
+      assert.deepEqual(
+        (await stores[0].listDeliveryFailures({ tenantId: 't2' })).map((f) => [f.status, f.attempts]),
+        [['retrying', 1]]
+      );
+      assert.equal(calls.length, 1);
+      // The next attempt, from either process, is the last of maxAttempts = 2
+      const last = await b2.drain('t2');
+      assert.deepEqual(last.failures?.map((f) => [f.attempts, f.deadLettered]), [[2, true]]);
+    }));
+
+  it('one process never cuts off its own deliveries: queued drains of a tenant each finish', async () => {
+    const clock = createClock();
+    const ids = createIds();
+    const store = createMemoryStore({ clock, ids });
+    const bus = createInprocBus({ store, clock, ids });
+    const seen: number[] = [];
+    bus.subscribe({
+      consumerId: 'slow',
+      eventTypes: ['*'],
+      handler: async (ev) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        seen.push(ev.seq);
+      },
+    });
+    await bus.start();
+    await store.commit({ tenantId: 't1', events: [1, 2, 3].map((n) => ({ type: 'tick', source: 'p', traceId: 'tr', payload: { n } })) });
+    const reports = await Promise.all([bus.drain('t1'), bus.drain('t1'), bus.drain()]);
+    assert.deepEqual(reports.map((r) => r.yielded ?? false), [false, false, false]);
+    assert.deepEqual(seen, [1, 2, 3]);
+  });
 });
