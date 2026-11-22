@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
 import { buildStoreContractCases } from '@nsym/contract-store';
 import { createSqliteStore } from '../src/index.js';
 
@@ -81,6 +83,37 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
       assert.ok(after.commitSeq > before.commitSeq, `commitSeq ${after.commitSeq} must exceed ${before.commitSeq}`);
       await s2.close();
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sets busy_timeout before the WAL switch, so opening a new database waits out another connection switching it', async () => {
+    const { pragmas } = JSON.parse(readFileSync(join(PKG_ROOT, 'connection-pragmas.json'), 'utf8')) as { pragmas: string[] };
+    assert.match(pragmas[0] ?? '', /^PRAGMA busy_timeout\s*=\s*\d+$/i, 'busy_timeout must be the first connection PRAGMA');
+
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-busy-'));
+    const dbPath = join(dir, 'fresh.db');
+    // Another connection, on another thread, holds an exclusive lock on a database not yet in WAL mode
+    // for a moment, as a second process opening the same new database does while it switches it to WAL
+    const holder = new Worker(
+      `const { DatabaseSync } = require('node:sqlite');
+       const { parentPort, workerData } = require('node:worker_threads');
+       const db = new DatabaseSync(workerData);
+       db.exec('CREATE TABLE held (x); BEGIN EXCLUSIVE; INSERT INTO held VALUES (1);');
+       parentPort.postMessage('locked');
+       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 300);
+       db.exec('COMMIT');
+       db.close();`,
+      { eval: true, workerData: dbPath }
+    );
+    const exited = once(holder, 'exit');
+    try {
+      await once(holder, 'message');
+      const store = createSqliteStore({ path: dbPath, clock: createClock(), ids: createIds() });
+      assert.equal((store.inspectPragma('journal_mode') as { journal_mode: string }).journal_mode.toLowerCase(), 'wal');
+      await store.close();
+    } finally {
+      await exited;
       rmSync(dir, { recursive: true, force: true });
     }
   });

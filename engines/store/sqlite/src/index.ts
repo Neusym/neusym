@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import {
   STORE_CONTRACT,
   StoreError,
+  type AdvanceCursorOptions,
   type CollectionSpec,
   type CommitRequest,
   type CommitResult,
@@ -12,6 +13,7 @@ import {
   type DeliveryFailureInput,
   type DeliveryFailureRecord,
   type EventTenantScan,
+  type FenceCheck,
   type ListDeliveryFailuresOptions,
   type QueryByIndex,
   type ReadEventsOptions,
@@ -163,8 +165,9 @@ function encodeIndexKey(values: readonly unknown[]): string {
 
 /**
  * Durable SQLite store built on Node's built-in `node:sqlite`.
- * Enforces every connection PRAGMA in `connection-pragmas.json` (`WAL`, `synchronous = FULL`,
- * `busy_timeout = 5000`, `foreign_keys = ON`) on every opened connection.
+ * Enforces every connection PRAGMA in `connection-pragmas.json` (`busy_timeout = 5000` first, so the
+ * rest wait for another connection's lock, then `WAL`, `synchronous = FULL`, `foreign_keys = ON`) on
+ * every opened connection.
  */
 export class SqliteStore implements StoreEngine {
   readonly capabilities: readonly StoreCapability[] = [
@@ -188,10 +191,27 @@ export class SqliteStore implements StoreEngine {
       this.db.exec(`${pragma};`);
     }
 
-    // Apply idempotent DDL migration (contains zero PRAGMAs)
+    // Apply idempotent DDL migration (contains zero PRAGMAs) inside IMMEDIATE transaction so
+    // concurrent first-open processes serialize cleanly.
     const migrationSql = readFileSync(join(PKG_ROOT, 'migrations', '001_init.sql'), 'utf8');
-    this.db.exec(migrationSql);
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.db.exec(migrationSql);
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
     this.applyVersionedMigrations();
+  }
+
+  /** Rolls back only when a transaction is still active so an auto-rollback never masks the real error. */
+  private safeRollback(): void {
+    try {
+      this.db.exec('ROLLBACK');
+    } catch {
+      // Already rolled back by SQLite; preserve the original error.
+    }
   }
 
   /**
@@ -210,7 +230,7 @@ export class SqliteStore implements StoreEngine {
         }
         this.db.exec('COMMIT');
       } catch (err) {
-        this.db.exec('ROLLBACK');
+        this.safeRollback();
         throw err;
       }
     }
@@ -277,6 +297,14 @@ export class SqliteStore implements StoreEngine {
         `Index "${filter.index}" is not declared on collection "${collection}".`
       );
     }
+    if (filter.values.length !== idxSpec.fields.length) {
+      throw new Error(
+        `Index "${filter.index}" on "${collection}" expects ${idxSpec.fields.length} value(s), got ${filter.values.length}.`
+      );
+    }
+    if (filter.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 0)) {
+      throw new Error(`Query limit must be a non-negative integer, got ${filter.limit}.`);
+    }
 
     const indexKey = encodeIndexKey(filter.values);
     const sql =
@@ -338,8 +366,14 @@ export class SqliteStore implements StoreEngine {
         );
       }
 
-      // 2. Check dedupeKey
+      // 2. Check tenant-scoped fencing epoch before dedupeKey
+      this.assertFence(request.tenantId, request.fence);
+
+      // 3. Check dedupeKey (and prune expired dedupe keys for this tenant)
       if (request.dedupeKey) {
+        this.db
+          .prepare(`DELETE FROM dedupe_keys WHERE tenant_id = ? AND CAST(expires_at AS INTEGER) <= ?`)
+          .run(request.tenantId, nowMs);
         const existing = this.db
           .prepare(`SELECT commit_seq, expires_at FROM dedupe_keys WHERE tenant_id = ? AND dedupe_key = ?`)
           .get(request.tenantId, request.dedupeKey.key) as
@@ -353,20 +387,6 @@ export class SqliteStore implements StoreEngine {
             deduplicated: true,
             events: [],
           };
-        }
-      }
-
-      // 3. Check tenant-scoped fencing epoch
-      if (request.fence) {
-        const fenceRow = this.db
-          .prepare(`SELECT epoch FROM fences WHERE tenant_id = ? AND scope = ?`)
-          .get(request.tenantId, request.fence.scope) as { epoch: number } | undefined;
-        const currentEpoch = fenceRow?.epoch ?? 0;
-        if (request.fence.epoch !== currentEpoch) {
-          throw new StoreError(
-            'FENCE_STALE',
-            `Stale fence epoch for scope "${request.fence.scope}": expected ${currentEpoch}, got ${request.fence.epoch}.`
-          );
         }
       }
 
@@ -401,7 +421,8 @@ export class SqliteStore implements StoreEngine {
         if (op.expectedVersion !== undefined && op.expectedVersion !== currentVersion) {
           throw new StoreError(
             'CAS_CONFLICT',
-            `CAS conflict on ${op.collection}/${op.id}: expected version ${op.expectedVersion}, actual ${currentVersion}.`
+            `CAS conflict on ${op.collection}/${op.id}: expected version ${op.expectedVersion}, actual ${currentVersion}.`,
+            { collection: op.collection, id: op.id, expectedVersion: op.expectedVersion, actualVersion: currentVersion }
           );
         }
 
@@ -518,7 +539,7 @@ export class SqliteStore implements StoreEngine {
         events: appendedEvents,
       };
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.safeRollback();
       throw err;
     }
   }
@@ -541,7 +562,7 @@ export class SqliteStore implements StoreEngine {
       this.db.exec('COMMIT');
       return next;
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.safeRollback();
       throw err;
     }
   }
@@ -562,7 +583,7 @@ export class SqliteStore implements StoreEngine {
       where.push(`${column} = ?`);
       params.push(value);
     };
-    if (options?.tenantId) equals('tenant_id', options.tenantId);
+    equals('tenant_id', options?.tenantId);
     equals('run_id', options?.runId);
     equals('task_id', options?.taskId);
     equals('trace_id', options?.traceId);
@@ -575,6 +596,9 @@ export class SqliteStore implements StoreEngine {
     }
     let sql = `SELECT ${EVENT_COLUMNS} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ASC`;
     if (options?.limit !== undefined) {
+      if (!Number.isInteger(options.limit) || options.limit < 0) {
+        throw new Error(`readEvents limit must be a non-negative integer, got ${options.limit}.`);
+      }
       sql += ` LIMIT ?`;
       params.push(options.limit);
     }
@@ -620,11 +644,17 @@ export class SqliteStore implements StoreEngine {
     return row?.last_seq ?? 0;
   }
 
-  async advanceCursor(tenantId: string, consumerId: string, lastSeq: number): Promise<void> {
+  async advanceCursor(
+    tenantId: string,
+    consumerId: string,
+    lastSeq: number,
+    options: AdvanceCursorOptions = {}
+  ): Promise<void> {
     this.assertTenant(tenantId);
     // One transaction, so a cursor move costs one sync whether or not failures are cleared with it.
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      this.assertFence(tenantId, options.fence);
       this.upsertCursor(tenantId, consumerId, lastSeq);
       this.db
         .prepare(
@@ -634,7 +664,7 @@ export class SqliteStore implements StoreEngine {
         .run(tenantId, consumerId, lastSeq);
       this.db.exec('COMMIT');
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.safeRollback();
       throw err;
     }
   }
@@ -647,6 +677,7 @@ export class SqliteStore implements StoreEngine {
     const nowIso = this.options.clock.nowIso();
     this.db.exec('BEGIN IMMEDIATE');
     try {
+      this.assertFence(failure.tenantId, options.fence);
       const counted = this.db
         .prepare(
           `INSERT INTO event_delivery_failures
@@ -688,7 +719,7 @@ export class SqliteStore implements StoreEngine {
       this.db.exec('COMMIT');
       return failureOf(row);
     } catch (err) {
-      this.db.exec('ROLLBACK');
+      this.safeRollback();
       throw err;
     }
   }
@@ -759,6 +790,22 @@ export class SqliteStore implements StoreEngine {
   private assertTenant(tenantId: string): void {
     if (!tenantId || tenantId.trim().length === 0) {
       throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required.');
+    }
+  }
+
+  /** Inside a transaction: `FENCE_STALE` unless the tenant's fence is still at the given epoch. */
+  private assertFence(tenantId: string, fence: FenceCheck | undefined): void {
+    if (!fence) return;
+    const row = this.db
+      .prepare(`SELECT epoch FROM fences WHERE tenant_id = ? AND scope = ?`)
+      .get(tenantId, fence.scope) as { epoch: number } | undefined;
+    const currentEpoch = row?.epoch ?? 0;
+    if (fence.epoch !== currentEpoch) {
+      throw new StoreError(
+        'FENCE_STALE',
+        `Stale fence epoch for scope "${fence.scope}": expected ${currentEpoch}, got ${fence.epoch}.`,
+        { scope: fence.scope, expectedEpoch: currentEpoch, providedEpoch: fence.epoch }
+      );
     }
   }
 

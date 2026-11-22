@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS doc_indexes (
   PRIMARY KEY (tenant_id, collection, index_name, index_key, doc_id)
 );
 
+CREATE INDEX IF NOT EXISTS idx_doc_indexes_doc ON doc_indexes (tenant_id, collection, doc_id);
+
 -- Tenant-scoped fencing epochs (prevents cross-tenant scope collision; v5-04)
 CREATE TABLE IF NOT EXISTS fences (
   tenant_id   TEXT    NOT NULL,
