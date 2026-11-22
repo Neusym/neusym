@@ -1,0 +1,314 @@
+import {
+  AUDIT_CONTRACT,
+  AUDIT_PORT,
+  type AuditChainVerification,
+  type AuditEntry,
+  type AuditPort,
+  type ListAuditEntriesFilter,
+} from '@nsym/contract-audit';
+import {
+  StoreError,
+  sha256Hex,
+  stableJson,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type StoredEvent,
+} from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const AUDIT_LEDGER_KIT: KitManifest = kitJson as KitManifest;
+
+const ENTRIES_COLLECTION = 'audit_entries' as const;
+const HEAD_COLLECTION = 'audit_head' as const;
+const HEAD_DOC_ID = 'head' as const;
+const GENESIS_HASH = 'GENESIS' as const;
+const MAX_CAS_RETRIES = 6;
+
+/** Safe metadata fields retained in every audit entry regardless of capture ceiling. */
+const SAFE_SUMMARY_KEYS = [
+  'point',
+  'decision',
+  'code',
+  'decidedBy',
+  'authorityKit',
+  'toolName',
+  'effect',
+  'status',
+  'grantId',
+  'policyVersion',
+  'version',
+  'goalId',
+  'goalRevision',
+  'revision',
+  'opKey',
+  'previousStatus',
+  'taskId',
+  'runId',
+  'haltCode',
+  'scopeId',
+  'enabled',
+] as const;
+
+interface AuditHead {
+  readonly lastSeq: number;
+  readonly lastHash: string;
+  readonly lastEventSeq: number;
+  readonly updatedAt: string;
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+function entryDocId(eventId: string): string {
+  return `audit_${eventId}`;
+}
+
+function summarizePayload(payload: unknown): {
+  summary: Readonly<Record<string, unknown>>;
+  policyVersion?: string;
+} {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return { summary: {} };
+  }
+  const src = payload as Record<string, unknown>;
+  const summary: Record<string, unknown> = {};
+  for (const key of SAFE_SUMMARY_KEYS) {
+    const val = src[key];
+    if (
+      val !== undefined &&
+      (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')
+    ) {
+      summary[key] = val;
+    }
+  }
+  const policyVersion = typeof src.policyVersion === 'string' ? src.policyVersion : undefined;
+  return { summary, ...(policyVersion !== undefined ? { policyVersion } : {}) };
+}
+
+function computeEntryHash(
+  hashAlgorithm: string,
+  entry: Omit<AuditEntry, 'hash'>
+): string {
+  return sha256Hex(
+    stableJson({
+      alg: hashAlgorithm,
+      seq: entry.seq,
+      tenantId: entry.tenantId,
+      eventId: entry.eventId,
+      eventSeq: entry.eventSeq,
+      eventType: entry.eventType,
+      source: entry.source,
+      actorId: entry.actorId,
+      taskId: entry.taskId,
+      runId: entry.runId,
+      traceId: entry.traceId,
+      policyVersion: entry.policyVersion,
+      payloadSummary: entry.payloadSummary,
+      prevHash: entry.prevHash,
+      recordedAt: entry.recordedAt,
+    })
+  );
+}
+
+export const auditLedgerKit: KitDefinition = {
+  manifest: AUDIT_LEDGER_KIT,
+  contracts: {
+    ports: [AUDIT_CONTRACT],
+  },
+  create(handles, config) {
+    const hashAlgorithm = config.hashAlgorithm as string;
+
+    const auditPort: AuditPort = {
+      async listEntries(
+        ctx: RuntimeContext,
+        filter?: ListAuditEntriesFilter
+      ): Promise<readonly AuditEntry[]> {
+        const store = handles.storeFor(ctx);
+        const docs =
+          filter?.taskId !== undefined
+            ? await store.query<AuditEntry>(ENTRIES_COLLECTION, {
+                index: 'by_task',
+                values: [filter.taskId],
+              })
+            : await store.query<AuditEntry>(ENTRIES_COLLECTION, {
+                index: 'by_tenant',
+                values: [ctx.tenantId],
+              });
+
+        const sorted = docs
+          .map((d) => d.data)
+          .filter((e) => {
+            if (filter?.taskId !== undefined && e.taskId !== filter.taskId) return false;
+            if (filter?.eventType !== undefined && e.eventType !== filter.eventType) return false;
+            return true;
+          })
+          .sort((a, b) => a.seq - b.seq);
+
+        return filter?.limit !== undefined ? sorted.slice(0, Math.max(0, filter.limit)) : sorted;
+      },
+
+      async getEntry(ctx: RuntimeContext, seq: number): Promise<AuditEntry | undefined> {
+        const docs = await handles
+          .storeFor(ctx)
+          .query<AuditEntry>(ENTRIES_COLLECTION, { index: 'by_seq', values: [seq], limit: 1 });
+        return docs[0]?.data;
+      },
+
+      async verifyChain(ctx: RuntimeContext): Promise<AuditChainVerification> {
+        const store = handles.storeFor(ctx);
+        const entries = await auditPort.listEntries(ctx);
+        const headDoc = await store.get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
+        let expectedPrevHash: string = GENESIS_HASH;
+        let expectedSeq = 1;
+
+        for (const entry of entries) {
+          if (entry.seq !== expectedSeq) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: entry.seq,
+              reason: `Sequence gap: expected seq ${expectedSeq}, found ${entry.seq}.`,
+            };
+          }
+          if (entry.prevHash !== expectedPrevHash) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: entry.seq,
+              reason: `Broken chain link at seq ${entry.seq}: prevHash mismatch.`,
+            };
+          }
+          const { hash, ...withoutHash } = entry;
+          const expectedHash = computeEntryHash(hashAlgorithm, withoutHash);
+          if (hash !== expectedHash) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: entry.seq,
+              reason: `Tampered entry at seq ${entry.seq}: digest mismatch.`,
+            };
+          }
+          expectedPrevHash = hash;
+          expectedSeq++;
+        }
+
+        // Cross-check against persisted head to detect tail truncation or missing head
+        if (entries.length > 0 && !headDoc) {
+          return {
+            valid: false,
+            count: entries.length,
+            brokenAtSeq: entries.length,
+            reason: 'Audit ledger head document is missing while entries exist.',
+          };
+        }
+        if (headDoc) {
+          const last = entries[entries.length - 1];
+          if (
+            headDoc.data.lastSeq !== entries.length ||
+            (last ? last.hash : GENESIS_HASH) !== headDoc.data.lastHash
+          ) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: headDoc.data.lastSeq,
+              reason: `Audit ledger head mismatch: head records seq ${headDoc.data.lastSeq}, but ${entries.length} entry(s) were found.`,
+            };
+          }
+        }
+
+        return { valid: true, count: entries.length };
+      },
+    };
+
+    const appendEvent = async (ev: StoredEvent, ctx: RuntimeContext): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      const id = entryDocId(ev.id);
+
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        // Idempotent across redeliveries: never duplicate or break the chain
+        const already = await store.get<AuditEntry>(ENTRIES_COLLECTION, id);
+        if (already) return;
+
+        const headDoc = await store.get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
+        const prevSeq = headDoc?.data.lastSeq ?? 0;
+        const prevHash = headDoc?.data.lastHash ?? GENESIS_HASH;
+        const seq = prevSeq + 1;
+        const { summary, policyVersion } = summarizePayload(ev.payload);
+        const recordedAt = ev.occurredAt;
+
+        const taskId = ev.taskId ?? (typeof summary.taskId === 'string' ? summary.taskId : undefined);
+        const runId = ev.runId ?? (typeof summary.runId === 'string' ? summary.runId : undefined);
+        const baseEntry: Omit<AuditEntry, 'hash'> = {
+          id,
+          seq,
+          tenantId: ctx.tenantId,
+          eventId: ev.id,
+          eventSeq: ev.seq,
+          eventType: ev.type,
+          source: ev.source,
+          ...(ev.actorId !== undefined ? { actorId: ev.actorId } : {}),
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(runId !== undefined ? { runId } : {}),
+          traceId: ev.traceId,
+          ...(policyVersion !== undefined ? { policyVersion } : {}),
+          payloadSummary: summary,
+          prevHash,
+          recordedAt,
+        };
+        const hash = computeEntryHash(hashAlgorithm, baseEntry);
+        const entry: AuditEntry = { ...baseEntry, hash };
+
+        const nextHead: AuditHead = {
+          lastSeq: seq,
+          lastHash: hash,
+          lastEventSeq: ev.seq,
+          updatedAt: ctx.nowIso(),
+        };
+
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: ENTRIES_COLLECTION,
+                id,
+                data: entry as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+              {
+                kind: 'put',
+                collection: HEAD_COLLECTION,
+                id: HEAD_DOC_ID,
+                data: nextHead as unknown as Record<string, unknown>,
+                expectedVersion: headDoc?.version ?? 0,
+              },
+            ],
+          });
+          return;
+        } catch (err) {
+          if (isCasConflict(err)) continue;
+          throw err;
+        }
+      }
+
+      throw new Error(`Audit ledger failed to append event "${ev.id}" after ${MAX_CAS_RETRIES} CAS attempts.`);
+    };
+
+    return {
+      ports: {
+        [AUDIT_PORT]: auditPort,
+      },
+      events: {
+        '*': appendEvent,
+      },
+    };
+  },
+};
+
+export function createAuditLedgerKit(): KitDefinition {
+  return auditLedgerKit;
+}
+
+export default auditLedgerKit;

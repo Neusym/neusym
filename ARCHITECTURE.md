@@ -99,9 +99,9 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `permissions` (Permissions) | 7 | `budget`, `injection-guard`, `tenancy` | `action-gate`, `approvals`, `policy-engine`, `supply-chain` | — |
 | `tools` (Tools) | 5 | `secrets`, `tool-gateway` | — | `browser-agent`, `mcp-bridge`, `simulation` |
 | `collaboration` (Collaboration) | 5 | `artifacts` | `delegation`, `workspace-ui` | `a2a-bridge`, `blackboard` |
-| `assurance` (Assurance) | 5 | `diagnostics`, `evals`, `observability` | `audit-ledger`, `release-manager` | — |
+| `assurance` (Assurance) | 5 | `audit-ledger`, `diagnostics`, `evals`, `observability` | `release-manager` | — |
 
-**Catalog accounting (auto-checked):** **16** kits built + **21** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **17** kits built + **20** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---

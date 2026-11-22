@@ -27,8 +27,18 @@
           "fields": [
             "taskId"
           ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
         }
       ]
+    },
+    {
+      "name": "audit_head",
+      "indexes": []
     }
   ],
   "runs": [],
@@ -46,7 +56,10 @@
       "hashAlgorithm": {
         "type": "string",
         "minLength": 1,
-        "default": "sha256"
+        "default": "sha256",
+        "enum": [
+          "sha256"
+        ]
       }
     }
   }

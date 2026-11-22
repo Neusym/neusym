@@ -186,6 +186,9 @@
     },
     {
       "path": "./contracts/audit"
+    },
+    {
+      "path": "./kits/assurance/audit-ledger"
     }
   ]
 }
