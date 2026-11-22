@@ -1,6 +1,7 @@
 import {
   STORE_CONTRACT,
   StoreError,
+  type AdvanceCursorOptions,
   type CollectionSpec,
   type CommitRequest,
   type CommitResult,
@@ -8,6 +9,7 @@ import {
   type DeliveryFailureInput,
   type DeliveryFailureRecord,
   type EventTenantScan,
+  type FenceCheck,
   type ListDeliveryFailuresOptions,
   type QueryByIndex,
   type ReadEventsOptions,
@@ -136,6 +138,14 @@ export class MemoryStore implements StoreEngine {
         `Index "${filter.index}" is not declared on collection "${collection}".`
       );
     }
+    if (filter.values.length !== idxSpec.fields.length) {
+      throw new Error(
+        `Index "${filter.index}" on "${collection}" expects ${idxSpec.fields.length} value(s), got ${filter.values.length}.`
+      );
+    }
+    if (filter.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 0)) {
+      throw new Error(`Query limit must be a non-negative integer, got ${filter.limit}.`);
+    }
 
     const targetKey = encodeIndexKey(filter.values);
     const matches: StoredDoc<T>[] = [];
@@ -166,8 +176,14 @@ export class MemoryStore implements StoreEngine {
     const nowMs = this.options.clock.nowMs();
     const nowIso = this.options.clock.nowIso();
 
+    // Check tenant-scoped fencing epoch before touching state or returning deduplicated commits
+    this.assertFence(request.tenantId, request.fence);
+
     // Check dedupeKey before touching state
     if (request.dedupeKey) {
+      for (const [k, entry] of this.dedupeKeys) {
+        if (entry.expiresAtMs <= nowMs) this.dedupeKeys.delete(k);
+      }
       const dk = dedupeMapKey(request.tenantId, request.dedupeKey.key);
       const existing = this.dedupeKeys.get(dk);
       if (existing && existing.expiresAtMs > nowMs) {
@@ -177,18 +193,6 @@ export class MemoryStore implements StoreEngine {
           deduplicated: true,
           events: [],
         };
-      }
-    }
-
-    // Check tenant-scoped fencing epoch before touching state
-    if (request.fence) {
-      const currentEpoch = this.fences.get(fenceKey(request.tenantId, request.fence.scope)) ?? 0;
-      if (request.fence.epoch !== currentEpoch) {
-        throw new StoreError(
-          'FENCE_STALE',
-          `Stale fence epoch for scope "${request.fence.scope}": expected ${currentEpoch}, got ${request.fence.epoch}.`,
-          { scope: request.fence.scope, expectedEpoch: currentEpoch, providedEpoch: request.fence.epoch }
-        );
       }
     }
 
@@ -301,12 +305,15 @@ export class MemoryStore implements StoreEngine {
   }
 
   async readEvents(options?: ReadEventsOptions): Promise<readonly StoredEvent[]> {
+    if (options?.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 0)) {
+      throw new Error(`readEvents limit must be a non-negative integer, got ${options.limit}.`);
+    }
     const afterSeq = options?.afterSeq ?? 0;
     const out: StoredEvent[] = [];
     if (options?.limit === 0) return out;
     for (const ev of this.events) {
       if (ev.seq <= afterSeq) continue;
-      if (options?.tenantId && ev.tenantId !== options.tenantId) continue;
+      if (options?.tenantId !== undefined && ev.tenantId !== options.tenantId) continue;
       if (!matchesEventFilter(ev, options)) continue;
       out.push(structuredClone(ev));
       if (options?.limit !== undefined && out.length >= options.limit) break;
@@ -336,8 +343,14 @@ export class MemoryStore implements StoreEngine {
     return this.cursors.get(cursorKey(tenantId, consumerId)) ?? 0;
   }
 
-  async advanceCursor(tenantId: string, consumerId: string, lastSeq: number): Promise<void> {
+  async advanceCursor(
+    tenantId: string,
+    consumerId: string,
+    lastSeq: number,
+    options: AdvanceCursorOptions = {}
+  ): Promise<void> {
     this.assertTenant(tenantId);
+    this.assertFence(tenantId, options.fence);
     const key = cursorKey(tenantId, consumerId);
     const current = this.cursors.get(key) ?? 0;
     if (lastSeq > current) {
@@ -360,6 +373,7 @@ export class MemoryStore implements StoreEngine {
     options: RecordDeliveryFailureOptions = {}
   ): Promise<DeliveryFailureRecord> {
     this.assertTenant(failure.tenantId);
+    this.assertFence(failure.tenantId, options.fence);
     const key = failureKey(failure.tenantId, failure.consumerId, failure.seq);
     const nowIso = this.options.clock.nowIso();
     const previous = this.failures.get(key);
@@ -415,6 +429,19 @@ export class MemoryStore implements StoreEngine {
   private assertTenant(tenantId: string): void {
     if (!tenantId || tenantId.trim().length === 0) {
       throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required.');
+    }
+  }
+
+  /** `FENCE_STALE` unless the tenant's fence is still at the given epoch. */
+  private assertFence(tenantId: string, fence: FenceCheck | undefined): void {
+    if (!fence) return;
+    const currentEpoch = this.fences.get(fenceKey(tenantId, fence.scope)) ?? 0;
+    if (fence.epoch !== currentEpoch) {
+      throw new StoreError(
+        'FENCE_STALE',
+        `Stale fence epoch for scope "${fence.scope}": expected ${currentEpoch}, got ${fence.epoch}.`,
+        { scope: fence.scope, expectedEpoch: currentEpoch, providedEpoch: fence.epoch }
+      );
     }
   }
 
