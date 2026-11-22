@@ -222,6 +222,9 @@
     },
     {
       "path": "./kits/knowledge/ontology"
+    },
+    {
+      "path": "./kits/model/skills"
     }
   ]
 }

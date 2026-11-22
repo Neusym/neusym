@@ -7,8 +7,9 @@
   "provides": [],
   "requires": [],
   "optional": [
-    "tools@1",
-    "runner@1"
+    "runner@1",
+    "secrets@1",
+    "tools@1"
   ],
   "owns": [
     "skill_package"
@@ -46,6 +47,79 @@
       "allowScriptsWithoutRunner": {
         "type": "boolean",
         "default": false
+      },
+      "packages": {
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "required": [
+            "id",
+            "workKind",
+            "title",
+            "instructions"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "workKind": {
+              "type": "string",
+              "minLength": 1
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1
+            },
+            "instructions": {
+              "type": "string",
+              "minLength": 1
+            },
+            "triggers": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "script": {
+              "type": "object",
+              "required": [
+                "command"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "args": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "files": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "markdownPackages": {
+        "description": "Portable SKILL.md documents (YAML frontmatter + Markdown playbook body) parsed and validated at boot.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
       }
     }
   }

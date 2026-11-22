@@ -2,13 +2,27 @@
   "name": "@nsym/kit-skills",
   "version": "0.1.0",
   "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./kit.json": "./kit.json"
+  },
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-executor": "^0.1.0",
     "@nsym/contract-runner": "^0.1.0",
+    "@nsym/contract-secrets": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0"
   },
-  "exports": {
-    "./kit.json": "./kit.json"
+  "devDependencies": {
+    "@nsym/engine-bus-inproc": "^0.1.0",
+    "@nsym/engine-runner-process": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/kit-tool-gateway": "^0.1.0",
+    "@nsym/testkit": "^0.1.0"
   }
 }
