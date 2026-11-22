@@ -1,0 +1,917 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { dirname, join, relative, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const errors = [];
+
+function fail(msg) {
+  errors.push(msg);
+}
+function readJson(rel) {
+  return JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
+}
+function listDirs(rel) {
+  return readdirSync(join(ROOT, rel))
+    .filter((n) => statSync(join(ROOT, rel, n)).isDirectory())
+    .sort();
+}
+
+// -------------------------------------------------------------------------
+// Lightweight JSON Schema validator (supports all keywords used in schemas/ and configSchema)
+// -------------------------------------------------------------------------
+function validateSchema(schema, value, filePath, ptr = '$') {
+  if (schema.enum && !schema.enum.includes(value)) {
+    fail(`${filePath} (${ptr}): value ${JSON.stringify(value)} not in enum [${schema.enum.join(', ')}]`);
+    return;
+  }
+  if (schema.type) {
+    const ok =
+      (schema.type === 'object' && value !== null && typeof value === 'object' && !Array.isArray(value)) ||
+      (schema.type === 'array' && Array.isArray(value)) ||
+      (schema.type === 'string' && typeof value === 'string') ||
+      (schema.type === 'boolean' && typeof value === 'boolean') ||
+      (schema.type === 'integer' && typeof value === 'number' && Number.isInteger(value)) ||
+      (schema.type === 'number' && typeof value === 'number' && Number.isFinite(value));
+    if (!ok) {
+      fail(`${filePath} (${ptr}): expected ${schema.type}, got ${Array.isArray(value) ? 'array' : typeof value}`);
+      return;
+    }
+  }
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      fail(`${filePath} (${ptr}): length ${value.length} < minLength ${schema.minLength}`);
+    }
+    if (schema.pattern && !new RegExp(schema.pattern).test(value)) {
+      fail(`${filePath} (${ptr}): "${value}" does not match pattern ${schema.pattern}`);
+    }
+  }
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      fail(`${filePath} (${ptr}): ${value} < minimum ${schema.minimum}`);
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      fail(`${filePath} (${ptr}): ${value} > maximum ${schema.maximum}`);
+    }
+  }
+  if (Array.isArray(value) && schema.items) {
+    for (let i = 0; i < value.length; i++) {
+      validateSchema(schema.items, value[i], filePath, `${ptr}[${i}]`);
+    }
+  }
+  if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+    for (const req of schema.required || []) {
+      if (!(req in value)) fail(`${filePath} (${ptr}): missing required property "${req}"`);
+    }
+    const props = schema.properties || {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k in props) {
+        validateSchema(props[k], v, filePath, `${ptr}.${k}`);
+      } else if (schema.additionalProperties === false) {
+        fail(`${filePath} (${ptr}): unexpected property "${k}"`);
+      } else if (schema.additionalProperties && typeof schema.additionalProperties === 'object') {
+        validateSchema(schema.additionalProperties, v, filePath, `${ptr}.${k}`);
+      }
+    }
+  }
+}
+
+function validateConfigSchemaDefaults(configSchema, filePath, ptr = '$.configSchema') {
+  const props = configSchema?.properties || {};
+  for (const [k, propSchema] of Object.entries(props)) {
+    if ('default' in propSchema && propSchema.default !== undefined) {
+      validateSchema(propSchema, propSchema.default, filePath, `${ptr}.properties.${k}.default`);
+    }
+  }
+}
+
+function validateConfigValueAgainstSchema(configSchema, value, filePath, ptr) {
+  // Apply defaults before checking required fields, matching runtime validateConfig
+  const merged = { ...(value || {}) };
+  for (const [k, prop] of Object.entries(configSchema.properties || {})) {
+    if (!(k in merged) && 'default' in prop && prop.default !== undefined) {
+      merged[k] = prop.default;
+    }
+  }
+  validateSchema(
+    {
+      type: 'object',
+      additionalProperties: configSchema.additionalProperties ?? false,
+      required: configSchema.required,
+      properties: configSchema.properties,
+    },
+    merged,
+    filePath,
+    ptr
+  );
+}
+
+const schemas = {
+  kit: readJson('schemas/kit.manifest.schema.json'),
+  connector: readJson('schemas/connector.schema.json'),
+  engine: readJson('schemas/engine.schema.json'),
+  profile: readJson('schemas/profile.schema.json'),
+  pack: readJson('schemas/pack.schema.json'),
+  workspace: readJson('schemas/workspace.schema.json'),
+};
+
+// -------------------------------------------------------------------------
+// GATE 1: Zero empty directories (folder appears only with its first test/file)
+// -------------------------------------------------------------------------
+function findEmptyDirs(dir) {
+  const entries = readdirSync(dir).filter(
+    (n) => n !== 'node_modules' && n !== '.git' && n !== '.DS_Store' && n !== 'dist'
+  );
+  if (entries.length === 0) {
+    fail(`Empty folder found: ${relative(ROOT, dir)}`);
+    return;
+  }
+  for (const e of entries) {
+    const full = join(dir, e);
+    if (statSync(full).isDirectory()) findEmptyDirs(full);
+  }
+}
+findEmptyDirs(ROOT);
+
+// -------------------------------------------------------------------------
+// GATE 2: Every workspace package has package.json, zero `workspace:*` syntax
+// -------------------------------------------------------------------------
+const rootPkg = readJson('package.json');
+function expandWorkspacePattern(pat) {
+  const segs = pat.split('/');
+  let curr = [ROOT];
+  for (const seg of segs) {
+    const next = [];
+    for (const c of curr) {
+      if (seg === '*') {
+        for (const n of readdirSync(c)) {
+          const f = join(c, n);
+          if (statSync(f).isDirectory()) next.push(f);
+        }
+      } else {
+        const f = join(c, seg);
+        if (existsSync(f) && statSync(f).isDirectory()) next.push(f);
+      }
+    }
+    curr = next;
+  }
+  return curr;
+}
+
+const allPackages = new Map();
+for (const pat of rootPkg.workspaces) {
+  for (const dir of expandWorkspacePattern(pat)) {
+    const pkgPath = join(dir, 'package.json');
+    if (!existsSync(pkgPath)) {
+      fail(`Workspace dir missing package.json: ${relative(ROOT, dir)}`);
+      continue;
+    }
+    const raw = readFileSync(pkgPath, 'utf8');
+    if (raw.includes('workspace:*')) {
+      fail(`npm-incompatible "workspace:*" found in ${relative(ROOT, pkgPath)}`);
+    }
+    const pkg = JSON.parse(raw);
+    allPackages.set(pkg.name, { rel: relative(ROOT, dir), pkg });
+  }
+}
+
+// -------------------------------------------------------------------------
+// GATE 3: Contracts (ports, points, events), Engines, Kits, Profiles, Examples & SQL
+// -------------------------------------------------------------------------
+const KIT_SECTIONS = [
+  'runtime',
+  'tasks',
+  'knowledge',
+  'model',
+  'reasoning',
+  'permissions',
+  'tools',
+  'collaboration',
+  'assurance',
+];
+if (existsSync(join(ROOT, 'parts'))) {
+  fail('Top-level parts/ must not exist: the unit is the kit, at kits/<section>/<kit-id>/');
+}
+const actualSections = listDirs('kits');
+if (JSON.stringify(actualSections) !== JSON.stringify([...KIT_SECTIONS].sort())) {
+  fail(`kits/ sections mismatch. Expected [${[...KIT_SECTIONS].sort().join(', ')}], got [${actualSections.join(', ')}]`);
+}
+
+// Load contracts: ports, and the extension points and events each contract owns
+const CONTRACT_KINDS = new Set(['engine', 'kit', 'points', 'events', 'levels']);
+const contractMap = new Map();
+const portContractBySpec = new Map();
+for (const c of listDirs('contracts')) {
+  const cjRel = `contracts/${c}/contract.json`;
+  const cj = readJson(cjRel);
+  contractMap.set(c, cj);
+  if (cj.kind === 'engine' || cj.kind === 'kit') {
+    portContractBySpec.set(cj.port, cj);
+    if (cj.port !== `${c}@1`) fail(`${cjRel}: port "${cj.port}" does not match folder "${c}@1"`);
+  } else if (!CONTRACT_KINDS.has(cj.kind)) {
+    fail(`${cjRel}: kind "${cj.kind}" must be one of ${[...CONTRACT_KINDS].join(', ')}`);
+  }
+  if (cj.audience !== undefined && (cj.kind !== 'kit' || !['kits', 'host'].includes(cj.audience))) {
+    fail(`${cjRel}: "audience" must be "kits" or "host", on a kit port contract`);
+  }
+  const cPkg = readJson(`contracts/${c}/package.json`);
+  if (!cPkg.exports || !cPkg.exports['./contract.json']) {
+    fail(`contracts/${c}/package.json must export "./contract.json"`);
+  }
+  // A contract that declares composition rules must ship them (the loader imports CONTRACT_RULES).
+  const idx = join(ROOT, 'contracts', c, 'src/index.ts');
+  if ((cj.rules ?? []).length > 0 && existsSync(idx) && !/export\s+const\s+CONTRACT_RULES\b/.test(readFileSync(idx, 'utf8'))) {
+    fail(`contracts/${c}/src/index.ts must export CONTRACT_RULES for the rules [${cj.rules.join(', ')}] its contract.json declares`);
+  }
+}
+const contractNames = new Set(contractMap.keys());
+
+// Every extension point and event has exactly one owning contract (contract.json "points" / "events").
+const pointsRegistry = new Map();
+const pointOwner = new Map();
+const eventsRegistry = new Set();
+const eventOwner = new Map();
+// Events only the kernel publishes ("publisher": "kernel"); no kit may list them in "publishes".
+const kernelEvents = new Set();
+for (const [c, cj] of contractMap) {
+  for (const p of cj.points ?? []) {
+    if (pointOwner.has(p.point)) fail(`Extension point "${p.point}" is defined by both contracts/${pointOwner.get(p.point)} and contracts/${c}`);
+    pointOwner.set(p.point, c);
+    pointsRegistry.set(p.point, p);
+  }
+  for (const e of cj.events ?? []) {
+    if (eventOwner.has(e.type)) fail(`Event "${e.type}" is defined by both contracts/${eventOwner.get(e.type)} and contracts/${c}`);
+    eventOwner.set(e.type, c);
+    eventsRegistry.add(e.type);
+    if (e.publisher !== undefined) {
+      if (e.publisher !== 'kernel') fail(`contracts/${c}/contract.json: event "${e.type}" has publisher "${e.publisher}"; the only allowed value is "kernel"`);
+      kernelEvents.add(e.type);
+    }
+  }
+}
+
+// The level policy names only real ports, and phases its points actually have (Rule 8).
+for (const [c, cj] of contractMap) {
+  if (cj.kind !== 'levels') continue;
+  const rel = `contracts/${c}/contract.json`;
+  for (const level of ['review', 'draft', 'execute', 'commit']) {
+    const spec = cj.levels?.[level];
+    if (!spec) {
+      fail(`${rel}: level "${level}" is missing`);
+      continue;
+    }
+    for (const port of spec.ports) {
+      if (!portContractBySpec.has(port)) fail(`${rel}: level "${level}" requires unknown port "${port}"`);
+    }
+    for (const point of spec.authorities) {
+      if (!pointsRegistry.has(point)) fail(`${rel}: level "${level}" requires an authority on unknown point "${point}"`);
+    }
+    for (const req of spec.phases) {
+      const pc = pointsRegistry.get(req.point);
+      if (!pc?.phases[req.kind]?.includes(req.phase)) {
+        fail(`${rel}: level "${level}" requires ${req.point}[${req.kind}]:${req.phase}, which that point does not define`);
+      }
+    }
+  }
+}
+
+const providedPorts = new Set();
+for (const c of contractMap.values()) {
+  if (c.kind === 'engine') providedPorts.add(c.port);
+}
+
+// Engines manifest, capability, configSchema & exports validation
+const engineByPkg = new Map();
+const engineById = new Map();
+for (const port of listDirs('engines')) {
+  if (!contractNames.has(port)) fail(`engines/${port} has no matching contracts/${port}/`);
+  const portContract = contractMap.get(port);
+  const allowedCaps = new Set(portContract?.capabilities || []);
+  for (const driver of listDirs(`engines/${port}`)) {
+    const dirRel = `engines/${port}/${driver}`;
+    const rel = `${dirRel}/engine.json`;
+    const e = readJson(rel);
+    validateSchema(schemas.engine, e, rel);
+    validateConfigSchemaDefaults(e.configSchema, rel);
+    if (e.port !== `${port}@1`) {
+      fail(`${rel}: port "${e.port}" does not match folder "${port}@1"`);
+    }
+    for (const cap of e.capabilities || []) {
+      if (!allowedCaps.has(cap)) {
+        fail(`${rel}: capability "${cap}" is not declared in contracts/${port}/contract.json`);
+      }
+    }
+    for (const reqPort of e.requires || []) {
+      const reqContract = portContractBySpec.get(reqPort);
+      if (!reqContract || reqContract.kind !== 'engine') {
+        fail(`${rel}: requires unknown engine port "${reqPort}"`);
+      }
+    }
+    for (const [reqPort, reqCaps] of Object.entries(e.requiresCapabilities || {})) {
+      const reqContract = portContractBySpec.get(reqPort);
+      if (!reqContract) {
+        fail(`${rel}: requiresCapabilities references unknown port "${reqPort}"`);
+        continue;
+      }
+      const reqAllowed = new Set(reqContract.capabilities || []);
+      for (const cap of reqCaps) {
+        if (!reqAllowed.has(cap)) {
+          fail(`${rel}: requiresCapabilities references unknown capability "${cap}" on "${reqPort}"`);
+        }
+      }
+    }
+
+    const pkgRel = `${dirRel}/package.json`;
+    const pkg = readJson(pkgRel);
+    if (!pkg.exports || !pkg.exports['./engine.json']) {
+      fail(`${pkgRel}: must export "./engine.json" for package-name loading`);
+    }
+    const built = existsSync(join(ROOT, dirRel, 'src'));
+    if (built) {
+      const idxPath = join(ROOT, dirRel, 'src/index.ts');
+      const src = existsSync(idxPath) ? readFileSync(idxPath, 'utf8') : '';
+      if (!/\bexport\s+default\b/.test(src)) {
+        fail(`${dirRel}/src/index.ts must default-export an EngineDefinition (Rule 1)`);
+      }
+    }
+
+    const entry = { port, driver, manifest: e, rel, pkgName: pkg.name, built };
+    engineByPkg.set(pkg.name, entry);
+    engineById.set(e.id, entry);
+  }
+}
+
+const portContractName = (portSpec) => portSpec.split('@')[0];
+const kitPortSpecs = (m) => [...m.provides, ...m.requires, ...m.optional];
+
+const kitMap = new Map();
+const kitByPkg = new Map();
+
+for (const section of actualSections) {
+  for (const dir of listDirs(`kits/${section}`)) {
+    const kitRel = `kits/${section}/${dir}`;
+    const rel = `${kitRel}/kit.json`;
+    if (!existsSync(join(ROOT, rel))) {
+      fail(`${kitRel}/ has no kit.json: every folder under kits/<section>/ is exactly one kit`);
+      continue;
+    }
+    const m = readJson(rel);
+    const errorsBefore = errors.length;
+    validateSchema(schemas.kit, m, rel);
+    if (errors.length > errorsBefore) continue;
+    validateConfigSchemaDefaults(m.configSchema, rel);
+
+    if (m.id !== dir) fail(`${rel} id "${m.id}" must match directory name "${dir}"`);
+    if (kitMap.has(m.id)) {
+      fail(`Duplicate kit id "${m.id}": ${kitMap.get(m.id).kitRel} and ${kitRel}`);
+      continue;
+    }
+
+    const built = existsSync(join(ROOT, kitRel, 'src'));
+    if (m.status && built) fail(`${rel} is marked "${m.status}" (planned, not built) but ${kitRel}/src exists`);
+    if (m.status && !m.when) fail(`${rel} is marked "${m.status}" and must say "when" it would be added`);
+    if (!m.status && 'when' in m) fail(`${rel} has "when" without "status"`);
+
+    if (!m.status) {
+      for (const port of m.provides ?? []) providedPorts.add(port);
+    }
+
+    const pkgRel = `${kitRel}/package.json`;
+    if (!existsSync(join(ROOT, pkgRel))) continue;
+    const pkg = readJson(pkgRel);
+    if (pkg.name !== `@nsym/kit-${m.id}`) fail(`${pkgRel} name "${pkg.name}" must be "@nsym/kit-${m.id}"`);
+    if (!pkg.exports || !pkg.exports['./kit.json']) {
+      fail(`${pkgRel}: must export "./kit.json" for package-name loading`);
+    }
+    if (built) {
+      if (!existsSync(join(ROOT, kitRel, 'tsconfig.json'))) fail(`${kitRel} has src/ but no tsconfig.json`);
+      const idxPath = join(ROOT, kitRel, 'src/index.ts');
+      const src = existsSync(idxPath) ? readFileSync(idxPath, 'utf8') : '';
+      if (!/\bexport\s+default\b/.test(src)) {
+        fail(`${kitRel}/src/index.ts must default-export a KitDefinition (Rule 1)`);
+      }
+    }
+
+    const info = { section, manifest: m, rel, kitRel, pkg, pkgRel, built };
+    kitMap.set(m.id, info);
+    kitByPkg.set(pkg.name, info);
+  }
+}
+
+// Kits: port resolution, contract existence, manifest <-> package.json parity, points, phases, events, authorities
+for (const [, { manifest: m, rel, pkg, pkgRel }] of kitMap) {
+  // The contracts a kit may (and must) depend on: its ports' contracts, and the contracts owning the
+  // extension points and events it names.
+  const manifestContractNames = new Set();
+  for (const portSpec of kitPortSpecs(m)) {
+    const cn = portContractName(portSpec);
+    manifestContractNames.add(cn);
+    if (!contractNames.has(cn)) {
+      fail(`${rel} references port "${portSpec}" with no matching contracts/${cn}/`);
+    }
+  }
+  for (const point of [...m.runs, ...m.contributes.map((c) => c.point), ...(m.authorityFor ?? [])]) {
+    if (pointOwner.has(point)) manifestContractNames.add(pointOwner.get(point));
+  }
+  for (const ev of [...m.events.publishes, ...m.events.listens]) {
+    if (eventOwner.has(ev)) manifestContractNames.add(eventOwner.get(ev));
+  }
+
+  // A host-only port (contract audience "host") is never listed by a kit (Z1)
+  for (const portSpec of [...m.requires, ...m.optional]) {
+    if (portContractBySpec.get(portSpec)?.audience === 'host') {
+      fail(`${rel} lists host-only port "${portSpec}" (its contract's audience is "host")`);
+    }
+  }
+
+  for (const reqPort of [...m.requires, ...m.optional]) {
+    if (!providedPorts.has(reqPort)) {
+      fail(`${rel} requires/uses unresolved port "${reqPort}" (not provided by any engine or kit)`);
+    }
+  }
+
+  for (const [capPort, reqCaps] of Object.entries(m.needs.capabilities || {})) {
+    const pc = portContractBySpec.get(capPort);
+    if (!pc) {
+      fail(`${rel} needs.capabilities references unknown port "${capPort}"`);
+      continue;
+    }
+    const allowed = new Set(pc.capabilities || []);
+    for (const cap of reqCaps) {
+      if (!allowed.has(cap)) {
+        fail(`${rel} needs.capabilities references unknown capability "${cap}" on "${capPort}"`);
+      }
+    }
+  }
+
+  const pkgContracts = new Set(
+    Object.keys(pkg.dependencies || {})
+      .filter((d) => d.startsWith('@nsym/contract-'))
+      .map((d) => d.replace('@nsym/contract-', ''))
+  );
+  for (const cn of manifestContractNames) {
+    if (!pkgContracts.has(cn)) fail(`${pkgRel} missing "@nsym/contract-${cn}" required by ${rel}`);
+  }
+  for (const cn of pkgContracts) {
+    if (!manifestContractNames.has(cn)) fail(`${pkgRel} has "@nsym/contract-${cn}" not declared in ${rel}`);
+  }
+
+  // Extension points & named phases (Rules 3 & 6)
+  for (const point of m.runs) {
+    if (!pointsRegistry.has(point)) {
+      fail(`${rel} runs unknown extension point "${point}" (no contract defines it)`);
+    }
+  }
+  const guardPoints = new Set();
+  for (const c of m.contributes) {
+    const pc = pointsRegistry.get(c.point);
+    if (!pc) {
+      fail(`${rel} contributes "${c.stage}" to unknown extension point "${c.point}"`);
+      continue;
+    }
+    const allowedPhases = pc.phases[c.kind];
+    if (!allowedPhases) {
+      fail(`${rel} contributes kind "${c.kind}" to "${c.point}" which only supports [${Object.keys(pc.phases).join(', ')}]`);
+      continue;
+    }
+    if (!allowedPhases.includes(c.phase)) {
+      fail(`${rel} contributes "${c.stage}" to unknown phase "${c.phase}" on "${c.point}" [${c.kind}] (allowed: [${allowedPhases.join(', ')}])`);
+    }
+    if (c.kind === 'guard') guardPoints.add(c.point);
+  }
+
+  // Self-claimed authorities (Rule 4)
+  for (const point of m.authorityFor || []) {
+    if (!pointsRegistry.has(point)) {
+      fail(`${rel} authorityFor references unknown extension point "${point}"`);
+    } else if (!guardPoints.has(point)) {
+      fail(`${rel} claims authorityFor "${point}" without contributing a guard to "${point}"`);
+    }
+  }
+
+  // Events (Rule 3)
+  for (const ev of m.events.publishes) {
+    if (!eventsRegistry.has(ev)) {
+      fail(`${rel} publishes unknown event "${ev}" (no contract defines it)`);
+    } else if (kernelEvents.has(ev)) {
+      fail(`${rel} publishes "${ev}", which only the kernel publishes`);
+    }
+  }
+  for (const ev of m.events.listens) {
+    if (ev !== '*' && !eventsRegistry.has(ev)) {
+      fail(`${rel} listens to unknown event "${ev}" (no contract defines it)`);
+    }
+  }
+}
+
+// Verify scenarios/catalog.json names real kits
+const catalog = readJson('scenarios/catalog.json');
+if (catalog.scenarios.length !== catalog.total) {
+  fail(`scenarios/catalog.json total=${catalog.total} does not match scenarios.length=${catalog.scenarios.length}`);
+}
+const seenScenarioIds = new Set();
+for (const s of [...catalog.scenarios, ...(catalog.platformProofs || [])]) {
+  if (seenScenarioIds.has(s.id)) fail(`scenarios/catalog.json: duplicate scenario "${s.id}"`);
+  seenScenarioIds.add(s.id);
+  if ('kit' in s) fail(`scenarios/catalog.json: "${s.id}" must list "kits", not one "kit"`);
+  if (!Array.isArray(s.kits) || s.kits.length === 0) fail(`scenarios/catalog.json: "${s.id}" must name at least one kit`);
+  for (const kitId of s.kits || []) {
+    if (!kitMap.has(kitId)) fail(`scenarios/catalog.json: "${s.id}" references unknown kit "${kitId}"`);
+  }
+}
+
+// Validate profiles against schemas, engine packages, capabilities, and engine configSchema (Rules 9, 10, 11)
+for (const pf of readdirSync(join(ROOT, 'profiles')).filter((f) => f.endsWith('.profile.json'))) {
+  const rel = `profiles/${pf}`;
+  const prof = readJson(rel);
+  validateSchema(schemas.profile, prof, rel);
+  if ('extraKits' in prof || 'extraParts' in prof) {
+    fail(`${rel} must not load kits: a workspace lists its kits, a profile only binds engines`);
+  }
+  const boundByVersionedPort = new Map();
+  for (const [port, binding] of Object.entries(prof.bindings)) {
+    const eng = engineByPkg.get(binding.driver);
+    if (!eng) {
+      fail(`${rel} binds "${port}" to unknown engine package "${binding.driver}"`);
+      continue;
+    }
+    if (eng.port !== port) {
+      fail(`${rel} binds "${port}" to engine "${binding.driver}" of wrong port "${eng.port}"`);
+    }
+    boundByVersionedPort.set(eng.manifest.port, eng);
+    validateConfigValueAgainstSchema(
+      eng.manifest.configSchema,
+      binding.config,
+      rel,
+      `$.bindings.${port}.config`
+    );
+  }
+  for (const [, binding] of Object.entries(prof.bindings)) {
+    const eng = engineByPkg.get(binding.driver);
+    if (!eng) continue;
+    for (const reqPort of eng.manifest.requires || []) {
+      if (!boundByVersionedPort.has(reqPort)) {
+        fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}", which is not bound`);
+      }
+    }
+    for (const [reqPort, reqCaps] of Object.entries(eng.manifest.requiresCapabilities || {})) {
+      const target = boundByVersionedPort.get(reqPort);
+      if (!target) {
+        fail(`${rel}: engine "${eng.manifest.id}" requires capabilities on unbound "${reqPort}"`);
+        continue;
+      }
+      const provided = new Set(target.manifest.capabilities);
+      for (const cap of reqCaps) {
+        if (!provided.has(cap)) {
+          fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}" capability "${cap}", got [${[...provided].join(', ')}]`);
+        }
+      }
+    }
+  }
+}
+
+// Validate demo-product workspace, pack, and connector
+const demoWs = readJson('examples/demo-product/workspace.json');
+const demoPack = readJson('examples/demo-product/pack.json');
+const demoConn = readJson('examples/demo-product/connectors/connector-demo/manifest.json');
+validateSchema(schemas.workspace, demoWs, 'examples/demo-product/workspace.json');
+validateSchema(schemas.pack, demoPack, 'examples/demo-product/pack.json');
+validateSchema(schemas.connector, demoConn, 'examples/demo-product/connectors/connector-demo/manifest.json');
+validateConfigSchemaDefaults(demoConn.configSchema, 'examples/demo-product/connectors/connector-demo/manifest.json');
+
+const pkgNameOfSpec = (spec) => {
+  if (spec.startsWith('@')) {
+    const slash = spec.indexOf('/');
+    const at = spec.indexOf('@', slash + 1);
+    return at >= 0 ? spec.slice(0, at) : spec;
+  }
+  const at = spec.indexOf('@');
+  return at >= 0 ? spec.slice(0, at) : spec;
+};
+
+for (const spec of demoWs.kits) {
+  const pkgName = pkgNameOfSpec(spec);
+  if (!kitByPkg.has(pkgName)) {
+    fail(`examples/demo-product/workspace.json lists unknown kit package "${spec}"`);
+  }
+}
+for (const portSpec of demoPack.needsPorts) {
+  if (!providedPorts.has(portSpec)) {
+    fail(`examples/demo-product/pack.json needs unknown port "${portSpec}"`);
+  }
+}
+
+// Verify test profile covers EVERY port needed by ANY kit (including knowledge -> index)
+const testProf = readJson('profiles/test.profile.json');
+for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'index', 'model', 'telemetry', 'identity', 'notifier']) {
+  if (!testProf.bindings[port]) fail(`profiles/test.profile.json missing required CI binding "${port}"`);
+}
+
+// Verify allow-list package dependencies
+for (const [, { rel, pkg }] of allPackages) {
+  const deps = Object.keys(pkg.dependencies || {});
+  if (rel === 'core/sdk' && deps.length > 0) fail(`core/sdk must have zero dependencies, got: ${deps.join(', ')}`);
+  if (rel === 'core/kernel' && deps.some((d) => d !== '@nsym/sdk')) {
+    fail(`core/kernel may only depend on @nsym/sdk, got: ${deps.join(', ')}`);
+  }
+  if (rel === 'core/loader' && deps.some((d) => d !== '@nsym/sdk' && d !== '@nsym/kernel')) {
+    fail(`core/loader may only depend on @nsym/sdk and @nsym/kernel, got: ${deps.join(', ')}`);
+  }
+  if (rel.startsWith('contracts/')) {
+    for (const d of deps) {
+      if (d !== '@nsym/sdk' && !d.startsWith('@nsym/contract-')) {
+        fail(`${rel} violates allow-list: a contract depends only on @nsym/sdk and other contracts, got "${d}"`);
+      }
+    }
+  }
+  if (rel.startsWith('kits/')) {
+    for (const d of deps) {
+      if (d !== '@nsym/sdk' && !d.startsWith('@nsym/contract-')) {
+        fail(`${rel} violates allow-list: forbidden dependency "${d}"`);
+      }
+    }
+  }
+  if (rel.startsWith('apps/')) {
+    for (const d of deps) {
+      if (d.startsWith('@nsym/kit-') || d.startsWith('@nsym/engine-')) {
+        fail(`${rel} violates allow-list: app must not depend directly on "${d}"`);
+      }
+    }
+  }
+  for (const d of deps) {
+    if (d.startsWith('@nsym/') && !allPackages.has(d)) fail(`${rel} depends on missing workspace package "${d}"`);
+  }
+}
+
+// Every method of a kit port takes the caller's context first, so it acts for one tenant the kernel
+// vouched for. A method without one says why in its doc comment: `@hostSetup` (the host wires it at
+// boot) or `@platformScope` (it touches no tenant data).
+function portMethodsWithoutContext(source) {
+  const out = [];
+  const head = /export\s+interface\s+(\w+Port)\b[^{]*\{/g;
+  let h;
+  while ((h = head.exec(source)) !== null) {
+    let i = h.index + h[0].length;
+    let depth = 1;
+    let doc = '';
+    while (i < source.length && depth > 0) {
+      const rest = source.slice(i);
+      if (rest.startsWith('/**')) {
+        const end = source.indexOf('*/', i);
+        doc = source.slice(i, end + 2);
+        i = end + 2;
+        continue;
+      }
+      if (rest.startsWith('//')) {
+        i = source.indexOf('\n', i);
+        continue;
+      }
+      const ch = source[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') depth--;
+      if (depth === 1) {
+        const member = /^\s*(?:readonly\s+)?(\w+)\s*(?:<[^>()]*>)?\s*\(/.exec(rest);
+        if (member && /[;{\n]/.test(source[i - 1] ?? '\n')) {
+          // First parameter: up to the first top-level comma or the closing parenthesis.
+          let j = i + member[0].length;
+          let level = 0;
+          let first = '';
+          for (; j < source.length; j++) {
+            const c = source[j];
+            if ('(<[{'.includes(c)) level++;
+            else if (')>]}'.includes(c)) {
+              if (level === 0) break;
+              level--;
+            } else if (c === ',' && level === 0) break;
+            first += c;
+          }
+          if (!/^\s*ctx\s*:\s*RuntimeContext\b/.test(first) && !/@hostSetup|@platformScope/.test(doc)) {
+            out.push(`${h[1]}.${member[1]}`);
+          }
+          doc = '';
+          // Skip to the end of this member.
+          let k = j;
+          let lv = 0;
+          for (; k < source.length; k++) {
+            const c = source[k];
+            if ('(<[{'.includes(c)) lv++;
+            else if (')>]}'.includes(c)) lv--;
+            else if (c === ';' && lv <= 0) break;
+          }
+          i = k + 1;
+          continue;
+        }
+      }
+      i++;
+    }
+  }
+  return out;
+}
+for (const [c, cj] of contractMap) {
+  const idx = join(ROOT, 'contracts', c, 'src/index.ts');
+  if (cj.kind !== 'kit' || !existsSync(idx)) continue;
+  for (const name of portMethodsWithoutContext(readFileSync(idx, 'utf8'))) {
+    fail(`contracts/${c}/src/index.ts: port method ${name} takes no ctx: RuntimeContext first (or mark it @hostSetup / @platformScope)`);
+  }
+}
+
+// Contracts may share types, but the contract dependency graph has no cycle.
+{
+  const contractDeps = new Map();
+  for (const c of contractNames) {
+    const deps = Object.keys(readJson(`contracts/${c}/package.json`).dependencies || {});
+    contractDeps.set(
+      c,
+      deps.filter((d) => d.startsWith('@nsym/contract-')).map((d) => d.slice('@nsym/contract-'.length))
+    );
+  }
+  const state = new Map();
+  const visit = (c, path) => {
+    if (state.get(c) === 'done') return;
+    if (state.get(c) === 'visiting') {
+      fail(`Contract dependency cycle: ${[...path, c].join(' -> ')}`);
+      return;
+    }
+    state.set(c, 'visiting');
+    for (const d of contractDeps.get(c) ?? []) visit(d, [...path, c]);
+    state.set(c, 'done');
+  };
+  for (const c of contractNames) visit(c, []);
+}
+
+// Verify SQLite & Postgres SQL invariants
+for (const eng of ['sqlite', 'postgres']) {
+  const sqlPath = `engines/store/${eng}/migrations/001_init.sql`;
+  const sql = readFileSync(join(ROOT, sqlPath), 'utf8');
+  if (/\bPRAGMA\b/i.test(sql)) fail(`${sqlPath} must not contain PRAGMAs (set in connection code)`);
+  if (/acked_json/i.test(sql)) fail(`${sqlPath} must keep events append-only (no acked_json)`);
+  if (!/CREATE TABLE[\s\S]*?event_cursors/i.test(sql)) fail(`${sqlPath} missing per-subscriber event_cursors table`);
+  if (!/CREATE TABLE[\s\S]*?fences[\s\S]*?PRIMARY KEY\s*\(\s*tenant_id\s*,\s*scope\s*\)/i.test(sql)) {
+    fail(`${sqlPath} fences table must include tenant_id in PRIMARY KEY`);
+  }
+}
+const sqlitePragmas = readJson('engines/store/sqlite/connection-pragmas.json');
+if (!sqlitePragmas.pragmas.some((p) => /synchronous\s*=\s*FULL/i.test(p))) {
+  fail('engines/store/sqlite/connection-pragmas.json must enforce PRAGMA synchronous = FULL');
+}
+
+// -------------------------------------------------------------------------
+// GATE 4: Source-level static import allow-list, determinism, network & no-string-literal check
+// -------------------------------------------------------------------------
+const boundaryRules = readJson('scripts/boundaries/rules.json');
+const CODE_EXT = /\.(ts|mts|js|mjs)$/;
+const IMPORT_RE = /(?:import|export)\s+(?:[^'"]*?\s+from\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
+const DET_GLOBALS = boundaryRules.forbiddenGlobalsInDeterministicLayers.map((g) => ({
+  label: g,
+  re: new RegExp(g.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\\\(\\\)$/, '\\s*\\(\\s*\\)')),
+}));
+const NETWORK_USAGE_RE = /\bfetch\s*\(|['"]node:(?:http|http2|https|net|tls|dgram|dns)['"]/;
+const STRING_LITERAL_RE = /['"]([^'"\n\\]+)['"]/g;
+
+const KNOWN_CONNECTION_LITERALS = new Set([
+  ...pointsRegistry.keys(),
+  ...eventsRegistry,
+  ...providedPorts,
+]);
+
+function matchLayerRule(pkgRel) {
+  if (pkgRel === 'core/sdk') return boundaryRules.layers['core/sdk'];
+  if (pkgRel === 'core/kernel') return boundaryRules.layers['core/kernel'];
+  if (pkgRel === 'core/loader') return boundaryRules.layers['core/loader'];
+  if (pkgRel === 'core/testkit') return boundaryRules.layers['core/testkit'];
+  if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
+  if (pkgRel.startsWith('engines/')) return boundaryRules.layers['engines/*/*'];
+  if (pkgRel.startsWith('kits/')) return boundaryRules.layers['kits/*/*'];
+  if (pkgRel.startsWith('apps/')) return boundaryRules.layers['apps/*'];
+  if (pkgRel.startsWith('examples/')) return boundaryRules.layers['examples/**'];
+  return null;
+}
+
+function manifestAllowsNetwork(pkgRel) {
+  for (const file of ['engine.json', 'manifest.json', 'kit.json']) {
+    const full = join(ROOT, pkgRel, file);
+    if (existsSync(full)) {
+      const m = JSON.parse(readFileSync(full, 'utf8'));
+      return m.network === true || m.requests?.network === true;
+    }
+  }
+  return false;
+}
+
+const isRelativeSpec = (spec) => spec.startsWith('./') || spec.startsWith('../');
+const isInside = (target, dir) => target === dir || target.startsWith(dir + sep);
+
+/** `import type ...` / `export type ...`: erased at compile time, so it carries no code across. */
+const isTypeOnlyStatement = (statement) => /^(?:import|export)\s+type\b/.test(statement);
+
+function isImportAllowed(spec, allowImports, pkgDeps, statement) {
+  for (const pat of allowImports) {
+    if (pat === spec) return true;
+    if (pat === 'contracts/*' && spec.startsWith('@nsym/contract-')) return true;
+    if (pat === 'declared:deps' && pkgDeps.has(spec)) return true;
+    if (pat.startsWith('declared-type:')) {
+      const prefix = pat.slice('declared-type:'.length).replace(/\*$/, '');
+      if (spec.startsWith(prefix) && pkgDeps.has(spec) && isTypeOnlyStatement(statement)) return true;
+      continue;
+    }
+    if (pat.startsWith('declared:')) {
+      const prefix = pat.slice('declared:'.length).replace(/\*$/, '');
+      if (spec.startsWith(prefix) && pkgDeps.has(spec)) return true;
+    }
+  }
+  return false;
+}
+
+function walkCodeFiles(dir) {
+  const out = [];
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir)) {
+    if (entry === 'node_modules' || entry === 'dist' || entry === '.git') continue;
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) out.push(...walkCodeFiles(full));
+    else if (CODE_EXT.test(entry)) out.push(full);
+  }
+  return out;
+}
+
+let scannedSourceFiles = 0;
+for (const [, { rel, pkg }] of allPackages) {
+  const rule = matchLayerRule(rel);
+  if (!rule) continue;
+  const pkgDeps = new Set(Object.keys(pkg.dependencies || {}));
+  const srcDir = join(ROOT, rel, 'src');
+  const pkgDir = join(ROOT, rel);
+  const netAllowed = rule.allowNetwork === true || (rule.allowNetwork === 'from-manifest' && manifestAllowsNetwork(rel));
+
+  for (const file of walkCodeFiles(srcDir)) {
+    scannedSourceFiles++;
+    const fileRel = relative(ROOT, file);
+    const code = readFileSync(file, 'utf8');
+
+    if (rule.dynamicImport === false && /\bimport\s*\(/.test(code)) {
+      fail(`${fileRel}: dynamic import() is not allowed in ${rel}`);
+    }
+
+    let m;
+    IMPORT_RE.lastIndex = 0;
+    while ((m = IMPORT_RE.exec(code)) !== null) {
+      const spec = m[1] || m[2];
+      if (isRelativeSpec(spec)) {
+        if (!isInside(resolve(dirname(file), spec), pkgDir)) {
+          fail(`${fileRel}: relative import "${spec}" leaves the package ${rel}`);
+        }
+        continue;
+      }
+      if (!isImportAllowed(spec, rule.allowImports, pkgDeps, m[0])) {
+        fail(`${fileRel}: disallowed import "${spec}" (not in allow-list for ${rel})`);
+      }
+    }
+
+    if (rule.allowNonDeterminism === false) {
+      for (const g of DET_GLOBALS) {
+        if (g.re.test(code)) {
+          fail(`${fileRel}: forbidden non-deterministic global "${g.label}" in deterministic layer (${rel})`);
+        }
+      }
+    }
+
+    if (!netAllowed && NETWORK_USAGE_RE.test(code)) {
+      fail(`${fileRel}: network usage found without manifest network declaration in ${rel}`);
+    }
+
+    // Rule 3: No raw port, event, or extension-point string literals in kit code
+    if (rel.startsWith('kits/')) {
+      // Strip single-line and block comments so prose comments don't false-positive
+      const stripped = code
+        .replace(/\/\*[\s\S]*?\*\//g, '')
+        .replace(/\/\/.*$/gm, '');
+      STRING_LITERAL_RE.lastIndex = 0;
+      let lit;
+      while ((lit = STRING_LITERAL_RE.exec(stripped)) !== null) {
+        const val = lit[1];
+        if (KNOWN_CONNECTION_LITERALS.has(val)) {
+          fail(`${fileRel}: raw connection string literal "${val}" in kit code (import constant from @nsym/contract-* instead; Rule 3)`);
+        }
+      }
+    }
+  }
+}
+
+// -------------------------------------------------------------------------
+// GATE 5 & GATE 6: Domain-free check + Doc drift check
+// -------------------------------------------------------------------------
+if (errors.length > 0) {
+  console.error(`FAIL run-check (${errors.length} error(s)):`);
+  for (const e of errors) console.error(`  - ${e}`);
+  process.exit(1);
+}
+
+const builtKits = [...kitMap.values()].filter((k) => k.built).length;
+const plannedKits = [...kitMap.values()].filter((k) => k.manifest.status).length;
+console.log(
+  `PASS structural, kit, schema, port, point, event, capability, configSchema, SQL, profile & boundary checks (${allPackages.size} workspace packages, ${kitMap.size} kits in ${actualSections.length} sections: ${builtKits} built, ${kitMap.size - builtKits - plannedKits} designed, ${plannedKits} optional or shelved; ${scannedSourceFiles} src files verified).`
+);
+execFileSync(process.execPath, [join(ROOT, 'scripts/ci/domain-free.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, [join(ROOT, 'scripts/ci/sync-docs.mjs'), '--check'], { stdio: 'inherit' });
+console.log('ALL CHECKS PASSED ✓');

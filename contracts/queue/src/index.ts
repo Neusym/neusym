@@ -1,0 +1,322 @@
+import assert from 'node:assert/strict';
+import type { Clock, PortContract } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const QUEUE_PORT = 'queue@1' as const;
+
+export const QUEUE_CONTRACT: PortContract = {
+  port: QUEUE_PORT,
+  kind: 'engine',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+/** Failed attempts a job gets when `enqueue` names no `maxAttempts`. */
+export const DEFAULT_MAX_JOB_ATTEMPTS = 3;
+
+/**
+ * - `ready`: waiting for a worker (from `availableAtMs`).
+ * - `leased`: a worker holds it until `leaseExpiresAtMs`; after that any worker may take it over.
+ * - `done`: completed. `dead`: failed `maxAttempts` times. Neither changes again.
+ */
+export type QueueJobStatus = 'ready' | 'leased' | 'done' | 'dead';
+
+export interface EnqueueInput<T = unknown> {
+  readonly tenantId: string;
+  readonly queue: string;
+  /**
+   * What the job is about (for example a task id). A tenant's queue holds at most one open job
+   * (`ready` or `leased`) per key: enqueueing the key again returns that job. Once it is done or
+   * dead, the key can be enqueued anew.
+   */
+  readonly key: string;
+  /** Stored as JSON. */
+  readonly payload: T;
+  /** Not leased before this many milliseconds from now (default 0). */
+  readonly delayMs?: number;
+  /** Attempts before the job is dead (default `DEFAULT_MAX_JOB_ATTEMPTS`). */
+  readonly maxAttempts?: number;
+}
+
+export interface QueueJob<T = unknown> {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly queue: string;
+  readonly key: string;
+  readonly payload: T;
+  readonly status: QueueJobStatus;
+  /** Leases taken so far, including ones whose worker stopped without answering. */
+  readonly attempts: number;
+  readonly maxAttempts: number;
+  readonly availableAtMs: number;
+  /** Rises with every lease. A lease is only good while the job's epoch is still the lease's. */
+  readonly epoch: number;
+  readonly leasedBy?: string;
+  readonly leaseExpiresAtMs?: number;
+  readonly lastError?: string;
+  readonly enqueuedAt: string;
+  readonly updatedAt: string;
+}
+
+/** A worker's hold on one job. */
+export interface JobLease<T = unknown> {
+  readonly job: QueueJob<T>;
+  readonly workerId: string;
+  readonly epoch: number;
+  readonly expiresAtMs: number;
+}
+
+export interface LeaseOptions {
+  readonly workerId: string;
+  /** Jobs to take at most (default 1). */
+  readonly limit?: number;
+  /** How long the lease lasts (default the engine's `leaseMs`). */
+  readonly leaseMs?: number;
+}
+
+export interface FailOptions {
+  /** What went wrong; kept on the job as `lastError`. */
+  readonly error: string;
+  /** Not leased again before this many milliseconds from now (default 0). */
+  readonly retryAfterMs?: number;
+}
+
+export interface ListJobsFilter {
+  readonly tenantId?: string;
+  readonly status?: QueueJobStatus;
+}
+
+export type QueueErrorCode = 'LEASE_LOST' | 'JOB_NOT_FOUND';
+
+export class QueueError extends Error {
+  readonly code: QueueErrorCode;
+  readonly details?: Record<string, unknown>;
+
+  constructor(code: QueueErrorCode, message: string, details?: Record<string, unknown>) {
+    super(message);
+    this.name = 'QueueError';
+    this.code = code;
+    this.details = details;
+  }
+}
+
+/**
+ * `queue@1`: durable work for workers, across tenants. Jobs are leased, not popped: a worker that
+ * stops without answering loses its lease when it expires, and the next worker takes the job over
+ * with a higher epoch, which cuts the first one off (`LEASE_LOST`).
+ *
+ * The queue is a platform service reached by worker kits, which run work for every tenant; jobs
+ * carry their tenant and kits never see another kit's queue unless they share its name.
+ */
+export interface QueueEngine {
+  enqueue<T>(input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }>;
+  /**
+   * Takes up to `limit` jobs of `queue`, oldest available first, from every tenant: `ready` jobs due
+   * now, and `leased` jobs whose lease expired. An expired job with no attempts left is marked `dead`
+   * instead (`lastError` says the lease expired).
+   */
+  lease<T>(queue: string, options: LeaseOptions): Promise<readonly JobLease<T>[]>;
+  /** Extends a lease the caller still holds; throws `LEASE_LOST` otherwise. */
+  heartbeat<T>(lease: JobLease<T>, leaseMs?: number): Promise<JobLease<T>>;
+  /** Marks the job `done`; throws `LEASE_LOST` if the lease is no longer the caller's. */
+  complete<T>(lease: JobLease<T>): Promise<QueueJob<T>>;
+  /**
+   * Gives the job back after a failed attempt: `ready` again after `retryAfterMs`, or `dead` once it
+   * has used `maxAttempts`. Throws `LEASE_LOST` if the lease is no longer the caller's.
+   */
+  fail<T>(lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>>;
+  getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined>;
+  /** A queue's jobs in enqueue order. */
+  listJobs<T>(queue: string, filter?: ListJobsFilter): Promise<readonly QueueJob<T>[]>;
+  close?(): Promise<void>;
+}
+
+export interface QueueContractFixture {
+  queue: QueueEngine;
+  clock: Clock & { advance(ms: number): void };
+  /** For durable engines: a new engine over the same storage (a process restart). */
+  reopen?: () => Promise<QueueEngine> | QueueEngine;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type QueueContractFixtureBuilder = () => Promise<QueueContractFixture> | QueueContractFixture;
+
+export interface QueueContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+async function expectQueueError(fn: () => Promise<unknown>, code: QueueErrorCode): Promise<void> {
+  await assert.rejects(fn, (err: unknown) => {
+    assert.equal((err as { code?: unknown }).code, code, `expected ${code}, got ${String(err)}`);
+    return true;
+  });
+}
+
+/**
+ * Reusable engine-agnostic contract suite for every `engines/queue/*` driver. Engines lease with the
+ * fixture's clock and a default lease of 60 seconds.
+ */
+export function buildQueueContractCases(createFixture: QueueContractFixtureBuilder): readonly QueueContractCase[] {
+  const withFixture = async (body: (f: QueueContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.queue.close?.();
+      await fixture.cleanup?.();
+    }
+  };
+  const job = (tenantId: string, key: string, extra: Partial<EnqueueInput> = {}): EnqueueInput => ({
+    tenantId,
+    queue: 'work',
+    key,
+    payload: { key },
+    ...extra,
+  });
+
+  return [
+    {
+      name: 'keeps one open job per tenant, queue and key, and takes the key again once the job is done',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const first = await queue.enqueue(job('t1', 'task-1'));
+          assert.equal(first.deduplicated, false);
+          assert.deepEqual([first.job.status, first.job.attempts, first.job.epoch, first.job.payload], ['ready', 0, 0, { key: 'task-1' }]);
+          const again = await queue.enqueue(job('t1', 'task-1', { payload: { other: true } }));
+          assert.deepEqual([again.deduplicated, again.job.id], [true, first.job.id]);
+          // Another tenant, or another queue, is another job
+          assert.equal((await queue.enqueue(job('t2', 'task-1'))).deduplicated, false);
+          assert.equal((await queue.enqueue({ ...job('t1', 'task-1'), queue: 'other' })).deduplicated, false);
+
+          const [lease] = await queue.lease('work', { workerId: 'w1' });
+          assert.equal(lease?.job.id, first.job.id);
+          // Still open while leased
+          assert.equal((await queue.enqueue(job('t1', 'task-1'))).deduplicated, true);
+          const done = await queue.complete(lease!);
+          assert.equal(done.status, 'done');
+          const fresh = await queue.enqueue(job('t1', 'task-1'));
+          assert.equal(fresh.deduplicated, false);
+          assert.notEqual(fresh.job.id, first.job.id);
+        }),
+    },
+    {
+      name: 'leases the oldest due jobs once each, across tenants, and holds delayed jobs back',
+      run: () =>
+        withFixture(async ({ queue, clock }) => {
+          const a = (await queue.enqueue(job('t1', 'a'))).job;
+          const b = (await queue.enqueue(job('t2', 'b'))).job;
+          const later = (await queue.enqueue(job('t1', 'later', { delayMs: 5_000 }))).job;
+          const c = (await queue.enqueue(job('t1', 'c'))).job;
+
+          const firstTwo = await queue.lease('work', { workerId: 'w1', limit: 2 });
+          assert.deepEqual(firstTwo.map((l) => l.job.id), [a.id, b.id]);
+          assert.deepEqual(firstTwo.map((l) => [l.workerId, l.epoch, l.job.status, l.job.attempts]), [
+            ['w1', 1, 'leased', 1],
+            ['w1', 1, 'leased', 1],
+          ]);
+          const rest = await queue.lease('work', { workerId: 'w2', limit: 5 });
+          assert.deepEqual(rest.map((l) => l.job.id), [c.id]);
+          assert.deepEqual(await queue.lease('work', { workerId: 'w3' }), []);
+
+          clock.advance(5_000);
+          const delayed = await queue.lease('work', { workerId: 'w3' });
+          assert.deepEqual(delayed.map((l) => l.job.id), [later.id]);
+          assert.deepEqual(await queue.lease('other-queue', { workerId: 'w3' }), []);
+        }),
+    },
+    {
+      name: 'a heartbeat keeps a lease; an expired lease is taken over with a higher epoch and the old holder is cut off',
+      run: () =>
+        withFixture(async ({ queue, clock }) => {
+          await queue.enqueue(job('t1', 'k'));
+          const [held] = await queue.lease('work', { workerId: 'w1', leaseMs: 1_000 });
+          clock.advance(800);
+          const renewed = await queue.heartbeat(held!, 1_000);
+          assert.equal(renewed.expiresAtMs, held!.expiresAtMs + 800);
+          clock.advance(800);
+          // Renewed, so not expired yet: nobody else gets it
+          assert.deepEqual(await queue.lease('work', { workerId: 'w2' }), []);
+
+          clock.advance(1_000);
+          const [taken] = await queue.lease('work', { workerId: 'w2' });
+          assert.deepEqual([taken?.job.id, taken?.epoch, taken?.job.attempts, taken?.workerId], [held!.job.id, 2, 2, 'w2']);
+          await expectQueueError(() => queue.heartbeat(renewed), 'LEASE_LOST');
+          await expectQueueError(() => queue.complete(renewed), 'LEASE_LOST');
+          await expectQueueError(() => queue.fail(renewed, { error: 'late' }), 'LEASE_LOST');
+          assert.equal((await queue.complete(taken!)).status, 'done');
+          await expectQueueError(() => queue.complete(taken!), 'LEASE_LOST');
+        }),
+    },
+    {
+      name: 'a failed attempt is retried after its delay, and the job is dead after maxAttempts (an abandoned lease counts)',
+      run: () =>
+        withFixture(async ({ queue, clock }) => {
+          const { job: enqueued } = await queue.enqueue(job('t1', 'k', { maxAttempts: 3 }));
+          const [first] = await queue.lease('work', { workerId: 'w1' });
+          const retry = await queue.fail(first!, { error: 'boom 1', retryAfterMs: 2_000 });
+          assert.deepEqual([retry.status, retry.attempts, retry.lastError], ['ready', 1, 'boom 1']);
+          assert.deepEqual(await queue.lease('work', { workerId: 'w1' }), []);
+          clock.advance(2_000);
+
+          // Second attempt: the worker stops without answering; its lease expires
+          const [second] = await queue.lease('work', { workerId: 'w1', leaseMs: 1_000 });
+          assert.equal(second?.job.attempts, 2);
+          clock.advance(1_000);
+          const [third] = await queue.lease('work', { workerId: 'w2' });
+          assert.equal(third?.job.attempts, 3);
+          const dead = await queue.fail(third!, { error: 'boom 3' });
+          assert.deepEqual([dead.status, dead.attempts, dead.lastError], ['dead', 3, 'boom 3']);
+          assert.deepEqual(await queue.lease('work', { workerId: 'w2' }), []);
+          // A dead job frees its key
+          assert.equal((await queue.enqueue(job('t1', 'k'))).deduplicated, false);
+          assert.equal((await queue.getJob('t1', enqueued.id))?.status, 'dead');
+        }),
+    },
+    {
+      name: 'an expired lease with no attempts left is marked dead instead of handed out',
+      run: () =>
+        withFixture(async ({ queue, clock }) => {
+          const { job: enqueued } = await queue.enqueue(job('t1', 'k', { maxAttempts: 1 }));
+          await queue.lease('work', { workerId: 'w1', leaseMs: 1_000 });
+          clock.advance(1_000);
+          assert.deepEqual(await queue.lease('work', { workerId: 'w2' }), []);
+          const dead = await queue.getJob('t1', enqueued.id);
+          assert.equal(dead?.status, 'dead');
+          assert.match(dead?.lastError ?? '', /lease expired/);
+        }),
+    },
+    {
+      name: 'reports jobs by tenant and status, and never across tenants by id',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const a = (await queue.enqueue(job('t1', 'a'))).job;
+          const b = (await queue.enqueue(job('t2', 'b'))).job;
+          await queue.lease('work', { workerId: 'w1' });
+          assert.equal((await queue.getJob('t1', a.id))?.status, 'leased');
+          assert.equal(await queue.getJob('t2', a.id), undefined);
+          assert.deepEqual((await queue.listJobs('work')).map((j) => j.id), [a.id, b.id]);
+          assert.deepEqual((await queue.listJobs('work', { tenantId: 't2' })).map((j) => j.id), [b.id]);
+          assert.deepEqual((await queue.listJobs('work', { status: 'leased' })).map((j) => j.id), [a.id]);
+          assert.deepEqual(await queue.listJobs('nothing-here'), []);
+        }),
+    },
+    {
+      name: 'durable engines keep jobs and leases across a reopen',
+      run: () =>
+        withFixture(async ({ queue, reopen }) => {
+          if (!reopen) return;
+          const { job: enqueued } = await queue.enqueue(job('t1', 'k'));
+          const [held] = await queue.lease('work', { workerId: 'w1' });
+          const reopened = await reopen();
+          try {
+            assert.equal((await reopened.enqueue(job('t1', 'k'))).deduplicated, true);
+            assert.equal((await reopened.getJob('t1', enqueued.id))?.status, 'leased');
+            assert.equal((await reopened.complete(held!)).status, 'done');
+          } finally {
+            await reopened.close?.();
+          }
+        }),
+    },
+  ];
+}

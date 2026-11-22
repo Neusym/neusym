@@ -1,0 +1,14 @@
+{
+  "port": "telemetry@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Diagnostic trace, span, and per-task cost export sink; engines with the `read` capability also read spans back by trace, run or session.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "traces",
+    "cost",
+    "otlp",
+    "read"
+  ]
+}

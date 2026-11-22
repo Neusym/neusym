@@ -1,0 +1,695 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  mergeContractBundles,
+  orderEnginesByDependencies,
+  type BoundEngineEntry,
+  type ContractSource,
+  type MergedContracts,
+} from '@nsym/kernel';
+import {
+  compareWorkspaceLevel,
+  stableJson,
+  validateConfig,
+  validateConfigSchemaDefaults,
+  type AuthorityLevel,
+  type Clock,
+  type CompositionRule,
+  type ConnectorDefinition,
+  type EngineCreateEnv,
+  type EngineDefinition,
+  type EngineInstance,
+  type EngineManifest,
+  type EventContract,
+  type ExtensionPointContract,
+  type IdGenerator,
+  type KitDefinition,
+  type KitManifest,
+  type LevelPolicy,
+  type PackManifest,
+  type PortContract,
+  type ProfileBinding,
+  type ProfileManifest,
+  type WorkspaceConfig,
+  type WorkspaceLevel,
+} from '@nsym/sdk';
+
+export function readJsonFile<T>(filePath: string): T {
+  return JSON.parse(readFileSync(filePath, 'utf8')) as T;
+}
+
+export function loadWorkspaceConfig(workspaceDir: string): WorkspaceConfig {
+  return readJsonFile<WorkspaceConfig>(join(workspaceDir, 'workspace.json'));
+}
+
+export function loadPackManifest(packPath: string): PackManifest {
+  return readJsonFile<PackManifest>(packPath);
+}
+
+export function loadKitManifest(kitDir: string): KitManifest {
+  return readJsonFile<KitManifest>(join(kitDir, 'kit.json'));
+}
+
+export function loadEngineManifest(engineDir: string): EngineManifest {
+  return readJsonFile<EngineManifest>(join(engineDir, 'engine.json'));
+}
+
+export interface PackageSpec {
+  readonly name: string;
+  /** The requested version or range (`0.1.0`, `^1.2.0`, `~1.2.0`, `*`), when the spec carries one. */
+  readonly version?: string;
+}
+
+/**
+ * Splits a scoped or unscoped package specifier into name and requested version:
+ * - `@nsym/kit-intake@0.1.0` -> `{ name: '@nsym/kit-intake', version: '0.1.0' }`
+ * - `@acme/custom-kit@^1.0.0` -> `{ name: '@acme/custom-kit', version: '^1.0.0' }`
+ * - `my-kit` -> `{ name: 'my-kit' }`
+ */
+export function parsePackageSpec(spec: string): PackageSpec {
+  const trimmed = spec.trim();
+  const searchFrom = trimmed.startsWith('@') ? trimmed.indexOf('/') + 1 : 0;
+  const atVersion = searchFrom > 0 || !trimmed.startsWith('@') ? trimmed.indexOf('@', searchFrom) : -1;
+  if (atVersion <= 0) return { name: trimmed };
+  const version = trimmed.slice(atVersion + 1).trim();
+  return version.length > 0 ? { name: trimmed.slice(0, atVersion), version } : { name: trimmed.slice(0, atVersion) };
+}
+
+/** Strips an optional `@version` suffix from a package specifier (see `parsePackageSpec`). */
+export function parsePackageName(spec: string): string {
+  return parsePackageSpec(spec).name;
+}
+
+const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+
+interface ParsedVersion {
+  readonly major: number;
+  readonly minor: number;
+  readonly patch: number;
+  readonly prerelease: boolean;
+}
+
+function parseSemver(version: string): ParsedVersion | undefined {
+  const m = SEMVER_RE.exec(version.trim());
+  if (!m) return undefined;
+  return { major: Number(m[1]), minor: Number(m[2]), patch: Number(m[3]), prerelease: m[4] !== undefined };
+}
+
+function compareVersions(a: ParsedVersion, b: ParsedVersion): number {
+  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+}
+
+/**
+ * Whether `version` satisfies `range`. Supports what workspace specs use: an exact version,
+ * `^x.y.z`, `~x.y.z` and `*` (pre-release versions match only exactly). Any other range syntax
+ * throws instead of being guessed at.
+ */
+export function versionSatisfies(version: string, range: string): boolean {
+  const r = range.trim();
+  if (r === '*' || r === 'x' || r === 'latest') return true;
+  const op = r.startsWith('^') || r.startsWith('~') ? r[0] : '';
+  const baseText = op ? r.slice(1).trim() : r.replace(/^=/, '').trim();
+  const base = parseSemver(baseText);
+  if (!base) {
+    throw new Error(`Unsupported version range "${range}" (use an exact version, ^x.y.z, ~x.y.z or *).`);
+  }
+  const actual = parseSemver(version);
+  if (!actual) return false;
+  if (!op || base.prerelease || actual.prerelease) return version.trim() === baseText;
+  if (compareVersions(actual, base) < 0) return false;
+  if (op === '~') return actual.major === base.major && actual.minor === base.minor;
+  // Caret: the left-most non-zero part must not change.
+  if (base.major > 0) return actual.major === base.major;
+  if (base.minor > 0) return actual.major === 0 && actual.minor === base.minor;
+  return actual.major === 0 && actual.minor === 0 && actual.patch === base.patch;
+}
+
+/**
+ * Throws when a spec asks for a version the resolved package does not have. Without this check
+ * `@nsym/kit-x@9.0.0` would silently load whatever version is installed.
+ */
+export function assertSpecVersion(spec: string, actualVersion: string | undefined, what: string): void {
+  const { name, version } = parsePackageSpec(spec);
+  if (version === undefined) return;
+  if (actualVersion === undefined) {
+    throw new Error(`${what} package "${name}" declares no version, but the workspace asks for "${version}".`);
+  }
+  if (!versionSatisfies(actualVersion, version)) {
+    throw new Error(
+      `${what} package "${name}" is version ${actualVersion}, but the workspace asks for "${version}".`
+    );
+  }
+}
+
+/**
+ * Resolves a package (or package subpath such as `kit.json` / `engine.json`) by package name
+ * using Node's module resolution, checking `fromDir` first and optional fallback roots second.
+ */
+export function resolvePackagePath(
+  spec: string,
+  subpath: string | undefined,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): string {
+  const pkgName = parsePackageName(spec);
+  const request = subpath ? `${pkgName}/${subpath}` : pkgName;
+  const searchDirs = [resolve(fromDir), ...fallbackDirs.map((d) => resolve(d))];
+  let lastErr: unknown;
+
+  for (const dir of searchDirs) {
+    try {
+      const req = createRequire(join(dir, '__nsym_resolve__.cjs'));
+      return req.resolve(request);
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+
+  const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+  throw new Error(`Could not resolve package "${request}" from "${fromDir}": ${detail}`);
+}
+
+/**
+ * Resolves a package's runnable entry point (its `"."` export). A manifest-only scaffold, or a
+ * package whose build output is missing, has none: planning must refuse it rather than let boot
+ * fail later.
+ */
+export function resolvePackageEntry(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = [],
+  what = 'Package'
+): string {
+  try {
+    return resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(
+      `${what} package "${parsePackageName(spec)}" has no runnable entry point (no "." export, or it is not built), so it cannot be loaded. ${detail}`
+    );
+  }
+}
+
+export function loadKitManifestByPackage(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): KitManifest {
+  const manifest = readJsonFile<KitManifest>(resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs));
+  assertSpecVersion(spec, manifest.version, 'Kit');
+  return manifest;
+}
+
+export function loadEngineManifestByPackage(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): EngineManifest {
+  const manifest = readJsonFile<EngineManifest>(resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs));
+  assertSpecVersion(spec, manifest.version, 'Engine');
+  return manifest;
+}
+
+export function loadProfileBySpec(
+  profileSpec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): ProfileManifest {
+  if (profileSpec.startsWith('./') || profileSpec.startsWith('../') || profileSpec.startsWith('/')) {
+    return readJsonFile<ProfileManifest>(resolve(fromDir, profileSpec));
+  }
+  if (profileSpec.startsWith('@') || profileSpec.includes('/')) {
+    const manifest = readJsonFile<ProfileManifest>(
+      resolvePackagePath(profileSpec, undefined, fromDir, fallbackDirs)
+    );
+    assertSpecVersion(profileSpec, manifest.version, 'Profile');
+    return manifest;
+  }
+  return readJsonFile<ProfileManifest>(
+    resolvePackagePath('@nsym/profiles', profileSpec, fromDir, fallbackDirs)
+  );
+}
+
+/** Backwards-compatible file-based profile loader when given a repo root directly. */
+export function loadProfileManifest(repoRoot: string, profileId: string): ProfileManifest {
+  const direct = join(repoRoot, 'profiles', `${profileId}.profile.json`);
+  if (existsSync(direct)) return readJsonFile<ProfileManifest>(direct);
+  return loadProfileBySpec(profileId, repoRoot);
+}
+
+interface ContractJsonFile {
+  port?: string;
+  kind: string;
+  audience?: 'kits' | 'host';
+  capabilities?: readonly string[];
+  rules?: readonly string[];
+  description?: string;
+  points?: readonly ExtensionPointContract[];
+  events?: readonly EventContract[];
+}
+
+/**
+ * The contract one package dependency names, or `undefined` when the dependency is not a contract
+ * package (it exports no `contract.json`). A port contract that declares composition rules gets them
+ * from its package's code (`CONTRACT_RULES`); a contract that declares rules it cannot supply is refused.
+ */
+async function readContractPackage(depName: string, fromPkgDir: string): Promise<{ path: string; source: ContractSource } | undefined> {
+  let contractPath: string;
+  try {
+    contractPath = resolvePackagePath(depName, 'contract.json', fromPkgDir);
+  } catch {
+    return undefined;
+  }
+  const cj = readJsonFile<ContractJsonFile>(contractPath);
+  const ports: PortContract[] = [];
+  if (cj.port && (cj.kind === 'engine' || cj.kind === 'kit')) {
+    const declared = [...(cj.rules ?? [])].sort();
+    let rules: readonly CompositionRule[] = [];
+    if (declared.length > 0) {
+      const entry = resolvePackageEntry(depName, fromPkgDir, [], 'Contract');
+      const mod = (await import(pathToFileURL(entry).href)) as { CONTRACT_RULES?: readonly CompositionRule[] };
+      rules = mod.CONTRACT_RULES ?? [];
+      const exported = rules.map((r) => r.id).sort();
+      if (stableJson(exported) !== stableJson(declared)) {
+        throw new Error(
+          `Contract package "${depName}" declares rules [${declared.join(', ')}] but exports [${exported.join(', ')}] as CONTRACT_RULES.`
+        );
+      }
+    }
+    ports.push({
+      port: cj.port,
+      kind: cj.kind,
+      ...(cj.audience !== undefined ? { audience: cj.audience } : {}),
+      capabilities: cj.capabilities ?? [],
+      ...(rules.length > 0 ? { rules } : {}),
+      ...(cj.description !== undefined ? { description: cj.description } : {}),
+    });
+  }
+  return {
+    path: contractPath,
+    source: { source: depName, bundle: { ports, points: cj.points ?? [], events: cj.events ?? [] } },
+  };
+}
+
+export interface LoadWorkspaceContractsOptions {
+  /** Kit package specs, as `workspace.json` lists them. */
+  kitSpecs: readonly string[];
+  /** Engine driver package specs (the selected profile bindings). */
+  engineSpecs: readonly string[];
+  fromDir: string;
+  fallbackDirs?: readonly string[];
+}
+
+/**
+ * The contracts (ports, extension points, events) of a workspace, read from the contract packages
+ * its kits and engines declare as dependencies: no central registry and no naming convention, so a
+ * third-party kit brings its own points and events in its own contract package. Merged by the same
+ * rules the kernel uses at boot (`mergeContractBundles`): two different definitions of one port,
+ * point or event are refused.
+ */
+export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOptions): Promise<MergedContracts> {
+  const fallbackDirs = options.fallbackDirs ?? [];
+  const sources: ContractSource[] = [];
+  const seen = new Set<string>();
+  const visit = async (spec: string, manifest: 'kit.json' | 'engine.json'): Promise<void> => {
+    const pkgDir = dirname(resolvePackagePath(spec, manifest, options.fromDir, fallbackDirs));
+    const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(join(pkgDir, 'package.json'));
+    for (const dep of Object.keys(pkg.dependencies ?? {})) {
+      const found = await readContractPackage(dep, pkgDir);
+      if (!found || seen.has(found.path)) continue;
+      seen.add(found.path);
+      sources.push(found.source);
+    }
+  };
+  for (const spec of options.kitSpecs) await visit(spec, 'kit.json');
+  for (const spec of options.engineSpecs) await visit(spec, 'engine.json');
+  return mergeContractBundles(sources);
+}
+
+export async function loadKitDefinition(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): Promise<KitDefinition> {
+  // Check the manifest version before importing so mismatched package code never executes.
+  if (parsePackageSpec(spec).version !== undefined) {
+    loadKitManifestByPackage(spec, fromDir, fallbackDirs);
+  }
+  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
+  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
+  const def = mod.default as Partial<KitDefinition> | undefined;
+  if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
+    throw new Error(`Kit package "${spec}" must default-export a KitDefinition ({ manifest, create }).`);
+  }
+  assertSpecVersion(spec, def.manifest.version, 'Kit');
+  return def as KitDefinition;
+}
+
+export async function loadEngineDefinition(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): Promise<EngineDefinition> {
+  // Check the manifest version before importing so mismatched package code never executes.
+  if (parsePackageSpec(spec).version !== undefined) {
+    loadEngineManifestByPackage(spec, fromDir, fallbackDirs);
+  }
+  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Engine');
+  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
+  const def = mod.default as Partial<EngineDefinition> | undefined;
+  if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
+    throw new Error(`Engine package "${spec}" must default-export an EngineDefinition ({ manifest, create }).`);
+  }
+  assertSpecVersion(spec, def.manifest.version, 'Engine');
+  return def as EngineDefinition;
+}
+
+export async function loadConnectorDefinition<TItem = unknown>(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): Promise<ConnectorDefinition<TItem>> {
+  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+  if (!isPath && parsePackageSpec(spec).version !== undefined) {
+    const manifest = readJsonFile<{ version?: string }>(
+      resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
+    );
+    assertSpecVersion(spec, manifest.version, 'Connector');
+  }
+  const entry = isPath
+    ? resolve(fromDir, spec)
+    : resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
+  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
+  const def = mod.default as Partial<ConnectorDefinition<TItem>> | undefined;
+  if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
+    throw new Error(
+      `Connector package "${spec}" must default-export a ConnectorDefinition ({ manifest, create }).`
+    );
+  }
+  if (!isPath) {
+    assertSpecVersion(spec, def.manifest.version, 'Connector');
+  }
+  return def as ConnectorDefinition<TItem>;
+}
+
+/**
+ * Selects only the engine ports needed by a workspace (demand-driven):
+ * - Always `store` and `bus` (kernel slots)
+ * - Engine ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
+ * - Engine ports required by the workspace's authority level (from the level policy)
+ * - Transitive engine dependencies (`manifest.requires`)
+ * - `vault` whenever any selected non-vault binding references a `vault:*` secret
+ */
+export function selectNeededEnginePorts(options: {
+  profile: ProfileManifest;
+  level: WorkspaceLevel;
+  /** The level policy whose ports the workspace's level requires (for example `PLATFORM_LEVEL_POLICY`). */
+  levelPolicy: LevelPolicy;
+  kits: readonly KitManifest[];
+  getEngineManifest: (port: string, driverSpec: string) => EngineManifest;
+  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+}): ReadonlyMap<string, EngineManifest> {
+  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides } = options;
+  const boundPorts = new Set([
+    ...Object.keys(profile.bindings),
+    ...Object.keys(bindingOverrides ?? {}),
+  ]);
+
+  const queue: string[] = [];
+  const enqueueIfBound = (portName: string, required: boolean): void => {
+    if (boundPorts.has(portName)) {
+      queue.push(portName);
+    } else if (required) {
+      // Leave unbound so planner produces a clear diagnostic
+    }
+  };
+
+  enqueueIfBound('store', true);
+  enqueueIfBound('bus', true);
+
+  for (const l of ['review', 'draft', 'execute', 'commit'] as readonly AuthorityLevel[]) {
+    if (compareWorkspaceLevel(level, l) < 0) continue;
+    for (const portSpec of levelPolicy[l].ports) {
+      enqueueIfBound(portSpec.split('@')[0]!, false);
+    }
+  }
+
+  for (const kit of kits) {
+    for (const portSpec of [...kit.requires, ...kit.optional, ...Object.keys(kit.needs.capabilities ?? {})]) {
+      enqueueIfBound(portSpec.split('@')[0]!, false);
+    }
+  }
+
+  const selected = new Map<string, EngineManifest>();
+  while (queue.length > 0) {
+    const port = queue.shift()!;
+    if (selected.has(port)) continue;
+    const base = profile.bindings[port];
+    const override = bindingOverrides?.[port];
+    const driver = override?.driver ?? base?.driver;
+    if (!driver) continue;
+
+    const manifest = getEngineManifest(port, driver);
+    selected.set(port, manifest);
+
+    // Transitive engine dependencies
+    for (const reqPortSpec of manifest.requires) {
+      const reqPort = reqPortSpec.split('@')[0]!;
+      if (!selected.has(reqPort) && boundPorts.has(reqPort)) {
+        queue.push(reqPort);
+      }
+    }
+
+    // Secret references like `vault:KEY` pull in `vault`
+    const secrets = { ...(base?.secrets ?? {}), ...(override?.secrets ?? {}) };
+    if (port !== 'vault' && Object.values(secrets).some((v) => v.startsWith('vault:'))) {
+      if (!selected.has('vault') && boundPorts.has('vault')) {
+        queue.push('vault');
+      }
+    }
+  }
+
+  return selected;
+}
+
+export interface InstantiateEnginesOptions {
+  profile: ProfileManifest;
+  /** Engine definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
+  definitions: ReadonlyMap<string, EngineDefinition>;
+  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+  clock: Clock;
+  ids: IdGenerator;
+  /** Bootstrap secret source for `vault` itself and `env:*` secret refs (defaults to `process.env`). */
+  bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
+  /** Per-port non-serializable runtime/test injections (e.g. `{ model: { turns: [...] } }`). */
+  runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+export interface LoadedEngines {
+  readonly engines: ReadonlyMap<string, BoundEngineEntry>;
+  readonly orderedPorts: readonly string[];
+  stop(): Promise<void>;
+}
+
+interface VaultLike {
+  lease(key: string, ttlSeconds: number): Promise<{ value: string }>;
+}
+
+/**
+ * Instantiates engines from a profile binding map in dependency order (Rule 9):
+ * - Validates every engine's binding config against its own `engine.json` `configSchema` (Rule 11)
+ * - Resolves `vault:*` secrets through the booted `vault` engine and `env:*` from bootstrap secrets
+ * - Confines `env.requireEngine` to `manifest.requires`
+ * - Stops all engines (`flush?.()` then `close?.()`) in reverse dependency order
+ */
+export async function instantiateEnginesFromProfile(
+  options: InstantiateEnginesOptions
+): Promise<LoadedEngines> {
+  const manifests = new Map<string, EngineManifest>();
+  for (const [portName, def] of options.definitions) {
+    manifests.set(portName, def.manifest);
+  }
+
+  const orderedPorts = orderEnginesByDependencies(manifests);
+  const bootstrapEnv = options.bootstrapSecrets ?? process.env;
+  const instancesByVersionedPort = new Map<string, unknown>();
+  const bound = new Map<string, BoundEngineEntry>();
+  const createdPorts: string[] = [];
+
+  try {
+    for (const portName of orderedPorts) {
+      const def = options.definitions.get(portName)!;
+      const baseBinding = options.profile.bindings[portName];
+      const override = options.bindingOverrides?.[portName];
+      const mergedConfig = {
+        ...(baseBinding?.config ?? {}),
+        ...(override?.config ?? {}),
+      };
+      const mergedSecretsSpec = {
+        ...(baseBinding?.secrets ?? {}),
+        ...(override?.secrets ?? {}),
+      };
+
+      // Validate configSchema defaults & merged config
+      const schemaDefaultErrors = validateConfigSchemaDefaults(
+        def.manifest.configSchema,
+        `${def.manifest.id}.configSchema`
+      );
+      if (schemaDefaultErrors.length > 0) {
+        throw new Error(`Invalid engine configSchema for "${def.manifest.id}": ${schemaDefaultErrors.join('; ')}`);
+      }
+      const cfgResult = validateConfig(
+        def.manifest.configSchema,
+        mergedConfig,
+        `profile.bindings.${portName}.config`
+      );
+      if (!cfgResult.ok) {
+        throw new Error(
+          `Invalid config for engine "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
+        );
+      }
+
+      // Resolve declared secrets
+      const resolvedSecrets: Record<string, string> = {};
+      for (const [secretName, ref] of Object.entries(mergedSecretsSpec)) {
+        if (ref.startsWith('env:')) {
+          const envKey = ref.slice('env:'.length);
+          const val = bootstrapEnv[envKey];
+          if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
+        } else if (ref.startsWith('vault:')) {
+          const vaultKey = ref.slice('vault:'.length);
+          if (portName === 'vault') {
+            const val = bootstrapEnv[vaultKey];
+            if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
+          } else {
+            const vaultInstance = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
+            if (!vaultInstance) {
+              throw new Error(
+                `Engine "${def.manifest.id}" references secret "${ref}", but no vault@1 engine is bound.`
+              );
+            }
+            const leased = await vaultInstance.lease(vaultKey, 300);
+            resolvedSecrets[secretName] = leased.value;
+          }
+        } else {
+          resolvedSecrets[secretName] = ref;
+        }
+      }
+
+      const declaredReqs = new Set(def.manifest.requires);
+      const env: EngineCreateEnv = {
+        clock: options.clock,
+        ids: options.ids,
+        requireEngine: <T = unknown>(reqPort: string): T => {
+          if (!declaredReqs.has(reqPort)) {
+            throw new Error(
+              `Engine "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
+            );
+          }
+          if (!instancesByVersionedPort.has(reqPort)) {
+            throw new Error(
+              `Engine "${def.manifest.id}" requires "${reqPort}", which has not been instantiated.`
+            );
+          }
+          return instancesByVersionedPort.get(reqPort) as T;
+        },
+        getEngine: <T = unknown>(reqPort: string): T | undefined => {
+          if (!declaredReqs.has(reqPort)) {
+            throw new Error(
+              `Engine "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
+            );
+          }
+          return instancesByVersionedPort.get(reqPort) as T | undefined;
+        },
+        secrets: Object.freeze(resolvedSecrets),
+        runtime: options.runtimeOverrides?.[portName],
+      };
+
+      const instance = await def.create(env, cfgResult.value);
+      instancesByVersionedPort.set(def.manifest.port, instance);
+      bound.set(portName, {
+        manifest: def.manifest,
+        instance,
+        contract: def.contract,
+      });
+      createdPorts.push(portName);
+    }
+  } catch (err) {
+    // Clean up any already-created engines in reverse order if boot fails midway
+    for (const portName of [...createdPorts].reverse()) {
+      const inst = bound.get(portName)?.instance as EngineInstance | undefined;
+      try {
+        await inst?.flush?.();
+        await inst?.close?.();
+      } catch {
+        // Best-effort cleanup on failed boot
+      }
+    }
+    throw err;
+  }
+
+  return {
+    engines: bound,
+    orderedPorts,
+    async stop() {
+      for (const portName of [...orderedPorts].reverse()) {
+        const inst = bound.get(portName)?.instance as EngineInstance | undefined;
+        await inst?.flush?.();
+        await inst?.close?.();
+      }
+    },
+  };
+}
+
+export interface LoadEnginesFromProfileOptions {
+  profile: ProfileManifest;
+  level: WorkspaceLevel;
+  levelPolicy: LevelPolicy;
+  kits: readonly KitManifest[];
+  fromDir: string;
+  fallbackDirs?: readonly string[];
+  bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+  clock: Clock;
+  ids: IdGenerator;
+  bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
+  runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+/**
+ * End-to-end profile engine loader: resolves needed driver packages by package name,
+ * imports their default `EngineDefinition`s, validates configs, and builds them in dependency order.
+ */
+export async function loadEnginesFromProfile(
+  options: LoadEnginesFromProfileOptions
+): Promise<LoadedEngines> {
+  const fallbackDirs = options.fallbackDirs ?? [];
+  const selectedManifests = selectNeededEnginePorts({
+    profile: options.profile,
+    level: options.level,
+    levelPolicy: options.levelPolicy,
+    kits: options.kits,
+    bindingOverrides: options.bindingOverrides,
+    getEngineManifest: (_port, driverSpec) =>
+      loadEngineManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
+  });
+
+  const definitions = new Map<string, EngineDefinition>();
+  for (const portName of selectedManifests.keys()) {
+    const driver =
+      options.bindingOverrides?.[portName]?.driver ?? options.profile.bindings[portName]!.driver;
+    const def = await loadEngineDefinition(driver, options.fromDir, fallbackDirs);
+    definitions.set(portName, def);
+  }
+
+  return instantiateEnginesFromProfile({
+    profile: options.profile,
+    definitions,
+    bindingOverrides: options.bindingOverrides,
+    clock: options.clock,
+    ids: options.ids,
+    bootstrapSecrets: options.bootstrapSecrets,
+    runtimeOverrides: options.runtimeOverrides,
+  });
+}

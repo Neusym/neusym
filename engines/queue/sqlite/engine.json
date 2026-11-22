@@ -1,0 +1,32 @@
+{
+  "id": "queue-sqlite",
+  "version": "0.1.0",
+  "port": "queue@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "durable",
+    "lease",
+    "fencing"
+  ],
+  "requires": [
+    "store@1"
+  ],
+  "requiresCapabilities": {
+    "store@1": [
+      "dialect:sqlite"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "leaseMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      }
+    }
+  },
+  "description": "Durable leased work queue kept in the local store database: jobs are store documents changed by compare-and-set, so workers and processes sharing the file never both hold one job."
+}

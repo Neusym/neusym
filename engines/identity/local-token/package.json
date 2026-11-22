@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/engine-identity-local-token",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local Bearer token verifier and HMAC webhook signature + replay guard.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-identity": "^0.1.0"
+  },
+  "exports": {
+    "./engine.json": "./engine.json"
+  }
+}

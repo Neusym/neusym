@@ -1,0 +1,13 @@
+{
+  "port": "queue@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Leased work queue with heartbeat renewal and rising fencing epochs.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "durable",
+    "lease",
+    "fencing"
+  ]
+}

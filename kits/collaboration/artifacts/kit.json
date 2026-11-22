@@ -1,0 +1,43 @@
+{
+  "id": "artifacts",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [
+    "artifacts@1"
+  ],
+  "requires": [
+    "blobs@1"
+  ],
+  "optional": [
+    "tools@1"
+  ],
+  "owns": [
+    "artifact"
+  ],
+  "collections": [
+    {
+      "name": "artifacts",
+      "indexes": [
+        {
+          "name": "by_hash",
+          "fields": [
+            "sha256"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

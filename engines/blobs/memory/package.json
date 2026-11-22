@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/engine-blobs-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "In-memory SHA-256 content-addressed blob store for CI.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-blobs": "^0.1.0"
+  },
+  "exports": {
+    "./engine.json": "./engine.json"
+  }
+}

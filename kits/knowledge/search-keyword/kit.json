@@ -1,0 +1,35 @@
+{
+  "id": "search-keyword",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "index@1",
+    "scopes@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "retrieval.search",
+      "kind": "collect",
+      "stage": "keyword-search",
+      "phase": "retrieve"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "source.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

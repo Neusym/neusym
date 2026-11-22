@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-scheduler",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Durable timers, cron triggers, and budgeted self-continuation (Z10 requires budget).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

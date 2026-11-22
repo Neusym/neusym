@@ -1,0 +1,114 @@
+{
+  "id": "intake",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "intake@1"
+  ],
+  "requires": [
+    "tasks@1"
+  ],
+  "optional": [],
+  "owns": [
+    "session",
+    "intake_record"
+  ],
+  "collections": [
+    {
+      "name": "intake_records",
+      "indexes": [
+        {
+          "name": "by_event_key",
+          "fields": [
+            "source",
+            "eventId"
+          ]
+        },
+        {
+          "name": "by_intent",
+          "fields": [
+            "intentKey"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "trigger.admit"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "intake.accepted",
+      "intake.rejected"
+    ],
+    "listens": [
+      "*"
+    ],
+    "delivery": {
+      "startAt": "latest",
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "dedupeWindowSeconds": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 86400
+      },
+      "requireTrustedProducer": {
+        "type": "boolean",
+        "default": true
+      },
+      "trustedContextProducers": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
+      },
+      "triggers": {
+        "description": "Event triggers: each rule admits a task when a live event of type `on` matching every `where` path is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}); the payload reaches the task as a tainted context item.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "id",
+            "on",
+            "prompt"
+          ],
+          "properties": {
+            "id": {
+              "type": "string",
+              "minLength": 1
+            },
+            "on": {
+              "type": "string",
+              "minLength": 1
+            },
+            "prompt": {
+              "type": "string",
+              "minLength": 1
+            },
+            "where": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "goalId": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

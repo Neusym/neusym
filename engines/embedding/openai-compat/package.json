@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/engine-embedding-openai-compat",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "OpenAI/Ollama-compatible embedding engine (used only when search-vector is installed).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-embedding": "^0.1.0"
+  },
+  "exports": {
+    "./engine.json": "./engine.json"
+  }
+}

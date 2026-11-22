@@ -1,0 +1,137 @@
+{
+  "id": "evals",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "evals@1"
+  ],
+  "requires": [
+    "tasks@1"
+  ],
+  "optional": [
+    "secrets@1"
+  ],
+  "owns": [
+    "eval_suite",
+    "eval_case",
+    "eval_run",
+    "eval_binding"
+  ],
+  "collections": [
+    {
+      "name": "eval_suites",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eval_cases",
+      "indexes": [
+        {
+          "name": "by_suite",
+          "fields": [
+            "suite"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eval_runs",
+      "indexes": [
+        {
+          "name": "by_suite",
+          "fields": [
+            "suite"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eval_bindings",
+      "indexes": [
+        {
+          "name": "by_eval_run",
+          "fields": [
+            "evalRunId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eval_recordings",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "action.execute",
+      "kind": "intercept",
+      "stage": "record-calls",
+      "phase": "gate",
+      "optional": true
+    },
+    {
+      "point": "action.execute",
+      "kind": "intercept",
+      "stage": "replay-recorded",
+      "phase": "gate",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "eval.completed"
+    ],
+    "listens": [
+      "feedback.recorded"
+    ],
+    "delivery": {
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "autoCaptureSuite": {
+        "type": "string",
+        "default": ""
+      },
+      "maxRepeats": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 10
+      },
+      "liveReadsOnMiss": {
+        "type": "boolean",
+        "default": false
+      },
+      "recordLiveCalls": {
+        "description": "Record what each live tool execution returned (redacted), so the run can be captured as a case. Only for runs whose capture is content.",
+        "type": "boolean",
+        "default": true
+      },
+      "recordingRetentionDays": {
+        "description": "Default age in days past which pruneRecordings deletes a live run's tool recording (captured cases keep their own copy).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 30
+      }
+    }
+  }
+}

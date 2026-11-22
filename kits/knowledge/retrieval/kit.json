@@ -1,0 +1,60 @@
+{
+  "id": "retrieval",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "retrieval@1"
+  ],
+  "requires": [
+    "scopes@1",
+    "index@1"
+  ],
+  "optional": [],
+  "owns": [
+    "retrieval_cache"
+  ],
+  "collections": [
+    {
+      "name": "retrieval_cache",
+      "indexes": [
+        {
+          "name": "by_source",
+          "fields": [
+            "sourceId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "retrieval.search"
+  ],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "retrieved-facts",
+      "phase": "knowledge"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "scope.revoked",
+      "source.changed",
+      "derived.invalidated"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "cacheEnabled": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "description": "Mandatory hardening flags for isolated execution containers from day one.",
+  "flags": [
+    "--network=none",
+    "--cap-drop=ALL",
+    "--security-opt=no-new-privileges",
+    "--read-only",
+    "--user=1000:1000",
+    "--pids-limit=128",
+    "--memory=2g",
+    "--cpus=2",
+    "--tmpfs=/tmp:rw,noexec,nosuid,size=256m"
+  ],
+  "mounts": {
+    "workspaceCopy": "Plain directory copy without VCS metadata",
+    "dependencies": "Read-only mount from lockfile-hashed base image"
+  },
+  "outputLimits": {
+    "maxInlineBytes": 16384,
+    "fullLogPort": "blobs@1"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "name": "@nsym/kit-resilience",
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-identity": "^0.1.0",
+    "@nsym/contract-queue": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/contract-tools": "^0.1.0"
+  },
+  "exports": {
+    "./kit.json": "./kit.json"
+  }
+}

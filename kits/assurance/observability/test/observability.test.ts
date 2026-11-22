@@ -1,0 +1,175 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { EVENT_MODEL_CALLED } from '@nsym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { TELEMETRY_PORT } from '@nsym/contract-telemetry';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import memoryTelemetryEngine, { type MemoryTelemetry } from '@nsym/engine-telemetry-memory';
+import { DEFAULT_MAX_DELIVERY_ATTEMPTS, type EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import observabilityKit from '../src/index.js';
+
+function engines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['telemetry', memoryTelemetryEngine],
+  ]);
+}
+
+describe('@nsym/kit-observability (standalone)', () => {
+  it('records wildcard events and model.called cost metrics, scrubbing secrets when secrets@1 is bound', async () => {
+    const SECRET = 'sk-obs-secret-42';
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget() {
+        throw new Error('unused');
+      },
+      redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
+      redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(JSON.stringify(v).split(SECRET).join('[REDACTED]')) as T,
+      containsSecret: (_ctx, s) => s.includes(SECRET),
+    };
+
+    const h = await bootKitInIsolation(observabilityKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_MODEL_CALLED,
+          source: 'harness',
+          traceId: 'tr-1',
+          payload: {
+            taskId: 'task-1',
+            runId: 'run-1',
+            modelId: 'scripted-v1',
+            inputTokens: 120,
+            outputTokens: 30,
+            costUsd: 0.002,
+            note: `secret=${SECRET}`,
+          },
+        },
+      ],
+    });
+
+    const report = await h.kernel.drainEvents('t1');
+    assert.equal(report.failed, 0);
+    assert.equal(telemetry.getEvents().length, 1);
+    assert.ok(!JSON.stringify(telemetry.getEvents()).includes(SECRET));
+    assert.equal(telemetry.getCosts().length, 1);
+    assert.equal(telemetry.totalCostUsd('t1'), 0.002);
+    await h.stop();
+  });
+
+  it('sets aside an event the telemetry engine keeps refusing, and keeps exporting the ones after it', async () => {
+    // Telemetry is best-effort: the kit's consumer dead-letters instead of holding every later event.
+    const flaky: EngineDefinition = {
+      manifest: memoryTelemetryEngine.manifest,
+      contract: memoryTelemetryEngine.contract,
+      async create(env, config) {
+        const inner = (await memoryTelemetryEngine.create(env, config)) as MemoryTelemetry;
+        return new Proxy(inner, {
+          get(target, prop) {
+            if (prop === 'recordEvent') {
+              return (event: { traceId: string }) => {
+                if (event.traceId === 'tr-bad') throw new Error('exporter rejected the event');
+                return target.recordEvent(event as Parameters<MemoryTelemetry['recordEvent']>[0]);
+              };
+            }
+            const value: unknown = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(observabilityKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['telemetry', flaky]]),
+    });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    const called = (traceId: string) => ({
+      type: EVENT_MODEL_CALLED,
+      source: 'harness',
+      traceId,
+      payload: { modelId: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0 },
+    });
+    await h.store.commit({ tenantId: 't1', events: [called('tr-bad'), called('tr-good')] });
+
+    let reports = 0;
+    while ((await h.kernel.listDeliveryFailures('t1', { status: 'dead_lettered' })).length === 0) {
+      assert.ok(++reports <= DEFAULT_MAX_DELIVERY_ATTEMPTS, 'the failing event is set aside after its attempts');
+      await h.kernel.drainEvents('t1');
+    }
+    const [deadLettered] = await h.kernel.listDeliveryFailures('t1', { status: 'dead_lettered' });
+    assert.equal(deadLettered?.consumerId, 'kit:observability');
+    assert.deepEqual(
+      telemetry.getEvents().map((e) => e.traceId),
+      ['tr-good']
+    );
+    await h.stop();
+  });
+
+  it('works cleanly when optional secrets@1 is absent', async () => {
+    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    await h.store.commit({
+      tenantId: 't1',
+      events: [{ type: EVENT_MODEL_CALLED, source: 'harness', traceId: 'tr-2', payload: { modelId: 'm', inputTokens: 1, outputTokens: 2, costUsd: 0 } }],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.equal(telemetry.getEvents().length, 1);
+    assert.equal(telemetry.getCosts().length, 1);
+    await h.stop();
+  });
+
+  it('exports by the capture each event carries: payloads only at content, ids and cost at metadata, nothing at none', async () => {
+    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    const called = (traceId: string, capture?: 'metadata' | 'none') => ({
+      type: EVENT_MODEL_CALLED,
+      source: 'harness',
+      traceId,
+      ...(capture ? { capture } : {}),
+      sessionId: `ses-${traceId}`,
+      payload: { modelId: 'm', inputTokens: 1, outputTokens: 2, costUsd: 0.5, note: 'private words' },
+    });
+    await h.store.commit({ tenantId: 't1', events: [called('tr-c'), called('tr-m', 'metadata'), called('tr-n', 'none')] });
+    await h.kernel.drainEvents('t1');
+
+    const events = telemetry.getEvents();
+    assert.deepEqual(events.map((e) => e.traceId), ['tr-c', 'tr-m']);
+    assert.ok(JSON.stringify(events[0]).includes('private words'), 'content work exports its payload');
+    assert.ok(!JSON.stringify(events[1]).includes('private words'), 'metadata work exports no payload');
+    assert.deepEqual(events.map((e) => e.sessionId), ['ses-tr-c', 'ses-tr-m']);
+    assert.deepEqual(telemetry.getCosts().map((c) => [c.traceId, c.sessionId]), [['tr-c', 'ses-tr-c'], ['tr-m', 'ses-tr-m']]);
+    await h.stop();
+  });
+
+  it('can export without payloads, without events, or without cost', async () => {
+    const h = await bootKitInIsolation(observabilityKit, {
+      engineDefinitions: engines(),
+      kitConfig: { eventPayloads: false, recordCost: false },
+    });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    await h.store.commit({
+      tenantId: 't1',
+      events: [{ type: EVENT_MODEL_CALLED, source: 'harness', traceId: 'tr-1', payload: { modelId: 'm', inputTokens: 1, outputTokens: 2, costUsd: 0.5, note: 'private words' } }],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.equal(telemetry.getEvents().length, 1);
+    assert.ok(!JSON.stringify(telemetry.getEvents()).includes('private words'));
+    assert.equal(telemetry.getCosts().length, 0);
+    await h.stop();
+
+    const off = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines(), kitConfig: { forwardEvents: false } });
+    const quiet = off.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    await off.store.commit({ tenantId: 't1', events: [{ type: 'x.happened', source: 'harness', traceId: 'tr-1', payload: {} }] });
+    await off.kernel.drainEvents('t1');
+    assert.equal(quiet.getEvents().length, 0);
+    await off.stop();
+  });
+});

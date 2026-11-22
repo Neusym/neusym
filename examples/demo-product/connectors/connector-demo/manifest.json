@@ -1,0 +1,21 @@
+{
+  "id": "connector-demo",
+  "version": "0.1.0",
+  "requires": [
+    "tools@1"
+  ],
+  "optional": [
+    "vault@1"
+  ],
+  "network": false,
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "simulateStaleData": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

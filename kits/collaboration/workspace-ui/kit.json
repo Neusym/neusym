@@ -1,0 +1,32 @@
+{
+  "id": "workspace-ui",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "tasks@1",
+    "identity@1"
+  ],
+  "optional": [
+    "goals@1",
+    "approvals@1",
+    "operations@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "task.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

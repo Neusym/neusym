@@ -1,0 +1,8 @@
+{
+  "port": "planner@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Multi-step plan decomposition and scheduled continuous-goal continuation.",
+  "capabilities": []
+}

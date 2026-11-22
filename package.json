@@ -1,0 +1,33 @@
+{
+  "name": "neusym",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "workspaces": [
+    "core/*",
+    "contracts/*",
+    "engines/*/*",
+    "kits/*/*",
+    "profiles",
+    "scenarios",
+    "apps/*",
+    "examples/demo-product/connectors/*"
+  ],
+  "scripts": {
+    "build": "tsc -b",
+    "clean": "tsc -b --clean",
+    "check": "node scripts/ci/run-check.mjs",
+    "check:domain-free": "node scripts/ci/domain-free.mjs",
+    "check:docs": "node scripts/ci/sync-docs.mjs --check",
+    "sync:docs": "node scripts/ci/sync-docs.mjs --write",
+    "test": "npm run build && node scripts/ci/run-tests.mjs",
+    "verify": "npm run check && npm test"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "id": "mcp-bridge",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "status": "optional",
+  "when": "Tools live behind an external MCP server with pinned schema hashes.",
+  "provides": [],
+  "requires": [
+    "runner@1",
+    "blobs@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

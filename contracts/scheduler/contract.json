@@ -1,0 +1,10 @@
+{
+  "port": "scheduler@1",
+  "kind": "kit",
+  "rules": [
+    "Z10"
+  ],
+  "hasContractSuite": false,
+  "description": "Durable timers, cron triggers, and budgeted self-continuation (Z10 requires budget).",
+  "capabilities": []
+}

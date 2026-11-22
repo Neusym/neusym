@@ -1,0 +1,66 @@
+{
+  "id": "planner",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [
+    "planner@1"
+  ],
+  "requires": [
+    "goals@1",
+    "tasks@1",
+    "budget@1",
+    "scheduler@1"
+  ],
+  "optional": [],
+  "owns": [
+    "plan"
+  ],
+  "collections": [
+    {
+      "name": "plans",
+      "indexes": [
+        {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "active-plan",
+      "phase": "plan"
+    },
+    {
+      "point": "harness.step",
+      "kind": "guard",
+      "stage": "plan-progress",
+      "phase": "plan"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "goal.revised",
+      "task.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxSubtasksPerGoal": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 12
+      }
+    }
+  }
+}

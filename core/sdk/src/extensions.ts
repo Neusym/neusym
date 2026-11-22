@@ -1,0 +1,176 @@
+import type { EventHandler } from './bus.js';
+import type { ActionEffectKind, RuntimeContext, RuntimeHandles } from './context.js';
+import type { ConnectorManifest, EngineManifest, KitManifest } from './manifests.js';
+import type { ContractBundle, PortContract } from './rules.js';
+import type { EventInput, ReadOnlyTenantStoreView, WriteOp } from './store.js';
+import type { Clock, IdGenerator } from './time.js';
+
+export type GuardDecision = 'allow' | 'abstain' | 'deny' | 'require_approval';
+
+export interface GuardVote {
+  decision: GuardDecision;
+  reason?: string;
+  code?: string;
+  /**
+   * Deferred atomic state mutations committed ONLY during Phase 2 when the
+   * final guard tally permits execution. Discarded on `deny` or `require_approval`.
+   */
+  commitWrites?: readonly WriteOp[];
+  commitEvents?: readonly EventInput[];
+  meta?: Record<string, unknown>;
+}
+
+export interface GuardEvalContext {
+  readonly ctx: RuntimeContext;
+  /** Read-only store view scoped to this guard kit's own collections: any write attempt fails closed. */
+  readonly store: ReadOnlyTenantStoreView;
+}
+
+export type GuardHandler<TInput = unknown> = (
+  evalCtx: GuardEvalContext,
+  input: TInput
+) => Promise<GuardVote> | GuardVote;
+
+export interface GuardStageOutcome {
+  kitId: string;
+  stage: string;
+  phase: string;
+  vote: GuardVote;
+}
+
+export interface GuardTallyResult {
+  decision: 'allow' | 'deny' | 'require_approval';
+  reason?: string;
+  code?: string;
+  authorityKit?: string;
+  /**
+   * Who decided a `deny` or `require_approval`: the deciding stage as `kit:stage`, the authority
+   * kit that did not allow, or `kernel` (malformed proposal, level ceiling, refused commit).
+   */
+  decidedBy?: string;
+  stageOutcomes: readonly GuardStageOutcome[];
+  committed: boolean;
+  commitSeq?: number;
+}
+
+/** The `source` of the events the kernel publishes itself. */
+export const KERNEL_EVENT_SOURCE = 'kernel' as const;
+
+/**
+ * Published by the kernel for every guard point run that does not end in `allow` (`deny` or
+ * `require_approval`), whichever kit ran the point, so every refusal is on the event log with who
+ * decided it. It carries ids and codes only, never a guard's reason text. Not published from inside
+ * another guard's Phase 1 (read-only); the outer point's own result is recorded instead.
+ */
+export const EVENT_GUARD_REFUSED = 'guard.refused' as const;
+
+/** Event types only the kernel publishes; a kit that tries is refused with `EVENT_RESERVED`. */
+export const KERNEL_EVENT_TYPES: ReadonlySet<string> = new Set([EVENT_GUARD_REFUSED]);
+
+export interface GuardRefusedPayload {
+  point: string;
+  decision: 'deny' | 'require_approval';
+  code: string;
+  /** As in `GuardTallyResult.decidedBy`: `kit:stage`, the authority kit, or `kernel`. */
+  decidedBy: string;
+  authorityKit?: string;
+  /** For `action.authorize`: the proposed tool and its effect. */
+  toolName?: string;
+  effect?: ActionEffectKind;
+}
+
+export type InterceptNext<TInput = unknown, TOutput = unknown> = (
+  ctx: RuntimeContext,
+  input: TInput
+) => Promise<TOutput>;
+
+export type InterceptHandler<TInput = unknown, TOutput = unknown> = (
+  ctx: RuntimeContext,
+  input: TInput,
+  next: InterceptNext<TInput, TOutput>
+) => Promise<TOutput>;
+
+export interface ContextItem {
+  id: string;
+  source: string;
+  tenantId: string;
+  kind: string;
+  content: unknown;
+  tainted?: boolean;
+  meta?: Record<string, unknown>;
+}
+
+export type CollectHandler<TInput = unknown> = (
+  ctx: RuntimeContext,
+  input: TInput
+) => Promise<readonly ContextItem[]> | readonly ContextItem[];
+
+export type FilterHandler<TInput = unknown> = (
+  ctx: RuntimeContext,
+  input: TInput,
+  items: readonly ContextItem[]
+) => Promise<readonly ContextItem[]> | readonly ContextItem[];
+
+export interface KitInstance {
+  /** Keyed by full versioned port name (e.g. `tasks@1`). */
+  ports?: Record<string, unknown>;
+  /** Keyed by declared `stage` name in `manifest.contributes`. */
+  guards?: Record<string, GuardHandler<any>>;
+  intercepts?: Record<string, InterceptHandler<any, any>>;
+  collectors?: Record<string, CollectHandler<any>>;
+  filters?: Record<string, FilterHandler<any>>;
+  /** Keyed by event type (or `*`). */
+  events?: Record<string, EventHandler>;
+  start?(): Promise<void> | void;
+  stop?(): Promise<void> | void;
+}
+
+/**
+ * A kit package's default export: its manifest (`kit.json`), the contracts it uses,
+ * and the function that creates its running instance from validated config.
+ */
+export interface KitDefinition {
+  readonly manifest: KitManifest;
+  readonly contracts?: ContractBundle;
+  create(handles: RuntimeHandles, config: Record<string, unknown>): KitInstance | Promise<KitInstance>;
+}
+
+/** Runtime environment passed by the engine loader when instantiating an engine driver. */
+export interface EngineCreateEnv {
+  readonly clock: Clock;
+  readonly ids: IdGenerator;
+  /** Lookup for versioned engine ports declared in `manifest.requires` (e.g. `store@1`). */
+  requireEngine<T = unknown>(port: string): T;
+  getEngine<T = unknown>(port: string): T | undefined;
+  /** Secrets resolved from the profile binding's `secrets` map. */
+  readonly secrets: Readonly<Record<string, string>>;
+  /** Non-serializable runtime/test injections (e.g. `fetchFn`, `env`, scripted `turns`). */
+  readonly runtime?: Readonly<Record<string, unknown>>;
+}
+
+export interface EngineInstance {
+  flush?(): Promise<void> | void;
+  close?(): Promise<void> | void;
+}
+
+/**
+ * An engine driver package's default export: its manifest (`engine.json`), its port contract,
+ * and a uniform constructor built by the engine loader from a profile binding.
+ */
+export interface EngineDefinition<TInstance = unknown> {
+  readonly manifest: EngineManifest;
+  readonly contract?: PortContract;
+  create(env: EngineCreateEnv, config: Record<string, unknown>): TInstance | Promise<TInstance>;
+}
+
+/**
+ * A connector package's default export: its manifest (`manifest.json`) and builder creating
+ * tools from validated config.
+ */
+export interface ConnectorDefinition<TItem = unknown> {
+  readonly manifest: ConnectorManifest;
+  create(
+    config: Record<string, unknown>,
+    runtime?: Readonly<Record<string, unknown>>
+  ): readonly TItem[] | Promise<readonly TItem[]>;
+}

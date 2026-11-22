@@ -1,0 +1,115 @@
+import {
+  MODEL_CONTRACT,
+  type ModelEngine,
+  type ModelRequest,
+  type ModelResponse,
+  type ModelUsage,
+} from '@nsym/contract-model';
+import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
+import engineJson from '../engine.json' with { type: 'json' };
+
+export const SCRIPTED_MODEL_MANIFEST: EngineManifest = engineJson as EngineManifest;
+
+export type ScriptedTurn =
+  | Partial<ModelResponse>
+  | ((request: ModelRequest, ctx: RuntimeContext, callIndex: number) => ModelResponse | Promise<ModelResponse>);
+
+export interface ScriptedModelOptions {
+  modelId?: string;
+  turns?: readonly ScriptedTurn[];
+  defaultUsage?: ModelUsage;
+}
+
+const DEFAULT_USAGE: ModelUsage = {
+  inputTokens: 100,
+  outputTokens: 40,
+  costUsd: 0.0005,
+};
+
+export interface RecordedModelCall {
+  callIndex: number;
+  request: ModelRequest;
+  tenantId: string;
+  traceId: string;
+  response: ModelResponse;
+}
+
+/**
+ * Deterministic scripted model engine for unit, contract, and acceptance tests.
+ * Proposal-only: executes no tools and mutates no external state.
+ */
+export class ScriptedModel implements ModelEngine {
+  readonly id = 'model-scripted';
+  private readonly modelId: string;
+  private readonly defaultUsage: ModelUsage;
+  private readonly queue: ScriptedTurn[];
+  private readonly history: RecordedModelCall[] = [];
+  private calls = 0;
+
+  constructor(options: ScriptedModelOptions = {}) {
+    this.modelId = options.modelId ?? 'scripted-v1';
+    this.defaultUsage = options.defaultUsage ?? DEFAULT_USAGE;
+    this.queue = [...(options.turns ?? [])];
+  }
+
+  enqueue(...turns: ScriptedTurn[]): void {
+    this.queue.push(...turns);
+  }
+
+  getCalls(): readonly RecordedModelCall[] {
+    return this.history;
+  }
+
+  async propose(request: ModelRequest, ctx: RuntimeContext): Promise<ModelResponse> {
+    const callIndex = ++this.calls;
+    const turn = this.queue.shift();
+    if (!turn) {
+      throw new Error(
+        `ScriptedModel exhausted after ${callIndex - 1} call(s); no scripted turn queued for call #${callIndex}.`
+      );
+    }
+
+    let response: ModelResponse;
+    if (typeof turn === 'function') {
+      response = await turn(request, ctx, callIndex);
+    } else {
+      const toolCalls = turn.toolCalls ?? [];
+      response = {
+        modelId: turn.modelId ?? request.model ?? this.modelId,
+        text: turn.text,
+        structured: turn.structured,
+        toolCalls,
+        usage: turn.usage ?? { ...this.defaultUsage },
+        finishReason: turn.finishReason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
+      };
+    }
+
+    this.history.push({
+      callIndex,
+      request: structuredClone(request),
+      tenantId: ctx.tenantId,
+      traceId: ctx.traceId,
+      response: structuredClone(response),
+    });
+
+    return structuredClone(response);
+  }
+}
+
+export function createScriptedModel(options?: ScriptedModelOptions): ScriptedModel {
+  return new ScriptedModel(options);
+}
+
+export const scriptedModelEngine: EngineDefinition<ScriptedModel> = {
+  manifest: SCRIPTED_MODEL_MANIFEST,
+  contract: MODEL_CONTRACT,
+  create(env, config) {
+    return new ScriptedModel({
+      modelId: config.modelId as string,
+      turns: env.runtime?.turns as readonly ScriptedTurn[] | undefined,
+      defaultUsage: env.runtime?.defaultUsage as ModelUsage | undefined,
+    });
+  },
+};
+
+export default scriptedModelEngine;

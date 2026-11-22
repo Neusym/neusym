@@ -1,0 +1,30 @@
+{
+  "id": "embedding-openai-compat",
+  "version": "0.1.0",
+  "port": "embedding@1",
+  "profile": "by-need",
+  "network": true,
+  "capabilities": [
+    "vectors"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "baseUrl",
+      "defaultModel"
+    ],
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "minLength": 1
+      },
+      "defaultModel": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "description": "OpenAI/Ollama-compatible embedding engine (used only when search-vector is installed)."
+}

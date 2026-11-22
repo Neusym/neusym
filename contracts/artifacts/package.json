@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-artifacts",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Immutable versioned draft and evidence artifacts backed by content-addressed blobs.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-policy",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Policy-as-code / ReBAC authorization; forbids candidate memory/graph reads (Z13).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

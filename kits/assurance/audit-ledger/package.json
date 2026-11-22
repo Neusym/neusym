@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/kit-audit-ledger",
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-audit": "^0.1.0"
+  },
+  "exports": {
+    "./kit.json": "./kit.json"
+  }
+}

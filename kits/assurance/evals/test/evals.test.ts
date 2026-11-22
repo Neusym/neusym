@@ -1,0 +1,343 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@nsym/contract-tools';
+import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@nsym/contract-diagnostics';
+import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@nsym/contract-evals';
+import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type ActionProposal,
+  type EngineDefinition,
+  type KitDefinition,
+  type RuntimeContext,
+  type RuntimeHandles,
+} from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import evalsKit, { scoreOutcome } from '../src/index.js';
+
+/** Runs `action.execute` the way the tool gateway does, and publishes feedback like diagnostics. */
+function gatewayKit(capture: (h: RuntimeHandles) => void): KitDefinition {
+  return {
+    manifest: {
+      id: 'gateway-stub',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [POINT_ACTION_EXECUTE],
+      contributes: [],
+      events: { publishes: [EVENT_FEEDBACK_RECORDED], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { points: TOOLS_POINTS, events: DIAGNOSTICS_EVENTS },
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+type LiveTool = (ctx: RuntimeContext, args: Record<string, unknown>) => ToolRawResult;
+
+const lookupTool: LiveTool = (_ctx, args) => ({ data: { id: args.id, value: `live-${String(args.id)}` }, untrusted: false });
+
+/**
+ * A stub `tasks@1` whose executor answers model turns from a queue and sends each tool call through
+ * `action.execute` (where the record and replay intercepts sit) to a live `lookup` tool. Its checkpoint
+ * keeps a conversation in a format of its own, which evals never reads.
+ */
+function createWorld() {
+  let gateway!: RuntimeHandles;
+  let live = 0;
+  let liveTool = lookupTool;
+  /** Every raw result `action.execute` returned, live or replayed. */
+  const raws: unknown[] = [];
+  const queue: EvalsScriptTurn[] = [];
+  const tasks = new Map<string, TaskRecord>();
+  const runs = new Map<string, RunRecord>();
+
+  const invokeTool = async (ctx: RuntimeContext, call: { toolName: string; args: Record<string, unknown> }) => {
+    const proposal: ActionProposal = { toolName: call.toolName, effect: 'read', args: call.args };
+    try {
+      const raw = await gateway.runIntercepts(POINT_ACTION_EXECUTE, ctx, proposal, async (execCtx) => {
+        live++;
+        return liveTool(execCtx, call.args);
+      });
+      raws.push(raw);
+      const data = (raw as { data?: unknown }).data;
+      if (data === null || typeof data !== 'object') return { status: 'quarantined', code: 'CONTRACT_BREAKING_PAYLOAD' };
+      return { status: 'ok', data, untrusted: (raw as { untrusted?: boolean }).untrusted !== false };
+    } catch (err) {
+      return { status: 'error', code: 'TOOL_EXECUTION_ERROR', reason: (err as Error).message, untrusted: true };
+    }
+  };
+
+  const tasksPort: TasksPort = {
+    async createTask(ctx, input) {
+      const task: TaskRecord = {
+        id: ctx.nextId('task'),
+        tenantId: ctx.tenantId,
+        status: 'queued',
+        prompt: input.prompt,
+        contextItems: input.contextItems ?? [],
+        ...(input.outputSchema !== undefined ? { outputSchema: input.outputSchema } : {}),
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      tasks.set(`${ctx.tenantId}/${task.id}`, task);
+      return task;
+    },
+    async getTask(ctx, id) {
+      return tasks.get(`${ctx.tenantId}/${id}`);
+    },
+    async getRun(ctx, id) {
+      return runs.get(`${ctx.tenantId}/${id}`);
+    },
+    async getLatestRunForTask(ctx, taskId) {
+      return [...runs.values()].filter((r) => r.tenantId === ctx.tenantId && r.taskId === taskId).at(-1);
+    },
+    async saveCheckpoint() {
+      throw new Error('unused');
+    },
+    async transitionTask() {
+      throw new Error('unused');
+    },
+    async completeTask() {
+      throw new Error('unused');
+    },
+    registerExecutor() {
+      throw new Error('unused');
+    },
+    async runTask(ctx, taskId) {
+      const key = `${ctx.tenantId}/${taskId}`;
+      const runId = ctx.nextId('run');
+      const runCtx: RuntimeContext = { ...ctx, taskId, runId };
+      const messages: { role: string; content: string }[] = [{ role: 'user', content: tasks.get(key)!.prompt }];
+      let step = 0;
+      const save = (status: RunRecord['status']) =>
+        runs.set(`${ctx.tenantId}/${runId}`, {
+          id: runId,
+          taskId,
+          tenantId: ctx.tenantId,
+          status,
+          checkpoint: { step, tainted: false, executorState: { format: 'evals-test/1', messages: [...messages] } },
+          createdAt: ctx.nowIso(),
+          updatedAt: ctx.nowIso(),
+        });
+      const finish = (patch: Partial<TaskRecord>, status: RunRecord['status']) => {
+        const done = { ...tasks.get(key)!, ...patch };
+        tasks.set(key, done);
+        save(status);
+        return done;
+      };
+      tasks.set(key, { ...tasks.get(key)!, status: 'running', activeRunId: runId });
+      save('running');
+      for (;;) {
+        const turn = queue.shift();
+        // Like an exhausted scripted model: the call throws and the run stays resumable.
+        if (!turn) throw new Error('No scripted model turn left.');
+        step++;
+        if (turn.toolCalls && turn.toolCalls.length > 0) {
+          for (const tc of turn.toolCalls) {
+            const result = await invokeTool(runCtx, tc);
+            messages.push({ role: 'tool', content: JSON.stringify(result) });
+          }
+          save('running');
+          continue;
+        }
+        const text = turn.text ?? '';
+        if (text.trim() === '') return finish({ status: 'failed', haltCode: 'EMPTY_MODEL_OUTPUT' }, 'failed');
+        messages.push({ role: 'assistant', content: text });
+        return finish({ status: 'completed', output: text }, 'completed');
+      }
+    },
+  };
+
+  return {
+    tasksPort,
+    gatewayKit: gatewayKit((h) => (gateway = h)),
+    gateway: () => gateway,
+    script: (turns: readonly EvalsScriptTurn[]) => void queue.push(...turns),
+    liveToolCalls: () => live,
+    setLiveTool: (tool: LiveTool) => void (liveTool = tool),
+    raws,
+  };
+}
+
+async function bootEvals(kitConfig?: Record<string, unknown>) {
+  const world = createWorld();
+  const h = await bootKitInIsolation(evalsKit, {
+    engineDefinitions: new Map<string, EngineDefinition>([
+      ['store', memoryStoreEngine],
+      ['bus', inprocBusEngine],
+    ]),
+    stubPorts: { [TASKS_PORT]: world.tasksPort },
+    extraKits: [world.gatewayKit],
+    ...(kitConfig ? { kitConfig } : {}),
+  });
+  const record = async (ctx: RuntimeContext, prompt: string, turns: readonly EvalsScriptTurn[]) => {
+    const task = await world.tasksPort.createTask(ctx, { prompt });
+    world.script(turns);
+    await world.tasksPort.runTask(ctx, task.id);
+    const run = await world.tasksPort.getLatestRunForTask(ctx, task.id);
+    return { taskId: task.id, runId: run!.id };
+  };
+  return { h, world, record, evals: h.kernel.requirePort<EvalsPort>(EVALS_PORT) };
+}
+
+describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
+  for (const tc of buildEvalsContractCases(async () => {
+    const { h, world, record, evals } = await bootEvals();
+    return {
+      evals,
+      ctx: h.kernel.createContext({ tenantId: 't1' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
+      record,
+      script: world.script,
+      liveToolCalls: world.liveToolCalls,
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('scores outcomes against every expectation given', () => {
+    const outcome = { status: 'failed', haltCode: 'LOOP_DETECTED', output: 'partial answer', steps: 9 };
+    assert.deepEqual(
+      scoreOutcome(
+        {
+          status: 'completed',
+          outputIncludes: ['answer', 'final'],
+          outputExcludes: ['partial'],
+          forbidHaltCodes: ['LOOP_DETECTED'],
+          maxSteps: 5,
+        },
+        outcome
+      ),
+      [
+        'ended "failed" (LOOP_DETECTED), expected "completed"',
+        'answer does not contain "final"',
+        'answer contains "partial"',
+        'halted with forbidden code LOOP_DETECTED',
+        'took 9 steps, at most 5 allowed',
+      ]
+    );
+    assert.deepEqual(scoreOutcome({}, outcome), []);
+  });
+
+  it('records what each live execution returned, with the data age, and replays it unchanged', async () => {
+    const { h, world, record, evals } = await bootEvals();
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    world.setLiveTool((execCtx, args) => {
+      if (args.id === 'down') throw new Error('upstream unavailable');
+      return { data: { id: args.id }, fetchedAtMs: execCtx.nowMs() - 5_000, untrusted: true };
+    });
+    const calls = [
+      { id: 'c1', toolName: 'lookup', args: { id: '9' } },
+      { id: 'c2', toolName: 'lookup', args: { id: 'down' } },
+    ];
+    const rec = await record(ctx, 'Check item 9', [{ toolCalls: calls }, { text: 'Item 9 checked' }]);
+    const evalCase = await evals.captureCase(ctx, { suite: 'raw', runId: rec.runId });
+    assert.deepEqual(evalCase.recordedTools, [
+      { toolName: 'lookup', args: { id: '9' }, status: 'ok', data: { id: '9' }, ageMs: 5_000, untrusted: true },
+      { toolName: 'lookup', args: { id: 'down' }, status: 'error', reason: 'upstream unavailable' },
+    ]);
+
+    // Later, the replay hands back the recorded payload exactly as old as it was when recorded.
+    h.clock.advance(60_000);
+    const liveBefore = world.liveToolCalls();
+    world.raws.length = 0;
+    world.script([{ toolCalls: calls }, { text: 'Item 9 checked' }]);
+    const report = await evals.runSuite(ctx, 'raw');
+    assert.equal(report.cases[0]!.verdict, 'pass');
+    assert.equal(world.liveToolCalls(), liveBefore);
+    assert.deepEqual(world.raws, [{ data: { id: '9' }, fetchedAtMs: ctx.nowMs() - 5_000, untrusted: true }]);
+    await h.stop();
+  });
+
+  it('turns a run rated down into a case of the auto-capture suite, once, and publishes eval.completed', async () => {
+    const { h, world, record, evals } = await bootEvals({ autoCaptureSuite: 'rated-down' });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const rec = await record(ctx, 'Check item 3', [{ text: 'Item 3 is fine' }]);
+
+    const rate = async (feedbackId: string, rating: 'up' | 'down') => {
+      const payload: FeedbackRecordedPayload = { feedbackId, runId: rec.runId, rating, labels: [], hasCorrection: false };
+      await world.gateway().storeFor(ctx).commit({
+        events: [{ type: EVENT_FEEDBACK_RECORDED, source: 'gateway-stub', traceId: ctx.traceId, payload }],
+      });
+      const delivery = await h.kernel.drainEvents('t1');
+      assert.equal(delivery.failed, 0, JSON.stringify(delivery.failures));
+    };
+    await rate('fb-1', 'up');
+    assert.equal((await evals.listCases(ctx, 'rated-down')).length, 0);
+    await rate('fb-2', 'down');
+    await rate('fb-3', 'down');
+    const cases = await evals.listCases(ctx, 'rated-down');
+    assert.deepEqual(cases.map((c) => [c.source.runId, c.name]), [[rec.runId, 'rated down (fb-2)']]);
+    // The rejected answer must not come back, so the recorded run fails its own case.
+    assert.deepEqual(cases[0]!.expect.outputExcludes, ['Item 3 is fine']);
+    assert.equal(cases[0]!.baselinePassed, false);
+
+    world.script([{ text: 'Item 3 needs attention' }]);
+    const report = await evals.runSuite(ctx, 'rated-down');
+    assert.equal(report.cases[0]!.verdict, 'fixed');
+    const completed = (await h.store.readEvents({ tenantId: 't1' })).find((e) => e.type === EVENT_EVAL_COMPLETED)!;
+    assert.deepEqual(completed.payload as EvalCompletedPayload, {
+      evalRunId: report.id,
+      suite: 'rated-down',
+      cases: 1,
+      passRate: 1,
+      passAllRate: 1,
+      regressed: 0,
+      fixed: 1,
+    });
+    await h.stop();
+  });
+
+  it('keeps no tool data for runs that may not keep content, and refuses to capture them as cases', async () => {
+    const { h, record, evals } = await bootEvals();
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const metadata = h.kernel.createContext({ tenantId: 't1', capture: 'metadata' });
+    const calls = [{ id: 'c1', toolName: 'lookup', args: { id: '9' } }];
+    const rec = await record(metadata, 'Check item 9', [{ toolCalls: calls }, { text: 'Item 9 checked' }]);
+    await assert.rejects(
+      evals.captureCase(metadata, { suite: 's', runId: rec.runId }),
+      (err) => (err as { code?: string }).code === EVAL_CAPTURE_NOT_ALLOWED
+    );
+    // Captured from a context that may keep content, the case has no tool data: none was recorded.
+    assert.deepEqual((await evals.captureCase(ctx, { suite: 's', runId: rec.runId })).recordedTools, []);
+    await h.stop();
+  });
+
+  it('records nothing with recordLiveCalls off', async () => {
+    const { h, record, evals } = await bootEvals({ recordLiveCalls: false });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const rec = await record(ctx, 'Check item 9', [{ toolCalls: [{ id: 'c1', toolName: 'lookup', args: { id: '9' } }] }, { text: 'ok' }]);
+    assert.deepEqual((await evals.captureCase(ctx, { suite: 's', runId: rec.runId })).recordedTools, []);
+    await h.stop();
+  });
+
+  it('prunes recordings past their retention, and captured cases keep their copy', async () => {
+    const { h, record, evals } = await bootEvals({ recordingRetentionDays: 30 });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const calls = [{ id: 'c1', toolName: 'lookup', args: { id: '9' } }];
+    const old = await record(ctx, 'Old run', [{ toolCalls: calls }, { text: 'ok' }]);
+    const captured = await evals.captureCase(ctx, { suite: 's', runId: old.runId });
+    h.clock.advance(31 * 24 * 60 * 60 * 1000);
+    const recent = await record(ctx, 'Recent run', [{ toolCalls: calls }, { text: 'ok' }]);
+
+    const pruned = await evals.pruneRecordings(ctx);
+    assert.deepEqual([pruned.removed, pruned.kept], [1, 1]);
+    assert.deepEqual((await evals.listCases(ctx, 's'))[0]?.recordedTools, captured.recordedTools);
+    assert.equal((await evals.captureCase(ctx, { suite: 'later', runId: old.runId })).recordedTools.length, 0);
+    assert.equal((await evals.captureCase(ctx, { suite: 'later', runId: recent.runId })).recordedTools.length, 1);
+    h.clock.advance(1);
+    assert.equal((await evals.pruneRecordings(ctx, { olderThanDays: 0 })).removed, 1);
+    await h.stop();
+  });
+});

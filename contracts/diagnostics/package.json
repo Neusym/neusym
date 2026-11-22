@@ -1,0 +1,18 @@
+{
+  "name": "@nsym/contract-diagnostics",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Per-run summaries built from run events, a failure taxonomy grouped by cause, tool, run manifest and model, and feedback on runs.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  }
+}

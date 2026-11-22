@@ -1,0 +1,61 @@
+{
+  "id": "scheduler",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review",
+    "capabilities": {
+      "store@1": [
+        "durable",
+        "fencing"
+      ]
+    }
+  },
+  "provides": [
+    "scheduler@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "queue@1",
+    "identity@1"
+  ],
+  "optional": [
+    "budget@1"
+  ],
+  "requests": {
+    "systemStore": true
+  },
+  "owns": [
+    "timer"
+  ],
+  "collections": [
+    {
+      "name": "timers",
+      "indexes": [
+        {
+          "name": "by_due_at",
+          "fields": [
+            "dueAt"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "signal.resolved"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allowSelfContinue": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

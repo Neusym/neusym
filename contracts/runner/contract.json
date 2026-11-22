@@ -1,0 +1,13 @@
+{
+  "port": "runner@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Isolated offline container execution with patch extraction and bounded inline output.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "offline-container",
+    "microvm",
+    "test-only"
+  ]
+}

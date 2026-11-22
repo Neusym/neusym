@@ -1,0 +1,19 @@
+{
+  "name": "@nsym/engine-model-openai-compat",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./engine.json": "./engine.json"
+  },
+  "description": "OpenAI-compatible client (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-model": "^0.1.0"
+  }
+}

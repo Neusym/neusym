@@ -1,0 +1,64 @@
+{
+  "id": "test",
+  "version": "0.1.0",
+  "description": "Deterministic in-memory CI profile covering every kit (including knowledge via index-memory).",
+  "bindings": {
+    "store": {
+      "driver": "@nsym/engine-store-memory",
+      "config": {},
+      "secrets": {}
+    },
+    "bus": {
+      "driver": "@nsym/engine-bus-inproc",
+      "config": {},
+      "secrets": {}
+    },
+    "vault": {
+      "driver": "@nsym/engine-vault-env",
+      "config": {},
+      "secrets": {}
+    },
+    "blobs": {
+      "driver": "@nsym/engine-blobs-memory",
+      "config": {},
+      "secrets": {}
+    },
+    "runner": {
+      "driver": "@nsym/engine-runner-process",
+      "config": {
+        "testOnly": true
+      },
+      "secrets": {}
+    },
+    "queue": {
+      "driver": "@nsym/engine-queue-memory",
+      "config": {},
+      "secrets": {}
+    },
+    "index": {
+      "driver": "@nsym/engine-index-memory",
+      "config": {},
+      "secrets": {}
+    },
+    "model": {
+      "driver": "@nsym/engine-model-scripted",
+      "config": {},
+      "secrets": {}
+    },
+    "telemetry": {
+      "driver": "@nsym/engine-telemetry-memory",
+      "config": {},
+      "secrets": {}
+    },
+    "identity": {
+      "driver": "@nsym/engine-identity-local-token",
+      "config": {},
+      "secrets": {}
+    },
+    "notifier": {
+      "driver": "@nsym/engine-notifier-cli",
+      "config": {},
+      "secrets": {}
+    }
+  }
+}

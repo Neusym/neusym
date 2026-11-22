@@ -1,0 +1,54 @@
+{
+  "id": "ingestion",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "scopes@1",
+    "index@1"
+  ],
+  "optional": [],
+  "owns": [
+    "source_doc",
+    "source_chunk"
+  ],
+  "collections": [
+    {
+      "name": "source_docs",
+      "indexes": [
+        {
+          "name": "by_external_id",
+          "fields": [
+            "externalId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "source_chunks",
+      "indexes": [
+        {
+          "name": "by_source",
+          "fields": [
+            "sourceId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "source.changed"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

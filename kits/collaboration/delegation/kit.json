@@ -1,0 +1,50 @@
+{
+  "id": "delegation",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "tasks@1",
+    "budget@1"
+  ],
+  "optional": [],
+  "owns": [
+    "delegation_record"
+  ],
+  "collections": [
+    {
+      "name": "delegation_records",
+      "indexes": [
+        {
+          "name": "by_parent",
+          "fields": [
+            "parentTaskId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "delegation.spawn"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "signal.resolved"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxDepth": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 2
+      }
+    }
+  }
+}

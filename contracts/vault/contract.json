@@ -1,0 +1,12 @@
+{
+  "port": "vault@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Short-lived scoped credential leases and output/trace secret redaction.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "redact",
+    "dynamic-lease"
+  ]
+}

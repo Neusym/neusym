@@ -1,0 +1,30 @@
+{
+  "id": "runner-docker",
+  "version": "0.1.0",
+  "port": "runner@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "offline-container"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "network": {
+        "type": "string",
+        "enum": [
+          "none",
+          "bridge"
+        ],
+        "default": "none"
+      },
+      "runtime": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "description": "Hardened offline Docker container (--network=none, --cap-drop=ALL, RO rootfs & node_modules)."
+}

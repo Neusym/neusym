@@ -1,0 +1,14 @@
+{
+  "port": "operations@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "External effect journal (PREPARED..CONFIRMED/REJECTED/UNKNOWN) and outcome reconciliation.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "operation.changed",
+      "description": "Emitted when a journaled external operation changes state. Payload: { opKey, status, taskId? }."
+    }
+  ]
+}

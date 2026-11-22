@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/kit-blackboard",
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-budget": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0"
+  },
+  "exports": {
+    "./kit.json": "./kit.json"
+  }
+}

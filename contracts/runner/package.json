@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-runner",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Isolated offline container execution with patch extraction and bounded inline output.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "id": "audit-ledger",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "execute"
+  },
+  "provides": [
+    "audit@1"
+  ],
+  "requires": [],
+  "optional": [],
+  "owns": [
+    "audit_entry"
+  ],
+  "collections": [
+    {
+      "name": "audit_entries",
+      "indexes": [
+        {
+          "name": "by_seq",
+          "fields": [
+            "seq"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "*"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "hashAlgorithm": {
+        "type": "string",
+        "minLength": 1,
+        "default": "sha256"
+      }
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "name": "@nsym/engine-queue-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./engine.json": "./engine.json"
+  },
+  "description": "In-memory leased work queue with rising fencing epochs for CI.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-queue": "^0.1.0"
+  }
+}

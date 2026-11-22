@@ -1,0 +1,18 @@
+{
+  "port": "budget@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Hierarchical step/time/cost limits, atomic reservations, and kill switch.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "budget.exceeded",
+      "description": "Emitted when a scope crosses a configured budget limit."
+    },
+    {
+      "type": "kill_switch.changed",
+      "description": "Emitted when the tenant kill switch is toggled."
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "kind": "levels",
+  "rules": ["Z5", "Z6", "Z7", "Z8"],
+  "hasContractSuite": false,
+  "description": "The platform's level policy (Rule 8): the ports, authorities and extension-point phases each authority level requires, cumulative from review to commit. Never names a kit.",
+  "levels": {
+    "review": {
+      "ports": ["store@1", "bus@1", "tasks@1", "tools@1", "scopes@1", "budget@1", "secrets@1"],
+      "authorities": [],
+      "phases": [
+        { "point": "action.authorize", "kind": "guard", "phase": "budget" },
+        { "point": "action.authorize", "kind": "guard", "phase": "taint" },
+        { "point": "action.authorize", "kind": "guard", "phase": "tenant" },
+        { "point": "context.build", "kind": "filter", "phase": "redact", "whenRun": true },
+        { "point": "context.build", "kind": "filter", "phase": "isolate", "whenRun": true },
+        { "point": "context.build", "kind": "filter", "phase": "taint", "whenRun": true },
+        { "point": "output.release", "kind": "guard", "phase": "secret-leak", "whenRun": true },
+        { "point": "output.release", "kind": "guard", "phase": "tenant-dlp", "whenRun": true },
+        { "point": "harness.step", "kind": "guard", "phase": "budget", "whenRun": true },
+        { "point": "trigger.admit", "kind": "guard", "phase": "identity", "whenRun": true }
+      ]
+    },
+    "draft": {
+      "ports": ["goals@1", "artifacts@1"],
+      "authorities": ["task.complete"],
+      "phases": [
+        { "point": "task.complete", "kind": "guard", "phase": "authority" },
+        { "point": "task.complete", "kind": "guard", "phase": "validate" },
+        { "point": "action.authorize", "kind": "guard", "phase": "validate" }
+      ]
+    },
+    "execute": {
+      "ports": ["grants@1", "operations@1", "audit@1"],
+      "authorities": ["action.authorize"],
+      "phases": [
+        { "point": "action.authorize", "kind": "guard", "phase": "precheck" },
+        { "point": "action.authorize", "kind": "guard", "phase": "authority" },
+        { "point": "action.execute", "kind": "intercept", "phase": "journal" },
+        { "point": "task.complete", "kind": "guard", "phase": "precheck" }
+      ]
+    },
+    "commit": {
+      "ports": ["approvals@1", "notifier@1"],
+      "authorities": [],
+      "phases": []
+    }
+  }
+}

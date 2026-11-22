@@ -1,0 +1,268 @@
+import assert from 'node:assert/strict';
+import type {
+  ActionEffectKind,
+  ActionProposal,
+  EventContract,
+  ExtensionPointContract,
+  PortContract,
+  RuntimeContext,
+} from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const TOOLS_PORT = 'tools@1' as const;
+
+export const TOOLS_CONTRACT: PortContract = {
+  port: TOOLS_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+/** Two-phase authorization guards before any tool runs; run by the `tools@1` provider. */
+export const POINT_ACTION_AUTHORIZE = 'action.authorize' as const;
+/** Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. */
+export const POINT_ACTION_EXECUTE = 'action.execute' as const;
+export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
+
+/** The extension points this contract owns. */
+export const TOOLS_POINTS: readonly ExtensionPointContract[] =
+  contractJson.points as readonly ExtensionPointContract[];
+/** The events this contract owns. */
+export const TOOLS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+export type ActionAuthorizeInput = ActionProposal;
+export type ActionExecuteInput = ActionProposal;
+
+export interface ToolFieldSchema {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array';
+  enum?: readonly (string | number | boolean)[];
+  minLength?: number;
+  minimum?: number;
+  maximum?: number;
+}
+
+export interface ToolInputSchema {
+  type: 'object';
+  required?: readonly string[];
+  properties: Record<string, ToolFieldSchema>;
+  additionalProperties?: boolean;
+}
+
+export interface ToolDataContract {
+  /** Maximum allowed age of payload `fetchedAtMs` relative to `ctx.nowMs()`. */
+  maxAgeMs?: number;
+  /** Top-level fields that MUST be present (non-undefined) in connector payload `data`. */
+  requiredFields?: readonly string[];
+}
+
+export interface ToolRawResult {
+  data: Record<string, unknown>;
+  /** When the payload was fetched. Required whenever the tool declares `dataContract.maxAgeMs`. */
+  fetchedAtMs?: number;
+  /**
+   * Whether the payload came from an untrusted external source (marks the run's context tainted).
+   * Fails safe: a payload is treated as untrusted unless the connector states `untrusted: false`.
+   */
+  untrusted?: boolean;
+}
+
+/** What an `action.execute` intercept returns: the tool's raw result, before the gateway checks it. */
+export type ActionExecuteOutput = ToolRawResult;
+
+export interface ToolInvokeEnv {
+  readonly ctx: RuntimeContext;
+  /** Short-lived secret value leased by `secrets@1` when the tool declares `credentialTarget`. */
+  readonly secretValue?: string;
+}
+
+export interface ToolDefinition {
+  readonly name: string;
+  readonly description: string;
+  readonly effect: ActionEffectKind;
+  readonly inputSchema: ToolInputSchema;
+  readonly dataContract?: ToolDataContract;
+  readonly credentialTarget?: string;
+  execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
+}
+
+/**
+ * What callers may see of a registered tool: everything except `execute`. Execution only goes
+ * through `invoke`, so argument checks, the level ceiling, `action.authorize`, `action.execute`
+ * intercepts, data-contract checks and secret redaction can never be skipped.
+ */
+export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute'>>;
+
+export interface ToolInvocationRequest {
+  toolName: string;
+  args: Record<string, unknown>;
+  opKey?: string;
+  goalId?: string;
+  goalRevision?: number;
+  tainted?: boolean;
+  /** The model's tool call id, carried onto the `action.completed` event to link outcome and call. */
+  callId?: string;
+}
+
+export type ToolInvocationStatus =
+  | 'ok'
+  | 'invalid_args'
+  | 'denied'
+  | 'require_approval'
+  | 'quarantined'
+  | 'error';
+
+export interface ToolInvocationResult {
+  status: ToolInvocationStatus;
+  code?: string;
+  reason?: string;
+  data?: Record<string, unknown>;
+  /** When the connector fetched `data`, if it said (`ToolRawResult.fetchedAtMs`). */
+  fetchedAtMs?: number;
+  /** True when the result carries connector-controlled content that was not declared trusted. */
+  untrusted?: boolean;
+  /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
+  decidedBy?: string;
+}
+
+/** One tool invocation's outcome. Published on every exit, so refusals and failures are never silent. */
+export interface ActionCompletedPayload {
+  readonly toolName: string;
+  /** The tool's declared effect; absent when the tool is unknown. */
+  readonly effect?: ActionEffectKind;
+  readonly status: ToolInvocationStatus;
+  /** Why it did not end `ok` (for example `UNKNOWN_TOOL`, `TAINTED_WRITE_BLOCKED`, `STALE_CONNECTOR_PAYLOAD`). */
+  readonly code?: string;
+  /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
+  readonly decidedBy?: string;
+  /** The model's tool call id, when the call came from a model turn. */
+  readonly callId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly durationMs?: number;
+}
+
+export interface ToolsPort {
+  /**
+   * Throws on a malformed definition (unknown `effect`, bad schema) and on a name already registered.
+   *
+   * @hostSetup Tools are platform-wide: the host registers them while it wires the workspace.
+   */
+  registerTool(tool: ToolDefinition): void;
+  /**
+   * Frozen descriptors without `execute`; run a tool with `invoke`.
+   *
+   * @platformScope Reads the platform-wide tool registry, which holds no tenant data.
+   */
+  listTools(): readonly ToolDescriptor[];
+  /** @platformScope Reads the platform-wide tool registry, which holds no tenant data. */
+  getTool(name: string): ToolDescriptor | undefined;
+  invoke(ctx: RuntimeContext, request: ToolInvocationRequest): Promise<ToolInvocationResult>;
+}
+
+export interface ToolsContractFixture {
+  tools: ToolsPort;
+  ctx: RuntimeContext;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type ToolsContractFixtureBuilder = () => Promise<ToolsContractFixture> | ToolsContractFixture;
+
+export interface ToolsContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildToolsContractCases(
+  createFixture: ToolsContractFixtureBuilder
+): readonly ToolsContractCase[] {
+  const withFixture = async (body: (f: ToolsContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'rejects malformed or duplicate tool registrations and validates args before execution',
+      run: () =>
+        withFixture(async ({ tools, ctx }) => {
+          assert.throws(() =>
+            tools.registerTool({
+              name: 'bad',
+              description: 'bad',
+              effect: 'write' as ActionEffectKind,
+              inputSchema: { type: 'object', properties: {} },
+              execute: () => ({ data: {} }),
+            })
+          );
+
+          let calls = 0;
+          const def: ToolDefinition = {
+            name: 'read_item',
+            description: 'Reads an item.',
+            effect: 'read',
+            inputSchema: {
+              type: 'object',
+              required: ['id'],
+              properties: { id: { type: 'string', minLength: 1 } },
+              additionalProperties: false,
+            },
+            execute: (args) => {
+              calls++;
+              return { data: { id: args.id }, untrusted: false };
+            },
+          };
+          tools.registerTool(def);
+          assert.throws(() => tools.registerTool(def));
+          assert.equal(tools.getTool('read_item')?.name, 'read_item');
+
+          // Discovery never hands out the implementation: execution only goes through invoke().
+          const described = tools.getTool('read_item')!;
+          assert.equal('execute' in described, false);
+          assert.ok(Object.isFrozen(described));
+          assert.ok(tools.listTools().every((t) => !('execute' in t)));
+
+          const badArgs = await tools.invoke(ctx, { toolName: 'read_item', args: { id: 42 } });
+          assert.equal(badArgs.status, 'invalid_args');
+          assert.equal(calls, 0);
+
+          const ok = await tools.invoke(ctx, { toolName: 'read_item', args: { id: 'a' } });
+          assert.equal(ok.status, 'ok');
+          assert.equal(ok.untrusted, false);
+          assert.deepEqual(ok.data, { id: 'a' });
+          assert.equal(calls, 1);
+        }),
+    },
+    {
+      name: 'quarantines stale or contract-breaking payloads and fails safe on untrusted default',
+      run: () =>
+        withFixture(async ({ tools, ctx }) => {
+          tools.registerTool({
+            name: 'unlabelled',
+            description: 'No untrusted flag.',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            execute: () => ({ data: { ok: true } }),
+          });
+          const res = await tools.invoke(ctx, { toolName: 'unlabelled', args: {} });
+          assert.equal(res.status, 'ok');
+          assert.equal(res.untrusted, true);
+
+          tools.registerTool({
+            name: 'fresh_check',
+            description: 'Requires timestamp & field.',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            dataContract: { maxAgeMs: 1000, requiredFields: ['status'] },
+            execute: () => ({ data: { status: 'ok' } }),
+          });
+          const missingTs = await tools.invoke(ctx, { toolName: 'fresh_check', args: {} });
+          assert.equal(missingTs.status, 'quarantined');
+          assert.equal(missingTs.code, 'MISSING_FETCH_TIMESTAMP');
+        }),
+    },
+  ];
+}

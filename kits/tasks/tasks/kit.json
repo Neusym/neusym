@@ -1,0 +1,71 @@
+{
+  "id": "tasks",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "tasks@1"
+  ],
+  "requires": [],
+  "optional": [
+    "executor@1"
+  ],
+  "owns": [
+    "task",
+    "run"
+  ],
+  "collections": [
+    {
+      "name": "tasks",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_wait_ref",
+          "fields": [
+            "waitingFor.ref"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "runs",
+      "indexes": [
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "task.complete",
+    "output.release"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "task.changed"
+    ],
+    "listens": [
+      "signal.resolved",
+      "kill_switch.changed",
+      "budget.exceeded"
+    ],
+    "delivery": {
+      "startAt": "latest"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

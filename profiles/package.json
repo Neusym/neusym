@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/profiles",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": {
+    "./test": "./test.profile.json",
+    "./local": "./local.profile.json",
+    "./self-host": "./self-host.profile.json"
+  },
+  "description": "Built-in Neusym engine binding profiles (test, local, self-host).",
+  "dependencies": {}
+}

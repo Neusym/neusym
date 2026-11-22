@@ -1,0 +1,18 @@
+{
+  "id": "index-memory",
+  "version": "0.1.0",
+  "port": "index@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "fts",
+    "scope-filter"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "In-memory keyword & scope-filtered index so every kit runs in CI."
+}

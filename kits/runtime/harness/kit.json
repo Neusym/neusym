@@ -1,0 +1,63 @@
+{
+  "id": "harness",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "executor@1"
+  ],
+  "requires": [
+    "model@1",
+    "tools@1",
+    "tasks@1"
+  ],
+  "optional": [
+    "budget@1",
+    "secrets@1"
+  ],
+  "owns": [
+    "agent_def",
+    "run_manifest"
+  ],
+  "collections": [
+    {
+      "name": "run_manifests",
+      "indexes": [
+        {
+          "name": "by_run",
+          "fields": [
+            "runId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "context.build",
+    "harness.step"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "model.called"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxSteps": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 20
+      },
+      "loopRepeatThreshold": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 3
+      }
+    }
+  }
+}

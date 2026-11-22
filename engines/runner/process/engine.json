@@ -1,0 +1,22 @@
+{
+  "id": "runner-process",
+  "version": "0.1.0",
+  "port": "runner@1",
+  "profile": "test-only",
+  "network": false,
+  "capabilities": [
+    "test-only"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "testOnly": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  },
+  "description": "Test-only child-process runner for kit unit tests; never executes untrusted agent code."
+}

@@ -1,0 +1,48 @@
+{
+  "id": "goals",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [
+    "goals@1"
+  ],
+  "requires": [],
+  "optional": [],
+  "owns": [
+    "goal"
+  ],
+  "collections": [
+    {
+      "name": "goals",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "goal-summary",
+      "phase": "goal"
+    }
+  ],
+  "events": {
+    "publishes": [
+      "goal.revised"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "telemetry-memory",
+  "version": "0.1.0",
+  "port": "telemetry@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "traces",
+    "cost",
+    "read"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "In-memory trace & cost collector for test assertions."
+}

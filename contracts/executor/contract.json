@@ -1,0 +1,46 @@
+{
+  "port": "executor@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "context.build",
+      "phases": {
+        "collect": [
+          "goal",
+          "plan",
+          "skills",
+          "knowledge"
+        ],
+        "filter": [
+          "redact",
+          "isolate",
+          "taint"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Collects and filters context items before model input."
+    },
+    {
+      "point": "harness.step",
+      "phases": {
+        "guard": [
+          "budget",
+          "compat",
+          "plan"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Guards checked before each model step in the execution loop."
+    }
+  ],
+  "events": [
+    {
+      "type": "model.called",
+      "description": "Emitted after each model proposal call, successful or failed, with token, cost, latency, finish reason and run manifest."
+    }
+  ]
+}

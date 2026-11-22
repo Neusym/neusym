@@ -1,0 +1,86 @@
+import type { CaptureLevel, PortContract } from '@nsym/sdk';
+import type { TaskStatus } from '@nsym/contract-tasks';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const WORKERS_PORT = 'workers@1' as const;
+
+/**
+ * Host-only: composition refuses any kit that lists this port in `requires` or `optional`. The host
+ * (a CLI command, a server loop) reaches it through `kernel.getPort` to run queued work. A host that
+ * wants everything done loops: let events deliver (`kernel.settleEvents` / `drainEvents`, which is
+ * how new tasks reach the queue), call `runPending`, and stop when a call leases nothing.
+ */
+export const WORKERS_CONTRACT: PortContract = {
+  port: WORKERS_PORT,
+  kind: 'kit',
+  audience: 'host',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+/** The `queue@1` queue that holds tasks waiting for a worker. */
+export const TASK_QUEUE = 'tasks' as const;
+
+/**
+ * Where a queued task came from, taken from the envelope of its `task.changed` (`queued`) event, which
+ * the kernel stamped: the run continues that trace, acts for that actor, and its events carry that
+ * cause and depth, so a chain of event-started agents stays under the kernel's `maxEventDepth`.
+ */
+export interface TaskOrigin {
+  readonly traceId: string;
+  readonly actorId?: string;
+  readonly causationId?: string;
+  readonly depth: number;
+  /** The session and capture the work was queued under (the workspace's and tenant's ceilings still apply). */
+  readonly sessionId?: string;
+  readonly capture?: CaptureLevel;
+}
+
+/** The payload of a job on `TASK_QUEUE` (the job's key is the task id). */
+export interface TaskJobPayload {
+  readonly taskId: string;
+  readonly origin: TaskOrigin;
+}
+
+export interface RunPendingOptions {
+  /** Jobs to take in this call at most (default the worker pool's `concurrency`). */
+  readonly limit?: number;
+  /** Names the worker on its leases (default a new id per call). */
+  readonly workerId?: string;
+}
+
+/**
+ * - a task status: the run ended (or stopped) in that status and the job is done;
+ * - `skipped`: nothing to run (the task is finished, waiting, or gone) and the job is done;
+ * - `retry`: the run threw (for example a failed model call); the task keeps its checkpoint and the
+ *   job is leased again after the retry delay;
+ * - `gave_up`: the run threw on its last attempt; the task is marked `failed` (`RETRIES_EXHAUSTED`);
+ * - `lease_lost`: another worker took the job over (this one was too slow), so this one stops.
+ */
+export type WorkOutcomeKind = TaskStatus | 'skipped' | 'retry' | 'gave_up' | 'lease_lost';
+
+export interface WorkOutcome {
+  readonly tenantId: string;
+  readonly taskId: string;
+  readonly jobId: string;
+  readonly attempt: number;
+  readonly outcome: WorkOutcomeKind;
+  readonly error?: string;
+}
+
+export interface WorkReport {
+  /** Jobs leased by this call. */
+  readonly leased: number;
+  readonly outcomes: readonly WorkOutcome[];
+}
+
+export interface WorkersPort {
+  /**
+   * Leases up to `limit` queued tasks and runs them concurrently, each through `tasks@1` `runTask`
+   * under a context the kernel issues from the task's origin. Returns once they all ended.
+   *
+   * @platformScope Acts for no single caller: every job runs under a context issued for its own
+   * tenant and actor.
+   */
+  runPending(options?: RunPendingOptions): Promise<WorkReport>;
+}

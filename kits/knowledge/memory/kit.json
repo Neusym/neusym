@@ -1,0 +1,70 @@
+{
+  "id": "memory",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "scopes@1",
+    "index@1"
+  ],
+  "optional": [],
+  "owns": [
+    "memory_claim"
+  ],
+  "collections": [
+    {
+      "name": "memory_claims",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_source",
+          "fields": [
+            "sourceId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "memory.admit"
+  ],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "memory-claims",
+      "phase": "knowledge"
+    }
+  ],
+  "events": {
+    "publishes": [
+      "memory.changed"
+    ],
+    "listens": [
+      "scope.revoked",
+      "derived.invalidated"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "defaultClaimStatus": {
+        "type": "string",
+        "minLength": 1,
+        "default": "candidate",
+        "enum": [
+          "candidate",
+          "verified"
+        ]
+      }
+    }
+  }
+}

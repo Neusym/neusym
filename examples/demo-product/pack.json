@@ -1,0 +1,16 @@
+{
+  "id": "demo-product",
+  "version": "0.1.0",
+  "minLevel": "review",
+  "needsPorts": [
+    "tools@1",
+    "executor@1"
+  ],
+  "connectors": {
+    "connector-demo": "@nsym/example-connector-demo"
+  },
+  "line": [
+    "inspect",
+    "report"
+  ]
+}

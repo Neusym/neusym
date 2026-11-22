@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "WorkspaceConfig",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "level",
+    "profile",
+    "kits"
+  ],
+  "properties": {
+    "level": {
+      "enum": [
+        "empty",
+        "review",
+        "draft",
+        "execute",
+        "commit"
+      ]
+    },
+    "profile": {
+      "type": "string"
+    },
+    "packs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kits": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "kitConfigs": {
+      "description": "Per-kit config overrides keyed by kit id. Unknown kit ids or unknown keys stop boot.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
+    "bindingOverrides": {
+      "type": "object"
+    },
+    "grants": {
+      "description": "What this workspace grants to kits that request it. A kit never grants to itself.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "systemStore": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "contextIssuer": {
+          "description": "Kits allowed to issue contexts for any tenant and actor. Grant only to the worker that runs queued work.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "observe": {
+      "description": "What the kits that observe and learn may keep. Each setting only narrows: a tenant or a request can capture less than the workspace allows, never more. Safety (guards, fencing, the event log, audit) never depends on it.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "capture": {
+          "description": "The most any work may capture: none (no spans, summaries, recordings or session ids), metadata (ids, codes, counts, timings, cost) or content (also prompts, tool data, answers, feedback text, redacted). Default content.",
+          "enum": [
+            "none",
+            "metadata",
+            "content"
+          ]
+        },
+        "tenantCapture": {
+          "description": "Per-tenant capture ceilings below the workspace's, keyed by tenant id.",
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "none",
+              "metadata",
+              "content"
+            ]
+          }
+        },
+        "spans": {
+          "description": "Which spans are recorded: stages (every extension-point stage and event delivery), points (extension points and kit spans only) or off. Default stages.",
+          "enum": [
+            "stages",
+            "points",
+            "off"
+          ]
+        },
+        "sessions": {
+          "description": "Whether work carries a session id linking a conversation's or job's requests, runs and feedback. Default true.",
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

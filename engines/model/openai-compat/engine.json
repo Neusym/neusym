@@ -1,0 +1,45 @@
+{
+  "id": "model-openai-compat",
+  "version": "0.1.0",
+  "port": "model@1",
+  "profile": "local",
+  "network": true,
+  "capabilities": [
+    "tool-calling"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "baseUrl",
+      "defaultModel"
+    ],
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "minLength": 1
+      },
+      "defaultModel": {
+        "type": "string",
+        "minLength": 1
+      },
+      "inputUsdPerMillion": {
+        "type": "number",
+        "minimum": 0,
+        "default": 0
+      },
+      "outputUsdPerMillion": {
+        "type": "number",
+        "minimum": 0,
+        "default": 0
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 120000
+      }
+    }
+  },
+  "description": "OpenAI-compatible client (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM)."
+}

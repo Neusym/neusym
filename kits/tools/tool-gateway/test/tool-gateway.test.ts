@@ -1,0 +1,172 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { type ActionCompletedPayload, buildToolsContractCases, EVENT_ACTION_COMPLETED, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import toolGatewayKit from '../src/index.js';
+
+function engines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+}
+
+describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
+  for (const tc of buildToolsContractCases(async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    return {
+      tools: h.kernel.requirePort<ToolsPort>(TOOLS_PORT),
+      ctx: h.kernel.createContext({ tenantId: 't1' }),
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('denies execute actions at review level and scrubs leased secrets via optional secrets@1', async () => {
+    const SECRET = 'super-secret-value';
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        return { leaseId: 'l1', refId: 'r1', target, secretValue: SECRET, expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
+      redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(JSON.stringify(v).split(SECRET).join('[REDACTED]')) as T,
+      containsSecret: (_ctx, s) => s.includes(SECRET),
+    };
+
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+    tools.registerTool({
+      name: 'write_op',
+      description: 'Mutates external system.',
+      effect: 'execute',
+      inputSchema: { type: 'object', properties: {} },
+      execute: () => ({ data: { mutated: true } }),
+    });
+    const denied = await tools.invoke(ctx, { toolName: 'write_op', args: {} });
+    assert.equal(denied.status, 'denied');
+    assert.equal(denied.code, 'LEVEL_CEILING_DENIED');
+
+    tools.registerTool({
+      name: 'echo_secret',
+      description: 'Leases secret and echoes it.',
+      effect: 'read',
+      credentialTarget: 'demo',
+      inputSchema: { type: 'object', properties: {} },
+      execute: (_args, { secretValue }) => ({ data: { header: `Bearer ${secretValue}` }, untrusted: false }),
+    });
+    const res = await tools.invoke(ctx, { toolName: 'echo_secret', args: {} });
+    assert.equal(res.status, 'ok');
+    assert.equal(res.data?.header, 'Bearer [REDACTED]');
+    await h.stop();
+  });
+
+  it('checks arguments with the shared JSON-schema rules, and refuses a schema it could not enforce', async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+    // A keyword the validator cannot enforce would be skipped silently, so the tool is refused.
+    assert.throws(
+      () =>
+        tools.registerTool({
+          name: 'with_format',
+          description: 'Uses an unsupported keyword.',
+          effect: 'read',
+          inputSchema: { type: 'object', properties: { when: { type: 'string', format: 'date' } as never } },
+          execute: () => ({ data: {} }),
+        }),
+      /unsupported keyword "format"/
+    );
+
+    let calls = 0;
+    tools.registerTool({
+      name: 'pick',
+      description: 'Picks an item.',
+      effect: 'read',
+      inputSchema: {
+        type: 'object',
+        required: ['kind', 'count'],
+        properties: {
+          kind: { type: 'string', enum: ['a', 'b'] },
+          count: { type: 'integer', minimum: 1, maximum: 3 },
+        },
+        additionalProperties: false,
+      },
+      execute: () => {
+        calls++;
+        return { data: { ok: true }, untrusted: false };
+      },
+    });
+    for (const args of [{ kind: 'c', count: 1 }, { kind: 'a', count: 9 }, { kind: 'a', count: 1.5 }, { kind: 'a' }, { kind: 'a', count: 1, extra: true }]) {
+      const res = await tools.invoke(ctx, { toolName: 'pick', args });
+      assert.equal(res.status, 'invalid_args', JSON.stringify(args));
+      assert.equal(res.code, 'INVALID_TOOL_ARGS');
+    }
+    assert.equal(calls, 0);
+    assert.equal((await tools.invoke(ctx, { toolName: 'pick', args: { kind: 'b', count: 2 } })).status, 'ok');
+    await h.stop();
+  });
+
+  it('publishes action.completed on every exit, naming the outcome, its code and who decided', async () => {
+    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    const ctx = { ...h.kernel.createContext({ tenantId: 't1' }), runId: 'run-1', taskId: 'task-1' };
+    const schema = { type: 'object' as const, required: ['id'], properties: { id: { type: 'string' as const } } };
+    tools.registerTool({ name: 'read_ok', description: 'r', effect: 'read', inputSchema: schema, execute: () => ({ data: { id: '1' } }) });
+    tools.registerTool({ name: 'write_op', description: 'w', effect: 'execute', inputSchema: schema, execute: () => ({ data: {} }) });
+    tools.registerTool({ name: 'read_bad', description: 'b', effect: 'read', inputSchema: schema, execute: () => ({ data: 'not-an-object' }) as never });
+    tools.registerTool({
+      name: 'read_throws',
+      description: 't',
+      effect: 'read',
+      inputSchema: schema,
+      execute: () => {
+        throw new Error('connector down');
+      },
+    });
+
+    const calls: [string, Record<string, unknown>][] = [
+      ['read_ok', { id: '1' }],
+      ['no_such_tool', { id: '1' }],
+      ['read_ok', {}],
+      ['write_op', { id: '1' }],
+      ['read_bad', { id: '1' }],
+      ['read_throws', { id: '1' }],
+    ];
+    for (const [i, [toolName, args]] of calls.entries()) {
+      await tools.invoke(ctx, { toolName, args, callId: `tc${i}` });
+    }
+
+    const events = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === EVENT_ACTION_COMPLETED);
+    const outcomes = events.map((e) => {
+      const p = e.payload as ActionCompletedPayload;
+      return [p.callId, p.toolName, p.effect, p.status, p.code, p.decidedBy];
+    });
+    assert.deepEqual(outcomes, [
+      ['tc0', 'read_ok', 'read', 'ok', undefined, undefined],
+      ['tc1', 'no_such_tool', undefined, 'invalid_args', 'UNKNOWN_TOOL', undefined],
+      ['tc2', 'read_ok', 'read', 'invalid_args', 'INVALID_TOOL_ARGS', undefined],
+      ['tc3', 'write_op', 'execute', 'denied', 'LEVEL_CEILING_DENIED', 'kernel'],
+      ['tc4', 'read_bad', 'read', 'quarantined', 'CONTRACT_BREAKING_PAYLOAD', undefined],
+      ['tc5', 'read_throws', 'read', 'error', 'TOOL_EXECUTION_ERROR', undefined],
+    ]);
+    // The kernel stamps the run on the envelope; the payload repeats it for consumers of payloads only.
+    for (const e of events) {
+      assert.equal(e.runId, 'run-1');
+      assert.equal((e.payload as ActionCompletedPayload).runId, 'run-1');
+      assert.ok(e.spanId);
+    }
+    await h.stop();
+  });
+});

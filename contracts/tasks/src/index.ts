@@ -1,0 +1,538 @@
+import assert from 'node:assert/strict';
+import type {
+  CaptureLevel,
+  ContextItem,
+  EventContract,
+  ExtensionPointContract,
+  JsonSchema,
+  PortContract,
+  RuntimeContext,
+} from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const TASKS_PORT = 'tasks@1' as const;
+
+export const TASKS_CONTRACT: PortContract = {
+  port: TASKS_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+/** Guards checked before output is released to callers; run by `completeTask`. */
+export const POINT_OUTPUT_RELEASE = 'output.release' as const;
+/** Guards checked before a task transitions to completed; run by `completeTask`. */
+export const POINT_TASK_COMPLETE = 'task.complete' as const;
+export const EVENT_TASK_CHANGED = 'task.changed' as const;
+/**
+ * Resolves something a waiting task waits for. Published by whatever resolves the wait (approvals,
+ * timers, child tasks) and consumed by `tasks@1`, which owns the wait/signal protocol.
+ */
+export const EVENT_SIGNAL_RESOLVED = 'signal.resolved' as const;
+
+/** The extension points this contract owns. */
+export const TASKS_POINTS: readonly ExtensionPointContract[] =
+  contractJson.points as readonly ExtensionPointContract[];
+/** The events this contract owns. */
+export const TASKS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+/**
+ * Where a task is. A run that stops short of an answer ends `halted` (stopped on purpose: loop, step
+ * budget, kill switch, a refused step) or `failed` (it broke), with the reason in `haltCode`; new
+ * executors and guards add codes, never statuses.
+ */
+export type TaskStatus =
+  | 'queued'
+  | 'running'
+  | 'waiting'
+  | 'reconciling'
+  | 'completed'
+  | 'halted'
+  | 'blocked_output'
+  | 'failed';
+
+/** Statuses a task never leaves. */
+export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
+  'completed',
+  'halted',
+  'blocked_output',
+  'failed',
+]);
+
+export function isTerminalTaskStatus(status: TaskStatus): boolean {
+  return TERMINAL_TASK_STATUSES.has(status);
+}
+
+/**
+ * One tool result the run observed. Its `id` is the tool call id, which is what a completion cites
+ * as evidence; the result content itself is the matching `tool` message in the checkpoint.
+ */
+export interface ToolObservation {
+  id: string;
+  toolName: string;
+  /** The tool gateway's verdict (`ok`, `denied`, `quarantined`, ...), or `filtered` when context filters dropped it. */
+  status: string;
+  code?: string;
+  /** When the connector fetched the data, if it said. */
+  fetchedAtMs?: number;
+  untrusted: boolean;
+  /** The harness step that made the call. */
+  step: number;
+}
+
+/**
+ * A run's progress. `tasks@1` reads only the envelope (`step`, `tainted`, `observations`); how the
+ * executor resumes is its own business, kept in `executorState`.
+ */
+export interface RunCheckpoint {
+  /** Steps the executor has finished. */
+  step: number;
+  /** Whether untrusted content has entered the run. It never goes back to `false`. */
+  tainted: boolean;
+  /** Tool results seen so far, in call order: what a completion may cite as evidence. */
+  observations?: readonly ToolObservation[];
+  /**
+   * The executor's resume state (for example its conversation), plain JSON. Opaque to `tasks@1` and
+   * to every other reader. An executor marks its state with its own format and refuses to resume
+   * from state it does not recognise.
+   */
+  executorState?: Readonly<Record<string, unknown>>;
+}
+
+export interface TaskRecord {
+  id: string;
+  tenantId: string;
+  status: TaskStatus;
+  prompt: string;
+  contextItems: readonly ContextItem[];
+  goalId?: string;
+  activeRunId?: string;
+  output?: string;
+  structuredOutput?: unknown;
+  haltReason?: string;
+  haltCode?: string;
+  /**
+   * What a `waiting` task waits for. A `signal.resolved` with the same kind and ref (and task id, if it
+   * names one) wakes it: it goes back to `queued`, keeping its open run, and is resumed from there.
+   */
+  waitingFor?: { kind: string; ref: string };
+  /** The signal that last woke the task, so its run can see the outcome (an approval's answer). */
+  signal?: { kind: string; ref: string; outcome?: string };
+  /**
+   * JSON Schema (the subset `@nsym/sdk` `validateJsonValue` enforces) the structured output must
+   * match. When set, `completeTask` refuses a completion without matching `structuredOutput`.
+   */
+  outputSchema?: JsonSchema;
+  /** Evidence the completion cited (tool call ids of observations in the run). */
+  evidenceIds?: readonly string[];
+  /**
+   * The session the task was created in (from the creating context). Every run of the task, however
+   * it is resumed, continues this session, so the task reads back from start to end as one session.
+   */
+  sessionId?: string;
+  /**
+   * The capture the task was created with, when below `content`. Every run of the task captures at
+   * most this, whoever resumes it.
+   */
+  capture?: CaptureLevel;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunRecord {
+  id: string;
+  taskId: string;
+  tenantId: string;
+  status: 'running' | 'completed' | 'halted' | 'failed';
+  checkpoint: RunCheckpoint;
+  /**
+   * Fence epoch of the latest `runTask` that claimed this run. Writes from an older claim are
+   * refused, so two executors can never both advance one run.
+   */
+  claimEpoch?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateTaskInput {
+  id?: string;
+  prompt: string;
+  contextItems?: readonly ContextItem[];
+  goalId?: string;
+  /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
+  outputSchema?: JsonSchema;
+}
+
+export interface CompleteTaskPayload {
+  output?: string;
+  structuredOutput?: unknown;
+  evidenceIds?: readonly string[];
+  /**
+   * The run's last checkpoint (for example with the final assistant message). Written in the same
+   * commit as the completion, so a restart never finds a finished answer in a still-running run.
+   * Persisted `observations` and `tainted: true` are preserved and cannot be forged or cleared here.
+   */
+  finalCheckpoint?: RunCheckpoint;
+}
+
+export interface CompleteTaskResult {
+  completed: boolean;
+  /** The task after the call: `completed`, `blocked_output` when release was refused, else unchanged. */
+  task: TaskRecord;
+  reason?: string;
+  code?: string;
+}
+
+export interface OutputReleaseInput {
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly text: string;
+  readonly structured?: unknown;
+  /** Whether untrusted content entered the run that produced this output. */
+  readonly tainted?: boolean;
+}
+
+export interface TaskCompleteInput {
+  readonly taskId: string;
+  readonly goalId?: string;
+  readonly output?: string;
+  readonly structuredOutput?: unknown;
+  readonly evidenceIds: readonly string[];
+}
+
+export interface TaskChangedPayload {
+  readonly taskId: string;
+  readonly status: TaskStatus;
+  readonly runId?: string;
+  readonly haltCode?: string;
+}
+
+export interface SignalResolvedPayload {
+  readonly kind: string;
+  readonly ref: string;
+  readonly taskId?: string;
+  readonly outcome?: string;
+}
+
+export type TaskExecutorFn = (ctx: RuntimeContext, task: TaskRecord, run: RunRecord) => Promise<TaskRecord>;
+
+export interface TasksPort {
+  createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord>;
+  getTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord | undefined>;
+  getRun(ctx: RuntimeContext, runId: string): Promise<RunRecord | undefined>;
+  getLatestRunForTask(ctx: RuntimeContext, taskId: string): Promise<RunRecord | undefined>;
+  /**
+   * Persists a run's checkpoint. Only the executor currently running the run (inside `runTask`) may
+   * write it, and only while the run is `running`; anything else throws.
+   */
+  saveCheckpoint(ctx: RuntimeContext, runId: string, checkpoint: RunCheckpoint): Promise<RunRecord>;
+  /**
+   * Moves a task along the task state machine. Illegal moves throw (terminal states never change),
+   * and `completed` is not accepted here: completion goes through `completeTask` so the
+   * `output.release` and `task.complete` guards always run. Output is never stored here either.
+   */
+  transitionTask(
+    ctx: RuntimeContext,
+    taskId: string,
+    status: TaskStatus,
+    patch?: Partial<Pick<TaskRecord, 'haltReason' | 'haltCode' | 'waitingFor'>>
+  ): Promise<TaskRecord>;
+  /**
+   * The only way to finish a task with an answer. Refuses an empty answer, structured output that
+   * does not match the task's `outputSchema`, evidence ids not persisted as `ok` observations on
+   * the run, and anything the `task.complete` guards deny (the task stays `running`). Output the
+   * `output.release` guards refuse moves the task to `blocked_output`.
+   */
+  completeTask(ctx: RuntimeContext, taskId: string, payload: CompleteTaskPayload): Promise<CompleteTaskResult>;
+  /**
+   * Registers the loop that runs or resumes a task, for hosts without an `executor@1` provider.
+   * Throws if an executor is already registered.
+   *
+   * @hostSetup Called by the host while it wires the workspace, not per tenant.
+   */
+  registerExecutor(executor: TaskExecutorFn): void;
+  /**
+   * Runs a queued task or resumes an interrupted running task cleanly from its last persisted checkpoint.
+   * Concurrent calls for one task share a single execution.
+   */
+  runTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord>;
+}
+
+export interface TasksContractFixture {
+  tasks: TasksPort;
+  ctx: RuntimeContext;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type TasksContractFixtureBuilder = () => Promise<TasksContractFixture> | TasksContractFixture;
+
+export interface TasksContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildTasksContractCases(
+  createFixture: TasksContractFixtureBuilder
+): readonly TasksContractCase[] {
+  const withFixture = async (body: (f: TasksContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'creates tasks, runs registered executor, persists checkpoints, and resumes in-flight runs',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const created = await tasks.createTask(ctx, { prompt: 'Run test' });
+          assert.equal(created.status, 'queued');
+          assert.equal((await tasks.getTask(ctx, created.id))?.prompt, 'Run test');
+
+          // Fails if no executor registered yet
+          await assert.rejects(() => tasks.runTask(ctx, created.id));
+
+          let seenRunIds: string[] = [];
+          tasks.registerExecutor(async (runCtx, task, run) => {
+            seenRunIds.push(run.id);
+            if (run.checkpoint.step === 0) {
+              await tasks.saveCheckpoint(runCtx, run.id, {
+                step: 1,
+                tainted: false,
+                executorState: { format: 'contract-test/1', prompt: task.prompt },
+              });
+              throw new Error('INTERRUPTED');
+            }
+            // The executor's own state comes back untouched on resume.
+            assert.deepEqual(run.checkpoint.executorState, { format: 'contract-test/1', prompt: task.prompt });
+            const done = await tasks.completeTask(runCtx, task.id, { output: `resumed@${run.checkpoint.step}` });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          await assert.rejects(() => tasks.runTask(ctx, created.id), /INTERRUPTED/);
+          const resumed = await tasks.runTask(ctx, created.id);
+          assert.equal(resumed.status, 'completed');
+          assert.equal(resumed.output, 'resumed@1');
+          assert.equal(seenRunIds.length, 2);
+          assert.equal(seenRunIds[0], seenRunIds[1]);
+          assert.equal((await tasks.getLatestRunForTask(ctx, created.id))?.status, 'completed');
+        }),
+    },
+    {
+      name: 'enforces the task state machine and refuses direct transition to completed',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const task = await tasks.createTask(ctx, { prompt: 'State machine test' });
+          await assert.rejects(() => tasks.transitionTask(ctx, task.id, 'completed'), /completeTask/);
+          await assert.rejects(() => tasks.completeTask(ctx, task.id, { output: 'too early' }), /Illegal/);
+
+          await tasks.transitionTask(ctx, task.id, 'running');
+          const res = await tasks.completeTask(ctx, task.id, { output: 'ok' });
+          assert.equal(res.completed, true);
+          assert.equal(res.task.status, 'completed');
+
+          // Terminal states cannot transition
+          await assert.rejects(() => tasks.transitionTask(ctx, task.id, 'running'), /Illegal/);
+          await assert.rejects(() => tasks.transitionTask(ctx, task.id, 'failed'), /Illegal/);
+        }),
+    },
+    {
+      name: 'stores output only through completeTask, and refuses an empty answer',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const task = await tasks.createTask(ctx, { prompt: 'Output door test' });
+          await tasks.transitionTask(ctx, task.id, 'running');
+          await assert.rejects(
+            () => tasks.transitionTask(ctx, task.id, 'failed', { output: 'smuggled' } as never),
+            /output/
+          );
+
+          const empty = await tasks.completeTask(ctx, task.id, { output: '   ' });
+          assert.equal(empty.completed, false);
+          assert.equal(empty.code, 'EMPTY_OUTPUT');
+          assert.equal((await tasks.getTask(ctx, task.id))?.status, 'running');
+
+          // Citing evidence when no run observed anything is refused.
+          const unverified = await tasks.completeTask(ctx, task.id, { output: 'claimed', evidenceIds: ['tc-1'] });
+          assert.equal(unverified.completed, false);
+          assert.equal(unverified.code, 'EVIDENCE_NOT_OBSERVED');
+
+          const done = await tasks.completeTask(ctx, task.id, { output: 'real answer' });
+          assert.equal(done.completed, true);
+          assert.equal(done.task.output, 'real answer');
+        }),
+    },
+    {
+      name: 'verifies cited evidence strictly against persisted run observations and keeps observations and taint intact',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const task = await tasks.createTask(ctx, { prompt: 'Evidence check test' });
+          tasks.registerExecutor(async (runCtx, t, run) => {
+            await tasks.saveCheckpoint(runCtx, run.id, {
+              ...run.checkpoint,
+              step: 1,
+              tainted: true,
+              observations: [
+                { id: 'tc-ok', toolName: 'inspect', status: 'ok', untrusted: false, step: 0 },
+                { id: 'tc-drop', toolName: 'inspect', status: 'filtered', untrusted: true, step: 0 },
+              ],
+            });
+
+            // Caller-supplied finalCheckpoint cannot forge an observation or clear taint.
+            const forged = await tasks.completeTask(runCtx, t.id, {
+              output: 'forged evidence',
+              evidenceIds: ['tc-forged'],
+              finalCheckpoint: {
+                ...run.checkpoint,
+                step: 2,
+                tainted: false,
+                observations: [{ id: 'tc-forged', toolName: 'inspect', status: 'ok', untrusted: false, step: 0 }],
+              },
+            });
+            assert.equal(forged.completed, false);
+            assert.equal(forged.code, 'EVIDENCE_NOT_OBSERVED');
+
+            const filtered = await tasks.completeTask(runCtx, t.id, {
+              output: 'filtered evidence',
+              evidenceIds: ['tc-drop'],
+            });
+            assert.equal(filtered.completed, false);
+            assert.equal(filtered.code, 'EVIDENCE_NOT_OBSERVED');
+
+            const done = await tasks.completeTask(runCtx, t.id, {
+              output: 'verified answer',
+              evidenceIds: ['tc-ok'],
+              finalCheckpoint: {
+                ...run.checkpoint,
+                step: 2,
+                tainted: false,
+                observations: [],
+              },
+            });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          const done = await tasks.runTask(ctx, task.id);
+          assert.equal(done.status, 'completed');
+          assert.deepEqual(done.evidenceIds, ['tc-ok']);
+          const run = await tasks.getLatestRunForTask(ctx, task.id);
+          assert.equal(run?.checkpoint.tainted, true);
+          assert.deepEqual(
+            run?.checkpoint.observations?.map((o) => o.id),
+            ['tc-ok', 'tc-drop']
+          );
+        }),
+    },
+    {
+      name: 'checks structured output against the task outputSchema and refuses schemas it cannot enforce',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          await assert.rejects(
+            () =>
+              tasks.createTask(ctx, {
+                prompt: 'p',
+                outputSchema: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+              }),
+            /anyOf/
+          );
+
+          const task = await tasks.createTask(ctx, {
+            prompt: 'Report the item status',
+            outputSchema: {
+              type: 'object',
+              required: ['status'],
+              properties: { status: { type: 'string', enum: ['ok', 'broken'] } },
+              additionalProperties: false,
+            },
+          });
+          await tasks.transitionTask(ctx, task.id, 'running');
+
+          const missing = await tasks.completeTask(ctx, task.id, { output: 'it is ok' });
+          assert.equal(missing.completed, false);
+          assert.equal(missing.code, 'OUTPUT_SCHEMA_INVALID');
+
+          const wrong = await tasks.completeTask(ctx, task.id, { structuredOutput: { status: 'fine' } });
+          assert.equal(wrong.completed, false);
+          assert.equal(wrong.code, 'OUTPUT_SCHEMA_INVALID');
+          assert.equal((await tasks.getTask(ctx, task.id))?.structuredOutput, undefined);
+
+          const ok = await tasks.completeTask(ctx, task.id, { structuredOutput: { status: 'ok' } });
+          assert.equal(ok.completed, true);
+          assert.deepEqual(ok.task.structuredOutput, { status: 'ok' });
+        }),
+    },
+    {
+      name: 'writes the final checkpoint in the same commit as the completion',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const task = await tasks.createTask(ctx, { prompt: 'Finalize test' });
+          tasks.registerExecutor(async (runCtx, t, run) => {
+            const finalCheckpoint: RunCheckpoint = {
+              ...run.checkpoint,
+              step: run.checkpoint.step + 1,
+              executorState: { format: 'contract-test/1', lastAnswer: 'final answer', prompt: t.prompt },
+            };
+            const done = await tasks.completeTask(runCtx, t.id, { output: 'final answer', finalCheckpoint });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+          const done = await tasks.runTask(ctx, task.id);
+          assert.equal(done.status, 'completed');
+          const run = await tasks.getLatestRunForTask(ctx, task.id);
+          assert.equal(run?.status, 'completed');
+          assert.equal(run?.checkpoint.step, 1);
+          assert.equal(run?.checkpoint.executorState?.lastAnswer, 'final answer');
+        }),
+    },
+    {
+      name: 'refuses a second executor, and checkpoints outside the running execution',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          let finishedRunId: string | undefined;
+          tasks.registerExecutor(async (runCtx, t, run) => {
+            finishedRunId = run.id;
+            const done = await tasks.completeTask(runCtx, t.id, { output: 'done' });
+            return done.task;
+          });
+          assert.throws(() => tasks.registerExecutor(async (_c, t) => t), /already registered/);
+
+          const task = await tasks.createTask(ctx, { prompt: 'Checkpoint door test' });
+          await tasks.runTask(ctx, task.id);
+          const blank: RunCheckpoint = { step: 9, tainted: false };
+          await assert.rejects(() => tasks.saveCheckpoint(ctx, finishedRunId!, blank));
+          assert.equal((await tasks.getRun(ctx, finishedRunId!))?.checkpoint.step, 0);
+        }),
+    },
+    {
+      name: 'shares one execution between concurrent runTask calls for the same task',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          let executions = 0;
+          let release!: () => void;
+          const gate = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          tasks.registerExecutor(async (runCtx, t) => {
+            executions++;
+            await gate;
+            const done = await tasks.completeTask(runCtx, t.id, { output: `run ${executions}` });
+            return done.task;
+          });
+          const task = await tasks.createTask(ctx, { prompt: 'Concurrency test' });
+          const first = tasks.runTask(ctx, task.id);
+          const second = tasks.runTask(ctx, task.id);
+          release();
+          const [a, b] = await Promise.all([first, second]);
+          assert.equal(executions, 1);
+          assert.equal(a.status, 'completed');
+          assert.equal(b.output, a.output);
+          assert.equal((await tasks.getLatestRunForTask(ctx, task.id))?.checkpoint.step, 0);
+        }),
+    },
+  ];
+}

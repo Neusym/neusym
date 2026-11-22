@@ -1,0 +1,14 @@
+{
+  "port": "scopes@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Actor scopes inside one tenant, producer allow-lists, and scope.revoked publication.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "scope.revoked",
+      "description": "Emitted when an actor scope is revoked."
+    }
+  ]
+}

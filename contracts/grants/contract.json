@@ -1,0 +1,18 @@
+{
+  "port": "grants@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Versioned, revocable action grants and standing-seal policy evaluation.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "grant.issued",
+      "description": "Emitted when an execution grant is issued. Payload: { grantId, goalId? }."
+    },
+    {
+      "type": "grant.revoked",
+      "description": "Emitted when an execution grant is revoked. Payload: { grantId, reason? }."
+    }
+  ]
+}

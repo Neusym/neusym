@@ -1,0 +1,68 @@
+{
+  "id": "operation-journal",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "execute"
+  },
+  "provides": [
+    "operations@1"
+  ],
+  "requires": [],
+  "optional": [
+    "tools@1"
+  ],
+  "owns": [
+    "operation"
+  ],
+  "collections": [
+    {
+      "name": "operations",
+      "indexes": [
+        {
+          "name": "by_op_key",
+          "fields": [
+            "opKey"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "restore-and-param-guard",
+      "phase": "precheck"
+    },
+    {
+      "point": "action.execute",
+      "kind": "intercept",
+      "stage": "journal-intent",
+      "phase": "journal"
+    },
+    {
+      "point": "task.complete",
+      "kind": "guard",
+      "stage": "no-open-operations",
+      "phase": "precheck"
+    }
+  ],
+  "events": {
+    "publishes": [
+      "operation.changed"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

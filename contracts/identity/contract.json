@@ -1,0 +1,14 @@
+{
+  "port": "identity@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Authentication (AuthN): verifies human/service caller identity and webhook signatures.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "bearer",
+    "hmac-webhook",
+    "oidc",
+    "sso"
+  ]
+}

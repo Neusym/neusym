@@ -1,0 +1,152 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./core/sdk"
+    },
+    {
+      "path": "./contracts/points"
+    },
+    {
+      "path": "./contracts/events"
+    },
+    {
+      "path": "./contracts/store"
+    },
+    {
+      "path": "./contracts/bus"
+    },
+    {
+      "path": "./contracts/model"
+    },
+    {
+      "path": "./contracts/telemetry"
+    },
+    {
+      "path": "./contracts/vault"
+    },
+    {
+      "path": "./contracts/secrets"
+    },
+    {
+      "path": "./contracts/tools"
+    },
+    {
+      "path": "./contracts/scopes"
+    },
+    {
+      "path": "./contracts/dlp"
+    },
+    {
+      "path": "./contracts/levels"
+    },
+    {
+      "path": "./contracts/intake"
+    },
+    {
+      "path": "./contracts/tasks"
+    },
+    {
+      "path": "./contracts/budget"
+    },
+    {
+      "path": "./contracts/executor"
+    },
+    {
+      "path": "./contracts/diagnostics"
+    },
+    {
+      "path": "./contracts/evals"
+    },
+    {
+      "path": "./core/kernel"
+    },
+    {
+      "path": "./core/loader"
+    },
+    {
+      "path": "./core/testkit"
+    },
+    {
+      "path": "./engines/store/memory"
+    },
+    {
+      "path": "./engines/store/sqlite"
+    },
+    {
+      "path": "./engines/bus/inproc"
+    },
+    {
+      "path": "./engines/model/scripted"
+    },
+    {
+      "path": "./engines/model/openai-compat"
+    },
+    {
+      "path": "./engines/telemetry/memory"
+    },
+    {
+      "path": "./engines/telemetry/jsonl"
+    },
+    {
+      "path": "./engines/vault/env"
+    },
+    {
+      "path": "./kits/permissions/tenancy"
+    },
+    {
+      "path": "./kits/tools/secrets"
+    },
+    {
+      "path": "./kits/permissions/injection-guard"
+    },
+    {
+      "path": "./kits/permissions/budget"
+    },
+    {
+      "path": "./kits/tools/tool-gateway"
+    },
+    {
+      "path": "./kits/tasks/tasks"
+    },
+    {
+      "path": "./kits/tasks/intake"
+    },
+    {
+      "path": "./kits/runtime/harness"
+    },
+    {
+      "path": "./kits/assurance/observability"
+    },
+    {
+      "path": "./kits/assurance/diagnostics"
+    },
+    {
+      "path": "./kits/assurance/evals"
+    },
+    {
+      "path": "./examples/demo-product/connectors/connector-demo"
+    },
+    {
+      "path": "./scenarios"
+    },
+    {
+      "path": "./apps/cli"
+    },
+    {
+      "path": "./contracts/queue"
+    },
+    {
+      "path": "./engines/queue/memory"
+    },
+    {
+      "path": "./engines/queue/sqlite"
+    },
+    {
+      "path": "./contracts/workers"
+    },
+    {
+      "path": "./kits/runtime/worker-pool"
+    }
+  ]
+}

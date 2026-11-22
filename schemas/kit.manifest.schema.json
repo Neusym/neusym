@@ -1,0 +1,279 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "KitManifest",
+  "description": "A kit: one package with one kit.json and one default KitDefinition export. The kernel confines a kit strictly to what this file declares.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "needs",
+    "provides",
+    "requires",
+    "optional",
+    "owns",
+    "collections",
+    "runs",
+    "contributes",
+    "events",
+    "configSchema"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "version": {
+      "type": "string"
+    },
+    "needs": {
+      "description": "Minimum workspace level and required port capabilities.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "minLevel"
+      ],
+      "properties": {
+        "minLevel": {
+          "enum": [
+            "review",
+            "draft",
+            "execute",
+            "commit"
+          ]
+        },
+        "capabilities": {
+          "description": "Required provider capabilities keyed by versioned port (e.g. store@1 -> [durable, fencing]).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "status": {
+      "description": "Only on a kit that is planned but not built.",
+      "enum": [
+        "optional",
+        "shelved"
+      ]
+    },
+    "when": {
+      "description": "For a kit with \"status\": the need that would bring it in.",
+      "type": "string"
+    },
+    "provides": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+@[0-9]+$"
+      }
+    },
+    "requires": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+@[0-9]+$"
+      }
+    },
+    "optional": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+@[0-9]+$"
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "requests": {
+      "type": "object",
+      "properties": {
+        "systemStore": {
+          "type": "boolean"
+        },
+        "network": {
+          "type": "boolean"
+        },
+        "contextIssuer": {
+          "description": "The power to issue contexts for any tenant and actor (to run queued work). Only the workspace can grant it.",
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false
+    },
+    "owns": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "collections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "indexes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "indexes": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "name",
+                "fields"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "fields": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "contributes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "point",
+          "kind",
+          "stage",
+          "phase"
+        ],
+        "properties": {
+          "point": {
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "guard",
+              "intercept",
+              "collect",
+              "filter"
+            ]
+          },
+          "stage": {
+            "type": "string"
+          },
+          "phase": {
+            "type": "string"
+          },
+          "optional": {
+            "type": "boolean"
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "publishes",
+        "listens"
+      ],
+      "properties": {
+        "publishes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "listens": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "delivery": {
+          "description": "How the bus delivers to this kit's listeners. Defaults: startAt beginning, onFailure block.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "startAt": {
+              "description": "Where the kit's consumer starts the first time a store sees it: every event in the log, or only events committed after it was installed.",
+              "enum": [
+                "beginning",
+                "latest"
+              ]
+            },
+            "onFailure": {
+              "description": "block: retry the failed event and hold everything after it (projections). dead-letter: retry up to maxAttempts, then set it aside and move on (reactions).",
+              "enum": [
+                "block",
+                "dead-letter"
+              ]
+            },
+            "maxAttempts": {
+              "description": "For dead-letter: failed attempts before an event is set aside.",
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      }
+    },
+    "authorityFor": {
+      "description": "Extension points for which this kit claims explicit allow authority.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "configSchema": {
+      "description": "JSON Schema for this kit's configuration. Defaults live only here.",
+      "type": "object",
+      "required": [
+        "type",
+        "properties"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "object"
+          ]
+        },
+        "additionalProperties": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "properties": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

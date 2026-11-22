@@ -1,0 +1,57 @@
+{
+  "id": "rules",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [],
+  "optional": [],
+  "owns": [
+    "rule_table"
+  ],
+  "collections": [
+    {
+      "name": "rule_tables",
+      "indexes": [
+        {
+          "name": "by_domain",
+          "fields": [
+            "domain"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "trigger.admit",
+      "kind": "guard",
+      "stage": "admission-rules",
+      "phase": "policy",
+      "optional": true
+    },
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "action-rules",
+      "phase": "policy"
+    },
+    {
+      "point": "task.complete",
+      "kind": "guard",
+      "stage": "completion-rules",
+      "phase": "policy"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

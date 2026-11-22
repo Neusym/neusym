@@ -1,0 +1,362 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
+import type { DeliveryIssue } from '@nsym/kernel';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type EngineDefinition,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type RuntimeHandles,
+  type StoreSlot,
+} from '@nsym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator, type BaseplateHarnessOptions } from '../src/index.js';
+
+const EVENTS = [
+  { type: 'job.requested' },
+  { type: 'job.relayed' },
+  { type: 'job.checked' },
+  { type: 'ping.loop' },
+];
+const POINTS = [{ point: 'job.check', phases: { guard: ['only'] } }];
+
+function manifest(overrides: Partial<KitManifest> & { id: string }): KitManifest {
+  return {
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+    ...overrides,
+  };
+}
+
+/** Publishes `job.requested` and runs `job.check`; hands its handles to the test. */
+function originKit(capture: (h: RuntimeHandles) => void): KitDefinition {
+  return {
+    manifest: manifest({ id: 'origin', runs: ['job.check'], events: { publishes: ['job.requested'], listens: [] } }),
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+/** Turns every `job.requested` into a `job.relayed`, keeping the context it was handed. */
+function relayKit(seen: RuntimeContext[]): KitDefinition {
+  return {
+    manifest: manifest({ id: 'relay', events: { publishes: ['job.relayed'], listens: ['job.requested'] } }),
+    create(handles) {
+      return {
+        events: {
+          'job.requested': async (ev, ctx) => {
+            seen.push(ctx);
+            await handles.storeFor(ctx).commit({
+              events: [{ type: 'job.relayed', source: 'relay', traceId: ctx.traceId, payload: { from: ev.id } }],
+            });
+          },
+        },
+      };
+    },
+  };
+}
+
+function sinkKit(seen: string[], delivery?: KitManifest['events']['delivery']): KitDefinition {
+  return {
+    manifest: manifest({
+      id: 'sink',
+      events: { publishes: [], listens: ['job.relayed', 'job.requested'], ...(delivery ? { delivery } : {}) },
+    }),
+    create() {
+      const record = (ev: { type: string; payload: unknown }) => {
+        seen.push(`${ev.type}:${(ev.payload as { name?: string }).name ?? ''}`);
+      };
+      return { events: { 'job.relayed': record, 'job.requested': record } };
+    },
+  };
+}
+
+/** Answers every `ping.loop` with another one: an event loop. */
+function loopKit(capture: (h: RuntimeHandles) => void = () => undefined): KitDefinition {
+  return {
+    manifest: manifest({
+      id: 'loop',
+      events: {
+        publishes: ['ping.loop'],
+        listens: ['ping.loop'],
+        delivery: { onFailure: 'dead-letter', maxAttempts: 1 },
+      },
+    }),
+    create(handles) {
+      capture(handles);
+      return {
+        events: {
+          'ping.loop': async (_ev, ctx) => {
+            await handles.storeFor(ctx).commit({
+              events: [{ type: 'ping.loop', source: 'loop', traceId: ctx.traceId, payload: {} }],
+            });
+          },
+        },
+      };
+    },
+  };
+}
+
+/** Starts the loop from outside any delivery (depth 0). */
+async function startLoop(loop: RuntimeHandles, ctx: RuntimeContext): Promise<void> {
+  await loop.storeFor(ctx).commit({ events: [{ type: 'ping.loop', source: 'loop', traceId: ctx.traceId, payload: {} }] });
+}
+
+/** Its guard proposes an event, committed in guard Phase 2. */
+const checkerKit: KitDefinition = {
+  manifest: manifest({
+    id: 'checker',
+    contributes: [{ point: 'job.check', kind: 'guard', stage: 'note', phase: 'only' }],
+    events: { publishes: ['job.checked'], listens: [] },
+  }),
+  create() {
+    return {
+      guards: {
+        note: ({ ctx }) => ({
+          decision: 'allow',
+          commitEvents: [{ type: 'job.checked', source: 'checker', traceId: ctx.traceId, payload: {} }],
+        }),
+      },
+    };
+  },
+};
+
+function boot(kits: readonly KitDefinition[], options: Partial<BaseplateHarnessOptions> & { store?: StoreSlot } = {}) {
+  const { store, ...rest } = options;
+  return createBaseplateHarness({
+    level: 'review',
+    engineDefinitions: new Map<string, EngineDefinition>([
+      ['store', store ? { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store } : memoryStoreEngine],
+      ['bus', inprocBusEngine],
+    ]),
+    clock: new FakeClock(),
+    ids: new SeqIdGenerator(),
+    kits,
+    contracts: { events: EVENTS, points: POINTS },
+    levelRules: [],
+    ...rest,
+  });
+}
+
+describe('Kernel event backbone: who and what caused every event, loop limits, delivery options', () => {
+  it('stamps actor, cause and depth along a chain of handlers, and reads the chain back by cause', async () => {
+    let origin!: RuntimeHandles;
+    const relayed: RuntimeContext[] = [];
+    const sunk: string[] = [];
+    const h = await boot([originKit((x) => (origin = x)), relayKit(relayed), sinkKit(sunk), checkerKit]);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+
+    const committed = await origin.storeFor(ctx).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: { name: 'a' } }],
+    });
+    const request = committed.events[0]!;
+    assert.deepEqual([request.actorId, request.causationId, request.depth], ['u1', undefined, 0]);
+
+    const report = await h.kernel.drainEvents('t1');
+    assert.equal(report.failed, 0);
+    // The sink listens to both; the relayed event reaches it in the same drain
+    assert.deepEqual(sunk, ['job.requested:a', 'job.relayed:']);
+
+    const handled = relayed[0]!;
+    assert.deepEqual([handled.actorId, handled.causationId, handled.eventDepth], ['u1', request.id, 1]);
+    const caused = await h.kernel.readEvents('t1', { causationId: request.id });
+    assert.deepEqual(
+      caused.map((e) => [e.type, e.actorId, e.causationId, e.depth, e.traceId]),
+      [['job.relayed', 'u1', request.id, 1, ctx.traceId]]
+    );
+
+    // Guard Phase 2 events carry the same stamps as a kit's own commits
+    const tally = await origin.runGuards('job.check', handled, {});
+    assert.equal(tally.committed, true);
+    const [checked] = await h.kernel.readEvents('t1', { types: ['job.checked'] });
+    assert.deepEqual([checked?.actorId, checked?.causationId, checked?.depth], ['u1', request.id, 1]);
+
+    assert.deepEqual(await h.kernel.readEvents('t2'), []);
+    await h.stop();
+  });
+
+  it('binds actor, cause and depth to the context: a copy cannot change them', async () => {
+    let origin!: RuntimeHandles;
+    const h = await boot([originKit((x) => (origin = x))]);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+
+    assert.throws(() => origin.storeFor({ ...ctx, actorId: 'admin' }), { code: 'CONTEXT_ACTOR_MISMATCH' });
+    assert.throws(() => origin.storeFor({ ...ctx, actorId: undefined }), { code: 'CONTEXT_ACTOR_MISMATCH' });
+
+    // Cause and depth come from the kernel's record of the context, not from its fields
+    const forged = { ...ctx, causationId: 'evt-forged', eventDepth: 0 };
+    const res = await origin.storeFor({ ...forged, eventDepth: 99 }).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }],
+    });
+    assert.deepEqual([res.events[0]!.causationId, res.events[0]!.depth], [undefined, 0]);
+
+    // A host resuming work an event started restores its cause and depth explicitly
+    const resumed = h.kernel.createContext({ tenantId: 't1', actorId: 'u1', causationId: 'evt-1', eventDepth: 2 });
+    const later = await origin.storeFor(resumed).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: resumed.traceId, payload: {} }],
+    });
+    assert.deepEqual([later.events[0]!.causationId, later.events[0]!.depth], ['evt-1', 2]);
+    assert.throws(() => h.kernel.createContext({ tenantId: 't1', eventDepth: -1 }), /non-negative integer/);
+    await h.stop();
+  });
+
+  it('hands issueContext only to a kit the workspace granted contextIssuer, restoring actor, cause and depth', async () => {
+    let worker!: RuntimeHandles;
+    let origin!: RuntimeHandles;
+    const workerKit: KitDefinition = {
+      manifest: manifest({ id: 'worker', requests: { contextIssuer: true } }),
+      create(handles) {
+        worker = handles;
+        return {};
+      },
+    };
+    const h = await boot([originKit((x) => (origin = x)), workerKit], { grants: { contextIssuer: ['worker'] } });
+    assert.equal(origin.issueContext, undefined);
+    const resumed = worker.issueContext!({ tenantId: 't9', actorId: 'u1', causationId: 'evt-7', eventDepth: 3 });
+    // A context the kernel issued: any kit can use it, and its events continue the chain
+    const res = await origin.storeFor(resumed).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: resumed.traceId, payload: {} }],
+    });
+    assert.deepEqual(
+      [res.events[0]!.tenantId, res.events[0]!.actorId, res.events[0]!.causationId, res.events[0]!.depth],
+      ['t9', 'u1', 'evt-7', 3]
+    );
+    await h.stop();
+  });
+
+  it('stops an event loop at maxEventDepth: the commit past the limit fails and is dead-lettered', async () => {
+    let loop!: RuntimeHandles;
+    const h = await boot([loopKit((x) => (loop = x))], { maxEventDepth: 3 });
+    await startLoop(loop, h.kernel.createContext({ tenantId: 't1' }));
+
+    const report = await h.kernel.drainEvents('t1');
+    const loops = await h.kernel.readEvents('t1', { types: ['ping.loop'] });
+    assert.deepEqual(
+      loops.map((e) => e.depth),
+      [0, 1, 2, 3]
+    );
+    assert.equal(report.failed, 1);
+    assert.equal(report.failures?.[0]?.deadLettered, true);
+    assert.match(report.failures?.[0]?.message ?? '', /limit is 3/);
+    const failures = await h.kernel.listDeliveryFailures('t1');
+    assert.deepEqual(
+      failures.map((f) => [f.consumerId, f.status, f.seq]),
+      [['kit:loop', 'dead_lettered', loops[3]!.seq]]
+    );
+    // Quiet afterwards: the loop is over
+    assert.equal((await h.kernel.drainEvents('t1')).delivered, 0);
+    await h.stop();
+  });
+
+  it('redelivers dead-lettered events once the cause is fixed, through the same kernel-issued context', async () => {
+    let origin!: RuntimeHandles;
+    let broken = true;
+    const handled: RuntimeContext[] = [];
+    const flaky: KitDefinition = {
+      manifest: manifest({
+        id: 'flaky',
+        events: { publishes: [], listens: ['job.requested'], delivery: { onFailure: 'dead-letter', maxAttempts: 1 } },
+      }),
+      create() {
+        return {
+          events: {
+            'job.requested': (_ev, ctx) => {
+              if (broken) throw new Error('downstream is down');
+              handled.push(ctx);
+            },
+          },
+        };
+      },
+    };
+    const h = await boot([originKit((x) => (origin = x)), flaky]);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const res = await origin.storeFor(ctx).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: {} }],
+    });
+    const report = await h.kernel.drainEvents('t1');
+    assert.equal(report.failures?.[0]?.deadLettered, true);
+
+    const stillBroken = await h.kernel.redeliverDeadLetters('t1');
+    assert.deepEqual([stillBroken.delivered, stillBroken.failures?.[0]?.attempts], [0, 2]);
+
+    broken = false;
+    const fixed = await h.kernel.redeliverDeadLetters('t1', { consumerId: 'kit:flaky' });
+    assert.equal(fixed.delivered, 1);
+    assert.deepEqual([handled[0]?.actorId, handled[0]?.causationId, handled[0]?.eventDepth], ['u1', res.events[0]!.id, 1]);
+    assert.deepEqual(await h.kernel.listDeliveryFailures('t1'), []);
+    assert.equal((await h.kernel.redeliverDeadLetters('t1')).delivered, 0);
+    await h.stop();
+  });
+
+  it('follows kit.json events.delivery: a "latest" kit installed later skips history', async () => {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    let origin!: RuntimeHandles;
+
+    const before = await boot([originKit((x) => (origin = x))], { store, clock, ids });
+    const early = before.kernel.createContext({ tenantId: 't1' });
+    await origin.storeFor(early).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: early.traceId, payload: { name: 'history' } }],
+    });
+    await before.stop();
+
+    const sunk: string[] = [];
+    const after = await boot([originKit((x) => (origin = x)), sinkKit(sunk, { startAt: 'latest' })], { store, clock, ids });
+    const ctx = after.kernel.createContext({ tenantId: 't1' });
+    await origin.storeFor(ctx).commit({
+      events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: { name: 'new' } }],
+    });
+    await after.kernel.drainEvents('t1');
+    assert.deepEqual(sunk, ['job.requested:new']);
+    await after.stop();
+  });
+
+  it('delivers automatically after each commit: settleEvents waits, failures go to onDeliveryIssue', async () => {
+    let origin!: RuntimeHandles;
+    let loop!: RuntimeHandles;
+    const relayed: RuntimeContext[] = [];
+    const sunk: string[] = [];
+    const issues: DeliveryIssue[] = [];
+    const h = await boot([originKit((x) => (origin = x)), relayKit(relayed), sinkKit(sunk), loopKit((x) => (loop = x))], {
+      eventDelivery: 'auto',
+      maxEventDepth: 2,
+      onDeliveryIssue: (issue) => issues.push(issue),
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+
+    for (const name of ['a', 'b']) {
+      await origin.storeFor(ctx).commit({
+        events: [{ type: 'job.requested', source: 'origin', traceId: ctx.traceId, payload: { name } }],
+      });
+    }
+    await h.kernel.settleEvents();
+    assert.deepEqual(sunk.sort(), ['job.relayed:', 'job.relayed:', 'job.requested:a', 'job.requested:b']);
+    assert.equal(relayed.length, 2);
+    assert.equal(issues.length, 0);
+    // Nothing left for a manual drain
+    assert.equal((await h.kernel.drainEvents('t1')).delivered, 0);
+
+    // A loop ends at the depth limit; the automatic delivery reports it
+    await startLoop(loop, ctx);
+    await h.kernel.settleEvents();
+    assert.equal((await h.kernel.readEvents('t1', { types: ['ping.loop'] })).length, 3);
+    assert.equal(issues.length, 1);
+    assert.equal(issues[0]?.tenantId, 't1');
+    assert.equal(issues[0]?.report?.failures?.[0]?.deadLettered, true);
+    await h.stop();
+  });
+});

@@ -1,0 +1,266 @@
+#!/usr/bin/env node
+import { readFileSync, realpathSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { executeCommand, SESSION_COMMANDS } from './commands.js';
+import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
+import { planWorkspace } from '@nsym/kernel';
+import {
+  loadEngineManifestByPackage,
+  loadKitManifestByPackage,
+  loadPackManifest,
+  loadProfileBySpec,
+  loadWorkspaceConfig,
+  loadWorkspaceContracts,
+  resolvePackageEntry,
+  selectNeededEnginePorts,
+} from '@nsym/loader';
+import {
+  CAPTURE_LEVELS,
+  compareWorkspaceLevel,
+  isCaptureLevel,
+  validateConfig,
+  type CaptureLevel,
+  type CompositionPlan,
+} from '@nsym/sdk';
+
+export interface WorkspacePlanSummary {
+  profile: string;
+  level: string;
+  kits: readonly string[];
+  engines: Record<string, string>;
+  authorities: Record<string, string>;
+  plan: CompositionPlan;
+}
+
+/**
+ * Plans a workspace directory strictly through `@nsym/kernel` + package-name manifest resolution
+ * (zero folder scanning of `kits/<section>/`, zero imports of kit or engine code, and zero kit-id
+ * checks: authority-level safety is enforced by the platform level policy's socket rules Z5-Z8).
+ * Contracts come from the contract packages the kits and engines depend on, port contract rules
+ * included, so a new contract or rule needs no change here.
+ */
+export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: string): Promise<WorkspacePlanSummary> {
+  const wsDir = resolve(workspaceDir);
+  const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
+
+  const ws = loadWorkspaceConfig(wsDir);
+  const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
+  // Manifests are checked against the requested `@version`, and every kit must have code to run:
+  // a manifest-only scaffold would plan cleanly and then fail at boot.
+  const kits = ws.kits.map((spec) => {
+    const manifest = loadKitManifestByPackage(spec, wsDir, fallbackDirs);
+    resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
+    return manifest;
+  });
+
+  const engines = selectNeededEnginePorts({
+    profile,
+    level: ws.level,
+    levelPolicy: PLATFORM_LEVEL_POLICY,
+    kits,
+    bindingOverrides: ws.bindingOverrides,
+    getEngineManifest: (_port, driverSpec) =>
+      loadEngineManifestByPackage(driverSpec, wsDir, fallbackDirs),
+  });
+
+  // Rule 11: Validate selected engine configs against each engine's configSchema
+  const engineSpecs: string[] = [];
+  for (const [portName, engineManifest] of engines) {
+    const driver = ws.bindingOverrides?.[portName]?.driver ?? profile.bindings[portName]?.driver;
+    if (driver) {
+      resolvePackageEntry(driver, wsDir, fallbackDirs, 'Engine');
+      engineSpecs.push(driver);
+    }
+    const mergedCfg = {
+      ...(profile.bindings[portName]?.config ?? {}),
+      ...(ws.bindingOverrides?.[portName]?.config ?? {}),
+    };
+    const cfgRes = validateConfig(
+      engineManifest.configSchema,
+      mergedCfg,
+      `profile.bindings.${portName}.config`
+    );
+    if (!cfgRes.ok) {
+      throw new Error(
+        `Invalid config for engine "${engineManifest.id}" (${portName}): ${cfgRes.errors.join('; ')}`
+      );
+    }
+  }
+
+  const contracts = await loadWorkspaceContracts({ kitSpecs: ws.kits, engineSpecs, fromDir: wsDir, fallbackDirs });
+
+  const plan = planWorkspace({
+    level: ws.level,
+    profile,
+    kits,
+    engines,
+    portContracts: contracts.portContracts,
+    points: contracts.points,
+    events: contracts.events,
+    grants: ws.grants,
+    kitConfigs: ws.kitConfigs,
+    levelRules: PLATFORM_LEVEL_RULES,
+  });
+
+  // Verify product packs against ports and level (Rule 4: packs never name kit ids)
+  for (const packRel of ws.packs ?? []) {
+    const pack = loadPackManifest(resolve(wsDir, packRel));
+    if (pack.minLevel && compareWorkspaceLevel(plan.level, pack.minLevel) < 0) {
+      throw new Error(
+        `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${plan.level}".`
+      );
+    }
+    for (const reqPort of pack.needsPorts) {
+      if (!plan.portProviders.has(reqPort)) {
+        throw new Error(
+          `Pack "${pack.id}" requires port "${reqPort}", which has no provider in this workspace.`
+        );
+      }
+    }
+  }
+
+  return {
+    profile: plan.profile.id,
+    level: plan.level,
+    kits: plan.kits.map((k) => k.id),
+    engines: Object.fromEntries([...plan.engines.entries()].map(([p, e]) => [p, e.manifest.id])),
+    authorities: Object.fromEntries(plan.authorities.entries()),
+    plan,
+  };
+}
+
+export const USAGE = [
+  'Usage:',
+  '  nsym plan <dir>',
+  '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--full] [--json]',
+  '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
+  '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model] [--shadow] [--json]',
+  '  nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
+  '  nsym session <dir> <sessionId> [--limit n] [--full] [--json]',
+  '  nsym sessions <dir> [--limit n] [--json]',
+  '  nsym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]... [--expect-excludes text]... [--expect-status s] [--max-steps n]',
+  '  nsym eval run <dir> <suite> [--repeats k] [--session <id>] [--json]',
+  '  nsym eval list <dir> [suite] [--json]',
+  '  nsym eval prune <dir> [--days n] [--json]',
+  '  nsym events <dir> [--run <runId>] [--task <taskId>] [--trace <traceId>] [--session <id>] [--cause <eventId>] [--type t]... [--after seq] [--limit n] [--json]',
+  '  nsym events <dir> --failures [--json]',
+  '  nsym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
+  '  nsym work <dir> [--watch] [--interval ms] [--json]',
+  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
+  '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
+].join('\n');
+
+export interface RunCliOptions extends Omit<OpenWorkspaceOptions, 'fallbackRoot'> {}
+
+/** Takes the workspace-wide options (`--tenant`, `--model-turns`, `--capture`) out of `argv`. */
+function takeGlobalOptions(argv: readonly string[]): {
+  rest: string[];
+  tenantId?: string;
+  turnsFile?: string;
+  capture?: CaptureLevel;
+} {
+  const rest: string[] = [];
+  let tenantId: string | undefined;
+  let turnsFile: string | undefined;
+  let capture: CaptureLevel | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--tenant' || arg === '--model-turns' || arg === '--capture') {
+      const value = argv[++i];
+      if (value === undefined) throw new Error(`Option ${arg} needs a value.`);
+      if (arg === '--tenant') tenantId = value;
+      else if (arg === '--model-turns') turnsFile = value;
+      else if (isCaptureLevel(value)) capture = value;
+      else throw new Error(`--capture must be one of ${CAPTURE_LEVELS.join(', ')}, got "${value}".`);
+    } else {
+      rest.push(arg);
+    }
+  }
+  return {
+    rest,
+    ...(tenantId !== undefined ? { tenantId } : {}),
+    ...(turnsFile !== undefined ? { turnsFile } : {}),
+    ...(capture !== undefined ? { capture } : {}),
+  };
+}
+
+export async function runCli(
+  argv: readonly string[],
+  fallbackRoot?: string,
+  options: RunCliOptions = {}
+): Promise<{ exitCode: number; stdout: string }> {
+  const [cmd, ...afterCmd] = argv;
+  if (cmd === 'plan') {
+    const dir = afterCmd[0] ?? '.';
+    const summary = await planWorkspaceDir(dir, fallbackRoot);
+    const out = JSON.stringify(
+      {
+        profile: summary.profile,
+        level: summary.level,
+        kits: summary.kits,
+        engines: summary.engines,
+        authorities: summary.authorities,
+      },
+      null,
+      2
+    );
+    return { exitCode: 0, stdout: out };
+  }
+  if (cmd === undefined || !SESSION_COMMANDS.has(cmd)) {
+    return { exitCode: 1, stdout: USAGE };
+  }
+
+  const sub = cmd === 'eval' ? afterCmd[0] : undefined;
+  const { rest, tenantId, turnsFile, capture } = takeGlobalOptions(cmd === 'eval' ? afterCmd.slice(1) : afterCmd);
+  const [dir, ...commandArgs] = rest;
+  if (dir === undefined) return { exitCode: 1, stdout: USAGE };
+
+  const turns = turnsFile !== undefined ? (JSON.parse(readFileSync(resolve(turnsFile), 'utf8')) as unknown) : undefined;
+  if (turns !== undefined && !Array.isArray(turns)) throw new Error('--model-turns must name a JSON array of model turns.');
+  const session = await openWorkspace(dir, {
+    ...options,
+    ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
+    ...(tenantId !== undefined ? { tenantId } : {}),
+    ...(capture !== undefined ? { capture } : {}),
+    ...(turns !== undefined
+      ? { runtimeOverrides: { ...options.runtimeOverrides, model: { ...options.runtimeOverrides?.model, turns } } }
+      : {}),
+  });
+  try {
+    return await executeCommand(session, cmd, commandArgs, sub);
+  } finally {
+    await session.close();
+  }
+}
+
+export { executeCommand, parseArgs, SESSION_COMMANDS, type CommandResult } from './commands.js';
+export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
+export { describeSpan, renderSpanTree } from './render.js';
+
+/** True when this file is the process entry point (the `nsym` bin, also through a symlink), not an import. */
+function isEntryPoint(): boolean {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  try {
+    return realpathSync(entry) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+}
+
+if (isEntryPoint()) {
+  const repoRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  runCli(process.argv.slice(2), repoRoot).then(
+    (result) => {
+      // A run that did not complete still printed its trace: it goes to stdout like any result.
+      console.log(result.stdout);
+      process.exitCode = result.exitCode;
+    },
+    (err: unknown) => {
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exitCode = 1;
+    }
+  );
+}

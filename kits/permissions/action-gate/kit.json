@@ -1,0 +1,86 @@
+{
+  "id": "action-gate",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "execute"
+  },
+  "provides": [
+    "grants@1"
+  ],
+  "requires": [],
+  "optional": [
+    "goals@1"
+  ],
+  "owns": [
+    "grant",
+    "standing_seal"
+  ],
+  "collections": [
+    {
+      "name": "grants",
+      "indexes": [
+        {
+          "name": "by_goal_rev",
+          "fields": [
+            "goalId",
+            "goalRevision"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "standing_seals",
+      "indexes": [
+        {
+          "name": "by_work_kind",
+          "fields": [
+            "workKind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "level-and-grant",
+      "phase": "authority"
+    },
+    {
+      "point": "delegation.spawn",
+      "kind": "guard",
+      "stage": "delegation-policy",
+      "phase": "policy",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "grant.issued",
+      "grant.revoked"
+    ],
+    "listens": [
+      "goal.revised"
+    ]
+  },
+  "authorityFor": [
+    "action.authorize"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "standingSealMode": {
+        "type": "string",
+        "minLength": 1,
+        "default": "off",
+        "enum": [
+          "off",
+          "enforce"
+        ]
+      }
+    }
+  }
+}

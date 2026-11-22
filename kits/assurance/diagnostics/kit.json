@@ -1,0 +1,91 @@
+{
+  "id": "diagnostics",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "diagnostics@1"
+  ],
+  "requires": [],
+  "optional": [
+    "secrets@1"
+  ],
+  "owns": [
+    "run_summary",
+    "feedback_record",
+    "session_summary"
+  ],
+  "collections": [
+    {
+      "name": "run_summaries",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "feedback_records",
+      "indexes": [
+        {
+          "name": "by_run",
+          "fields": [
+            "runId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "session_summaries",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "feedback.recorded"
+    ],
+    "listens": [
+      "action.completed",
+      "guard.refused",
+      "intake.accepted",
+      "intake.rejected",
+      "model.called",
+      "task.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxListedRuns": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 50
+      },
+      "maxListedSessions": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 50
+      }
+    }
+  }
+}

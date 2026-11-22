@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-approvals",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Human approval inbox bound to exact parameters, goal revision, and target state.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

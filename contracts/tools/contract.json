@@ -1,0 +1,44 @@
+{
+  "port": "tools@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Tool registration and mediated execution gateway (J4 tool + J9 effect + R1 data contracts).",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "action.authorize",
+      "phases": {
+        "guard": [
+          "precheck",
+          "budget",
+          "taint",
+          "tenant",
+          "policy",
+          "authority",
+          "validate"
+        ]
+      },
+      "requiresAuthority": "execute",
+      "description": "Two-phase authorization guards evaluated before any tool/action execution."
+    },
+    {
+      "point": "action.execute",
+      "phases": {
+        "intercept": [
+          "gate",
+          "journal",
+          "resilience"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Ordered middleware intercepts wrapping authorized tool/action execution."
+    }
+  ],
+  "events": [
+    {
+      "type": "action.completed",
+      "description": "Emitted when a tool/action invocation ends, whatever its outcome (ok, invalid_args, denied, require_approval, quarantined or error), with the deciding guard and code."
+    }
+  ]
+}

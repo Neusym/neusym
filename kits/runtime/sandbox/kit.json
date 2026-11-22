@@ -1,0 +1,34 @@
+{
+  "id": "sandbox",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [],
+  "requires": [
+    "runner@1",
+    "blobs@1"
+  ],
+  "optional": [
+    "tools@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxExecInlineBytes": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 16384
+      }
+    }
+  }
+}

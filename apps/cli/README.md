@@ -1,0 +1,55 @@
+# @nsym/cli
+
+Command-line interface (`nsym` binary) and programmatic workspace planner for Neusym.
+
+> **Status: `plan` (M1), the learning-loop commands `run`, `runs`, `report`, `feedback`, `eval` (M1.5) and the event timeline `events` implemented & verified; `init`, `kit add/remove/upgrade`, `approve`, `restore-clear` and `bench` are planned for later milestones.**
+
+## Usage
+
+After compiling the monorepo (`npm run build`):
+
+```bash
+node apps/cli/dist/src/index.js plan examples/demo-product
+```
+
+When `<workspace-dir>` is omitted, `nsym plan` defaults to `.`.
+
+## What `nsym plan` Checks
+
+1. Loads `workspace.json` and resolves its `profile` (`test`, `local`, `self-host`, package spec, or relative path).
+2. Resolves every listed kit package by package name (no folder scanning), verifies any `@version` range against `kit.json`, and refuses manifest-only scaffolds lacking a runnable `"."` entry point.
+3. Runs demand-driven engine selection (`selectNeededEnginePorts`), verifies runnable engine entry points, and validates every selected engine's merged config against its `configSchema`.
+4. Loads the contracts its kits and engines declare as dependencies (`@nsym/loader` `loadWorkspaceContracts`). Ports, extension points and events come from each contract package's `contract.json`, and port rules such as `Z9` from the package's `CONTRACT_RULES`. It then runs `@nsym/kernel`'s `planWorkspace` with the platform level policy (`@nsym/contract-levels`, `Z5–Z8`) and the port rules.
+5. Validates any listed product packs (`packs`) against workspace `level` (`minLevel`) and bound ports (`needsPorts`), printing a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
+
+## Running and Improving (M1.5)
+
+Every command but `plan` boots the workspace the way a host does—kits and engines by package name, the connectors of its packs registered as tools—runs one command, and stops the kernel. State persists across invocations when the workspace's store is durable (`local` profile, or `bindingOverrides.store` on `@nsym/engine-store-sqlite`).
+
+Events reach their listeners as they are committed (the kernel's automatic delivery). Before printing, a command waits for those deliveries and lists any listener that failed under `event delivery:`, with what happens next: retried, delivered again, or set aside.
+
+| Command | What it does |
+|---|---|
+| `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--full] [--json]` | Admits the prompt through `intake` (or `tasks@1` without it) in a session (`--session` joins one; otherwise the run starts its own; a resumed task stays in the session it started in), runs it, and prints the session, the answer, the span tree of admission and run, which share one trace (`guard trigger.admit`, then `task.run` → steps → `model.call` / `tool.call` → guards; `--full` adds every stage), and its `diagnostics` summary. Exit code 0 only when the task completed. A failed model call leaves the run **interrupted** and resumable with `--resume`. |
+| `nsym session <dir> <sessionId> [--limit n] [--full] [--json]` | One session from start to end: its summary from `diagnostics` (admissions accepted and refused, tasks, runs and how they ended, model and tool use including work outside runs, cost, feedback), its event timeline, and the span tree of every trace it made. Spans come back from earlier invocations when the telemetry engine can read them (`telemetry-jsonl`, `telemetry-memory`). |
+| `nsym sessions <dir> [--limit n] [--json]` | Recorded sessions, most recent first. |
+| `nsym events <dir> [--run id] [--task id] [--trace id] [--session id] [--cause eventId] [--type t]... [--after seq] [--limit n] [--json]` | The event log as a timeline (first 200 unless `--limit`; page on with `--after`): each event's type, source, depth, actor, the event that caused it, and its run and task. `--json` adds the payloads. |
+| `nsym events <dir> --failures [--json]` | Deliveries that failed: those still retried (holding their listener) and those set aside (dead-lettered). |
+| `nsym events <dir> --redeliver [--consumer id] [--seq n]... [--json]` | After fixing the cause, delivers dead-lettered events to their listener again: all of them, one listener's, or the given seqs. A success leaves the list; a failure stays on it with one more attempt counted (exit code 1). |
+| `nsym work <dir> [--watch] [--interval ms] [--json]` | With `worker-pool` loaded: runs queued tasks for every tenant until none is left, including tasks that event trigger rules start along the way. Each round delivers events first, which is how new tasks reach the queue. `--watch` keeps polling every `--interval` ms until interrupted. Exit code 1 when a task's retries ran out. |
+
+With `worker-pool` loaded (the demo workspace loads it, with `grants.contextIssuer`), `nsym run` sends the new task through the queue too: the worker runs it as the same actor and in the same trace, and the command waits for it. `--resume` always runs inline.
+| `nsym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up\|down] [--limit n] [--shadow] [--json]` | Recorded runs, most recent first (replays are left out unless `--shadow`); `--run` prints one summary with its feedback and its spans. |
+| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model] [--shadow] [--json]` | What went wrong, grouped: failure rate, cost, codes and example runs per group. |
+| `nsym feedback <dir> (<runId> \| --task <taskId>) <up\|down> [--comment t] [--correction t] [--label l]... [--source person\|scorer]` | Rates a run in the run's session (text redacted through `secrets@1`, and not kept when the run's capture is below `content`) and reports when an auto-capturing `evals` turned it into a case. |
+| `nsym eval capture <dir> --suite s (--run r \| --task t) [--expect-includes t]... [--expect-excludes t]... [--expect-status s] [--max-steps n]` | Captures a recorded run as an eval case. |
+| `nsym eval run <dir> <suite> [--repeats k] [--json]` | Replays the suite in shadow mode against recorded tool results; exit code 1 when a case regressed. |
+| `nsym eval list <dir> [suite] [--json]` | Suites with their last run, or one suite's cases. |
+| `nsym eval prune <dir> [--days n] [--json]` | Deletes live runs' tool recordings older than `--days` (default: the `evals` kit's `recordingRetentionDays`); captured cases keep their own copy. |
+
+Options for these commands: `--tenant <id>` (default `default`), `--capture none|metadata|content` (what may be kept of the work the command starts; it only lowers what `workspace.json` `observe` allows), and `--model-turns <file.json>` (a JSON array of turns for a scripted model engine, for offline runs and demos).
+
+## Exports & Boundaries
+
+- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs` and the span renderers (`renderSpanTree`, `describeSpan`) from `@nsym/cli`.
+- Imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`) and `contracts/*`—never kit or engine implementation packages.

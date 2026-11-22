@@ -1,0 +1,216 @@
+import type { ActionEffectKind } from './context.js';
+import type {
+  AuthorityLevel,
+  CollectionSpec,
+  EngineManifest,
+  ExtensionPointKind,
+  KitManifest,
+  ProfileManifest,
+  WorkspaceLevel,
+} from './manifests.js';
+import { compareWorkspaceLevel } from './manifests.js';
+
+export interface CompositionDiagnostic {
+  rule: string;
+  severity: 'error' | 'warning';
+  message: string;
+  subject?: string;
+}
+
+export interface PlannedEngine {
+  port: string;
+  manifest: EngineManifest;
+}
+
+export interface PortContract {
+  readonly port: string;
+  readonly kind: 'engine' | 'kit';
+  /**
+   * Who may use the port. `kits` (the default): any kit may list it in `requires` or `optional`.
+   * `host`: only the host reaches it (`kernel.getPort`); composition refuses a kit that lists it.
+   */
+  readonly audience?: 'kits' | 'host';
+  readonly capabilities?: readonly string[];
+  readonly rules?: readonly CompositionRule[];
+  readonly description?: string;
+}
+
+export interface ExtensionPointContract {
+  readonly point: string;
+  readonly phases: Readonly<Partial<Record<ExtensionPointKind, readonly string[]>>>;
+  /**
+   * When `true`, any workspace where a loaded kit runs `point` requires an authority kit claiming `point`.
+   * When an `AuthorityLevel`, requires an authority at that level and above.
+   */
+  readonly requiresAuthority?: boolean | AuthorityLevel;
+  readonly description?: string;
+}
+
+export interface EventContract {
+  readonly type: string;
+  readonly description?: string;
+  /** `kernel` for an event only the kernel publishes (`KERNEL_EVENT_TYPES`); no kit may declare it in `publishes`. */
+  readonly publisher?: 'kernel';
+}
+
+export interface ContractBundle {
+  readonly ports?: readonly PortContract[];
+  readonly points?: readonly ExtensionPointContract[];
+  readonly events?: readonly EventContract[];
+}
+
+export interface CompositionPlan {
+  readonly profile: ProfileManifest;
+  readonly level: WorkspaceLevel;
+  /** The loaded kits, in the order they were given. */
+  readonly kits: readonly KitManifest[];
+  readonly engines: ReadonlyMap<string, PlannedEngine>;
+  readonly portProviders: ReadonlyMap<string, string>;
+  /** Capabilities advertised by the provider of each versioned port (e.g. `store@1` -> Set(['durable', 'fencing'])). */
+  readonly portCapabilities: ReadonlyMap<string, ReadonlySet<string>>;
+  readonly portContracts: ReadonlyMap<string, PortContract>;
+  readonly points: ReadonlyMap<string, ExtensionPointContract>;
+  readonly events: ReadonlyMap<string, EventContract>;
+  /** Extension points declared in `runs` by at least one loaded kit. */
+  readonly runPoints: ReadonlySet<string>;
+  /** Contributed `(point, kind, phase)` tuples keyed as `${point}[${kind}]:${phase}`. */
+  readonly contributedPhases: ReadonlySet<string>;
+  readonly authorities: ReadonlyMap<string, string>;
+  readonly systemStoreGrants: ReadonlySet<string>;
+  /** Kits the workspace lets issue contexts (`requests.contextIssuer`); none when absent. */
+  readonly contextIssuerGrants?: ReadonlySet<string>;
+  readonly collections: ReadonlyMap<string, { ownerKitId: string; spec: CollectionSpec }>;
+  /** Validated kit configs (with manifest schema defaults applied), keyed by kit id. */
+  readonly resolvedKitConfigs: ReadonlyMap<string, Record<string, unknown>>;
+}
+
+export interface CompositionRule {
+  readonly id: string;
+  readonly description: string;
+  check(plan: CompositionPlan): readonly CompositionDiagnostic[];
+}
+
+export function phaseSocketKey(point: string, kind: ExtensionPointKind, phase: string): string {
+  return `${point}[${kind}]:${phase}`;
+}
+
+export interface RequiredPhaseSocket {
+  readonly point: string;
+  readonly kind: ExtensionPointKind;
+  readonly phase: string;
+  /** When true, only required if a loaded kit declares `point` in `runs`. */
+  readonly whenRun?: boolean;
+}
+
+export interface LevelSocketSpec {
+  readonly ports: readonly string[];
+  readonly authorities: readonly string[];
+  readonly phases: readonly RequiredPhaseSocket[];
+}
+
+/**
+ * What each authority level requires of a workspace (Rule 8): ports, authorities and extension-point
+ * phases, never kit ids. Requirements are cumulative: reaching `execute` enforces `review`, `draft`
+ * and `execute`. The SDK only defines the shape and how it is checked; the platform's own policy is
+ * data in `@nsym/contract-levels`, which hosts pass to the planner.
+ */
+export type LevelPolicy = Readonly<Record<AuthorityLevel, LevelSocketSpec>>;
+
+/** The composition rule id that checks each level's sockets. */
+export const LEVEL_RULE_IDS: Readonly<Record<AuthorityLevel, string>> = {
+  review: 'Z5',
+  draft: 'Z6',
+  execute: 'Z7',
+  commit: 'Z8',
+};
+
+const MAX_EFFECT_BY_LEVEL: Readonly<Record<WorkspaceLevel, ActionEffectKind | 'none'>> = {
+  empty: 'none',
+  review: 'read',
+  draft: 'draft',
+  execute: 'execute',
+  commit: 'commit',
+};
+
+const EFFECT_RANK: Readonly<Record<ActionEffectKind | 'none', number>> = {
+  none: 0,
+  read: 1,
+  draft: 2,
+  execute: 3,
+  commit: 4,
+};
+
+/**
+ * Checks whether an action effect is permitted under the workspace's active authority level.
+ * Enforces the vertical authority ceiling (`empty < review < draft < execute < commit`).
+ */
+export function isEffectAllowedAtLevel(level: WorkspaceLevel, effect: ActionEffectKind): boolean {
+  const ceiling = MAX_EFFECT_BY_LEVEL[level];
+  return EFFECT_RANK[effect] <= EFFECT_RANK[ceiling];
+}
+
+function checkLevelSockets(
+  ruleId: string,
+  requiredLevel: AuthorityLevel,
+  spec: LevelSocketSpec,
+  plan: CompositionPlan
+): CompositionDiagnostic[] {
+  if (compareWorkspaceLevel(plan.level, requiredLevel) < 0) return [];
+  const diags: CompositionDiagnostic[] = [];
+
+  for (const port of spec.ports) {
+    if (!plan.portProviders.has(port)) {
+      diags.push({
+        rule: ruleId,
+        severity: 'error',
+        subject: port,
+        message: `Level "${plan.level}" requires socket port "${port}" (from "${requiredLevel}" contract), which has no provider.`,
+      });
+    }
+  }
+
+  for (const point of spec.authorities) {
+    if (!plan.authorities.has(point)) {
+      diags.push({
+        rule: ruleId,
+        severity: 'error',
+        subject: point,
+        message: `Level "${plan.level}" requires an explicit authority claiming "${point}".`,
+      });
+    }
+  }
+
+  for (const req of spec.phases) {
+    if (req.whenRun && !plan.runPoints.has(req.point)) continue;
+    const key = phaseSocketKey(req.point, req.kind, req.phase);
+    if (!plan.contributedPhases.has(key)) {
+      diags.push({
+        rule: ruleId,
+        severity: 'error',
+        subject: key,
+        message: `Level "${plan.level}" requires a ${req.kind} in phase "${req.phase}" on "${req.point}".`,
+      });
+    }
+  }
+
+  return diags;
+}
+
+const LEVEL_RULE_DESCRIPTIONS: Readonly<Record<AuthorityLevel, string>> = {
+  review: 'Review level and above require the read-only safety sockets of the level policy.',
+  draft: 'Draft level and above require the drafting sockets of the level policy.',
+  execute: 'Execute level and above require the execution sockets of the level policy.',
+  commit: 'Commit level requires the commit sockets of the level policy.',
+};
+
+/**
+ * The composition rules (`Z5`-`Z8`) that check a workspace against `policy`. A workspace at level
+ * `empty` loads no kits at all; the planner checks that itself, whatever the policy.
+ */
+export function levelContractRules(policy: LevelPolicy): readonly CompositionRule[] {
+  return (['review', 'draft', 'execute', 'commit'] as const).map((level) => ({
+    id: LEVEL_RULE_IDS[level],
+    description: LEVEL_RULE_DESCRIPTIONS[level],
+    check: (plan: CompositionPlan) => checkLevelSockets(LEVEL_RULE_IDS[level], level, policy[level], plan),
+  }));
+}

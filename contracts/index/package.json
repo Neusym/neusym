@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-index",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Tenant- and scope-aware full-text (and optional vector) search index.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

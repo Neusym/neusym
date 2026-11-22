@@ -1,0 +1,37 @@
+{
+  "id": "tool-gateway",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "tools@1"
+  ],
+  "requires": [],
+  "optional": [
+    "secrets@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [
+    "action.authorize",
+    "action.execute"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "action.completed"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "enforceDataContractFreshness": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

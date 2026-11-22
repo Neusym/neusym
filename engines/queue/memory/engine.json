@@ -1,0 +1,24 @@
+{
+  "id": "queue-memory",
+  "version": "0.1.0",
+  "port": "queue@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "lease",
+    "fencing"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "leaseMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      }
+    }
+  },
+  "description": "In-memory leased work queue with rising fencing epochs for CI."
+}

@@ -1,0 +1,31 @@
+{
+  "port": "intake@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Trigger admission, delivery deduplication, and business-intent correlation.",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "trigger.admit",
+      "phases": {
+        "guard": [
+          "identity",
+          "policy"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Admission guards evaluated before an incoming trigger creates a task."
+    }
+  ],
+  "events": [
+    {
+      "type": "intake.accepted",
+      "description": "Emitted when an incoming trigger is admitted as a task."
+    },
+    {
+      "type": "intake.rejected",
+      "description": "Emitted when an incoming trigger is rejected."
+    }
+  ]
+}

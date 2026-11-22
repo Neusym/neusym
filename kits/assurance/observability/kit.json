@@ -1,0 +1,49 @@
+{
+  "id": "observability",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [
+    "telemetry@1"
+  ],
+  "optional": [
+    "secrets@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "*",
+      "model.called"
+    ],
+    "delivery": {
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "forwardEvents": {
+        "description": "Export every event to telemetry@1 (never for work whose capture is none).",
+        "type": "boolean",
+        "default": true
+      },
+      "eventPayloads": {
+        "description": "Include event payloads, redacted through secrets@1 when bound (only for work whose capture is content).",
+        "type": "boolean",
+        "default": true
+      },
+      "recordCost": {
+        "description": "Export one cost record per model call (never for work whose capture is none).",
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

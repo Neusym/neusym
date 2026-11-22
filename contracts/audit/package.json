@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-audit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Append-only hash-chained decision and action audit ledger.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

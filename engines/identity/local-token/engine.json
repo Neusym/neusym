@@ -1,0 +1,18 @@
+{
+  "id": "identity-local-token",
+  "version": "0.1.0",
+  "port": "identity@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "bearer",
+    "hmac-webhook"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "Local Bearer token verifier and HMAC webhook signature + replay guard."
+}

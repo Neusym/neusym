@@ -1,0 +1,26 @@
+{
+  "id": "blobs-fs",
+  "version": "0.1.0",
+  "port": "blobs@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "content-addressed",
+    "durable"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "rootDir"
+    ],
+    "properties": {
+      "rootDir": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "description": "Local filesystem SHA-256 content-addressed blob directory."
+}

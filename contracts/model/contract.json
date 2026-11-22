@@ -1,0 +1,12 @@
+{
+  "port": "model@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "LLM proposal interface (structured output + tool-call proposals; applies nothing).",
+  "slotKind": "service-port",
+  "capabilities": [
+    "tool-calling",
+    "deterministic"
+  ]
+}

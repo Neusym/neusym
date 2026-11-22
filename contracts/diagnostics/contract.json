@@ -1,0 +1,14 @@
+{
+  "port": "diagnostics@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Per-run summaries built from run events, a failure taxonomy grouped by cause, tool, run manifest and model, and feedback on runs.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "feedback.recorded",
+      "description": "Emitted when a person or an automated scorer rates a run (up or down, with labels)."
+    }
+  ]
+}

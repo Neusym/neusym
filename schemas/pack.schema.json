@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PackManifest",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "version",
+    "needsPorts",
+    "connectors",
+    "line"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9-]+$"
+    },
+    "version": {
+      "type": "string"
+    },
+    "minLevel": {
+      "enum": [
+        "review",
+        "draft",
+        "execute",
+        "commit"
+      ]
+    },
+    "needsPorts": {
+      "description": "Versioned ports this pack requires from the workspace (never kit ids).",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9-]+@[0-9]+$"
+      }
+    },
+    "connectors": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "line": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

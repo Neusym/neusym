@@ -1,0 +1,9 @@
+{
+  "note": "Executed in connection-open code on EVERY SQLite connection (never inside migration SQL). synchronous=FULL is mandatory so power loss cannot drop a committed PREPARED intent before an external call.",
+  "pragmas": [
+    "PRAGMA journal_mode = WAL",
+    "PRAGMA synchronous = FULL",
+    "PRAGMA busy_timeout = 5000",
+    "PRAGMA foreign_keys = ON"
+  ]
+}

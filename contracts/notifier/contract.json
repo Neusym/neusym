@@ -1,0 +1,12 @@
+{
+  "port": "notifier@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Delivers pending approval and escalation notices to human operators.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "inbox",
+    "webhook"
+  ]
+}

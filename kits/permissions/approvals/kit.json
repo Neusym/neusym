@@ -1,0 +1,60 @@
+{
+  "id": "approvals",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "commit"
+  },
+  "provides": [
+    "approvals@1"
+  ],
+  "requires": [
+    "grants@1"
+  ],
+  "optional": [
+    "goals@1",
+    "notifier@1"
+  ],
+  "owns": [
+    "approval"
+  ],
+  "collections": [
+    {
+      "name": "approvals",
+      "indexes": [
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_goal_rev",
+          "fields": [
+            "goalId",
+            "goalRevision"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "signal.resolved"
+    ],
+    "listens": [
+      "goal.revised"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allowSelfApprove": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

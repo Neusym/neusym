@@ -1,0 +1,10 @@
+{
+  "port": "policy@1",
+  "kind": "kit",
+  "rules": [
+    "Z13"
+  ],
+  "hasContractSuite": false,
+  "description": "Policy-as-code / ReBAC authorization; forbids candidate memory/graph reads (Z13).",
+  "capabilities": []
+}

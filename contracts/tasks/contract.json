@@ -1,0 +1,45 @@
+{
+  "port": "tasks@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Task & run state machine, checkpoints, dependencies, and wait/signal wakeups.",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "output.release",
+      "phases": {
+        "guard": [
+          "secret-leak",
+          "taint",
+          "tenant-dlp"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Guards checked before releasing model output to callers."
+    },
+    {
+      "point": "task.complete",
+      "phases": {
+        "guard": [
+          "precheck",
+          "authority",
+          "policy",
+          "validate"
+        ]
+      },
+      "requiresAuthority": "draft",
+      "description": "Guards checked before a task transitions to completed."
+    }
+  ],
+  "events": [
+    {
+      "type": "signal.resolved",
+      "description": "Emitted when an external wait signal (approval, timer, child task) resolves."
+    },
+    {
+      "type": "task.changed",
+      "description": "Emitted when a task is created or transitions state."
+    }
+  ]
+}

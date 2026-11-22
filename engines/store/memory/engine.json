@@ -1,0 +1,17 @@
+{
+  "id": "store-memory",
+  "version": "0.1.0",
+  "port": "store@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "fencing"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "In-memory reference store with CAS, declared indexes, fencing, and recovery mode."
+}

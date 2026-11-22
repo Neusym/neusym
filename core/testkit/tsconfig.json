@@ -1,0 +1,43 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../sdk"
+    },
+    {
+      "path": "../kernel"
+    },
+    {
+      "path": "../loader"
+    },
+    {
+      "path": "../../contracts/levels"
+    },
+    {
+      "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/executor"
+    },
+    {
+      "path": "../../contracts/tools"
+    },
+    {
+      "path": "../../contracts/store"
+    },
+    {
+      "path": "../../engines/store/memory"
+    },
+    {
+      "path": "../../engines/bus/inproc"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

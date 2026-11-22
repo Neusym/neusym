@@ -1,0 +1,162 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  collectStrings,
+  compareWorkspaceLevel,
+  findUnsupportedJsonSchema,
+  isEffectAllowedAtLevel,
+  levelContractRules,
+  phaseSocketKey,
+  StoreError,
+  validateConfig,
+  validateConfigSchemaDefaults,
+  type CompositionPlan,
+  type ConfigSchema,
+} from '../src/index.js';
+
+function makePlan(overrides: Partial<CompositionPlan>): CompositionPlan {
+  return {
+    profile: { id: 'test', version: '0.1.0', description: 'test', bindings: {} },
+    level: 'empty',
+    kits: [],
+    engines: new Map(),
+    portProviders: new Map(),
+    portCapabilities: new Map(),
+    portContracts: new Map(),
+    points: new Map(),
+    events: new Map(),
+    runPoints: new Set(),
+    contributedPhases: new Set(),
+    authorities: new Map(),
+    systemStoreGrants: new Set(),
+    collections: new Map(),
+    resolvedKitConfigs: new Map(),
+    ...overrides,
+  };
+}
+
+describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
+  it('orders workspace levels strictly: empty < review < draft < execute < commit', () => {
+    assert.ok(compareWorkspaceLevel('empty', 'review') < 0);
+    assert.ok(compareWorkspaceLevel('review', 'draft') < 0);
+    assert.ok(compareWorkspaceLevel('draft', 'execute') < 0);
+    assert.ok(compareWorkspaceLevel('execute', 'commit') < 0);
+    assert.equal(compareWorkspaceLevel('draft', 'draft'), 0);
+  });
+
+  it('collects every string a value carries, keys and scalars included, unescaped', () => {
+    const tricky = 'He said "hi" \\ there';
+    assert.deepEqual(collectStrings({ a: [tricky, 7, true, null], 'k"ey': { b: 'x' } }), [
+      'a',
+      tricky,
+      '7',
+      'true',
+      'k"ey',
+      'b',
+      'x',
+    ]);
+  });
+
+  it('enforces vertical effect ceiling per level', () => {
+    assert.equal(isEffectAllowedAtLevel('empty', 'read'), false);
+    assert.equal(isEffectAllowedAtLevel('empty', 'execute'), false);
+
+    assert.equal(isEffectAllowedAtLevel('review', 'read'), true);
+    assert.equal(isEffectAllowedAtLevel('review', 'draft'), false);
+    assert.equal(isEffectAllowedAtLevel('review', 'execute'), false);
+
+    assert.equal(isEffectAllowedAtLevel('draft', 'read'), true);
+    assert.equal(isEffectAllowedAtLevel('draft', 'draft'), true);
+    assert.equal(isEffectAllowedAtLevel('draft', 'execute'), false);
+
+    assert.equal(isEffectAllowedAtLevel('execute', 'execute'), true);
+    assert.equal(isEffectAllowedAtLevel('execute', 'commit'), false);
+
+    assert.equal(isEffectAllowedAtLevel('commit', 'commit'), true);
+  });
+
+  it('turns a level policy into cumulative socket rules Z5-Z8 (no kit ids)', () => {
+    const rules = levelContractRules({
+      review: { ports: ['store@1'], authorities: [], phases: [{ point: 'p.run', kind: 'guard', phase: 'g', whenRun: true }] },
+      draft: { ports: ['drafts@1'], authorities: ['p.run'], phases: [] },
+      execute: { ports: [], authorities: [], phases: [{ point: 'p.exec', kind: 'intercept', phase: 'j' }] },
+      commit: { ports: ['approve@1'], authorities: [], phases: [] },
+    });
+    assert.deepEqual(rules.map((r) => r.id), ['Z5', 'Z6', 'Z7', 'Z8']);
+    const check = (plan: Partial<CompositionPlan>) => rules.flatMap((r) => r.check(makePlan(plan)));
+
+    assert.deepEqual(check({ level: 'empty' }), []);
+    assert.deepEqual(check({ level: 'review' }).map((d) => [d.rule, d.subject]), [['Z5', 'store@1']]);
+    // A `whenRun` socket applies only when a kit runs its point.
+    assert.ok(
+      check({ level: 'review', runPoints: new Set(['p.run']) }).some(
+        (d) => d.rule === 'Z5' && d.subject === phaseSocketKey('p.run', 'guard', 'g')
+      )
+    );
+    // Cumulative: draft enforces review too.
+    assert.deepEqual(
+      check({ level: 'draft' }).map((d) => [d.rule, d.subject]),
+      [
+        ['Z5', 'store@1'],
+        ['Z6', 'drafts@1'],
+        ['Z6', 'p.run'],
+      ]
+    );
+    const commit = check({ level: 'commit' });
+    assert.ok(commit.some((d) => d.rule === 'Z7' && d.subject === phaseSocketKey('p.exec', 'intercept', 'j')));
+    assert.ok(commit.some((d) => d.rule === 'Z8' && d.subject === 'approve@1'));
+  });
+
+  it('validates configSchema with defaults, rejects unknown keys and wrong types (Rule 11)', () => {
+    const schema: ConfigSchema = {
+      type: 'object',
+      additionalProperties: false,
+      required: ['endpoint'],
+      properties: {
+        endpoint: { type: 'string', minLength: 1 },
+        retries: { type: 'integer', minimum: 0, default: 3 },
+        mode: { type: 'string', enum: ['off', 'enforce'], default: 'off' },
+        tags: { type: 'array', items: { type: 'string', minLength: 1 }, default: [] },
+      },
+    };
+    assert.deepEqual(validateConfigSchemaDefaults(schema), []);
+
+    const ok = validateConfig(schema, { endpoint: 'https://example.invalid' });
+    assert.equal(ok.ok, true);
+    if (ok.ok) {
+      assert.deepEqual(ok.value, {
+        endpoint: 'https://example.invalid',
+        retries: 3,
+        mode: 'off',
+        tags: [],
+      });
+    }
+
+    const unknownKey = validateConfig(schema, { endpoint: 'x', retryCount: 2 });
+    assert.equal(unknownKey.ok, false);
+
+    const wrongType = validateConfig(schema, { endpoint: 'x', retries: '3' });
+    assert.equal(wrongType.ok, false);
+
+    const missingReq = validateConfig(schema, {});
+    assert.equal(missingReq.ok, false);
+
+    const badDefaults = validateConfigSchemaDefaults({
+      type: 'object',
+      additionalProperties: false,
+      properties: { n: { type: 'integer', default: 'not-a-number' } },
+    });
+    assert.equal(badDefaults.length, 1);
+  });
+
+  it('preserves structured StoreError codes', () => {
+    const err = new StoreError('CAS_CONFLICT', 'version mismatch', { expected: 1, actual: 2 });
+    assert.equal(err.code, 'CAS_CONFLICT');
+    assert.deepEqual(err.details, { expected: 1, actual: 2 });
+  });
+
+  it('rejects unsatisfiable empty type lists in JsonSchema', () => {
+    const issues = findUnsupportedJsonSchema({ type: [] });
+    assert.ok(issues.some((m) => m.includes('must not be empty')));
+  });
+});

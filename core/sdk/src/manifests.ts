@@ -1,0 +1,207 @@
+import type { ObserveSettings } from './capture.js';
+import type { ConfigSchema } from './schema.js';
+
+export type AuthorityLevel = 'review' | 'draft' | 'execute' | 'commit';
+export type WorkspaceLevel = 'empty' | AuthorityLevel;
+
+export const AUTHORITY_LEVEL_ORDER: readonly WorkspaceLevel[] = [
+  'empty',
+  'review',
+  'draft',
+  'execute',
+  'commit',
+];
+
+export function compareWorkspaceLevel(a: WorkspaceLevel, b: WorkspaceLevel): number {
+  return AUTHORITY_LEVEL_ORDER.indexOf(a) - AUTHORITY_LEVEL_ORDER.indexOf(b);
+}
+
+export type ExtensionPointKind = 'guard' | 'intercept' | 'collect' | 'filter';
+
+export interface CollectionIndexSpec {
+  name: string;
+  fields: readonly string[];
+}
+
+export interface CollectionSpec {
+  name: string;
+  indexes: readonly CollectionIndexSpec[];
+}
+
+export interface ContributionSpec {
+  point: string;
+  kind: ExtensionPointKind;
+  stage: string;
+  /** Named phase defined by the extension point's contract. Multiple kits may share a phase. */
+  phase: string;
+  /**
+   * When true, contributing to a point that no loaded kit runs is permitted (dormant).
+   * Unknown points, kinds, or phases are always errors even when `optional: true`.
+   */
+  optional?: boolean;
+}
+
+export interface KitRequests {
+  systemStore?: boolean;
+  network?: boolean;
+  /**
+   * The power to issue contexts (`handles.issueContext`) for any tenant and actor, to run work that
+   * no caller hands a context for, such as a queued task. Only the workspace can grant it.
+   */
+  contextIssuer?: boolean;
+}
+
+/** The section folders under `kits/`. Only for repo organization; nothing at runtime reads a section. */
+export const KIT_SECTIONS = [
+  'runtime',
+  'tasks',
+  'knowledge',
+  'model',
+  'reasoning',
+  'permissions',
+  'tools',
+  'collaboration',
+  'assurance',
+] as const;
+export type KitSection = (typeof KIT_SECTIONS)[number];
+
+export interface KitNeeds {
+  /** Lowest workspace level this kit can be loaded into. */
+  minLevel: AuthorityLevel;
+  /** Required provider capabilities keyed by versioned port (e.g. `{ "store@1": ["durable", "fencing"] }`). */
+  capabilities?: Readonly<Record<string, readonly string[]>>;
+}
+
+/**
+ * How the bus delivers events to a kit's listeners (`kit.json` `events.delivery`). A projection
+ * keeps the defaults; a kit that reacts to events (starting work, notifying) usually wants
+ * `startAt: "latest"`, so installing it does not replay history, and `onFailure: "dead-letter"`.
+ */
+export interface KitEventDelivery {
+  /** Where the kit's consumer starts the first time a store sees it (default `beginning`). */
+  startAt?: 'beginning' | 'latest';
+  /** What a handler failure does (default `block`). */
+  onFailure?: 'block' | 'dead-letter';
+  /** For `dead-letter`: failed attempts before an event is set aside. */
+  maxAttempts?: number;
+}
+
+/**
+ * A kit: one package with one `kit.json` and one default `KitDefinition` export.
+ * The kernel confines a kit strictly to what this manifest declares (ports, own collections for
+ * reads and writes, events, extension points, and config schema).
+ */
+export interface KitManifest {
+  id: string;
+  version: string;
+  /** Minimum workspace level and required port capabilities. */
+  needs: KitNeeds;
+  /** Set only on a kit that is planned but not built: added when its need shows up, or shelved. */
+  status?: 'optional' | 'shelved';
+  /** For a kit with `status`: the need that would bring it in. */
+  when?: string;
+  /** Versioned ports this kit provides (e.g. `["tasks@1"]`). */
+  provides: readonly string[];
+  /** Versioned ports (kit or engine) this kit requires (e.g. `["tasks@1", "queue@1"]`). */
+  requires: readonly string[];
+  /** Versioned ports (kit or engine) this kit uses if present. */
+  optional: readonly string[];
+  /** Capabilities advertised for ports provided by this kit (validated against port contracts). */
+  capabilities?: readonly string[];
+  requests?: KitRequests;
+  owns: readonly string[];
+  collections: readonly CollectionSpec[];
+  runs: readonly string[];
+  contributes: readonly ContributionSpec[];
+  events: {
+    publishes: readonly string[];
+    listens: readonly string[];
+    /** How the bus delivers to this kit's listeners (defaults: `beginning`, `block`). */
+    delivery?: KitEventDelivery;
+  };
+  /** Extension points for which this kit claims explicit `allow` authority. Only one loaded kit may claim a point. */
+  authorityFor?: readonly string[];
+  /** JSON Schema for this kit's configuration. Defaults live only here; unknown keys stop boot. */
+  configSchema: ConfigSchema;
+}
+
+/** What the workspace (the host) grants to kits that request it. A kit never grants to itself. */
+export interface WorkspaceGrants {
+  /** Ids of the kits allowed a cross-tenant view over their own collections. */
+  systemStore?: readonly string[];
+  /** Ids of the kits allowed to issue contexts (`handles.issueContext`): grant only to the worker that runs queued work. */
+  contextIssuer?: readonly string[];
+}
+
+export type EngineProfileKind = 'test' | 'test-only' | 'local' | 'self-host' | 'by-need';
+
+export interface EngineManifest {
+  id: string;
+  version: string;
+  port: string;
+  profile: EngineProfileKind;
+  network: boolean;
+  capabilities: readonly string[];
+  /** Versioned engine ports this engine depends on (e.g. `["store@1"]`). */
+  requires: readonly string[];
+  /** Capabilities required on those engine ports (e.g. `{ "store@1": ["dialect:postgres"] }`). */
+  requiresCapabilities?: Readonly<Record<string, readonly string[]>>;
+  /** JSON Schema for this engine's binding config. Defaults live only here; unknown keys stop boot. */
+  configSchema: ConfigSchema;
+  description: string;
+}
+
+export interface ProfileBinding {
+  /** Package name of the engine driver (e.g. `"@nsym/engine-store-memory"`). */
+  driver: string;
+  config: Record<string, unknown>;
+  secrets: Record<string, string>;
+}
+
+export interface ProfileManifest {
+  id: 'test' | 'local' | 'self-host';
+  version: string;
+  description: string;
+  bindings: Record<string, ProfileBinding>;
+}
+
+export interface WorkspaceConfig {
+  /** Authority level of this workspace. The kernel checks the level's required sockets at boot. */
+  level: WorkspaceLevel;
+  /** Profile name (`test`, `local`, `self-host`), package specifier, or relative JSON file path. */
+  profile: string;
+  packs?: readonly string[];
+  /** The kits this workspace loads, by package name (`@nsym/kit-intake`, `@nsym/kit-intake@0.1.0`). */
+  kits: readonly string[];
+  grants?: WorkspaceGrants;
+  /** Per-kit config overrides keyed by kit id. Unknown kit ids or unknown keys stop boot. */
+  kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  bindingOverrides?: Record<string, Partial<ProfileBinding>>;
+  /** What the observing kits may keep (capture ceilings per workspace and tenant), span detail, and sessions. */
+  observe?: ObserveSettings;
+}
+
+/**
+ * A connector of a product pack: tools registered through `tools@1`. A connector is not a kit
+ * and is never loaded by the kernel.
+ */
+export interface ConnectorManifest {
+  id: string;
+  version: string;
+  requires: readonly string[];
+  optional: readonly string[];
+  /** True when the connector makes outbound network calls. */
+  network: boolean;
+  /** JSON Schema for this connector's configuration. Defaults live only here. */
+  configSchema: ConfigSchema;
+}
+
+export interface PackManifest {
+  id: string;
+  version: string;
+  minLevel?: AuthorityLevel;
+  /** Versioned ports this pack requires from the workspace (never kit ids). */
+  needsPorts: readonly string[];
+  connectors: Record<string, string>;
+  line: readonly string[];
+}

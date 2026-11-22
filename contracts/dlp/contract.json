@@ -1,0 +1,9 @@
+{
+  "port": "dlp@1",
+  "kind": "kit",
+  "audience": "host",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Operator-only cross-tenant data-loss markers: strings that belong to one tenant and are blocked from every other tenant's context and output.",
+  "capabilities": []
+}

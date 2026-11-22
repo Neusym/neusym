@@ -1,0 +1,70 @@
+{
+  "id": "worker-pool",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review",
+    "capabilities": {
+      "queue@1": [
+        "lease",
+        "fencing"
+      ]
+    }
+  },
+  "provides": [
+    "workers@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "queue@1"
+  ],
+  "optional": [],
+  "requests": {
+    "contextIssuer": true
+  },
+  "owns": [
+    "worker_lease"
+  ],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "task.changed"
+    ],
+    "delivery": {
+      "startAt": "latest",
+      "onFailure": "dead-letter"
+    }
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "concurrency": {
+        "description": "Jobs one runPending call takes and runs at once.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 2
+      },
+      "leaseMs": {
+        "description": "How long a worker holds a job before another may take it over; renewed while the run goes on.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      },
+      "maxAttempts": {
+        "description": "Runs that throw before the task is marked failed (RETRIES_EXHAUSTED).",
+        "type": "integer",
+        "minimum": 1,
+        "default": 3
+      },
+      "retryAfterMs": {
+        "description": "Wait before a run that threw is tried again (it resumes from its checkpoint).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 5000
+      }
+    }
+  }
+}

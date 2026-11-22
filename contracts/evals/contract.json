@@ -1,0 +1,14 @@
+{
+  "port": "evals@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Eval cases captured from recorded runs, replayed in shadow mode against recorded tool results, scored against expectations with pass^k, and compared with each case's recorded baseline.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "eval.completed",
+      "description": "Emitted when an eval suite run finishes, with its pass rates and the cases it fixed or regressed."
+    }
+  ]
+}

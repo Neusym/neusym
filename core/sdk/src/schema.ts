@@ -1,0 +1,418 @@
+export type ConfigFieldType = 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+
+export interface ConfigPropertySchema {
+  readonly type: ConfigFieldType;
+  readonly description?: string;
+  readonly default?: unknown;
+  readonly enum?: readonly (string | number | boolean)[];
+  readonly minLength?: number;
+  readonly pattern?: string;
+  readonly minimum?: number;
+  readonly maximum?: number;
+  readonly items?: ConfigPropertySchema;
+  readonly properties?: Readonly<Record<string, ConfigPropertySchema>>;
+  readonly required?: readonly string[];
+  readonly additionalProperties?: boolean | ConfigPropertySchema;
+}
+
+export interface ConfigSchema {
+  readonly type: 'object';
+  readonly additionalProperties?: boolean;
+  readonly required?: readonly string[];
+  readonly properties: Readonly<Record<string, ConfigPropertySchema>>;
+}
+
+export interface ConfigValidationSuccess {
+  readonly ok: true;
+  readonly value: Record<string, unknown>;
+}
+
+export interface ConfigValidationFailure {
+  readonly ok: false;
+  readonly errors: readonly string[];
+}
+
+export type ConfigValidationResult = ConfigValidationSuccess | ConfigValidationFailure;
+
+export const EMPTY_CONFIG_SCHEMA: ConfigSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {},
+};
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function matchesType(type: ConfigFieldType, value: unknown): boolean {
+  switch (type) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return isPlainObject(value);
+  }
+}
+
+function describeActualType(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  return typeof value;
+}
+
+function validateValue(
+  schema: ConfigPropertySchema,
+  value: unknown,
+  path: string,
+  errors: string[]
+): unknown {
+  if (!matchesType(schema.type, value)) {
+    errors.push(`${path}: expected ${schema.type}, got ${describeActualType(value)}.`);
+    return value;
+  }
+
+  if (schema.enum && !schema.enum.includes(value as string | number | boolean)) {
+    errors.push(`${path}: value ${JSON.stringify(value)} is not in enum [${schema.enum.join(', ')}].`);
+  }
+
+  if (typeof value === 'string') {
+    if (schema.minLength !== undefined && value.length < schema.minLength) {
+      errors.push(`${path}: length ${value.length} is less than minLength ${schema.minLength}.`);
+    }
+    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
+      errors.push(`${path}: value ${JSON.stringify(value)} does not match pattern ${schema.pattern}.`);
+    }
+  }
+
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push(`${path}: value ${value} is less than minimum ${schema.minimum}.`);
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push(`${path}: value ${value} is greater than maximum ${schema.maximum}.`);
+    }
+  }
+
+  if (Array.isArray(value)) {
+    if (schema.items) {
+      return value.map((item, idx) => validateValue(schema.items!, item, `${path}[${idx}]`, errors));
+    }
+    return [...value];
+  }
+
+  if (isPlainObject(value)) {
+    const props = schema.properties ?? {};
+    const out: Record<string, unknown> = {};
+    const allowAdditional = schema.additionalProperties === true;
+    const additionalSchema =
+      typeof schema.additionalProperties === 'object' && schema.additionalProperties !== null
+        ? schema.additionalProperties
+        : undefined;
+
+    for (const [k, propSchema] of Object.entries(props)) {
+      if (Object.hasOwn(value, k) && value[k] !== undefined) {
+        out[k] = validateValue(propSchema, value[k], `${path}.${k}`, errors);
+      } else if ('default' in propSchema && propSchema.default !== undefined) {
+        out[k] = structuredClone(propSchema.default);
+      }
+    }
+
+    for (const req of schema.required ?? []) {
+      if (!Object.hasOwn(out, req) || out[req] === undefined) {
+        errors.push(`${path}.${req}: missing required property.`);
+      }
+    }
+
+    for (const [k, v] of Object.entries(value)) {
+      if (Object.hasOwn(props, k)) continue;
+      if (v === undefined) continue;
+      if (allowAdditional) {
+        out[k] = structuredClone(v);
+      } else if (additionalSchema) {
+        out[k] = validateValue(additionalSchema, v, `${path}.${k}`, errors);
+      } else {
+        errors.push(`${path}.${k}: unknown config key.`);
+      }
+    }
+
+    return out;
+  }
+
+  return value;
+}
+
+/**
+ * Validates raw config overrides against a manifest `configSchema`, applying declared defaults
+ * and rejecting unknown keys, missing required keys, or wrong value types.
+ */
+export function validateConfig(
+  schema: ConfigSchema,
+  rawInput: unknown = {},
+  subject = 'config'
+): ConfigValidationResult {
+  const errors: string[] = [];
+  if (!isPlainObject(rawInput)) {
+    return {
+      ok: false,
+      errors: [`${subject}: expected object, got ${describeActualType(rawInput)}.`],
+    };
+  }
+  const value = validateValue(
+    {
+      type: 'object',
+      additionalProperties: schema.additionalProperties ?? false,
+      required: schema.required,
+      properties: schema.properties,
+    },
+    rawInput,
+    subject,
+    errors
+  ) as Record<string, unknown>;
+
+  if (errors.length > 0) {
+    return { ok: false, errors };
+  }
+  return { ok: true, value };
+}
+
+// -------------------------------------------------------------------------
+// Data schemas (JSON Schema subset) for values a model proposes, such as a task's structured output.
+// Unlike config schemas these follow JSON Schema defaults: extra object keys are allowed unless
+// `additionalProperties` is false, and no defaults are applied.
+// -------------------------------------------------------------------------
+
+export type JsonSchema = Readonly<Record<string, unknown>>;
+
+const JSON_SCHEMA_TYPES: ReadonlySet<string> = new Set([
+  'string',
+  'number',
+  'integer',
+  'boolean',
+  'array',
+  'object',
+  'null',
+]);
+
+/** Keywords `validateJsonValue` enforces, plus annotations it may safely ignore. */
+const SUPPORTED_JSON_SCHEMA_KEYWORDS: ReadonlySet<string> = new Set([
+  'type',
+  'enum',
+  'const',
+  'properties',
+  'required',
+  'additionalProperties',
+  'items',
+  'minItems',
+  'maxItems',
+  'minLength',
+  'maxLength',
+  'pattern',
+  'minimum',
+  'maximum',
+  '$schema',
+  '$id',
+  'title',
+  'description',
+  'examples',
+]);
+
+function jsonTypeOf(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) return 'array';
+  if (typeof value === 'number') return Number.isInteger(value) ? 'integer' : 'number';
+  return typeof value;
+}
+
+function jsonTypeMatches(type: string, value: unknown): boolean {
+  switch (type) {
+    case 'null':
+      return value === null;
+    case 'integer':
+      return typeof value === 'number' && Number.isInteger(value);
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'object':
+      return isPlainObject(value);
+    case 'array':
+      return Array.isArray(value);
+    default:
+      return typeof value === type;
+  }
+}
+
+function jsonEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const bArr = b as unknown[];
+    return a.length === bArr.length && a.every((item, i) => jsonEqual(item, bArr[i]));
+  }
+  const aKeys = Object.keys(a);
+  const bObj = b as Record<string, unknown>;
+  return (
+    aKeys.length === Object.keys(bObj).length &&
+    aKeys.every((k) => Object.hasOwn(bObj, k) && jsonEqual((a as Record<string, unknown>)[k], bObj[k]))
+  );
+}
+
+/**
+ * Lists every place `schema` uses something `validateJsonValue` cannot enforce (an unknown keyword
+ * such as `anyOf` or `$ref`, or a malformed value). A schema with findings must be refused up front:
+ * silently skipping a keyword would accept values the schema author meant to reject.
+ */
+export function findUnsupportedJsonSchema(schema: unknown, path = '$'): readonly string[] {
+  const issues: string[] = [];
+  const visit = (node: unknown, at: string): void => {
+    if (!isPlainObject(node)) {
+      issues.push(`${at}: schema must be an object.`);
+      return;
+    }
+    for (const key of Object.keys(node)) {
+      if (!SUPPORTED_JSON_SCHEMA_KEYWORDS.has(key)) issues.push(`${at}: unsupported keyword "${key}".`);
+    }
+    if (Array.isArray(node.type) && node.type.length === 0) {
+      issues.push(`${at}.type: type list must not be empty.`);
+    }
+    const types = node.type === undefined ? [] : Array.isArray(node.type) ? node.type : [node.type];
+    for (const t of types) {
+      if (typeof t !== 'string' || !JSON_SCHEMA_TYPES.has(t)) {
+        issues.push(`${at}.type: unknown type ${JSON.stringify(t)}.`);
+      }
+    }
+    if (node.enum !== undefined && !Array.isArray(node.enum)) issues.push(`${at}.enum: must be an array.`);
+    if (node.required !== undefined) {
+      if (!Array.isArray(node.required) || node.required.some((r) => typeof r !== 'string')) {
+        issues.push(`${at}.required: must be an array of strings.`);
+      }
+    }
+    for (const numKey of ['minItems', 'maxItems', 'minLength', 'maxLength', 'minimum', 'maximum']) {
+      if (node[numKey] !== undefined && (typeof node[numKey] !== 'number' || !Number.isFinite(node[numKey]))) {
+        issues.push(`${at}.${numKey}: must be a finite number.`);
+      }
+    }
+    if (node.pattern !== undefined) {
+      if (typeof node.pattern !== 'string') {
+        issues.push(`${at}.pattern: must be a string.`);
+      } else {
+        try {
+          new RegExp(node.pattern);
+        } catch {
+          issues.push(`${at}.pattern: invalid regular expression.`);
+        }
+      }
+    }
+    if (node.properties !== undefined) {
+      if (!isPlainObject(node.properties)) {
+        issues.push(`${at}.properties: must be an object.`);
+      } else {
+        for (const [k, child] of Object.entries(node.properties)) visit(child, `${at}.properties.${k}`);
+      }
+    }
+    if (node.items !== undefined) visit(node.items, `${at}.items`);
+    if (node.additionalProperties !== undefined && typeof node.additionalProperties !== 'boolean') {
+      visit(node.additionalProperties, `${at}.additionalProperties`);
+    }
+  };
+  visit(schema, path);
+  return issues;
+}
+
+/**
+ * Validates a JSON value against a schema accepted by `findUnsupportedJsonSchema`.
+ * Returns one message per violation; an empty list means the value matches.
+ */
+export function validateJsonValue(schema: JsonSchema, value: unknown, path = '$'): readonly string[] {
+  const errors: string[] = [];
+  const visit = (node: JsonSchema, v: unknown, at: string): void => {
+    if (node.type !== undefined) {
+      const types = (Array.isArray(node.type) ? node.type : [node.type]) as string[];
+      if (!types.some((t) => jsonTypeMatches(t, v))) {
+        errors.push(`${at}: expected ${types.join(' or ')}, got ${jsonTypeOf(v)}.`);
+        return;
+      }
+    }
+    if (Array.isArray(node.enum) && !node.enum.some((option) => jsonEqual(option, v))) {
+      errors.push(`${at}: value ${JSON.stringify(v)} is not one of ${JSON.stringify(node.enum)}.`);
+    }
+    if ('const' in node && !jsonEqual(node.const, v)) {
+      errors.push(`${at}: value must equal ${JSON.stringify(node.const)}.`);
+    }
+    if (typeof v === 'string') {
+      if (typeof node.minLength === 'number' && v.length < node.minLength) {
+        errors.push(`${at}: length ${v.length} is less than minLength ${node.minLength}.`);
+      }
+      if (typeof node.maxLength === 'number' && v.length > node.maxLength) {
+        errors.push(`${at}: length ${v.length} is greater than maxLength ${node.maxLength}.`);
+      }
+      if (typeof node.pattern === 'string' && !new RegExp(node.pattern).test(v)) {
+        errors.push(`${at}: value ${JSON.stringify(v)} does not match pattern ${node.pattern}.`);
+      }
+    }
+    if (typeof v === 'number') {
+      if (typeof node.minimum === 'number' && v < node.minimum) {
+        errors.push(`${at}: value ${v} is less than minimum ${node.minimum}.`);
+      }
+      if (typeof node.maximum === 'number' && v > node.maximum) {
+        errors.push(`${at}: value ${v} is greater than maximum ${node.maximum}.`);
+      }
+    }
+    if (Array.isArray(v)) {
+      if (typeof node.minItems === 'number' && v.length < node.minItems) {
+        errors.push(`${at}: ${v.length} items is less than minItems ${node.minItems}.`);
+      }
+      if (typeof node.maxItems === 'number' && v.length > node.maxItems) {
+        errors.push(`${at}: ${v.length} items is greater than maxItems ${node.maxItems}.`);
+      }
+      if (isPlainObject(node.items)) {
+        v.forEach((item, i) => visit(node.items as JsonSchema, item, `${at}[${i}]`));
+      }
+    }
+    if (isPlainObject(v)) {
+      const props = isPlainObject(node.properties) ? (node.properties as Record<string, JsonSchema>) : {};
+      for (const req of Array.isArray(node.required) ? (node.required as string[]) : []) {
+        if (!Object.hasOwn(v, req) || v[req] === undefined) errors.push(`${at}.${req}: missing required property.`);
+      }
+      for (const [k, child] of Object.entries(v)) {
+        if (Object.hasOwn(props, k)) {
+          visit(props[k]!, child, `${at}.${k}`);
+        } else if (node.additionalProperties === false) {
+          errors.push(`${at}.${k}: unexpected property.`);
+        } else if (isPlainObject(node.additionalProperties)) {
+          visit(node.additionalProperties as JsonSchema, child, `${at}.${k}`);
+        }
+      }
+    }
+  };
+  visit(schema, value, path);
+  return errors;
+}
+
+/**
+ * Validates that every `default` declared inside a `ConfigSchema` satisfies its own property schema.
+ */
+export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'configSchema'): readonly string[] {
+  const errors: string[] = [];
+  const checkProp = (prop: ConfigPropertySchema, path: string): void => {
+    if ('default' in prop && prop.default !== undefined) {
+      validateValue(prop, prop.default, `${path}.default`, errors);
+    }
+    if (prop.items) checkProp(prop.items, `${path}.items`);
+    if (prop.properties) {
+      for (const [k, child] of Object.entries(prop.properties)) {
+        checkProp(child, `${path}.properties.${k}`);
+      }
+    }
+  };
+  for (const [k, prop] of Object.entries(schema.properties ?? {})) {
+    checkProp(prop, `${subject}.properties.${k}`);
+  }
+  return errors;
+}

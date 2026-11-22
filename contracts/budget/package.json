@@ -1,0 +1,18 @@
+{
+  "name": "@nsym/contract-budget",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Hierarchical step/time/cost limits, atomic reservations, and kill switch.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "@nsym/testkit",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "Deterministic test runtime, FakeClock, SeqIdGenerator, FaultInjector, and baseplate fixtures.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/kernel": "^0.1.0",
+    "@nsym/loader": "^0.1.0",
+    "@nsym/contract-levels": "^0.1.0"
+  },
+  "devDependencies": {
+    "@nsym/contract-executor": "^0.1.0",
+    "@nsym/contract-store": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/contract-tools": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/engine-bus-inproc": "^0.1.0"
+  }
+}

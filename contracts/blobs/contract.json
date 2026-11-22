@@ -1,0 +1,12 @@
+{
+  "port": "blobs@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Content-addressed (SHA-256) immutable binary/text storage.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "content-addressed",
+    "durable"
+  ]
+}

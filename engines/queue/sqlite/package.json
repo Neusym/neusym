@@ -1,0 +1,24 @@
+{
+  "name": "@nsym/engine-queue-sqlite",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./engine.json": "./engine.json"
+  },
+  "description": "Durable leased work queue kept in the local store's database: jobs are store documents changed by compare-and-set.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-queue": "^0.1.0",
+    "@nsym/contract-store": "^0.1.0"
+  },
+  "devDependencies": {
+    "@nsym/engine-store-sqlite": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0"
+  }
+}

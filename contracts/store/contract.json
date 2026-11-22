@@ -1,0 +1,16 @@
+{
+  "port": "store@1",
+  "kind": "engine",
+  "rules": [
+    "Z9"
+  ],
+  "hasContractSuite": true,
+  "description": "Atomic store.commit(), declared indexes, tenant-scoped views, fencing epochs, recovery mode.",
+  "slotKind": "kernel-slot",
+  "capabilities": [
+    "durable",
+    "fencing",
+    "dialect:sqlite",
+    "dialect:postgres"
+  ]
+}

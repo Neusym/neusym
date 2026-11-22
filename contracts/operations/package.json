@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-operations",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "External effect journal (PREPARED..CONFIRMED/REJECTED/UNKNOWN) and outcome reconciliation.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}

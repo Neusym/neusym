@@ -1,0 +1,23 @@
+{
+  "port": "retrieval@1",
+  "kind": "kit",
+  "rules": [
+    "Z11",
+    "Z12"
+  ],
+  "hasContractSuite": false,
+  "description": "Hybrid search, reranking, and scope-aware retrieval cache (Z11/Z12).",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "retrieval.search",
+      "phases": {
+        "collect": [
+          "retrieve"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Collectors contributing candidate facts to retrieval search. Input: { query, limit? }."
+    }
+  ]
+}

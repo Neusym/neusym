@@ -1,0 +1,35 @@
+{
+  "id": "outbox",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review",
+    "capabilities": {
+      "store@1": [
+        "durable",
+        "fencing"
+      ]
+    }
+  },
+  "status": "shelved",
+  "when": "Shelved: store saves events atomically and bus delivers them via event_cursors; revisit only if relaying to an external broker (Kafka/NATS).",
+  "provides": [],
+  "requires": [
+    "tasks@1",
+    "queue@1",
+    "identity@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

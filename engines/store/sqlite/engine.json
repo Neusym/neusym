@@ -1,0 +1,27 @@
+{
+  "id": "store-sqlite",
+  "version": "0.1.0",
+  "port": "store@1",
+  "profile": "local",
+  "network": false,
+  "capabilities": [
+    "durable",
+    "fencing",
+    "dialect:sqlite"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "path"
+    ],
+    "properties": {
+      "path": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "description": "Built-in node:sqlite in WAL mode with synchronous=FULL set on connection open."
+}

@@ -1,0 +1,29 @@
+{
+  "id": "search-vector",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "status": "optional",
+  "when": "Keyword search misses semantic matches (requires engines/embedding).",
+  "provides": [],
+  "requires": [
+    "scopes@1",
+    "index@1",
+    "embedding@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

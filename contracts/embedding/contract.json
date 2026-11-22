@@ -1,0 +1,11 @@
+{
+  "port": "embedding@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Versioned text-to-vector embedding interface (by-need for semantic search).",
+  "slotKind": "service-port",
+  "capabilities": [
+    "vectors"
+  ]
+}

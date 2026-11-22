@@ -1,0 +1,17 @@
+{
+  "id": "blobs-memory",
+  "version": "0.1.0",
+  "port": "blobs@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "content-addressed"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "In-memory SHA-256 content-addressed blob store for CI."
+}

@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { buildStoreContractCases } from '@nsym/contract-store';
+import { createSqliteStore } from '../src/index.js';
+
+/** The package root, from `dist/test`. */
+const PKG_ROOT = fileURLToPath(new URL('../..', import.meta.url));
+
+function createClock() {
+  let ms = 1_767_225_600_000;
+  return {
+    nowMs: () => ms,
+    nowIso: () => new Date(ms).toISOString(),
+    advance: (d: number) => {
+      ms += d;
+    },
+  };
+}
+
+function createIds() {
+  let n = 0;
+  return { next: (p = 'id') => `${p}_${++n}` };
+}
+
+describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () => {
+  const cases = buildStoreContractCases(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-'));
+    const clock = createClock();
+    const ids = createIds();
+    const store = createSqliteStore({ path: join(dir, 'state.db'), clock, ids });
+    return {
+      store,
+      clock,
+      ids,
+      cleanup: () => rmSync(dir, { recursive: true, force: true }),
+    };
+  });
+
+  for (const c of cases) {
+    it(c.name, () => c.run());
+  }
+
+  it('enforces WAL + synchronous=FULL + foreign_keys=ON and persists state across reopen', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-dur-'));
+    const dbPath = join(dir, 'durable.db');
+    try {
+      const clock = createClock();
+      const ids = createIds();
+      const s1 = createSqliteStore({ path: dbPath, clock, ids });
+      const jm = s1.inspectPragma('journal_mode') as { journal_mode: string };
+      const sync = s1.inspectPragma('synchronous') as { synchronous: number };
+      const fk = s1.inspectPragma('foreign_keys') as { foreign_keys: number };
+      assert.equal(jm.journal_mode.toLowerCase(), 'wal');
+      assert.equal(sync.synchronous, 2); // FULL
+      assert.equal(fk.foreign_keys, 1);
+
+      s1.registerCollections([{ name: 'runs', indexes: [{ name: 'by_task', fields: ['taskId'] }] }]);
+      const before = await s1.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'runs', id: 'run-1', data: { taskId: 't-1', step: 2 } }],
+      });
+      await s1.close();
+
+      // Reopen in fresh instance simulating process restart
+      const s2 = createSqliteStore({ path: dbPath, clock, ids });
+      s2.registerCollections([{ name: 'runs', indexes: [{ name: 'by_task', fields: ['taskId'] }] }]);
+      const loaded = await s2.get('t1', 'runs', 'run-1');
+      assert.equal(loaded?.version, 1);
+      assert.deepEqual(loaded?.data, { taskId: 't-1', step: 2 });
+
+      // commitSeq is persisted: it keeps increasing after a restart instead of starting over
+      const after = await s2.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'runs', id: 'run-2', data: { taskId: 't-1', step: 3 } }],
+      });
+      assert.ok(after.commitSeq > before.commitSeq, `commitSeq ${after.commitSeq} must exceed ${before.commitSeq}`);
+      await s2.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('upgrades a schema v2 database in place: old events and cursors keep working, new events carry actor, cause and depth', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-v2-'));
+    const dbPath = join(dir, 'old.db');
+    try {
+      // A database as schema v2 left it, with one event and one consumer's cursor
+      const old = new DatabaseSync(dbPath);
+      old.exec(readFileSync(join(PKG_ROOT, 'migrations', '001_init.sql'), 'utf8'));
+      old.exec(readFileSync(join(PKG_ROOT, 'migrations', '002_event_run_context.sql'), 'utf8'));
+      old.exec(
+        `INSERT INTO events (id, type, source, tenant_id, trace_id, run_id, payload_json, occurred_at)
+         VALUES ('evt-old', 'a.happened', 'p1', 't1', 'tr-1', 'run-1', '{}', '2026-01-01T00:00:00.000Z')`
+      );
+      old.exec(`INSERT INTO event_cursors (tenant_id, consumer_id, last_seq, updated_at) VALUES ('t1', 'kit:x', 1, 'now')`);
+      old.close();
+
+      const store = createSqliteStore({ path: dbPath, clock: createClock(), ids: createIds() });
+      const [kept] = await store.readEvents({ tenantId: 't1', runId: 'run-1' });
+      assert.equal(kept?.id, 'evt-old');
+      assert.deepStrictEqual([kept?.actorId, kept?.causationId, kept?.depth], [undefined, undefined, undefined]);
+      // The existing consumer keeps its place even if it now asks to start at the head
+      assert.equal(await store.registerConsumer('kit:x', 'latest'), 0);
+      assert.equal(await store.getCursor('t1', 'kit:x'), 1);
+
+      const res = await store.commit({
+        tenantId: 't1',
+        events: [{ type: 'b.happened', source: 'p2', traceId: 'tr-1', actorId: 'u1', causationId: 'evt-old', depth: 1, payload: {} }],
+      });
+      assert.deepStrictEqual([res.events[0]!.actorId, res.events[0]!.causationId, res.events[0]!.depth], ['u1', 'evt-old', 1]);
+      assert.equal((await store.readEvents({ tenantId: 't1', causationId: 'evt-old' })).length, 1);
+      // Schema v4: events carry a session and a capture level, and read back by session
+      await store.commit({
+        tenantId: 't1',
+        events: [{ type: 'c.happened', source: 'p2', traceId: 'tr-2', sessionId: 'ses-1', capture: 'metadata', payload: {} }],
+      });
+      const bySession = await store.readEvents({ tenantId: 't1', sessionId: 'ses-1' });
+      assert.deepStrictEqual(bySession.map((e) => [e.type, e.sessionId, e.capture]), [['c.happened', 'ses-1', 'metadata']]);
+      assert.equal(kept?.sessionId, undefined);
+      await store.close();
+
+      const check = new DatabaseSync(dbPath);
+      const version = check.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get() as { value: string };
+      check.close();
+      assert.equal(version.value, '4');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

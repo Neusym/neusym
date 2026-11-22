@@ -1,0 +1,16 @@
+{
+  "name": "@nsym/kit-scheduler",
+  "version": "0.1.0",
+  "type": "module",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-budget": "^0.1.0",
+    "@nsym/contract-identity": "^0.1.0",
+    "@nsym/contract-queue": "^0.1.0",
+    "@nsym/contract-scheduler": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0"
+  },
+  "exports": {
+    "./kit.json": "./kit.json"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "port": "workers@1",
+  "kind": "kit",
+  "audience": "host",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Host-only: runs queued tasks for every tenant, each under a context the kernel issues for the task's own tenant, actor and event origin.",
+  "capabilities": []
+}

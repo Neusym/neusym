@@ -1,0 +1,28 @@
+{
+  "id": "blackboard",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "status": "optional",
+  "when": "Specialists coordinate via leased claims on a shared evidence board.",
+  "provides": [],
+  "requires": [
+    "budget@1",
+    "tasks@1"
+  ],
+  "optional": [],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

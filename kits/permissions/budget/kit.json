@@ -1,0 +1,73 @@
+{
+  "id": "budget",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "budget@1"
+  ],
+  "requires": [],
+  "optional": [],
+  "owns": [
+    "budget_ledger"
+  ],
+  "collections": [
+    {
+      "name": "budget_ledgers",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "scopeId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "harness.step",
+      "kind": "guard",
+      "stage": "step-budget",
+      "phase": "budget",
+      "optional": true
+    },
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "action-budget",
+      "phase": "budget"
+    },
+    {
+      "point": "delegation.spawn",
+      "kind": "guard",
+      "stage": "delegation-budget",
+      "phase": "budget",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "budget.exceeded",
+      "kill_switch.changed"
+    ],
+    "listens": [
+      "model.called"
+    ]
+  },
+  "authorityFor": [
+    "delegation.spawn"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "killSwitchDefault": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

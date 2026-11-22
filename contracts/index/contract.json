@@ -1,0 +1,14 @@
+{
+  "port": "index@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Tenant- and scope-aware full-text (and optional vector) search index.",
+  "slotKind": "service-port",
+  "capabilities": [
+    "durable",
+    "fts",
+    "vector",
+    "scope-filter"
+  ]
+}

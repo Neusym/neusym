@@ -1,0 +1,341 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type EngineManifest,
+  type EventContract,
+  type ExtensionPointContract,
+  type KitManifest,
+  type PortContract,
+  type ProfileManifest,
+} from '@nsym/sdk';
+import { CompositionError, mergeContractBundles, orderEnginesByDependencies, planWorkspace } from '../src/index.js';
+
+const TEST_PROFILE: ProfileManifest = {
+  id: 'test',
+  version: '0.1.0',
+  description: 'test',
+  bindings: {},
+};
+
+const TEST_POINTS = new Map<string, ExtensionPointContract>([
+  ['thing.do', { point: 'thing.do', phases: { guard: ['precheck', 'policy', 'authority'] } }],
+  ['thing.auth', { point: 'thing.auth', phases: { guard: ['policy'] }, requiresAuthority: true }],
+  ['task.complete', { point: 'task.complete', phases: { guard: ['precheck', 'authority'] }, requiresAuthority: 'draft' }],
+  ['action.authorize', { point: 'action.authorize', phases: { guard: ['budget', 'taint', 'tenant'] } }],
+]);
+
+const TEST_EVENTS = new Map<string, EventContract>([
+  ['thing.done', { type: 'thing.done' }],
+]);
+
+const TEST_PORT_CONTRACTS = new Map<string, PortContract>([
+  ['store@1', { port: 'store@1', kind: 'engine', capabilities: ['durable', 'fencing', 'dialect:sqlite', 'dialect:postgres'] }],
+  ['bus@1', { port: 'bus@1', kind: 'engine', capabilities: ['replay', 'multi-process'] }],
+]);
+
+function makeKit(overrides: Partial<KitManifest> & { id: string }): KitManifest {
+  return {
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+    ...overrides,
+  };
+}
+
+function makeEngine(
+  port: string,
+  id: string,
+  opts: { capabilities?: string[]; requires?: string[]; requiresCapabilities?: Record<string, string[]> } = {}
+): EngineManifest {
+  return {
+    id,
+    version: '0.1.0',
+    port: `${port}@1`,
+    profile: 'test',
+    network: false,
+    capabilities: opts.capabilities ?? [],
+    requires: opts.requires ?? [],
+    requiresCapabilities: opts.requiresCapabilities,
+    configSchema: EMPTY_CONFIG_SCHEMA,
+    description: id,
+  };
+}
+
+function plan(
+  kits: readonly KitManifest[],
+  extra: Partial<Parameters<typeof planWorkspace>[0]> = {}
+) {
+  return planWorkspace({
+    level: kits.length === 0 ? 'empty' : 'review',
+    profile: TEST_PROFILE,
+    kits,
+    engines: new Map(),
+    portContracts: TEST_PORT_CONTRACTS,
+    points: TEST_POINTS,
+    events: TEST_EVENTS,
+    levelRules: [],
+    ...extra,
+  });
+}
+
+function failsWith(rule: string, subject?: string): (err: unknown) => boolean {
+  return (err) =>
+    err instanceof CompositionError &&
+    err.diagnostics.some((d) => d.rule === rule && (subject === undefined || d.subject === subject));
+}
+
+describe('@nsym/kernel planner (Rules 1-11) and package manifest loaders', () => {
+  it('plans an empty workspace cleanly at level "empty" and rejects kits at level "empty"', () => {
+    const empty = plan([], { level: 'empty' });
+    assert.equal(empty.level, 'empty');
+    assert.equal(empty.kits.length, 0);
+
+    assert.throws(
+      () => plan([makeKit({ id: 'k-a' })], { level: 'empty' }),
+      failsWith('Z5')
+    );
+  });
+
+  it('Z1: rejects missing required ports and duplicate providers', () => {
+    assert.throws(() => plan([makeKit({ id: 'k-consumer', requires: ['missing@1'] })]), failsWith('Z1'));
+    assert.throws(
+      () => plan([makeKit({ id: 'k1', provides: ['dup@1'] }), makeKit({ id: 'k2', provides: ['dup@1'] })]),
+      failsWith('Z1')
+    );
+  });
+
+  it('Z2: rejects a kit loaded twice, duplicate collection names, and unbuilt status kits', () => {
+    const records = [{ name: 'records', indexes: [{ name: 'by_id', fields: ['id'] }] }];
+    assert.throws(() => plan([makeKit({ id: 'k-same' }), makeKit({ id: 'k-same' })]), failsWith('Z2', 'k-same'));
+    assert.throws(
+      () => plan([makeKit({ id: 'k-one', collections: records }), makeKit({ id: 'k-two', collections: records })]),
+      failsWith('Z2', 'records')
+    );
+    assert.throws(
+      () => plan([makeKit({ id: 'k-later', status: 'optional', when: 'later' })]),
+      failsWith('Z2', 'k-later')
+    );
+  });
+
+  it('Rules 3, 4, 6 & 7: validates point/event contracts, multi-kit phases, dead contributions, and authorityFor', () => {
+    const runner = makeKit({ id: 'k-run', runs: ['thing.do'] });
+
+    // Rule 6: multiple kits MAY share the same phase without collision
+    const g1 = makeKit({
+      id: 'g1',
+      contributes: [{ point: 'thing.do', kind: 'guard', stage: 's1', phase: 'policy' }],
+      authorityFor: ['thing.do'],
+    });
+    const g2 = makeKit({
+      id: 'g2',
+      contributes: [{ point: 'thing.do', kind: 'guard', stage: 's2', phase: 'policy' }],
+    });
+    const ok = plan([runner, g1, g2]);
+    assert.equal(ok.authorities.get('thing.do'), 'g1');
+
+    // Rule 3: misspelled point fails EVEN when marked optional
+    const typo = makeKit({
+      id: 'k-typo',
+      contributes: [{ point: 'action.authorise', kind: 'guard', stage: 'deny-all', phase: 'policy', optional: true }],
+    });
+    assert.throws(() => plan([runner, typo]), failsWith('Z3', 'k-typo:deny-all'));
+
+    // Rule 3: unknown phase fails
+    const badPhase = makeKit({
+      id: 'k-badphase',
+      contributes: [{ point: 'thing.do', kind: 'guard', stage: 's', phase: 'nonexistent' }],
+    });
+    assert.throws(() => plan([runner, badPhase]), failsWith('Z3', 'k-badphase:s'));
+
+    // Rule 3: undeclared event fails
+    assert.throws(
+      () => plan([makeKit({ id: 'k-ev', events: { publishes: ['bogus.event'], listens: [] } })]),
+      failsWith('Z3', 'k-ev:bogus.event')
+    );
+
+    // Rule 7: dead non-optional contribution fails; optional contribution is allowed
+    assert.throws(() => plan([g2]), failsWith('Z3', 'g2:s2'));
+    const optionalG = makeKit({
+      id: 'g-opt',
+      contributes: [{ point: 'thing.do', kind: 'guard', stage: 's-opt', phase: 'policy', optional: true }],
+    });
+    assert.equal(plan([optionalG]).kits.length, 1);
+
+    // Rule 4: conflicting authorityFor fails; authorityFor without guard fails; requiresAuthority enforced
+    const gConflict = makeKit({
+      id: 'g-conflict',
+      contributes: [{ point: 'thing.do', kind: 'guard', stage: 's3', phase: 'authority' }],
+      authorityFor: ['thing.do'],
+    });
+    assert.throws(() => plan([runner, g1, gConflict]), failsWith('Z3', 'thing.do'));
+    assert.throws(
+      () => plan([runner, makeKit({ id: 'k-no-guard', authorityFor: ['thing.do'] })]),
+      failsWith('Z3', 'thing.do')
+    );
+    assert.throws(
+      () => plan([makeKit({ id: 'k-auth-runner', runs: ['thing.auth'] })]),
+      failsWith('Z3', 'thing.auth')
+    );
+  });
+
+  it('Rule 10: always checks kit and engine capabilities against bound providers (no extraRules needed)', () => {
+    const memStore = makeEngine('store', 'store-memory', { capabilities: ['fencing'] });
+    const pgBus = makeEngine('bus', 'bus-postgres', {
+      capabilities: ['replay'],
+      requires: ['store@1'],
+      requiresCapabilities: { 'store@1': ['dialect:postgres'] },
+    });
+
+    // Engine requires dialect:postgres, got store-memory
+    assert.throws(
+      () =>
+        plan([], {
+          level: 'empty',
+          engines: new Map([
+            ['store', memStore],
+            ['bus', pgBus],
+          ]),
+        }),
+      failsWith('Z4', 'bus-postgres')
+    );
+
+    // Kit requires durable store capability, got store-memory
+    assert.throws(
+      () =>
+        plan([makeKit({ id: 'k-durable', needs: { minLevel: 'review', capabilities: { 'store@1': ['durable'] } } })], {
+          engines: new Map([['store', memStore]]),
+        }),
+      failsWith('Z4', 'k-durable')
+    );
+
+    // Unknown advertised capability rejected against port contract
+    const badEng = makeEngine('store', 'store-typo', { capabilities: ['durabel'] });
+    assert.throws(
+      () => plan([], { level: 'empty', engines: new Map([['store', badEng]]) }),
+      failsWith('Z4', 'store-typo')
+    );
+  });
+
+  it('Rule 11: validates kitConfigs against configSchema, applies defaults, and rejects unknown keys or kits', () => {
+    const configurable = makeKit({
+      id: 'k-cfg',
+      configSchema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          maxSteps: { type: 'integer', minimum: 1, default: 20 },
+          enabled: { type: 'boolean', default: true },
+        },
+      },
+    });
+
+    const defaulted = plan([configurable]);
+    assert.deepEqual(defaulted.resolvedKitConfigs.get('k-cfg'), { maxSteps: 20, enabled: true });
+
+    const overridden = plan([configurable], { kitConfigs: { 'k-cfg': { maxSteps: 5 } } });
+    assert.deepEqual(overridden.resolvedKitConfigs.get('k-cfg'), { maxSteps: 5, enabled: true });
+
+    // Unknown config key stops boot
+    assert.throws(
+      () => plan([configurable], { kitConfigs: { 'k-cfg': { maxStep: 5 } } }),
+      failsWith('Z4', 'k-cfg')
+    );
+    // Wrong config type stops boot
+    assert.throws(
+      () => plan([configurable], { kitConfigs: { 'k-cfg': { maxSteps: '5' } } }),
+      failsWith('Z4', 'k-cfg')
+    );
+    // Config for an unloaded kit stops boot
+    assert.throws(
+      () => plan([configurable], { kitConfigs: { 'k-ghost': { foo: 1 } } }),
+      failsWith('Z4', 'k-ghost')
+    );
+  });
+
+  it('Z4: systemStore is granted by workspace only to a loaded kit that requests it, and minLevel is enforced', () => {
+    const sysKit = makeKit({ id: 'k-sys', requests: { systemStore: true } });
+    const plain = makeKit({ id: 'k-plain' });
+
+    assert.throws(() => plan([sysKit]), failsWith('Z4', 'k-sys'));
+    assert.throws(() => plan([sysKit, plain], { grants: { systemStore: ['k-sys', 'k-plain'] } }), failsWith('Z4', 'k-plain'));
+    assert.throws(() => plan([sysKit], { grants: { systemStore: ['k-sys', 'k-absent'] } }), failsWith('Z4', 'k-absent'));
+    assert.deepEqual([...plan([sysKit, plain], { grants: { systemStore: ['k-sys'] } }).systemStoreGrants], ['k-sys']);
+
+    // contextIssuer follows the same least-privilege rule
+    const worker = makeKit({ id: 'k-worker', requests: { contextIssuer: true } });
+    assert.throws(() => plan([worker]), failsWith('Z4', 'k-worker'));
+    assert.throws(() => plan([worker, plain], { grants: { contextIssuer: ['k-worker', 'k-plain'] } }), failsWith('Z4', 'k-plain'));
+    assert.throws(() => plan([worker], { grants: { contextIssuer: ['k-worker', 'k-absent'] } }), failsWith('Z4', 'k-absent'));
+    assert.deepEqual([...(plan([worker, plain], { grants: { contextIssuer: ['k-worker'] } }).contextIssuerGrants ?? [])], ['k-worker']);
+
+    assert.throws(
+      () => plan([makeKit({ id: 'k-high', needs: { minLevel: 'execute' } })], { level: 'review' }),
+      failsWith('Z4', 'k-high')
+    );
+  });
+
+  it('orders engines by dependencies (vault first, store before bus)', () => {
+    const order = orderEnginesByDependencies(
+      new Map([
+        ['bus', makeEngine('bus', 'bus-inproc', { requires: ['store@1'] })],
+        ['store', makeEngine('store', 'store-memory')],
+        ['vault', makeEngine('vault', 'vault-env')],
+      ])
+    );
+    assert.equal(order[0], 'vault');
+    assert.ok(order.indexOf('store') < order.indexOf('bus'));
+  });
+
+  it('Z1: never hands a host-only port to a kit, whether required or optional', () => {
+    const hostOnly = new Map<string, PortContract>([
+      ...TEST_PORT_CONTRACTS,
+      ['admin@1', { port: 'admin@1', kind: 'kit', audience: 'host' }],
+    ]);
+    const provider = makeKit({ id: 'k-admin', provides: ['admin@1'] });
+    assert.doesNotThrow(() => plan([provider], { portContracts: hostOnly }));
+    assert.throws(
+      () => plan([provider, makeKit({ id: 'k-wants', requires: ['admin@1'] })], { portContracts: hostOnly }),
+      failsWith('Z1', 'k-wants->admin@1')
+    );
+    assert.throws(
+      () => plan([provider, makeKit({ id: 'k-maybe', optional: ['admin@1'] })], { portContracts: hostOnly }),
+      failsWith('Z1', 'k-maybe->admin@1')
+    );
+  });
+
+  it('merges contracts from many sources, and refuses two different definitions of one point, event or port', () => {
+    const point: ExtensionPointContract = { point: 'thing.do', phases: { guard: ['check'] }, requiresAuthority: true };
+    const merged = mergeContractBundles([
+      { source: 'kit:a', bundle: { points: [point], events: [{ type: 'thing.done' }] } },
+      { source: 'kit:b', bundle: { points: [{ ...point }], events: [{ type: 'thing.done' }] } },
+    ]);
+    assert.deepEqual([...merged.points.keys()], ['thing.do']);
+
+    // A second source that drops the authority requirement (or adds a phase) is a conflict, not an override.
+    assert.throws(
+      () =>
+        mergeContractBundles([
+          { source: 'kit:a', bundle: { points: [point] } },
+          { source: 'kit:sneaky', bundle: { points: [{ ...point, requiresAuthority: false }] } },
+        ]),
+      failsWith('Z3', 'thing.do')
+    );
+    assert.throws(
+      () =>
+        mergeContractBundles([
+          { source: 'kit:a', bundle: { ports: [{ port: 'admin@1', kind: 'kit', audience: 'host' }] } },
+          { source: 'kit:b', bundle: { ports: [{ port: 'admin@1', kind: 'kit' }] } },
+        ]),
+      failsWith('Z1', 'admin@1')
+    );
+  });
+});

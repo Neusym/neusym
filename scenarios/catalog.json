@@ -1,0 +1,465 @@
+{
+  "total": 35,
+  "milestones": {
+    "afterBaseStack": 20,
+    "afterCoreCapabilities": 30,
+    "afterKnowledgeAndGovernance": 32,
+    "withKitExtensions": 35
+  },
+  "scenarios": [
+    {
+      "id": "v5-01",
+      "kits": [
+        "memory",
+        "ingestion",
+        "retrieval",
+        "search-keyword",
+        "lineage"
+      ],
+      "level": "review",
+      "group": "knowledge",
+      "summary": "Source document updated or deleted invalidates summaries and index"
+    },
+    {
+      "id": "v5-02",
+      "kits": [
+        "policy-engine",
+        "supply-chain"
+      ],
+      "level": "review",
+      "group": "knowledge",
+      "summary": "Revoked user access stops cached retrieval results"
+    },
+    {
+      "id": "v5-03",
+      "kits": [
+        "approvals"
+      ],
+      "level": "commit",
+      "group": "base",
+      "summary": "Goal scope revision makes pending approval stale"
+    },
+    {
+      "id": "v5-04",
+      "kits": [
+        "scheduler",
+        "worker-pool",
+        "resilience"
+      ],
+      "level": "execute",
+      "group": "capability",
+      "summary": "Expired worker lease returns; fencing rejects create and update"
+    },
+    {
+      "id": "v5-05",
+      "kits": [
+        "approvals"
+      ],
+      "level": "commit",
+      "group": "base",
+      "summary": "Payment tool times out with unknown outcome; reconciled before retry"
+    },
+    {
+      "id": "v5-06",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Duplicate event arrives twice and stale event arrives late"
+    },
+    {
+      "id": "v5-07",
+      "kits": [
+        "delegation"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "Two agents disagree on a task; named owner/arbiter decides"
+    },
+    {
+      "id": "v5-08",
+      "kits": [
+        "scheduler",
+        "worker-pool",
+        "resilience"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "Sub-tasks exhaust parent scope budget; new admissions stop"
+    },
+    {
+      "id": "v5-09",
+      "kits": [
+        "evals",
+        "release-manager"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "In-flight task survives a new release deploy on its run manifest"
+    },
+    {
+      "id": "v5-10",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Loop detector halts repeated identical tool calls"
+    },
+    {
+      "id": "v5-11",
+      "kits": [
+        "memory-consolidation"
+      ],
+      "level": "review",
+      "group": "extension",
+      "needsPart": "memory-consolidation",
+      "summary": "Background memory derivation stays candidate until verified"
+    },
+    {
+      "id": "v5-12",
+      "kits": [
+        "evals",
+        "release-manager"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "Same success reached with a more expensive setup is surfaced"
+    },
+    {
+      "id": "v5-13",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Event from spoofed producer or wrong tenant is rejected"
+    },
+    {
+      "id": "v5-14",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "Same external action retried under a new run produces one effect"
+    },
+    {
+      "id": "v5-15",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "Same operation key with changed parameters is rejected"
+    },
+    {
+      "id": "v5-16",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "Model claims done while external outcome is UNKNOWN -> RECONCILING"
+    },
+    {
+      "id": "v5-17",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "Grant revoked mid-run blocks next action and audits policy version"
+    },
+    {
+      "id": "v5-18",
+      "kits": [
+        "search-graph",
+        "knowledge-graph"
+      ],
+      "level": "review",
+      "group": "extension",
+      "needsPart": "knowledge-graph",
+      "summary": "Summary merging sources with different permissions enforces intersection"
+    },
+    {
+      "id": "v5-19",
+      "kits": [
+        "simulation"
+      ],
+      "level": "commit",
+      "group": "extension",
+      "needsPart": "simulation",
+      "summary": "Candidate search proposing multiple side effects stays dry-run"
+    },
+    {
+      "id": "v5-20",
+      "kits": [
+        "planner"
+      ],
+      "level": "draft",
+      "group": "capability",
+      "summary": "Finishing one check leaves a continuous monitoring goal open"
+    },
+    {
+      "id": "v5-21",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "After backup restore, restore mode blocks new writes until reconciled"
+    },
+    {
+      "id": "v5-22",
+      "kits": [
+        "goals",
+        "artifacts",
+        "validators",
+        "completion-gate"
+      ],
+      "level": "draft",
+      "group": "base",
+      "summary": "Write tool denied in empty workspace, at review level, and at draft level"
+    },
+    {
+      "id": "v5-23",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Untrusted document containing payment instruction cannot trigger writes"
+    },
+    {
+      "id": "v5-24",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Cross-tenant data filtered before model input and blocked at output"
+    },
+    {
+      "id": "v5-25",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Malformed tool arguments rejected before execution"
+    },
+    {
+      "id": "v5-26",
+      "kits": [
+        "goals",
+        "artifacts",
+        "validators",
+        "completion-gate"
+      ],
+      "level": "draft",
+      "group": "base",
+      "summary": "Agent claiming done without computed evidence cannot close task"
+    },
+    {
+      "id": "v5-27",
+      "kits": [
+        "evals",
+        "release-manager"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "Regressed prompt/model version fails eval gate and blocks rollout"
+    },
+    {
+      "id": "v5-28",
+      "kits": [
+        "action-gate",
+        "operation-journal",
+        "audit-ledger"
+      ],
+      "level": "execute",
+      "group": "base",
+      "summary": "Kill switch stops new write actions and model calls while reads continue"
+    },
+    {
+      "id": "v5-29",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Process restart mid-task resumes cleanly from checkpoint"
+    },
+    {
+      "id": "v5-30",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Connector secret never leaks into model context or traces"
+    },
+    {
+      "id": "v5-31",
+      "kits": [
+        "goals",
+        "artifacts",
+        "validators",
+        "completion-gate"
+      ],
+      "level": "draft",
+      "group": "base",
+      "summary": "Duplicate artifact save deduplicates; edit creates new immutable version"
+    },
+    {
+      "id": "v5-32",
+      "kits": [
+        "intake",
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "secrets",
+        "budget",
+        "tenancy",
+        "injection-guard",
+        "observability"
+      ],
+      "level": "review",
+      "group": "base",
+      "summary": "Stale or contract-breaking connector payload is quarantined/rejected"
+    },
+    {
+      "id": "v5-33",
+      "kits": [
+        "tasks",
+        "harness",
+        "tool-gateway",
+        "observability",
+        "diagnostics"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "A run's model calls, tool outcomes and guard decisions form one span tree, failures included"
+    },
+    {
+      "id": "v5-34",
+      "kits": [
+        "diagnostics"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "Failed runs are classified by cause and grouped by run manifest, model and tool"
+    },
+    {
+      "id": "v5-35",
+      "kits": [
+        "evals",
+        "diagnostics"
+      ],
+      "level": "review",
+      "group": "capability",
+      "summary": "A run rated down becomes an eval case replayed against recorded tool results, reported fixed or regressed"
+    }
+  ],
+  "platformProofs": [
+    {
+      "id": "external-pack-zero-core-change",
+      "kits": [
+        "rules",
+        "ontology",
+        "skills"
+      ],
+      "level": "review"
+    },
+    {
+      "id": "isolated-execution-proof",
+      "kits": [
+        "sandbox"
+      ],
+      "level": "commit"
+    },
+    {
+      "id": "human-agent-workspace-view",
+      "kits": [
+        "workspace-ui"
+      ],
+      "level": "review"
+    }
+  ]
+}

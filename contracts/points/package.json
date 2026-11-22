@@ -1,0 +1,18 @@
+{
+  "name": "@nsym/contract-points",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Extension points that no port contract owns yet (delegation, memory admission, package provenance), with their input types.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  }
+}

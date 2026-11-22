@@ -1,0 +1,65 @@
+{
+  "id": "resilience",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review",
+    "capabilities": {
+      "store@1": [
+        "durable",
+        "fencing"
+      ]
+    }
+  },
+  "provides": [],
+  "requires": [
+    "tasks@1",
+    "queue@1",
+    "identity@1"
+  ],
+  "optional": [],
+  "owns": [
+    "quarantine_record"
+  ],
+  "collections": [
+    {
+      "name": "quarantine_records",
+      "indexes": [
+        {
+          "name": "by_tool",
+          "fields": [
+            "toolName"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "action.execute",
+      "kind": "intercept",
+      "stage": "retry-and-breaker",
+      "phase": "resilience"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxRetries": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 3
+      },
+      "baseBackoffMs": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 250
+      }
+    }
+  }
+}

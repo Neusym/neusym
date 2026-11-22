@@ -1,0 +1,8 @@
+{
+  "port": "artifacts@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Immutable versioned draft and evidence artifacts backed by content-addressed blobs.",
+  "capabilities": []
+}

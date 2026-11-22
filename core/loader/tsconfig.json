@@ -1,0 +1,13 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    { "path": "../../core/sdk" },
+    { "path": "../../core/kernel" },
+    { "path": "../../contracts/levels" }
+  ],
+  "include": ["src/**/*.ts", "test/**/*.ts"]
+}

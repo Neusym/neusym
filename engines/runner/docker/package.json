@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/engine-runner-docker",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Hardened offline Docker container (--network=none, --cap-drop=ALL, RO rootfs & node_modules).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-runner": "^0.1.0"
+  },
+  "exports": {
+    "./engine.json": "./engine.json"
+  }
+}

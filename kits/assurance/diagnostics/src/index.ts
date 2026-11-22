@@ -1,0 +1,686 @@
+import {
+  DIAGNOSTICS_CONTRACT,
+  DIAGNOSTICS_EVENTS,
+  DIAGNOSTICS_PORT,
+  EVENT_FEEDBACK_RECORDED,
+  FEEDBACK_SOURCES,
+  isFailedCategory,
+  type FeedbackRecordedPayload,
+  type DiagnosticsPort,
+  type FailureReport,
+  type FeedbackInput,
+  type FeedbackRecord,
+  type ReportGrouping,
+  type ReportRow,
+  type RunCategory,
+  type RunFilter,
+  type RunSummary,
+  type SessionFilter,
+  type SessionSummary,
+} from '@nsym/contract-diagnostics';
+import {
+  EVENT_INTAKE_ACCEPTED,
+  EVENT_INTAKE_REJECTED,
+  INTAKE_EVENTS,
+  type IntakeRejectedPayload,
+} from '@nsym/contract-intake';
+import {
+  EVENT_MODEL_CALLED,
+  EXECUTOR_EVENTS,
+  HALT_LOOP_DETECTED,
+  HALT_MAX_STEPS_EXCEEDED,
+  type ModelCalledPayload,
+} from '@nsym/contract-executor';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { EVENT_TASK_CHANGED, TASKS_EVENTS, type TaskChangedPayload } from '@nsym/contract-tasks';
+import {
+  EVENT_GUARD_REFUSED,
+  KERNEL_EVENT_SOURCE,
+  PLATFORM_EVENTS,
+  type GuardRefusedPayload,
+} from '@nsym/contract-events';
+import { EVENT_ACTION_COMPLETED, TOOLS_EVENTS, type ActionCompletedPayload } from '@nsym/contract-tools';
+import {
+  captureAllows,
+  captureOf,
+  narrowestCapture,
+  StoreError,
+  type CaptureLevel,
+  type EventInput,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type StoredDoc,
+  type StoredEvent,
+  type WriteOp,
+} from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const DIAGNOSTICS_KIT: KitManifest = kitJson as KitManifest;
+
+const RUNS = 'run_summaries';
+const FEEDBACK = 'feedback_records';
+const SESSIONS = 'session_summaries';
+/** Every summary carries this, so one index lists them all. */
+const RUN_KIND = 'run';
+const SESSION_KIND = 'session';
+/** Ids a session summary lists (traces, tasks, runs, actors); its counters keep counting past it. */
+const MAX_SESSION_IDS = 100;
+/** Task statuses a task never leaves. */
+const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'halted', 'blocked_output']);
+
+interface StoredSession extends SessionSummary {
+  kind: typeof SESSION_KIND;
+}
+
+function emptySession(sessionId: string, ev: StoredEvent): StoredSession {
+  return {
+    kind: SESSION_KIND,
+    sessionId,
+    traces: 0,
+    traceIds: [],
+    actorIds: [],
+    admissions: { accepted: 0, rejected: 0, rejectedCodes: {} },
+    tasks: 0,
+    taskIds: [],
+    runs: 0,
+    runIds: [],
+    outcomes: {},
+    modelCalls: 0,
+    modelErrors: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    toolCalls: 0,
+    toolFailures: 0,
+    toolCallsOutsideRuns: 0,
+    refusals: 0,
+    refusalsOutsideRuns: 0,
+    feedback: { up: 0, down: 0 },
+    firstEventAt: ev.occurredAt,
+    lastEventAt: ev.occurredAt,
+  };
+}
+
+function toSession(stored: StoredSession): SessionSummary {
+  const { kind: _kind, ...session } = stored;
+  return session;
+}
+
+/** Adds `id` to a bounded list; returns whether it was new (so its counter should grow). */
+function addId(list: string[], id: string): boolean {
+  if (list.includes(id)) return false;
+  if (list.length < MAX_SESSION_IDS) list.push(id);
+  return true;
+}
+
+/** The lower of a summary's capture and an event's, kept only when below `content`. */
+function lowerCapture(current: CaptureLevel | undefined, ev: StoredEvent): CaptureLevel | undefined {
+  const level = narrowestCapture(current, ev.capture);
+  return level === 'content' ? undefined : level;
+}
+
+/** What one event changes: the run's summary and the session's, each when the event has one. */
+interface EventEffects {
+  runId?: string;
+  run?: (s: StoredSummary) => void;
+  session?: (s: StoredSession) => void;
+}
+/** How long an applied event id is remembered, so a redelivered event is counted once. */
+const DEDUPE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const MAX_CAS_ATTEMPTS = 5;
+const MAX_EXAMPLE_RUNS = 3;
+const NO_KEY = '(none)';
+
+interface StoredSummary extends RunSummary {
+  kind: typeof RUN_KIND;
+  /** True while the latest model call failed and nothing has ended the run since. */
+  interrupted: boolean;
+}
+
+const COMPLETION_REFUSALS: ReadonlySet<string> = new Set([
+  'COMPLETION_DENIED',
+  'COMPLETION_BLOCKED',
+  'EVIDENCE_NOT_OBSERVED',
+  'EMPTY_OUTPUT',
+]);
+
+/**
+ * Step-guard halt codes of a `budget@1` provider (see `@nsym/contract-budget`): the kill switch, and
+ * every exhausted limit (`BUDGET_STEPS_EXCEEDED`, `BUDGET_TOKENS_EXCEEDED`, ...).
+ */
+const KILL_SWITCH_HALT = 'KILL_SWITCH_ACTIVE';
+const BUDGET_HALT_PREFIX = 'BUDGET_';
+
+/** Why a halted run stopped, from its halt code. */
+function classifyHalt(haltCode: string | undefined): RunCategory {
+  if (haltCode === HALT_LOOP_DETECTED) return 'loop';
+  if (haltCode === HALT_MAX_STEPS_EXCEEDED) return 'max_steps';
+  if (haltCode === KILL_SWITCH_HALT) return 'kill_switch';
+  if (haltCode?.startsWith(BUDGET_HALT_PREFIX)) return 'budget';
+  return 'step_refused';
+}
+
+/** Maps a run's last task status and halt code to its category. */
+export function classifyRun(status: string, haltCode: string | undefined, interrupted: boolean): RunCategory {
+  switch (status) {
+    case 'completed':
+      return 'ok';
+    case 'halted':
+      return classifyHalt(haltCode);
+    case 'blocked_output':
+      return 'output_blocked';
+    case 'failed':
+      if (haltCode === 'MODEL_OUTPUT_TRUNCATED') return 'model_truncated';
+      if (haltCode === 'EMPTY_MODEL_OUTPUT') return 'empty_output';
+      if (haltCode === 'OUTPUT_SCHEMA_INVALID') return 'output_schema';
+      if (haltCode === 'MODEL_CALL_FAILED' || haltCode === 'MODEL_TIMEOUT') return 'model_error';
+      if (haltCode !== undefined && COMPLETION_REFUSALS.has(haltCode)) return 'completion_refused';
+      return 'other';
+    default:
+      return interrupted ? 'model_error' : 'in_progress';
+  }
+}
+
+function emptySummary(runId: string, ev: StoredEvent): StoredSummary {
+  return {
+    kind: RUN_KIND,
+    runId,
+    ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+    traceId: ev.traceId,
+    mode: ev.mode ?? 'live',
+    status: 'running',
+    category: 'in_progress',
+    modelIds: [],
+    steps: 0,
+    modelCalls: 0,
+    modelErrors: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    costUsd: 0,
+    modelMs: 0,
+    toolCalls: 0,
+    toolFailures: 0,
+    tools: {},
+    refusals: 0,
+    refusedBy: {},
+    feedback: { up: 0, down: 0 },
+    firstEventAt: ev.occurredAt,
+    lastEventAt: ev.occurredAt,
+    interrupted: false,
+  };
+}
+
+/** The public view of a stored summary (without the storage-only fields). */
+function toSummary(stored: StoredSummary): RunSummary {
+  const { kind: _kind, interrupted: _interrupted, ...summary } = stored;
+  // Summaries stored before refusals were counted read back with none.
+  return { ...summary, refusals: summary.refusals ?? 0, refusedBy: summary.refusedBy ?? {} };
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+function increment(counts: Record<string, number>, key: string, by = 1): void {
+  counts[key] = (counts[key] ?? 0) + by;
+}
+
+function round(n: number): number {
+  return Math.round(n * 1e6) / 1e6;
+}
+
+export const diagnosticsKit: KitDefinition = {
+  manifest: DIAGNOSTICS_KIT,
+  contracts: {
+    ports: [DIAGNOSTICS_CONTRACT, SECRETS_CONTRACT],
+    events: [...TASKS_EVENTS, ...EXECUTOR_EVENTS, ...TOOLS_EVENTS, ...INTAKE_EVENTS, ...PLATFORM_EVENTS, ...DIAGNOSTICS_EVENTS],
+  },
+  create(handles, config) {
+    const maxListedRuns = config.maxListedRuns as number;
+    const maxListedSessions = config.maxListedSessions as number;
+
+    /**
+     * Applies one event to its run's summary and its session's, in one commit. The commit carries the
+     * event id as its dedupe key, so an event delivered again (delivery is at-least-once) changes
+     * nothing. Work captured at `none` is not summarized; replays count for their run, not their session.
+     */
+    const apply = async (ctx: RuntimeContext, ev: StoredEvent, effects: EventEffects): Promise<void> => {
+      if (!captureAllows(captureOf(ctx), 'metadata')) return;
+      const runId = effects.run ? effects.runId : undefined;
+      const sessionId = effects.session && ev.sessionId !== undefined && (ev.mode ?? 'live') === 'live' ? ev.sessionId : undefined;
+      if (runId === undefined && sessionId === undefined) return;
+      const store = handles.storeFor(ctx);
+      for (let attempt = 1; ; attempt++) {
+        const writes: WriteOp[] = [];
+        if (runId !== undefined) {
+          const existing = await store.get<StoredSummary>(RUNS, runId);
+          const summary = existing ? structuredClone(existing.data) : emptySummary(runId, ev);
+          summary.refusals ??= 0;
+          summary.refusedBy ??= {};
+          if (ev.sessionId !== undefined) summary.sessionId ??= ev.sessionId;
+          const capture = lowerCapture(summary.capture, ev);
+          if (capture !== undefined) summary.capture = capture;
+          effects.run!(summary);
+          if (ev.occurredAt > summary.lastEventAt) summary.lastEventAt = ev.occurredAt;
+          summary.category = classifyRun(summary.status, summary.haltCode, summary.interrupted);
+          writes.push({
+            kind: 'put',
+            collection: RUNS,
+            id: runId,
+            data: summary as unknown as Record<string, unknown>,
+            expectedVersion: existing?.version ?? 0,
+          });
+        }
+        if (sessionId !== undefined) {
+          const existing = await store.get<StoredSession>(SESSIONS, sessionId);
+          const session = existing ? structuredClone(existing.data) : emptySession(sessionId, ev);
+          if (addId(session.traceIds, ev.traceId)) session.traces++;
+          if (ev.actorId !== undefined) addId(session.actorIds, ev.actorId);
+          const capture = lowerCapture(session.capture, ev);
+          if (capture !== undefined) session.capture = capture;
+          effects.session!(session);
+          if (ev.occurredAt > session.lastEventAt) session.lastEventAt = ev.occurredAt;
+          writes.push({
+            kind: 'put',
+            collection: SESSIONS,
+            id: sessionId,
+            data: session as unknown as Record<string, unknown>,
+            expectedVersion: existing?.version ?? 0,
+          });
+        }
+        try {
+          await store.commit({ writes, dedupeKey: { key: `diagnostics:${ev.id}`, ttlMs: DEDUPE_TTL_MS } });
+          return;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const allSummaries = async (ctx: RuntimeContext): Promise<StoredSummary[]> => {
+      const docs = await handles.storeFor(ctx).query<StoredSummary>(RUNS, { index: 'by_kind', values: [RUN_KIND] });
+      return docs.map((d) => d.data);
+    };
+
+    const recentFirst = (a: RunSummary, b: RunSummary): number =>
+      a.lastEventAt === b.lastEventAt ? (a.runId < b.runId ? 1 : -1) : a.lastEventAt < b.lastEventAt ? 1 : -1;
+
+    const resolveRun = async (
+      ctx: RuntimeContext,
+      input: FeedbackInput
+    ): Promise<StoredDoc<StoredSummary> | undefined> => {
+      const store = handles.storeFor(ctx);
+      if (input.runId !== undefined) return store.get<StoredSummary>(RUNS, input.runId);
+      if (input.taskId === undefined) return undefined;
+      const runs = await store.query<StoredSummary>(RUNS, { index: 'by_task', values: [input.taskId] });
+      return [...runs].sort((a, b) => recentFirst(a.data, b.data))[0];
+    };
+
+    const report = async (
+      ctx: RuntimeContext,
+      groupBy: ReportGrouping,
+      includeShadow: boolean
+    ): Promise<FailureReport> => {
+      const runs = (await allSummaries(ctx)).filter((s) => includeShadow || s.mode === 'live');
+      const rows = new Map<string, ReportRow>();
+      const rowFor = (key: string): ReportRow => {
+        let row = rows.get(key);
+        if (!row) {
+          row = { key, total: 0, failed: 0, failureRate: 0, costUsd: 0, codes: {}, exampleRunIds: [] };
+          rows.set(key, row);
+        }
+        return row;
+      };
+      const addExample = (row: ReportRow, runId: string): void => {
+        if (row.exampleRunIds.length < MAX_EXAMPLE_RUNS && !row.exampleRunIds.includes(runId)) {
+          row.exampleRunIds.push(runId);
+        }
+      };
+
+      for (const run of runs) {
+        const failed = isFailedCategory(run.category);
+        if (groupBy === 'tool') {
+          for (const [tool, stats] of Object.entries(run.tools)) {
+            const row = rowFor(tool);
+            row.total += stats.calls;
+            row.failed += stats.failed;
+            for (const [code, n] of Object.entries(stats.outcomes)) increment(row.codes, code, n);
+            if (stats.failed > 0) addExample(row, run.runId);
+          }
+          continue;
+        }
+        if (groupBy === 'refusal') {
+          for (const [key, stats] of Object.entries(run.refusedBy ?? {})) {
+            const row = rowFor(key);
+            row.total += stats.count;
+            if (failed) row.failed += stats.count;
+            for (const [code, n] of Object.entries(stats.codes)) increment(row.codes, code, n);
+            addExample(row, run.runId);
+          }
+          continue;
+        }
+        const keys =
+          groupBy === 'category'
+            ? [run.category]
+            : groupBy === 'haltCode'
+              ? [run.haltCode ?? run.lastModelError?.code ?? NO_KEY]
+              : groupBy === 'manifest'
+                ? [run.manifestId ?? NO_KEY]
+                : run.modelIds.length > 0
+                  ? run.modelIds
+                  : [NO_KEY];
+        for (const key of keys) {
+          const row = rowFor(key);
+          row.total++;
+          row.costUsd = round(row.costUsd + run.costUsd);
+          if (failed) {
+            row.failed++;
+            increment(row.codes, groupBy === 'category' ? (run.haltCode ?? run.lastModelError?.code ?? NO_KEY) : run.category);
+            addExample(row, run.runId);
+          }
+        }
+      }
+
+      const sorted = [...rows.values()]
+        .map((row) => ({ ...row, failureRate: row.total === 0 ? 0 : round(row.failed / row.total) }))
+        .sort((a, b) => b.failed - a.failed || b.total - a.total || (a.key < b.key ? -1 : 1));
+      return {
+        groupBy,
+        runs: runs.length,
+        failedRuns: runs.filter((r) => isFailedCategory(r.category)).length,
+        rows: sorted,
+      };
+    };
+
+    const port: DiagnosticsPort = {
+      async getRun(ctx, runId) {
+        const doc = await handles.storeFor(ctx).get<StoredSummary>(RUNS, runId);
+        return doc ? toSummary(doc.data) : undefined;
+      },
+
+      async listRuns(ctx, filter: RunFilter = {}) {
+        return (await allSummaries(ctx))
+          .filter(
+            (s) =>
+              (filter.includeShadow === true || s.mode === 'live') &&
+              (filter.status === undefined || s.status === filter.status) &&
+              (filter.category === undefined || s.category === filter.category) &&
+              (filter.manifestId === undefined || s.manifestId === filter.manifestId) &&
+              (filter.feedback === undefined || s.feedback.last === filter.feedback)
+          )
+          .sort(recentFirst)
+          .slice(0, filter.limit ?? maxListedRuns)
+          .map(toSummary);
+      },
+
+      report(ctx, groupBy, options = {}) {
+        return report(ctx, groupBy, options.includeShadow === true);
+      },
+
+      async recordFeedback(ctx, input) {
+        const source = input.source ?? 'person';
+        if (!FEEDBACK_SOURCES.includes(source)) {
+          throw new Error(`Feedback source must be one of ${FEEDBACK_SOURCES.join(', ')}, got "${String(source)}".`);
+        }
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const redact = (text: string | undefined): string | undefined =>
+          text === undefined ? undefined : secrets ? secrets.redactText(ctx, text) : text;
+
+        for (let attempt = 1; ; attempt++) {
+          const runDoc = await resolveRun(ctx, input);
+          if (!runDoc) {
+            throw new Error(
+              `No recorded run for ${input.runId !== undefined ? `run "${input.runId}"` : `task "${input.taskId ?? ''}"`}.`
+            );
+          }
+          const run = structuredClone(runDoc.data);
+          // Feedback text is content: kept only when both the rated run and this context allow it.
+          const capture = narrowestCapture(captureOf(ctx), run.capture);
+          const keepText = captureAllows(capture, 'content');
+          const comment = keepText ? redact(input.comment) : undefined;
+          const correction = keepText ? redact(input.correction) : undefined;
+          const withheld = keepText
+            ? []
+            : (['comment', 'correction'] as const).filter((field) => input[field] !== undefined);
+          const record: FeedbackRecord = {
+            id: ctx.nextId('fb'),
+            runId: run.runId,
+            ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+            ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
+            rating: input.rating,
+            ...(comment !== undefined ? { comment } : {}),
+            ...(correction !== undefined ? { correction } : {}),
+            ...(withheld.length > 0 ? { withheld: [...withheld] } : {}),
+            labels: [...new Set(input.labels ?? [])],
+            source,
+            ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
+            createdAt: ctx.nowIso(),
+          };
+          run.feedback = {
+            up: run.feedback.up + (input.rating === 'up' ? 1 : 0),
+            down: run.feedback.down + (input.rating === 'down' ? 1 : 0),
+            last: input.rating,
+          };
+          const payload: FeedbackRecordedPayload = {
+            feedbackId: record.id,
+            runId: record.runId,
+            ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+            rating: record.rating,
+            labels: record.labels,
+            hasCorrection: record.correction !== undefined,
+            source,
+          };
+          const writes: WriteOp[] = [
+            { kind: 'put', collection: FEEDBACK, id: record.id, data: record as unknown as Record<string, unknown>, expectedVersion: 0 },
+            { kind: 'put', collection: RUNS, id: run.runId, data: run as unknown as Record<string, unknown>, expectedVersion: runDoc.version },
+          ];
+          // A live run's session counts its feedback too, in the same commit.
+          if (run.sessionId !== undefined && run.mode === 'live') {
+            const sessionDoc = await handles.storeFor(ctx).get<StoredSession>(SESSIONS, run.sessionId);
+            if (sessionDoc) {
+              const session = structuredClone(sessionDoc.data);
+              session.feedback = {
+                up: session.feedback.up + (input.rating === 'up' ? 1 : 0),
+                down: session.feedback.down + (input.rating === 'down' ? 1 : 0),
+              };
+              if (record.createdAt > session.lastEventAt) session.lastEventAt = record.createdAt;
+              writes.push({
+                kind: 'put',
+                collection: SESSIONS,
+                id: session.sessionId,
+                data: session as unknown as Record<string, unknown>,
+                expectedVersion: sessionDoc.version,
+              });
+            }
+          }
+          const events: EventInput[] = [
+            { type: EVENT_FEEDBACK_RECORDED, source: DIAGNOSTICS_KIT.id, traceId: run.traceId, payload },
+          ];
+          try {
+            // Committed from the rated run's context (its run, task and session, at no more than its
+            // capture), so the event names that run and a listener keeps no more than the run allowed.
+            await handles
+              .storeFor({
+                ...ctx,
+                runId: run.runId,
+                ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+                sessionId: run.sessionId,
+                capture,
+              })
+              .commit({ writes, events });
+            return record;
+          } catch (err) {
+            if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+          }
+        }
+      },
+
+      async listFeedback(ctx, runId) {
+        const docs = await handles.storeFor(ctx).query<FeedbackRecord>(FEEDBACK, { index: 'by_run', values: [runId] });
+        return docs.map((d) => d.data).sort((a, b) => (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0));
+      },
+
+      async getSession(ctx, sessionId) {
+        const doc = await handles.storeFor(ctx).get<StoredSession>(SESSIONS, sessionId);
+        return doc ? toSession(doc.data) : undefined;
+      },
+
+      async listSessions(ctx, filter: SessionFilter = {}) {
+        const docs = await handles.storeFor(ctx).query<StoredSession>(SESSIONS, { index: 'by_kind', values: [SESSION_KIND] });
+        return docs
+          .map((d) => d.data)
+          .sort((a, b) =>
+            a.lastEventAt === b.lastEventAt ? (a.sessionId < b.sessionId ? 1 : -1) : a.lastEventAt < b.lastEventAt ? 1 : -1
+          )
+          .slice(0, filter.limit ?? maxListedSessions)
+          .map(toSession);
+      },
+    };
+
+    return {
+      ports: { [DIAGNOSTICS_PORT]: port },
+      events: {
+        [EVENT_TASK_CHANGED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
+          if (p.status === undefined) return;
+          const status = p.status;
+          const taskId = p.taskId ?? ev.taskId;
+          // A task without a run yet (created, queued) has no run summary, only its session's count.
+          const runId = ev.runId ?? p.runId;
+          await apply(ctx, ev, {
+            ...(runId !== undefined ? { runId } : {}),
+            run: (s) => {
+              if (p.taskId !== undefined) s.taskId = p.taskId;
+              s.status = status;
+              if (p.haltCode !== undefined) s.haltCode = p.haltCode;
+              else delete s.haltCode;
+              // A run that moved on (resumed, or ended) is no longer waiting on a failed model call.
+              if (status !== 'running') s.interrupted = false;
+            },
+            session: (s) => {
+              if (taskId !== undefined && addId(s.taskIds, taskId)) s.tasks++;
+              if (runId !== undefined && addId(s.runIds, runId)) s.runs++;
+              if (TERMINAL_STATUSES.has(status)) increment(s.outcomes, status);
+            },
+          });
+        },
+
+        [EVENT_MODEL_CALLED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
+          const runId = ev.runId ?? p.runId;
+          // An error message may quote content; it is kept only for work that may keep content.
+          const keepMessage = captureAllows(captureOf(ctx), 'content');
+          await apply(ctx, ev, {
+            ...(runId !== undefined ? { runId } : {}),
+            run: (s) => {
+              s.modelCalls++;
+              if (p.taskId !== undefined) s.taskId ??= p.taskId;
+              if (p.manifestId !== undefined) s.manifestId = p.manifestId;
+              if (p.step !== undefined) s.steps = Math.max(s.steps, p.step + 1);
+              s.modelMs += p.durationMs ?? 0;
+              if (p.status === 'error') {
+                s.modelErrors++;
+                s.interrupted = true;
+                s.lastModelError = {
+                  code: p.errorCode ?? 'MODEL_CALL_FAILED',
+                  ...(keepMessage && p.errorMessage !== undefined ? { message: p.errorMessage } : {}),
+                  ...(p.step !== undefined ? { step: p.step } : {}),
+                };
+                return;
+              }
+              s.interrupted = false;
+              if (p.modelId !== undefined && !s.modelIds.includes(p.modelId)) s.modelIds.push(p.modelId);
+              s.inputTokens += p.inputTokens ?? 0;
+              s.outputTokens += p.outputTokens ?? 0;
+              s.costUsd = round(s.costUsd + (p.costUsd ?? 0));
+            },
+            session: (s) => {
+              s.modelCalls++;
+              if (p.status === 'error') {
+                s.modelErrors++;
+                return;
+              }
+              s.inputTokens += p.inputTokens ?? 0;
+              s.outputTokens += p.outputTokens ?? 0;
+              s.costUsd = round(s.costUsd + (p.costUsd ?? 0));
+            },
+          });
+        },
+
+        [EVENT_ACTION_COMPLETED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<ActionCompletedPayload>;
+          if (p.toolName === undefined) return;
+          const toolName = p.toolName;
+          // Tool calls made outside a run (direct invocations) count for their session only.
+          const runId = ev.runId ?? p.runId;
+          await apply(ctx, ev, {
+            ...(runId !== undefined ? { runId } : {}),
+            run: (s) => {
+              const stats = (s.tools[toolName] ??= { calls: 0, failed: 0, outcomes: {} });
+              stats.calls++;
+              s.toolCalls++;
+              if (p.status !== 'ok') {
+                stats.failed++;
+                s.toolFailures++;
+                increment(stats.outcomes, p.code ?? p.status ?? 'unknown');
+              }
+            },
+            session: (s) => {
+              s.toolCalls++;
+              if (p.status !== 'ok') s.toolFailures++;
+              if (runId === undefined) s.toolCallsOutsideRuns++;
+            },
+          });
+        },
+
+        [EVENT_GUARD_REFUSED]: async (ev, ctx) => {
+          // Only the kernel publishes refusals; it refuses the event type from every kit.
+          if (ev.source !== KERNEL_EVENT_SOURCE) return;
+          const p = (ev.payload ?? {}) as Partial<GuardRefusedPayload>;
+          if (p.point === undefined) return;
+          const point = p.point;
+          const decidedBy = p.decidedBy ?? KERNEL_EVENT_SOURCE;
+          await apply(ctx, ev, {
+            ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+            run: (s) => {
+              const stats = (s.refusedBy[`${point} ${decidedBy}`] ??= { point, decidedBy, count: 0, codes: {} });
+              stats.count++;
+              s.refusals++;
+              increment(stats.codes, p.code ?? 'GUARD_DENIED');
+            },
+            session: (s) => {
+              s.refusals++;
+              if (ev.runId === undefined) s.refusalsOutsideRuns++;
+            },
+          });
+        },
+
+        // Admissions belong to no run yet: they count for their session only.
+        [EVENT_INTAKE_ACCEPTED]: async (ev, ctx) => {
+          await apply(ctx, ev, {
+            session: (s) => {
+              s.admissions.accepted++;
+            },
+          });
+        },
+
+        [EVENT_INTAKE_REJECTED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<IntakeRejectedPayload>;
+          await apply(ctx, ev, {
+            session: (s) => {
+              s.admissions.rejected++;
+              increment(s.admissions.rejectedCodes, p.code ?? 'TRIGGER_REJECTED');
+            },
+          });
+        },
+      },
+    };
+  },
+};
+
+export function createDiagnosticsKit(): KitDefinition {
+  return diagnosticsKit;
+}
+
+export default diagnosticsKit;

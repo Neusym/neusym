@@ -1,0 +1,19 @@
+{
+  "name": "@nsym/engine-telemetry-jsonl",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./engine.json": "./engine.json"
+  },
+  "description": "Local JSONL trace writer and per-task cost summary.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-telemetry": "^0.1.0"
+  }
+}

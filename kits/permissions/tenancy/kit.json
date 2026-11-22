@@ -1,0 +1,84 @@
+{
+  "id": "tenancy",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "requests": {
+    "systemStore": true
+  },
+  "provides": [
+    "scopes@1",
+    "dlp@1"
+  ],
+  "requires": [],
+  "optional": [],
+  "owns": [
+    "scope"
+  ],
+  "collections": [
+    {
+      "name": "scopes",
+      "indexes": [
+        {
+          "name": "by_actor",
+          "fields": [
+            "actorId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "dlp_markers",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "trigger.admit",
+      "kind": "guard",
+      "stage": "tenant-admit",
+      "phase": "identity",
+      "optional": true
+    },
+    {
+      "point": "context.build",
+      "kind": "filter",
+      "stage": "tenant-filter",
+      "phase": "isolate",
+      "optional": true
+    },
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "tenant-scope",
+      "phase": "tenant"
+    },
+    {
+      "point": "output.release",
+      "kind": "guard",
+      "stage": "tenant-dlp",
+      "phase": "tenant-dlp",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "scope.revoked"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  }
+}

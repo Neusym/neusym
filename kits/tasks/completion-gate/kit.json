@@ -1,0 +1,43 @@
+{
+  "id": "completion-gate",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [],
+  "requires": [
+    "goals@1"
+  ],
+  "optional": [
+    "artifacts@1",
+    "operations@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "task.complete",
+      "kind": "guard",
+      "stage": "evidence-check",
+      "phase": "authority"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "authorityFor": [
+    "task.complete"
+  ],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "requireEvidenceArtifacts": {
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

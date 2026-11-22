@@ -1,0 +1,363 @@
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import type { StoredEvent } from '@nsym/sdk';
+import { executeCommand, openWorkspace, planWorkspaceDir, runCli } from '../src/index.js';
+
+const repoRoot = resolve(import.meta.dirname, '../../../..');
+const demoDir = resolve(repoRoot, 'examples/demo-product');
+
+describe('@nsym/cli plan command (package-name loading & kernel socket rules)', () => {
+  it('plans examples/demo-product cleanly by package name and demand-driven engine selection', async () => {
+    const summary = await planWorkspaceDir(demoDir, repoRoot);
+    assert.equal(summary.profile, 'test');
+    assert.equal(summary.level, 'review');
+    assert.equal(summary.kits.length, 12);
+    assert.ok(summary.kits.includes('intake') && summary.kits.includes('injection-guard') && summary.kits.includes('worker-pool'));
+    assert.equal(summary.engines.store, 'store-memory');
+    assert.equal(summary.engines.bus, 'bus-inproc');
+    // worker-pool needs queue@1, so the profile's queue engine is bound
+    assert.equal(summary.engines.queue, 'queue-memory');
+    // Demand-driven: review kits do not pull in unused engines like runner or index
+    assert.equal(summary.engines.runner, undefined);
+    assert.equal(summary.engines.index, undefined);
+
+    const cliRes = await runCli(['plan', demoDir], repoRoot);
+    assert.equal(cliRes.exitCode, 0);
+    const parsed = JSON.parse(cliRes.stdout) as { level: string; kits: string[] };
+    assert.equal(parsed.level, 'review');
+    assert.equal(parsed.kits.length, 12);
+  });
+
+  it('Rule 8: allows unplugging observability at review, while kernel Z5 refuses omitting injection-guard', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-sockets-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+
+      // Unplugging observability MUST succeed (no fixed kit-id list!)
+      const wsNoObs = JSON.parse(readFileSync(wsPath, 'utf8')) as { kits: string[] };
+      wsNoObs.kits = wsNoObs.kits.filter((k) => !k.includes('observability'));
+      writeFileSync(wsPath, JSON.stringify(wsNoObs));
+      const plannedNoObs = await planWorkspaceDir(dir, repoRoot);
+      assert.equal(plannedNoObs.kits.length, 11);
+      assert.equal(plannedNoObs.engines.telemetry, undefined);
+
+      // Omitting injection-guard MUST fail via kernel Z5 socket check
+      const wsNoGuard = JSON.parse(readFileSync(wsPath, 'utf8')) as { kits: string[] };
+      wsNoGuard.kits = wsNoGuard.kits.filter((k) => !k.includes('injection-guard'));
+      writeFileSync(wsPath, JSON.stringify(wsNoGuard));
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /\[Z5\].*taint/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 1: loads an external kit package from outside kits/<section>/ by package name', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-ext-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+
+      // Install a third-party kit inside the workspace's own node_modules (outside kits/<section>/)
+      const extKitDir = join(dir, 'node_modules', '@acme', 'kit-extra-guard');
+      mkdirSync(extKitDir, { recursive: true });
+      writeFileSync(
+        join(extKitDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/kit-extra-guard',
+          version: '0.1.0',
+          type: 'module',
+          exports: { '.': './index.js', './kit.json': './kit.json' },
+        })
+      );
+      // A kit is code as well as a manifest: planning refuses a package with nothing to run.
+      writeFileSync(join(extKitDir, 'index.js'), 'export default {};\n');
+      writeFileSync(
+        join(extKitDir, 'kit.json'),
+        JSON.stringify({
+          id: 'extra-guard',
+          version: '0.1.0',
+          needs: { minLevel: 'review' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          contributes: [
+            // Shares phase "budget" with @nsym/kit-budget (Rule 6: phases allow multiple kits)
+            { point: 'action.authorize', kind: 'guard', stage: 'acme-extra', phase: 'budget' },
+          ],
+          events: { publishes: [], listens: [] },
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+
+      const wsPath = join(dir, 'workspace.json');
+      const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as { kits: string[] };
+      ws.kits.push('@acme/kit-extra-guard@0.1.0');
+      writeFileSync(wsPath, JSON.stringify(ws));
+
+      const summary = await planWorkspaceDir(dir, repoRoot);
+      assert.ok(summary.kits.includes('extra-guard'));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses manifest-only scaffolds, versions the installed package does not have, and packs that cannot run tasks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-runnable-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const original = readFileSync(wsPath, 'utf8');
+      const write = (edit: (ws: { kits: string[] }) => void): void => {
+        const ws = JSON.parse(original) as { kits: string[] };
+        edit(ws);
+        writeFileSync(wsPath, JSON.stringify(ws));
+      };
+
+      // A designed-but-unbuilt kit has a kit.json and no code: it must not plan cleanly.
+      write((ws) => ws.kits.push('@nsym/kit-rules@0.1.0'));
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /kit-rules.*no runnable entry point/);
+
+      // A requested version the installed package does not have is an error, not ignored.
+      write((ws) => {
+        ws.kits = ws.kits.map((k) => (k.startsWith('@nsym/kit-intake') ? '@nsym/kit-intake@99.0.0' : k));
+      });
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /kit-intake" is version 0\.1\.0.*"99\.0\.0"/);
+      write((ws) => {
+        ws.kits = ws.kits.map((k) => (k.startsWith('@nsym/kit-intake') ? '@nsym/kit-intake@^0.1.0' : k));
+      });
+      assert.equal((await planWorkspaceDir(dir, repoRoot)).kits.length, 12);
+
+      // Without harness nothing provides executor@1, which the demo pack needs to run its tasks.
+      write((ws) => {
+        ws.kits = ws.kits.filter((k) => !k.includes('kit-harness'));
+      });
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /requires port "executor@1"/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('Rule 11: rejects misspelled config keys or config for an unloaded kit in workspace.json', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-cfg-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+      ws.kitConfigs = { harness: { maxStep: 10 } };
+      writeFileSync(wsPath, JSON.stringify(ws));
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /unknown config key/i);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+const inspectTurn = (id: string, itemId: string) => ({ toolCalls: [{ id, toolName: 'demo_inspect', args: { itemId } }] });
+
+describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from the command line)', () => {
+  it('runs a task with a trace view, then lists, reports, rates and replays it in one session', async () => {
+    const session = await openWorkspace(demoDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: {
+        model: {
+          turns: [
+            // The recorded run: reads item-1, then answers wrongly.
+            inspectTurn('c1', 'item-1'),
+            { text: 'item-1 is broken' },
+            // The replay: reads the same item (answered from the recording) and answers right.
+            inspectTurn('c2', 'item-1'),
+            { text: 'item-1 is healthy' },
+          ],
+        },
+      },
+    });
+    try {
+      const run = await executeCommand(session, 'run', ['Inspect', 'item-1']);
+      assert.equal(run.exitCode, 0, run.stdout);
+      assert.match(run.stdout, /· completed/);
+      assert.match(run.stdout, /answer:\n  item-1 is broken/);
+      // The trace view shows the run's tree down to each model and tool call.
+      for (const line of [/^task\.run task_\S+  completed/m, /├─ step 0  tool_calls/, /model\.call  scripted-v1  140 tok/, /tool\.call demo_inspect  ok/, /guard action\.authorize  allow/]) {
+        assert.match(run.stdout, line);
+      }
+      assert.match(run.stdout, /summary: ok · 2 step\(s\) · 2 model call\(s\) · 280 tokens · \$0\.0010 · 1 tool call\(s\) · manifest rm_/);
+      const runId = /run (run_\S+) ·/.exec(run.stdout)![1]!;
+      // Admission and run share one trace: the intake guards show up in the run's trace view
+      assert.match(run.stdout, /guard trigger\.admit  allow/);
+      assert.doesNotMatch(run.stdout, /event delivery:/);
+
+      // The event log reads back per run and per trace, with the actor and the chain depth stamped
+      const traceId = /^trace (\S+)$/m.exec(run.stdout)![1]!;
+      const runEvents = JSON.parse((await executeCommand(session, 'events', ['--run', runId, '--json'])).stdout) as StoredEvent[];
+      assert.ok(runEvents.some((e) => e.type === 'model.called'));
+      assert.ok(runEvents.every((e) => e.runId === runId && e.actorId === 'cli' && e.depth === 0 && e.traceId === traceId));
+      const admitted = await executeCommand(session, 'events', ['--trace', traceId, '--type', 'intake.accepted']);
+      assert.match(admitted.stdout, /^seq\s+time\s+type\s+source\s+depth\s+actor\s+caused by/);
+      assert.match(admitted.stdout, /intake\.accepted\s+intake\s+0\s+cli\s+-/);
+      assert.equal((await executeCommand(session, 'events', ['--failures'])).stdout, 'No failed deliveries.');
+      const paged = await executeCommand(session, 'events', ['--limit', '2']);
+      assert.match(paged.stdout, /\(first 2; continue with --after \d+\)$/);
+
+      const runs = await executeCommand(session, 'runs', []);
+      assert.match(runs.stdout, new RegExp(`${runId}\\s+task_\\S+\\s+completed\\s+ok`));
+      const byTool = await executeCommand(session, 'report', ['--by', 'tool']);
+      assert.match(byTool.stdout, /tool report · 1 run\(s\) · 0 failed/);
+      const byRefusal = await executeCommand(session, 'report', ['--by', 'refusal']);
+      assert.match(byRefusal.stdout, /refusal report · 1 run\(s\) · 0 failed\nNo refusals recorded\./);
+      assert.match(byTool.stdout, /demo_inspect\s+1\s+0\s+0%/);
+
+      // The demo workspace auto-captures runs rated down into the "rated-down" suite.
+      const rated = await executeCommand(session, 'feedback', [runId, 'down', '--correction', 'item-1 is healthy', '--label', 'wrong-answer']);
+      assert.match(rated.stdout, new RegExp(`run ${runId} rated down · eval case in rated-down`));
+      const listed = await executeCommand(session, 'runs', ['--feedback', 'down', '--json']);
+      assert.equal((JSON.parse(listed.stdout) as unknown[]).length, 1);
+
+      const cases = await executeCommand(session, 'eval', ['rated-down'], 'list');
+      assert.match(cases.stdout, /completed passes|completed fails/);
+      assert.match(cases.stdout, /"outputExcludes":\["item-1 is broken"\]/);
+
+      const replay = await executeCommand(session, 'eval', ['rated-down'], 'run');
+      assert.equal(replay.exitCode, 0, replay.stdout);
+      assert.match(replay.stdout, /1 case\(s\) × 1 · pass 100% · pass\^1 100% · 1 fixed · 0 regressed/);
+      assert.match(replay.stdout, /fixed {5}rated down/);
+      // The replay is a shadow run: live listings leave it out.
+      assert.equal((JSON.parse((await executeCommand(session, 'runs', ['--json'])).stdout) as unknown[]).length, 1);
+      assert.equal((JSON.parse((await executeCommand(session, 'runs', ['--json', '--shadow'])).stdout) as unknown[]).length, 2);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('runs queued tasks with `work`, under each task\'s own actor and trace', async () => {
+    const session = await openWorkspace(demoDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'first answer' }, { text: 'second answer' }] } },
+    });
+    try {
+      const tasks = session.port<TasksPort>(TASKS_PORT)!;
+      const queued = [
+        await tasks.createTask(session.newContext(), { prompt: 'one' }),
+        await tasks.createTask(session.newContext(), { prompt: 'two' }),
+      ];
+      const worked = await executeCommand(session, 'work', ['--json']);
+      assert.equal(worked.exitCode, 0, worked.stdout);
+      const { outcomes } = JSON.parse(worked.stdout) as { outcomes: { taskId: string; outcome: string }[] };
+      assert.deepEqual(outcomes.map((o) => o.outcome).sort(), ['completed', 'completed']);
+      assert.deepEqual(outcomes.map((o) => o.taskId).sort(), queued.map((t) => t.id).sort());
+      for (const t of queued) {
+        const events = await session.kernel.readEvents(session.tenantId, { taskId: t.id });
+        assert.ok(events.every((e) => e.actorId === 'cli'));
+      }
+      assert.equal((await executeCommand(session, 'work', [])).stdout, 'Nothing queued.');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('keeps runs across separate invocations on a durable store, and reports an interrupted run as resumable', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-loop-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+      ws.bindingOverrides = { store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      writeFileSync(wsPath, JSON.stringify(ws));
+      const turnsFile = join(dir, 'turns.json');
+      writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
+
+      const first = await runCli(['run', dir, 'Inspect item-1', '--model-turns', turnsFile], repoRoot);
+      assert.equal(first.exitCode, 0, first.stdout);
+      // No turns left this time: the model call fails, the run is interrupted and stays resumable.
+      const second = await runCli(['run', dir, 'Inspect item-2'], repoRoot);
+      assert.equal(second.exitCode, 1);
+      assert.match(second.stdout, /· interrupted/);
+      assert.match(second.stdout, /error: ScriptedModel exhausted/);
+      assert.match(second.stdout, /resume it with --resume task_/);
+      assert.match(second.stdout, /✗ model\.call  model-scripted  MODEL_CALL_FAILED/);
+
+      const runs = await runCli(['runs', dir, '--json'], repoRoot);
+      const listed = JSON.parse(runs.stdout) as { category: string }[];
+      assert.deepEqual(listed.map((r) => r.category).sort(), ['model_error', 'ok']);
+      const report = await runCli(['report', dir, '--by', 'haltCode'], repoRoot);
+      assert.match(report.stdout, /MODEL_CALL_FAILED\s+1\s+1\s+100%/);
+
+      const usage = await runCli(['nope'], repoRoot);
+      assert.equal(usage.exitCode, 1);
+      assert.match(usage.stdout, /nsym eval run <dir> <suite>/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('follows a session from start to end across invocations, and keeps only what --capture allows', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-session-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+      ws.bindingOverrides = {
+        store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } },
+        telemetry: { driver: '@nsym/engine-telemetry-jsonl', config: { file: join(dir, 'trace.jsonl') } },
+      };
+      writeFileSync(wsPath, JSON.stringify(ws));
+      const turnsFile = join(dir, 'turns.json');
+      writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
+
+      const run = await runCli(['run', dir, 'Inspect item-1', '--session', 'ses-chat-1', '--model-turns', turnsFile], repoRoot);
+      assert.equal(run.exitCode, 0, run.stdout);
+      assert.match(run.stdout, /^session ses-chat-1$/m);
+      assert.match(run.stdout, /intake\.admit  accepted/);
+      const runId = /run (run_\S+) ·/.exec(run.stdout)![1]!;
+
+      // Later invocations: feedback lands in the rated run's session; the session reads back whole,
+      // spans included (from the telemetry file, written by the earlier process).
+      const rated = await runCli(['feedback', dir, runId, 'down', '--comment', 'wrong item'], repoRoot);
+      assert.equal(rated.exitCode, 0, rated.stdout);
+      const shown = await runCli(['session', dir, 'ses-chat-1'], repoRoot);
+      assert.equal(shown.exitCode, 0, shown.stdout);
+      assert.match(shown.stdout, /^session ses-chat-1 · /);
+      assert.match(shown.stdout, /admissions: 1 accepted, 0 refused/);
+      assert.match(shown.stdout, /tasks: 1 · runs: 1 · ended: completed×1/);
+      assert.match(shown.stdout, /feedback: 0↑ 1↓/);
+      assert.match(shown.stdout, /intake\.accepted\s+intake/);
+      assert.match(shown.stdout, /feedback\.recorded\s+diagnostics/);
+      assert.match(shown.stdout, /^task\.run task_\S+  completed/m);
+      const events = JSON.parse((await runCli(['events', dir, '--session', 'ses-chat-1', '--json'], repoRoot)).stdout) as StoredEvent[];
+      assert.ok(events.length > 0 && events.every((e) => e.sessionId === 'ses-chat-1'));
+      const runView = JSON.parse((await runCli(['runs', dir, '--run', runId, '--json'], repoRoot)).stdout) as {
+        summary: { sessionId?: string };
+        spans: { name: string }[];
+      };
+      assert.equal(runView.summary.sessionId, 'ses-chat-1');
+      assert.ok(runView.spans.some((s) => s.name === 'task.run'), 'the run\'s spans read back after its process exited');
+
+      // --capture metadata: the run is summarized, but no content is kept (feedback text included)
+      const meta = await runCli(['run', dir, 'Inspect item-1', '--capture', 'metadata', '--model-turns', turnsFile], repoRoot);
+      assert.equal(meta.exitCode, 0, meta.stdout);
+      assert.match(meta.stdout, /^session ses_\S+ · capture metadata$/m);
+      const metaRun = /run (run_\S+) ·/.exec(meta.stdout)![1]!;
+      const metaRated = await runCli(['feedback', dir, metaRun, 'down', '--comment', 'private words'], repoRoot);
+      assert.match(metaRated.stdout, /not kept: comment/);
+      const sessions = await runCli(['sessions', dir], repoRoot);
+      assert.match(sessions.stdout, /ses-chat-1\s+1\s+1\s+completed×1/);
+      assert.match(sessions.stdout, /ses_\S+\s+1\s+1\s+completed×1\s+0\s+1\s+\$0\.\d+\s+0↑ 1↓\s+metadata/);
+
+      // --capture none: the run happens and is on the event log, but nothing observes it
+      const none = await runCli(['run', dir, 'Inspect item-1', '--capture', 'none', '--model-turns', turnsFile], repoRoot);
+      assert.equal(none.exitCode, 0, none.stdout);
+      assert.doesNotMatch(none.stdout, /^session /m);
+      assert.doesNotMatch(none.stdout, /^trace /m);
+      assert.doesNotMatch(none.stdout, /^summary: /m);
+      assert.match(none.stdout, /· completed/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

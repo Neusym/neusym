@@ -1,0 +1,52 @@
+{
+  "id": "skills",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [],
+  "requires": [],
+  "optional": [
+    "tools@1",
+    "runner@1"
+  ],
+  "owns": [
+    "skill_package"
+  ],
+  "collections": [
+    {
+      "name": "skill_packages",
+      "indexes": [
+        {
+          "name": "by_work_kind",
+          "fields": [
+            "workKind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "skill-playbook",
+      "phase": "skills"
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "allowScriptsWithoutRunner": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

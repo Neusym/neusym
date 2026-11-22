@@ -1,0 +1,13 @@
+{
+  "name": "@nsym/engine-index-local-fts",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local full-text index engine (FTS5-capable Node or local FTS driver).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-index": "^0.1.0"
+  },
+  "exports": {
+    "./engine.json": "./engine.json"
+  }
+}

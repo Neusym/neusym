@@ -1,0 +1,23 @@
+{
+  "id": "model-scripted",
+  "version": "0.1.0",
+  "port": "model@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "deterministic"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "modelId": {
+        "type": "string",
+        "minLength": 1,
+        "default": "scripted-v1"
+      }
+    }
+  },
+  "description": "Deterministic scripted model for contract and acceptance scenarios."
+}

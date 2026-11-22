@@ -1,0 +1,12 @@
+{
+  "name": "@nsym/contract-retrieval",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Hybrid search, reranking, and scope-aware retrieval cache (Z11/Z12).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    "./contract.json": "./contract.json"
+  }
+}
