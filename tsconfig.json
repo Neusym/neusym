@@ -150,6 +150,9 @@
     },
     {
       "path": "./kits/runtime/worker-pool"
+    },
+    {
+      "path": "./contracts/artifacts"
     }
   ]
 }
