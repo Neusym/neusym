@@ -173,6 +173,9 @@
       "path": "./kits/reasoning/validators"
     },
     {
+      "path": "./kits/tasks/completion-gate"
+    },
+    {
       "path": "./contracts/operations"
     }
   ]
