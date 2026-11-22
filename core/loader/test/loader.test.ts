@@ -9,7 +9,9 @@ import {
   loadKitManifestByPackage,
   loadProfileBySpec,
   loadWorkspaceContracts,
+  mergeProfileBinding,
   parsePackageSpec,
+  selectNeededEnginePorts,
   versionSatisfies,
 } from '../src/index.js';
 
@@ -121,5 +123,45 @@ describe('package specs and versions (loader)', () => {
     assert.equal(contracts.portContracts.get('dlp@1')?.audience, 'host');
     // A port contract's rules come from its own package code
     assert.deepEqual(contracts.portContracts.get('store@1')?.rules?.map((r) => r.id), ['Z9']);
+  });
+
+  it('drops base driver config and secrets when bindingOverrides swaps to a different driver', () => {
+    const base = {
+      driver: '@nsym/engine-model-openai-compat',
+      config: { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-default' },
+      secrets: { apiKey: 'vault?:MODEL_API_KEY' },
+    };
+    const sameDriver = mergeProfileBinding(base, { config: { defaultModel: 'custom' } });
+    assert.deepEqual(sameDriver.config, { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'custom' });
+    assert.deepEqual(sameDriver.secrets, { apiKey: 'vault?:MODEL_API_KEY' });
+
+    const swapped = mergeProfileBinding(base, { driver: '@nsym/engine-model-scripted' });
+    assert.equal(swapped.driver, '@nsym/engine-model-scripted');
+    assert.deepEqual(swapped.config, {});
+    assert.deepEqual(swapped.secrets, {});
+  });
+
+  it('loads telemetry on demand: when spans are asked for explicitly, not by default or when off', () => {
+    const select = (observe?: { spans?: 'off' | 'stages' }) =>
+      [
+        ...selectNeededEnginePorts({
+          profile: {
+            id: 'p',
+            bindings: {
+              store: { driver: '@nsym/engine-store-memory' },
+              bus: { driver: '@nsym/engine-bus-inproc' },
+              telemetry: { driver: '@nsym/engine-telemetry-jsonl' },
+            },
+          } as never,
+          level: 'review',
+          levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
+          kits: [],
+          getEngineManifest: (port) => ({ id: port, port: `${port}@1`, requires: [], capabilities: [] }) as never,
+          ...(observe !== undefined ? { observe: observe as never } : {}),
+        }).keys(),
+      ].sort();
+    assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
+    assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
+    assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry engine');
   });
 });

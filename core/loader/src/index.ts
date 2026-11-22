@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   mergeContractBundles,
@@ -28,6 +28,7 @@ import {
   type KitDefinition,
   type KitManifest,
   type LevelPolicy,
+  type ObserveSettings,
   type PackManifest,
   type PortContract,
   type ProfileBinding,
@@ -244,6 +245,7 @@ interface ContractJsonFile {
   kind: string;
   audience?: 'kits' | 'host';
   capabilities?: readonly string[];
+  members?: readonly string[];
   rules?: readonly string[];
   description?: string;
   points?: readonly ExtensionPointContract[];
@@ -283,6 +285,7 @@ async function readContractPackage(depName: string, fromPkgDir: string): Promise
       kind: cj.kind,
       ...(cj.audience !== undefined ? { audience: cj.audience } : {}),
       capabilities: cj.capabilities ?? [],
+      ...(cj.members !== undefined ? { members: cj.members } : {}),
       ...(rules.length > 0 ? { rules } : {}),
       ...(cj.description !== undefined ? { description: cj.description } : {}),
     });
@@ -395,12 +398,52 @@ export async function loadConnectorDefinition<TItem = unknown>(
 }
 
 /**
+ * Combines a profile's base binding with a workspace `bindingOverrides` entry. When the override
+ * switches to a different driver package, the base driver's `config` and `secrets` are discarded
+ * rather than leaked into the new driver.
+ */
+export function mergeProfileBinding(
+  base: ProfileBinding | undefined,
+  override: Partial<ProfileBinding> | undefined
+): { driver?: string; config: Record<string, unknown>; secrets: Record<string, string> } {
+  const switchedDriver = override?.driver !== undefined && override.driver !== base?.driver;
+  return {
+    driver: override?.driver ?? base?.driver,
+    config: switchedDriver ? { ...(override?.config ?? {}) } : { ...(base?.config ?? {}), ...(override?.config ?? {}) },
+    secrets: switchedDriver
+      ? { ...(override?.secrets ?? {}) }
+      : { ...(base?.secrets ?? {}), ...(override?.secrets ?? {}) },
+  };
+}
+
+/** Config keys in engine manifests that hold filesystem paths relative to the workspace directory. */
+const ENGINE_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir'];
+
+function resolveEngineConfigPaths(
+  config: Record<string, unknown>,
+  baseDir: string | undefined
+): Record<string, unknown> {
+  if (!baseDir) return config;
+  let changed = false;
+  const out: Record<string, unknown> = { ...config };
+  for (const key of ENGINE_PATH_CONFIG_KEYS) {
+    const val = out[key];
+    if (typeof val === 'string' && val.length > 0 && val !== ':memory:' && !isAbsolute(val)) {
+      out[key] = resolve(baseDir, val);
+      changed = true;
+    }
+  }
+  return changed ? out : config;
+}
+
+/**
  * Selects only the engine ports needed by a workspace (demand-driven):
  * - Always `store` and `bus` (kernel slots)
  * - Engine ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
  * - Engine ports required by the workspace's authority level (from the level policy)
+ * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
  * - Transitive engine dependencies (`manifest.requires`)
- * - `vault` whenever any selected non-vault binding references a `vault:*` secret
+ * - `vault` whenever any selected non-vault binding references a `vault:*` or `vault?:*` secret
  */
 export function selectNeededEnginePorts(options: {
   profile: ProfileManifest;
@@ -410,8 +453,9 @@ export function selectNeededEnginePorts(options: {
   kits: readonly KitManifest[];
   getEngineManifest: (port: string, driverSpec: string) => EngineManifest;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+  observe?: ObserveSettings;
 }): ReadonlyMap<string, EngineManifest> {
-  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides } = options;
+  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides, observe } = options;
   const boundPorts = new Set([
     ...Object.keys(profile.bindings),
     ...Object.keys(bindingOverrides ?? {}),
@@ -428,6 +472,13 @@ export function selectNeededEnginePorts(options: {
 
   enqueueIfBound('store', true);
   enqueueIfBound('bus', true);
+
+  // Engines are loaded on demand: telemetry comes in when a kit needs it, or when the workspace asks
+  // for spans explicitly. Without either, spans stay in memory for the invocation (the kernel's
+  // default 'stages' detail) and are not persisted across invocations.
+  if (bindingOverrides?.telemetry !== undefined || (observe?.spans !== undefined && observe.spans !== 'off')) {
+    enqueueIfBound('telemetry', false);
+  }
 
   for (const l of ['review', 'draft', 'execute', 'commit'] as readonly AuthorityLevel[]) {
     if (compareWorkspaceLevel(level, l) < 0) continue;
@@ -446,9 +497,8 @@ export function selectNeededEnginePorts(options: {
   while (queue.length > 0) {
     const port = queue.shift()!;
     if (selected.has(port)) continue;
-    const base = profile.bindings[port];
-    const override = bindingOverrides?.[port];
-    const driver = override?.driver ?? base?.driver;
+    const merged = mergeProfileBinding(profile.bindings[port], bindingOverrides?.[port]);
+    const driver = merged.driver;
     if (!driver) continue;
 
     const manifest = getEngineManifest(port, driver);
@@ -462,9 +512,8 @@ export function selectNeededEnginePorts(options: {
       }
     }
 
-    // Secret references like `vault:KEY` pull in `vault`
-    const secrets = { ...(base?.secrets ?? {}), ...(override?.secrets ?? {}) };
-    if (port !== 'vault' && Object.values(secrets).some((v) => v.startsWith('vault:'))) {
+    // Secret references like `vault:KEY` or `vault?:KEY` pull in `vault`
+    if (port !== 'vault' && Object.values(merged.secrets).some((v) => v.startsWith('vault:') || v.startsWith('vault?:'))) {
       if (!selected.has('vault') && boundPorts.has('vault')) {
         queue.push('vault');
       }
@@ -479,6 +528,8 @@ export interface InstantiateEnginesOptions {
   /** Engine definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
   definitions: ReadonlyMap<string, EngineDefinition>;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+  /** Workspace root used to resolve relative filesystem paths (`path`, `file`, `rootDir`) in engine configs. */
+  baseDir?: string;
   clock: Clock;
   ids: IdGenerator;
   /** Bootstrap secret source for `vault` itself and `env:*` secret refs (defaults to `process.env`). */
@@ -521,16 +572,9 @@ export async function instantiateEnginesFromProfile(
   try {
     for (const portName of orderedPorts) {
       const def = options.definitions.get(portName)!;
-      const baseBinding = options.profile.bindings[portName];
-      const override = options.bindingOverrides?.[portName];
-      const mergedConfig = {
-        ...(baseBinding?.config ?? {}),
-        ...(override?.config ?? {}),
-      };
-      const mergedSecretsSpec = {
-        ...(baseBinding?.secrets ?? {}),
-        ...(override?.secrets ?? {}),
-      };
+      const merged = mergeProfileBinding(options.profile.bindings[portName], options.bindingOverrides?.[portName]);
+      const mergedConfig = merged.config;
+      const mergedSecretsSpec = merged.secrets;
 
       // Validate configSchema defaults & merged config
       const schemaDefaultErrors = validateConfigSchemaDefaults(
@@ -550,28 +594,37 @@ export async function instantiateEnginesFromProfile(
           `Invalid config for engine "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
         );
       }
+      const resolvedConfig = resolveEngineConfigPaths(cfgResult.value, options.baseDir);
 
-      // Resolve declared secrets
+      // Resolve declared secrets (`vault:KEY` required, `vault?:KEY` optional, `env:KEY` optional)
       const resolvedSecrets: Record<string, string> = {};
       for (const [secretName, ref] of Object.entries(mergedSecretsSpec)) {
         if (ref.startsWith('env:')) {
           const envKey = ref.slice('env:'.length);
           const val = bootstrapEnv[envKey];
           if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
-        } else if (ref.startsWith('vault:')) {
-          const vaultKey = ref.slice('vault:'.length);
+        } else if (ref.startsWith('vault:') || ref.startsWith('vault?:')) {
+          const optional = ref.startsWith('vault?:');
+          const vaultKey = ref.slice(optional ? 'vault?:'.length : 'vault:'.length);
           if (portName === 'vault') {
             const val = bootstrapEnv[vaultKey];
             if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
           } else {
             const vaultInstance = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
             if (!vaultInstance) {
+              if (optional) continue;
               throw new Error(
                 `Engine "${def.manifest.id}" references secret "${ref}", but no vault@1 engine is bound.`
               );
             }
-            const leased = await vaultInstance.lease(vaultKey, 300);
-            resolvedSecrets[secretName] = leased.value;
+            try {
+              const leased = await vaultInstance.lease(vaultKey, 300);
+              resolvedSecrets[secretName] = leased.value;
+            } catch (err) {
+              // `vault?:` tolerates only a missing key (the vault@1 contract reports one as "not found"
+              // / "missing", or with code VAULT_KEY_NOT_FOUND); a broken or misconfigured vault still fails boot.
+              if (!optional || !isVaultKeyMissing(err)) throw err;
+            }
           }
         } else {
           resolvedSecrets[secretName] = ref;
@@ -607,7 +660,7 @@ export async function instantiateEnginesFromProfile(
         runtime: options.runtimeOverrides?.[portName],
       };
 
-      const instance = await def.create(env, cfgResult.value);
+      const instance = await def.create(env, resolvedConfig);
       instancesByVersionedPort.set(def.manifest.port, instance);
       bound.set(portName, {
         manifest: def.manifest,
@@ -651,6 +704,7 @@ export interface LoadEnginesFromProfileOptions {
   fromDir: string;
   fallbackDirs?: readonly string[];
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
+  observe?: ObserveSettings;
   clock: Clock;
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
@@ -671,6 +725,7 @@ export async function loadEnginesFromProfile(
     levelPolicy: options.levelPolicy,
     kits: options.kits,
     bindingOverrides: options.bindingOverrides,
+    observe: options.observe,
     getEngineManifest: (_port, driverSpec) =>
       loadEngineManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
@@ -687,9 +742,17 @@ export async function loadEnginesFromProfile(
     profile: options.profile,
     definitions,
     bindingOverrides: options.bindingOverrides,
+    baseDir: options.fromDir,
     clock: options.clock,
     ids: options.ids,
     bootstrapSecrets: options.bootstrapSecrets,
     runtimeOverrides: options.runtimeOverrides,
   });
+}
+
+/** Whether a vault lease failed only because the key is absent (see the vault@1 contract suite). */
+function isVaultKeyMissing(err: unknown): boolean {
+  if ((err as { code?: unknown } | null)?.code === 'VAULT_KEY_NOT_FOUND') return true;
+  const message = err instanceof Error ? err.message : String(err);
+  return /not found|missing/i.test(message);
 }
