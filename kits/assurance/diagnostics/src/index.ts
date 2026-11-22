@@ -55,6 +55,21 @@ import {
   type WriteOp,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import {
+  buildRunReceipt,
+  DEFAULT_RUN_BUDGET_USD,
+  formatRunReceiptLine,
+  type BuildRunReceiptOptions,
+  type RunReceipt,
+} from './receipt.js';
+
+export {
+  buildRunReceipt,
+  DEFAULT_RUN_BUDGET_USD,
+  formatRunReceiptLine,
+  type BuildRunReceiptOptions,
+  type RunReceipt,
+};
 
 export const DIAGNOSTICS_KIT: KitManifest = kitJson as KitManifest;
 
@@ -66,11 +81,17 @@ const RUN_KIND = 'run';
 const SESSION_KIND = 'session';
 /** Ids a session summary lists (traces, tasks, runs, actors); its counters keep counting past it. */
 const MAX_SESSION_IDS = 100;
+/** Cap on a session's storage-only seen-id lists, so one long-lived session doc stays bounded. */
+const MAX_SEEN_SESSION_IDS = 5_000;
 /** Task statuses a task never leaves. */
 const TERMINAL_STATUSES: ReadonlySet<string> = new Set(['completed', 'failed', 'halted', 'blocked_output']);
 
 interface StoredSession extends SessionSummary {
   kind: typeof SESSION_KIND;
+  /** Storage-only exact id sets so counters remain accurate past `MAX_SESSION_IDS` (stripped in `toSession`). */
+  _seenTraceIds?: string[];
+  _seenTaskIds?: string[];
+  _seenRunIds?: string[];
 }
 
 function emptySession(sessionId: string, ev: StoredEvent): StoredSession {
@@ -103,11 +124,29 @@ function emptySession(sessionId: string, ev: StoredEvent): StoredSession {
 }
 
 function toSession(stored: StoredSession): SessionSummary {
-  const { kind: _kind, ...session } = stored;
+  const {
+    kind: _kind,
+    _seenTraceIds: _tr,
+    _seenTaskIds: _ta,
+    _seenRunIds: _ru,
+    ...session
+  } = stored;
   return session;
 }
 
-/** Adds `id` to a bounded list; returns whether it was new (so its counter should grow). */
+/**
+ * Adds `id` to a bounded display list while checking uniqueness against `seen`; returns whether `id`
+ * is new. `seen` is exact up to `MAX_SEEN_SESSION_IDS` ids; past that the session doc stops growing
+ * and an id not in the list is counted as new (counters may then over-count a very long session).
+ */
+function trackSessionId(display: string[], seen: string[], id: string): boolean {
+  if (seen.includes(id)) return false;
+  if (seen.length < MAX_SEEN_SESSION_IDS) seen.push(id);
+  if (display.length < MAX_SESSION_IDS && !display.includes(id)) display.push(id);
+  return true;
+}
+
+/** Adds `id` to a bounded list; returns whether it was new. */
 function addId(list: string[], id: string): boolean {
   if (list.includes(id)) return false;
   if (list.length < MAX_SESSION_IDS) list.push(id);
@@ -124,6 +163,11 @@ function lowerCapture(current: CaptureLevel | undefined, ev: StoredEvent): Captu
 interface EventEffects {
   runId?: string;
   run?: (s: StoredSummary) => void;
+  /**
+   * Set when the event was committed from another task's work than the one it is about: it may only
+   * change a summary that run's own events started, which never takes its trace or session from it.
+   */
+  existingRunOnly?: boolean;
   session?: (s: StoredSession) => void;
 }
 /** How long an applied event id is remembered, so a redelivered event is counted once. */
@@ -136,6 +180,8 @@ interface StoredSummary extends RunSummary {
   kind: typeof RUN_KIND;
   /** True while the latest model call failed and nothing has ended the run since. */
   interrupted: boolean;
+  /** Per-model cost breakdown so multi-model runs are not double-counted in `report('model')`. */
+  costByModel?: Record<string, number>;
 }
 
 const COMPLETION_REFUSALS: ReadonlySet<string> = new Set([
@@ -162,7 +208,17 @@ function classifyHalt(haltCode: string | undefined): RunCategory {
 }
 
 /** Maps a run's last task status and halt code to its category. */
-export function classifyRun(status: string, haltCode: string | undefined, interrupted: boolean): RunCategory {
+/**
+ * `modelFailed` says whether a model call of the run failed: `RETRIES_EXHAUSTED` is set by the
+ * worker pool when a run throws for any reason (a store error, a kit throwing), so it counts as a
+ * model error only when the run's model calls were what failed.
+ */
+export function classifyRun(
+  status: string,
+  haltCode: string | undefined,
+  interrupted: boolean,
+  modelFailed = false
+): RunCategory {
   switch (status) {
     case 'completed':
       return 'ok';
@@ -175,6 +231,7 @@ export function classifyRun(status: string, haltCode: string | undefined, interr
       if (haltCode === 'EMPTY_MODEL_OUTPUT') return 'empty_output';
       if (haltCode === 'OUTPUT_SCHEMA_INVALID') return 'output_schema';
       if (haltCode === 'MODEL_CALL_FAILED' || haltCode === 'MODEL_TIMEOUT') return 'model_error';
+      if (haltCode === 'RETRIES_EXHAUSTED') return modelFailed ? 'model_error' : 'other';
       if (haltCode !== undefined && COMPLETION_REFUSALS.has(haltCode)) return 'completion_refused';
       return 'other';
     default:
@@ -213,9 +270,9 @@ function emptySummary(runId: string, ev: StoredEvent): StoredSummary {
 
 /** The public view of a stored summary (without the storage-only fields). */
 function toSummary(stored: StoredSummary): RunSummary {
-  const { kind: _kind, interrupted: _interrupted, ...summary } = stored;
+  const { kind: _kind, interrupted: _interrupted, costByModel: _costByModel, ...summary } = stored;
   // Summaries stored before refusals were counted read back with none.
-  return { ...summary, refusals: summary.refusals ?? 0, refusedBy: summary.refusedBy ?? {} };
+  return { ...summary, refusals: summary.refusedBy ? summary.refusals : (summary.refusals ?? 0), refusedBy: summary.refusedBy ?? {} };
 }
 
 function isCasConflict(err: unknown): boolean {
@@ -223,7 +280,8 @@ function isCasConflict(err: unknown): boolean {
 }
 
 function increment(counts: Record<string, number>, key: string, by = 1): void {
-  counts[key] = (counts[key] ?? 0) + by;
+  const prev = Object.hasOwn(counts, key) && typeof counts[key] === 'number' ? counts[key]! : 0;
+  counts[key] = prev + by;
 }
 
 function round(n: number): number {
@@ -253,8 +311,8 @@ export const diagnosticsKit: KitDefinition = {
       const store = handles.storeFor(ctx);
       for (let attempt = 1; ; attempt++) {
         const writes: WriteOp[] = [];
-        if (runId !== undefined) {
-          const existing = await store.get<StoredSummary>(RUNS, runId);
+        const existing = runId !== undefined ? await store.get<StoredSummary>(RUNS, runId) : undefined;
+        if (runId !== undefined && (existing || !effects.existingRunOnly)) {
           const summary = existing ? structuredClone(existing.data) : emptySummary(runId, ev);
           summary.refusals ??= 0;
           summary.refusedBy ??= {};
@@ -263,7 +321,12 @@ export const diagnosticsKit: KitDefinition = {
           if (capture !== undefined) summary.capture = capture;
           effects.run!(summary);
           if (ev.occurredAt > summary.lastEventAt) summary.lastEventAt = ev.occurredAt;
-          summary.category = classifyRun(summary.status, summary.haltCode, summary.interrupted);
+          summary.category = classifyRun(
+            summary.status,
+            summary.haltCode,
+            summary.interrupted,
+            summary.lastModelError !== undefined
+          );
           writes.push({
             kind: 'put',
             collection: RUNS,
@@ -273,9 +336,12 @@ export const diagnosticsKit: KitDefinition = {
           });
         }
         if (sessionId !== undefined) {
-          const existing = await store.get<StoredSession>(SESSIONS, sessionId);
-          const session = existing ? structuredClone(existing.data) : emptySession(sessionId, ev);
-          if (addId(session.traceIds, ev.traceId)) session.traces++;
+          const existingSession = await store.get<StoredSession>(SESSIONS, sessionId);
+          const session = existingSession ? structuredClone(existingSession.data) : emptySession(sessionId, ev);
+          session._seenTraceIds ??= [...session.traceIds];
+          session._seenTaskIds ??= [...session.taskIds];
+          session._seenRunIds ??= [...session.runIds];
+          if (trackSessionId(session.traceIds, session._seenTraceIds, ev.traceId)) session.traces++;
           if (ev.actorId !== undefined) addId(session.actorIds, ev.actorId);
           const capture = lowerCapture(session.capture, ev);
           if (capture !== undefined) session.capture = capture;
@@ -286,7 +352,7 @@ export const diagnosticsKit: KitDefinition = {
             collection: SESSIONS,
             id: sessionId,
             data: session as unknown as Record<string, unknown>,
-            expectedVersion: existing?.version ?? 0,
+            expectedVersion: existingSession?.version ?? 0,
           });
         }
         try {
@@ -373,7 +439,11 @@ export const diagnosticsKit: KitDefinition = {
         for (const key of keys) {
           const row = rowFor(key);
           row.total++;
-          row.costUsd = round(row.costUsd + run.costUsd);
+          const share =
+            groupBy === 'model'
+              ? (run.costByModel?.[key] ?? (keys.length > 0 ? run.costUsd / keys.length : 0))
+              : run.costUsd;
+          row.costUsd = round(row.costUsd + share);
           if (failed) {
             row.failed++;
             increment(row.codes, groupBy === 'category' ? (run.haltCode ?? run.lastModelError?.code ?? NO_KEY) : run.category);
@@ -435,8 +505,15 @@ export const diagnosticsKit: KitDefinition = {
             );
           }
           const run = structuredClone(runDoc.data);
-          // Feedback text is content: kept only when both the rated run and this context allow it.
+          // Feedback text is content: kept only when both the rated run and this context allow it;
+          // when capture is `none`, no feedback record may be persisted at all.
           const capture = narrowestCapture(captureOf(ctx), run.capture);
+          if (!captureAllows(capture, 'metadata')) {
+            throw Object.assign(
+              new Error(`Cannot record feedback when capture is "${capture}".`),
+              { code: 'CAPTURE_NOT_ALLOWED' }
+            );
+          }
           const keepText = captureAllows(capture, 'content');
           const comment = keepText ? redact(input.comment) : undefined;
           const correction = keepText ? redact(input.correction) : undefined;
@@ -452,7 +529,7 @@ export const diagnosticsKit: KitDefinition = {
             ...(comment !== undefined ? { comment } : {}),
             ...(correction !== undefined ? { correction } : {}),
             ...(withheld.length > 0 ? { withheld: [...withheld] } : {}),
-            labels: [...new Set(input.labels ?? [])],
+            labels: [...new Set((input.labels ?? []).map((l) => redact(l) ?? l))],
             source,
             ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
             createdAt: ctx.nowIso(),
@@ -546,10 +623,15 @@ export const diagnosticsKit: KitDefinition = {
           if (p.status === undefined) return;
           const status = p.status;
           const taskId = p.taskId ?? ev.taskId;
+          // The payload names the task that changed and its run. The envelope names the work that
+          // committed the change, which can be another task's run (one run's spend halting another
+          // task): its run is used only when the payload is about the envelope's own task.
+          const ownWork = p.taskId === undefined || p.taskId === ev.taskId;
           // A task without a run yet (created, queued) has no run summary, only its session's count.
-          const runId = ev.runId ?? p.runId;
+          const runId = p.runId ?? (ownWork ? ev.runId : undefined);
           await apply(ctx, ev, {
             ...(runId !== undefined ? { runId } : {}),
+            ...(ownWork ? {} : { existingRunOnly: true }),
             run: (s) => {
               if (p.taskId !== undefined) s.taskId = p.taskId;
               s.status = status;
@@ -559,8 +641,11 @@ export const diagnosticsKit: KitDefinition = {
               if (status !== 'running') s.interrupted = false;
             },
             session: (s) => {
-              if (taskId !== undefined && addId(s.taskIds, taskId)) s.tasks++;
-              if (runId !== undefined && addId(s.runIds, runId)) s.runs++;
+              // Another task's change (one run's spend halting another task) belongs to that task's
+              // own session: counting it here would add a foreign run and outcome to this one.
+              if (!ownWork) return;
+              if (taskId !== undefined && trackSessionId(s.taskIds, s._seenTaskIds!, taskId)) s.tasks++;
+              if (runId !== undefined && trackSessionId(s.runIds, s._seenRunIds!, runId)) s.runs++;
               if (TERMINAL_STATUSES.has(status)) increment(s.outcomes, status);
             },
           });
@@ -579,6 +664,14 @@ export const diagnosticsKit: KitDefinition = {
               if (p.manifestId !== undefined) s.manifestId = p.manifestId;
               if (p.step !== undefined) s.steps = Math.max(s.steps, p.step + 1);
               s.modelMs += p.durationMs ?? 0;
+              if (p.modelId !== undefined) {
+                if (!s.modelIds.includes(p.modelId)) s.modelIds.push(p.modelId);
+                s.costByModel ??= {};
+                s.costByModel[p.modelId] = round((s.costByModel[p.modelId] ?? 0) + (p.costUsd ?? 0));
+              }
+              s.inputTokens += p.inputTokens ?? 0;
+              s.outputTokens += p.outputTokens ?? 0;
+              s.costUsd = round(s.costUsd + (p.costUsd ?? 0));
               if (p.status === 'error') {
                 s.modelErrors++;
                 s.interrupted = true;
@@ -590,20 +683,15 @@ export const diagnosticsKit: KitDefinition = {
                 return;
               }
               s.interrupted = false;
-              if (p.modelId !== undefined && !s.modelIds.includes(p.modelId)) s.modelIds.push(p.modelId);
-              s.inputTokens += p.inputTokens ?? 0;
-              s.outputTokens += p.outputTokens ?? 0;
-              s.costUsd = round(s.costUsd + (p.costUsd ?? 0));
             },
             session: (s) => {
               s.modelCalls++;
-              if (p.status === 'error') {
-                s.modelErrors++;
-                return;
-              }
               s.inputTokens += p.inputTokens ?? 0;
               s.outputTokens += p.outputTokens ?? 0;
               s.costUsd = round(s.costUsd + (p.costUsd ?? 0));
+              if (p.status === 'error') {
+                s.modelErrors++;
+              }
             },
           });
         },
@@ -617,7 +705,10 @@ export const diagnosticsKit: KitDefinition = {
           await apply(ctx, ev, {
             ...(runId !== undefined ? { runId } : {}),
             run: (s) => {
-              const stats = (s.tools[toolName] ??= { calls: 0, failed: 0, outcomes: {} });
+              if (!Object.hasOwn(s.tools, toolName)) {
+                s.tools[toolName] = { calls: 0, failed: 0, outcomes: {} };
+              }
+              const stats = s.tools[toolName]!;
               stats.calls++;
               s.toolCalls++;
               if (p.status !== 'ok') {
@@ -641,10 +732,14 @@ export const diagnosticsKit: KitDefinition = {
           if (p.point === undefined) return;
           const point = p.point;
           const decidedBy = p.decidedBy ?? KERNEL_EVENT_SOURCE;
+          const refusedKey = `${point} ${decidedBy}`;
           await apply(ctx, ev, {
             ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
             run: (s) => {
-              const stats = (s.refusedBy[`${point} ${decidedBy}`] ??= { point, decidedBy, count: 0, codes: {} });
+              if (!Object.hasOwn(s.refusedBy, refusedKey)) {
+                s.refusedBy[refusedKey] = { point, decidedBy, count: 0, codes: {} };
+              }
+              const stats = s.refusedBy[refusedKey]!;
               stats.count++;
               s.refusals++;
               increment(stats.codes, p.code ?? 'GUARD_DENIED');

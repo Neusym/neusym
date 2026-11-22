@@ -216,4 +216,95 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
     assert.ok(!JSON.stringify(await base.readEvents({ tenantId: 't1' })).includes(SECRET));
     await h.stop();
   });
+
+  it('puts a task change on the run its payload names, never on the run of the work that committed it', async () => {
+    const { h, publish, diagnostics } = await bootDiagnostics();
+    const ctx = h.kernel.createContext({ tenantId: 't1', sessionId: 'ses-a' });
+    const runA = { ...ctx, taskId: 'task-a', runId: 'run-a' };
+    const runB = { ...ctx, taskId: 'task-b', runId: 'run-b' };
+    const changed = (payload: Record<string, unknown>) => ({ type: EVENT_TASK_CHANGED, payload });
+    await publish(runA, [changed({ taskId: 'task-a', runId: 'run-a', status: 'running' })]);
+    await publish(runB, [changed({ taskId: 'task-b', runId: 'run-b', status: 'running' })]);
+    await publish(runB, [changed({ taskId: 'task-b', runId: 'run-b', status: 'waiting' })]);
+
+    // Run A's spend halts waiting task B, and queued task C that never ran, from run A's context.
+    await publish(runA, [
+      changed({ taskId: 'task-b', runId: 'run-b', status: 'halted', haltCode: 'BUDGET_EXCEEDED' }),
+      changed({ taskId: 'task-c', status: 'halted', haltCode: 'BUDGET_EXCEEDED' }),
+    ]);
+    const a = await diagnostics.getRun(ctx, 'run-a');
+    const b = await diagnostics.getRun(ctx, 'run-b');
+    assert.deepEqual([a?.taskId, a?.status, a?.haltCode, a?.category], ['task-a', 'running', undefined, 'in_progress']);
+    assert.deepEqual([b?.taskId, b?.status, b?.haltCode, b?.category], ['task-b', 'halted', 'BUDGET_EXCEEDED', 'budget']);
+
+    // A change about another task whose run has no summary yet does not start one from the wrong work.
+    await publish(runA, [changed({ taskId: 'task-d', runId: 'run-d', status: 'halted', haltCode: 'BUDGET_EXCEEDED' })]);
+    assert.equal(await diagnostics.getRun(ctx, 'run-d'), undefined);
+    // ...and does not count task D's run or outcome in the committing work's session either.
+    const ses = await diagnostics.getSession(ctx, 'ses-a');
+    assert.ok(ses);
+    assert.ok(!ses.runIds.includes('run-d'), 'foreign run not counted in this session');
+    assert.ok(!ses.taskIds.includes('task-d'), 'foreign task not counted in this session');
+    await h.stop();
+  });
+
+  it('keeps session counters accurate past 100 ids, counts RETRIES_EXHAUSTED as model_error only after a model failure, splits multi-model cost, and blocks feedback at capture none', async () => {
+    const { h, publish, diagnostics } = await bootDiagnostics();
+    const base = h.kernel.createContext({ tenantId: 't1', sessionId: 'ses-big' });
+
+    // 105 distinct tasks/traces, each emitting 2 events: counters must be 105, never 105*2
+    for (let i = 1; i <= 105; i++) {
+      const ctx = { ...base, traceId: `tr-${i}`, taskId: `task-${i}`, runId: `run-${i}` };
+      await publish(ctx, [
+        { type: EVENT_TASK_CHANGED, payload: { taskId: `task-${i}`, runId: `run-${i}`, status: 'running' } },
+        { type: EVENT_TASK_CHANGED, payload: { taskId: `task-${i}`, runId: `run-${i}`, status: 'completed' } },
+      ]);
+    }
+    const ses = await diagnostics.getSession(base, 'ses-big');
+    assert.equal(ses?.traces, 105);
+    assert.equal(ses?.tasks, 105);
+    assert.equal(ses?.runs, 105);
+    assert.equal(ses?.taskIds.length, 100);
+
+    // Multi-model run cost is attributed per model instead of double-counted
+    const multiCtx = { ...base, traceId: 'tr-multi', taskId: 'task-multi', runId: 'run-multi' };
+    await publish(multiCtx, [
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-multi', taskId: 'task-multi', modelId: 'm-cheap', inputTokens: 10, outputTokens: 10, costUsd: 0.1 } },
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-multi', taskId: 'task-multi', modelId: 'm-big', inputTokens: 10, outputTokens: 10, costUsd: 0.9 } },
+      { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-multi', runId: 'run-multi', status: 'failed', haltCode: 'RETRIES_EXHAUSTED' } },
+    ]);
+    const multiRun = await diagnostics.getRun(base, 'run-multi');
+    // Both model calls succeeded: the run gave up for another reason, so it is not a model error.
+    assert.equal(multiRun?.category, 'other');
+    assert.equal(classifyRun('failed', 'RETRIES_EXHAUSTED', false, true), 'model_error');
+    const byModel = await diagnostics.report(base, 'model');
+    assert.equal(byModel.rows.find((r) => r.key === 'm-cheap')?.costUsd, 0.1);
+    assert.equal(byModel.rows.find((r) => r.key === 'm-big')?.costUsd, 0.9);
+
+    // Feedback is refused when capture is 'none'
+    const noneCtx = h.kernel.createContext({ tenantId: 't1', capture: 'none' });
+    await assert.rejects(() => diagnostics.recordFeedback(noneCtx, { runId: 'run-multi', rating: 'down' }), /capture is "none"/);
+
+    // Prototype property names as tool names or outcome codes do not crash aggregation
+    const protoCtx = { ...base, traceId: 'tr-proto', taskId: 'task-proto', runId: 'run-proto' };
+    await publish(protoCtx, [
+      {
+        type: EVENT_ACTION_COMPLETED,
+        payload: {
+          runId: 'run-proto',
+          taskId: 'task-proto',
+          toolName: 'toString',
+          effect: 'read',
+          status: 'denied',
+          code: 'constructor',
+          refusedBy: 'valueOf',
+          durationMs: 1,
+        },
+      },
+    ]);
+    const protoRun = await diagnostics.getRun(base, 'run-proto');
+    assert.equal(protoRun?.tools['toString']?.calls, 1);
+    assert.equal(protoRun?.tools['toString']?.outcomes['constructor'], 1);
+    await h.stop();
+  });
 });
