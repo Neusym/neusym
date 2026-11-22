@@ -13,7 +13,8 @@
   ],
   "owns": [
     "task",
-    "run"
+    "run",
+    "signal_wait"
   ],
   "collections": [
     {
@@ -43,6 +44,10 @@
           ]
         }
       ]
+    },
+    {
+      "name": "signal_waits",
+      "indexes": []
     }
   ],
   "runs": [

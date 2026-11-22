@@ -10,6 +10,7 @@ import {
 } from '@nsym/contract-budget';
 import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
+  COMPLETION_NEEDS_RECONCILIATION,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   POINT_OUTPUT_RELEASE,
@@ -18,6 +19,8 @@ import {
   TASKS_EVENTS,
   TASKS_POINTS,
   TASKS_PORT,
+  TASK_PROMPT_CONTEXT_KIND,
+  TASK_PROMPT_ITEM_ID_PREFIX,
   TERMINAL_TASK_STATUSES,
   type CompleteTaskPayload,
   type CompleteTaskResult,
@@ -55,9 +58,9 @@ export const TASKS_KIT: KitManifest = kitJson as KitManifest;
  */
 const ALLOWED_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
   queued: ['running', 'halted', 'failed'],
-  running: ['waiting', 'reconciling', 'completed', 'halted', 'blocked_output', 'failed'],
+  running: ['queued', 'waiting', 'reconciling', 'completed', 'halted', 'blocked_output', 'failed'],
   waiting: ['queued', 'running', 'halted', 'failed'],
-  reconciling: ['running', 'failed'],
+  reconciling: ['queued', 'running', 'halted', 'failed'],
   completed: [],
   halted: [],
   blocked_output: [],
@@ -67,17 +70,77 @@ const ALLOWED_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> =
 /** Fields only `completeTask` may write: storing them anywhere else would skip the release guards. */
 const OUTPUT_FIELDS = ['output', 'structuredOutput', 'evidenceIds'] as const;
 
+/**
+ * The only fields `transitionTask` may change. Everything else on a task (its prompt, context,
+ * actor, session, capture, the signal that woke it) is set by `tasks` itself, never by a caller.
+ */
+const TRANSITION_PATCH_FIELDS: ReadonlySet<string> = new Set(['haltReason', 'haltCode', 'waitingFor', 'requeues']);
+
 type TaskPatch = Partial<
-  Pick<TaskRecord, 'output' | 'structuredOutput' | 'evidenceIds' | 'haltReason' | 'haltCode' | 'waitingFor' | 'signal'>
+  Pick<
+    TaskRecord,
+    'output' | 'structuredOutput' | 'evidenceIds' | 'haltReason' | 'haltCode' | 'waitingFor' | 'signal' | 'requeues'
+  >
 >;
+
+/** Error code of a transition refused because the task is no longer in a status the caller expected. */
+const TASK_STATUS_CHANGED = 'TASK_STATUS_CHANGED';
+
+/** Error code of a `runTask` whose context acts for another actor than the task was created for. */
+export const TASK_ACTOR_MISMATCH = 'TASK_ACTOR_MISMATCH';
 
 /** `haltCode` of queued or waiting work halted because its budget scope ran out. */
 export const HALT_BUDGET_EXCEEDED = `${BUDGET_HALT_CODE_PREFIX}EXCEEDED`;
 
 /** Statuses of work that has not started or is parked: what the kill switch and budgets halt here. */
-const PENDING_STATUSES: readonly TaskStatus[] = ['queued', 'waiting'];
+const PENDING_STATUSES: readonly TaskStatus[] = ['queued', 'waiting', 'reconciling'];
 
 const runFenceScope = (runId: string): string => `run:${runId}`;
+
+/**
+ * One document per `(kind, ref)` a task waits for or a signal resolves. A task parking itself and a
+ * signal resolving both write it (compare-and-set), so whichever commits second sees the other: a
+ * signal that resolves before its task has parked is not lost, the task goes straight back to `queued`.
+ * A resolution wakes once: the tasks it woke are recorded as its consumers, and a later park on the
+ * same kind and ref waits for the next resolution instead of reusing it.
+ */
+const SIGNAL_WAITS = 'signal_waits';
+
+interface SignalResolution {
+  /** The `signal.resolved` event id. */
+  id?: string;
+  outcome?: string;
+  taskId?: string;
+  resolvedBy?: string;
+  /** Tasks this resolution woke (or is waking). Empty: no task has used it yet. */
+  consumedBy?: string[];
+}
+
+interface SignalWait {
+  kind: string;
+  ref: string;
+  /** The latest `signal.resolved` delivered for this kind and ref. */
+  resolved?: SignalResolution;
+}
+
+const isUnconsumed = (resolution: SignalResolution): boolean => (resolution.consumedBy ?? []).length === 0;
+
+const signalWaitId = (kind: string, ref: string): string => JSON.stringify([kind, ref]);
+
+const isCasConflict = (err: unknown): boolean => (err as { code?: unknown } | undefined)?.code === 'CAS_CONFLICT';
+
+/** Commits that race only on the wait document are retried this many times before giving up. */
+const SIGNAL_WAIT_RETRIES = 4;
+
+async function retryOnCasConflict<T>(fn: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      if (!isCasConflict(err) || attempt >= SIGNAL_WAIT_RETRIES) throw err;
+    }
+  }
+}
 
 /** The root span of one run (claim, every step, final transition). */
 const TASK_RUN_SPAN = 'task.run';
@@ -119,22 +182,91 @@ export const tasksKit: KitDefinition = {
       taskId: string,
       status: TaskStatus,
       patch: TaskPatch,
-      finalCheckpoint?: RunCheckpoint
+      finalCheckpoint?: RunCheckpoint,
+      onlyFrom?: readonly TaskStatus[]
     ): Promise<TaskRecord> => {
       const store = handles.storeFor(ctx);
       const existing = await store.get<TaskRecord>('tasks', taskId);
-      if (!existing) throw new Error(`Task "${taskId}" not found.`);
+      if (!existing) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
+      // A caller that decided on an earlier read (a halt of pending work, a wake of a waiting task)
+      // names the statuses it decided on: a task that moved on since is left alone.
+      if (onlyFrom && !onlyFrom.includes(existing.data.status)) {
+        throw Object.assign(
+          new Error(`Task "${taskId}" is "${existing.data.status}" now, no longer ${onlyFrom.map((st) => `"${st}"`).join(' or ')}.`),
+          { code: TASK_STATUS_CHANGED }
+        );
+      }
       if (!ALLOWED_TRANSITIONS[existing.data.status]?.includes(status)) {
         throw new Error(
           `Illegal task transition "${existing.data.status}" -> "${status}" for task "${taskId}".`
         );
       }
+
+      // Parking on a signal: if it already resolved and no task has used that resolution yet, the
+      // task goes straight back to `queued` with it and uses it up; otherwise it waits for the next
+      // one. Either way the wait document is written too, so a resolution racing the park conflicts.
+      let target = status;
+      let effectivePatch = patch;
+      let waitWrite: WriteOp | undefined;
+      if (status === 'waiting' && patch.waitingFor) {
+        const { kind, ref } = patch.waitingFor;
+        const id = signalWaitId(kind, ref);
+        const waitDoc = await store.get<SignalWait>(SIGNAL_WAITS, id);
+        const resolved = waitDoc?.data.resolved;
+        const usable =
+          resolved !== undefined &&
+          isUnconsumed(resolved) &&
+          (resolved.taskId === undefined || resolved.taskId === taskId) &&
+          (resolved.id === undefined || existing.data.signal?.resolutionId !== resolved.id);
+        if (usable) {
+          target = 'queued';
+          effectivePatch = {
+            ...patch,
+            waitingFor: undefined,
+            signal: {
+              kind,
+              ref,
+              ...(resolved.outcome !== undefined ? { outcome: resolved.outcome } : {}),
+              ...(resolved.resolvedBy !== undefined ? { resolvedBy: resolved.resolvedBy } : {}),
+              ...(resolved.id !== undefined ? { resolutionId: resolved.id } : {}),
+            },
+          };
+        }
+        const nextWait: SignalWait = {
+          ...(waitDoc?.data ?? {}),
+          kind,
+          ref,
+          ...(usable ? { resolved: { ...resolved, consumedBy: [taskId] } } : {}),
+        };
+        waitWrite = {
+          kind: 'put',
+          collection: SIGNAL_WAITS,
+          id,
+          data: nextWait as unknown as Record<string, unknown>,
+          expectedVersion: waitDoc?.version ?? 0,
+        };
+      }
+
       const updated: TaskRecord = {
         ...existing.data,
-        ...patch,
-        status,
+        ...effectivePatch,
+        status: target,
         updatedAt: ctx.nowIso(),
       };
+      // The requeue count describes only a task put back in the queue by its executor.
+      if (target !== 'queued' || effectivePatch.requeues === undefined) delete updated.requeues;
+      // Clear stale haltCode/haltReason when resuming, completing, or waking back to queued without a new haltCode.
+      if (
+        target === 'completed' ||
+        target === 'running' ||
+        (target === 'queued' && effectivePatch.haltCode === undefined)
+      ) {
+        delete updated.haltCode;
+        delete updated.haltReason;
+      }
+      if (target === 'running' || target === 'completed') {
+        delete updated.waitingFor;
+      }
 
       const writes: WriteOp[] = [
         {
@@ -144,6 +276,7 @@ export const tasksKit: KitDefinition = {
           data: updated as unknown as Record<string, unknown>,
           expectedVersion: existing.version,
         },
+        ...(waitWrite ? [waitWrite] : []),
       ];
 
       let fence = updated.activeRunId ? claimFence(ctx, updated.activeRunId) : undefined;
@@ -181,9 +314,10 @@ export const tasksKit: KitDefinition = {
 
       const payload: TaskChangedPayload = {
         taskId,
-        status,
+        status: target,
         ...(updated.activeRunId !== undefined ? { runId: updated.activeRunId } : {}),
         haltCode: updated.haltCode,
+        ...(updated.goalId !== undefined ? { goalId: updated.goalId } : {}),
       };
       await store.commit({
         writes,
@@ -211,11 +345,23 @@ export const tasksKit: KitDefinition = {
       }
       const store = handles.storeFor(ctx);
       const taskDoc = await store.get<TaskRecord>('tasks', taskId);
-      if (!taskDoc) throw new Error(`Task "${taskId}" not found.`);
+      if (!taskDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
       const task = taskDoc.data;
 
-      if (TERMINAL_TASK_STATUSES.has(task.status)) {
+      // Finished, parked on a signal, or reconciling: only its signal wakes a waiting task, and a
+      // reconciling task waits for reconciliation rather than being re-entered by runTask.
+      if (TERMINAL_TASK_STATUSES.has(task.status) || task.status === 'waiting' || task.status === 'reconciling') {
         return task;
+      }
+      // Guards decide on `ctx.actorId`: a run acts for the actor the task was created for, whoever
+      // resumes it, so a task woken by another actor's signal never runs with the resolver's rights.
+      if (task.actorId !== ctx.actorId) {
+        throw Object.assign(
+          new Error(
+            `Task "${taskId}" was created for actor "${task.actorId ?? '(none)'}" and cannot run for actor "${ctx.actorId ?? '(none)'}".`
+          ),
+          { code: TASK_ACTOR_MISMATCH }
+        );
       }
 
       // Resume existing in-flight run from its persisted checkpoint if present (v5-29)
@@ -228,14 +374,18 @@ export const tasksKit: KitDefinition = {
       // Everything from here runs in the run's root span, so the claim, every step and the final
       // transition share one trace tree and every event they commit names this run and task.
       const runId = existingRun?.data.id ?? ctx.nextId('run');
-      // The run continues the task's session and captures no more than the task was created with,
-      // whoever resumes it (a copy may lower capture, never raise it).
+      // The run continues the task's session (none, if it was created without one) and captures no
+      // more than the task was created with, whoever resumes it (a copy may lower capture, never raise it).
+      const { sessionId: _resumerSession, ...resumer } = ctx;
       const runCtx: RuntimeContext = {
-        ...ctx,
+        ...resumer,
         taskId: task.id,
         runId,
         ...(task.sessionId !== undefined ? { sessionId: task.sessionId } : {}),
         capture: narrowestCapture(ctx.capture, task.capture),
+        // A non-live task (a replay) runs in its own mode for whoever resumes it; the kernel lets live
+        // work narrow to it and refuses a non-live caller switching to another mode.
+        ...(task.mode !== undefined && task.mode !== 'live' ? { mode: task.mode } : {}),
       };
       return handles.withSpan(
         runCtx,
@@ -285,11 +435,12 @@ export const tasksKit: KitDefinition = {
             expectedVersion: existingRun.version,
           },
         ];
-        // A task woken from a wait comes back `queued` with its run still open: resuming that run
-        // makes it `running` again, in the same commit as the claim.
+        // A task woken from a wait (or requeued on contention) comes back `queued` with its run still
+        // open: resuming that run makes it `running` again and clears any transient requeue reason.
         const resumedFrom = task.status;
         if (resumedFrom !== 'running') {
-          task = { ...task, status: 'running', updatedAt: nowIso };
+          const { haltCode: _hc, haltReason: _hr, requeues: _rq, ...restTask } = task;
+          task = { ...restTask, status: 'running', updatedAt: nowIso };
           writes.push({
             kind: 'put',
             collection: 'tasks',
@@ -307,7 +458,12 @@ export const tasksKit: KitDefinition = {
                     type: EVENT_TASK_CHANGED,
                     source: TASKS_KIT.id,
                     traceId: ctx.traceId,
-                    payload: { taskId: task.id, runId, status: 'running' } satisfies TaskChangedPayload,
+                    payload: {
+                      taskId: task.id,
+                      runId,
+                      status: 'running',
+                      ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+                    } satisfies TaskChangedPayload,
                   },
                 ],
               }
@@ -332,7 +488,12 @@ export const tasksKit: KitDefinition = {
           activeRunId: runId,
           updatedAt: nowIso,
         };
-        const payload: TaskChangedPayload = { taskId: task.id, runId, status: 'running' };
+        const payload: TaskChangedPayload = {
+          taskId: task.id,
+          runId,
+          status: 'running',
+          ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+        };
         await store.commit({
           writes: [
             {
@@ -379,6 +540,17 @@ export const tasksKit: KitDefinition = {
             throw new Error(`Task outputSchema cannot be enforced: ${issues.join(' ')}`);
           }
         }
+        // The prompt reaches the executor as a context item of its own: no context item may pose as it.
+        const posing = (input.contextItems ?? []).filter(
+          (item) =>
+            item?.kind === TASK_PROMPT_CONTEXT_KIND ||
+            (typeof item?.id === 'string' && item.id.startsWith(TASK_PROMPT_ITEM_ID_PREFIX))
+        );
+        if (posing.length > 0) {
+          throw new Error(
+            `Task context items cannot use the kind "${TASK_PROMPT_CONTEXT_KIND}" or an id starting "${TASK_PROMPT_ITEM_ID_PREFIX}" (reserved for the task prompt): ${posing.map((item) => `"${item.id}"`).join(', ')}.`
+          );
+        }
         const nowIso = ctx.nowIso();
         const id = input.id ?? ctx.nextId('task');
         const task: TaskRecord = {
@@ -389,13 +561,19 @@ export const tasksKit: KitDefinition = {
           contextItems: input.contextItems ? [...input.contextItems] : [],
           goalId: input.goalId,
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
+          ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
           ...(ctx.capture !== undefined && ctx.capture !== 'content' ? { capture: ctx.capture } : {}),
+          ...(ctx.mode !== undefined && ctx.mode !== 'live' ? { mode: ctx.mode } : {}),
           createdAt: nowIso,
           updatedAt: nowIso,
         };
 
-        const payload: TaskChangedPayload = { taskId: id, status: task.status };
+        const payload: TaskChangedPayload = {
+          taskId: id,
+          status: task.status,
+          ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+        };
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -449,9 +627,12 @@ export const tasksKit: KitDefinition = {
         if (existing.data.status !== 'running') {
           throw new Error(`Run "${runId}" is ${existing.data.status}; its checkpoint is final.`);
         }
+        const nextCheckpoint = structuredClone(checkpoint);
+        // Taint is monotonic: once a run has ingested untrusted data it can never clear `tainted`.
+        nextCheckpoint.tainted = existing.data.checkpoint.tainted || nextCheckpoint.tainted;
         const updated: RunRecord = {
           ...existing.data,
-          checkpoint: structuredClone(checkpoint),
+          checkpoint: nextCheckpoint,
           updatedAt: ctx.nowIso(),
         };
         await store.commit({
@@ -482,13 +663,40 @@ export const tasksKit: KitDefinition = {
             `Task "${taskId}": ${smuggled.join(', ')} can only be stored by completeTask, where the output.release guards run.`
           );
         }
-        return applyTransition(ctx, taskId, status, patch);
+        const foreign = Object.keys(patch).filter((field) => !TRANSITION_PATCH_FIELDS.has(field));
+        if (foreign.length > 0) {
+          throw new Error(
+            `Task "${taskId}": transitionTask changes only ${[...TRANSITION_PATCH_FIELDS].join(', ')}, not ${foreign.join(', ')}.`
+          );
+        }
+        // Copied field by field, so nothing but the allowed fields reaches the stored record.
+        const allowed: TaskPatch = {};
+        if (Object.hasOwn(patch, 'haltReason')) allowed.haltReason = patch.haltReason;
+        if (Object.hasOwn(patch, 'haltCode')) allowed.haltCode = patch.haltCode;
+        if (Object.hasOwn(patch, 'waitingFor')) {
+          const w = patch.waitingFor;
+          if (w !== undefined && (typeof w?.kind !== 'string' || typeof w.ref !== 'string')) {
+            throw new Error(`Task "${taskId}": waitingFor needs a string kind and ref.`);
+          }
+          allowed.waitingFor = w === undefined ? undefined : { kind: w.kind, ref: w.ref };
+        }
+        if (Object.hasOwn(patch, 'requeues') && patch.requeues !== undefined) {
+          const n = patch.requeues;
+          if (status !== 'queued' || typeof n !== 'number' || !Number.isInteger(n) || n < 0) {
+            throw new Error(`Task "${taskId}": requeues is a non-negative integer, given only when moving to "queued".`);
+          }
+          allowed.requeues = n;
+        }
+        // A park races a signal's resolution on the wait document: a conflict re-reads and decides again.
+        return status === 'waiting'
+          ? retryOnCasConflict(() => applyTransition(ctx, taskId, status, allowed))
+          : applyTransition(ctx, taskId, status, allowed);
       },
 
       async completeTask(ctx, taskId, payload: CompleteTaskPayload): Promise<CompleteTaskResult> {
         const store = handles.storeFor(ctx);
         const existingDoc = await store.get<TaskRecord>('tasks', taskId);
-        if (!existingDoc) throw new Error(`Task "${taskId}" not found.`);
+        if (!existingDoc) throw Object.assign(new Error(`Task "${taskId}" not found.`), { code: 'TASK_NOT_FOUND' });
         const existing = existingDoc.data;
         // Checked before the guards run, so a task that cannot complete costs them nothing.
         if (!ALLOWED_TRANSITIONS[existing.status]?.includes('completed')) {
@@ -591,7 +799,16 @@ export const tasksKit: KitDefinition = {
         };
         const guardRes = await handles.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
         if (guardRes.decision !== 'allow') {
-          return refuse(guardRes.code ?? 'COMPLETION_BLOCKED', guardRes.reason ?? 'Completion was not allowed.');
+          const code = guardRes.code ?? 'COMPLETION_BLOCKED';
+          const reason = guardRes.reason ?? 'Completion was not allowed.';
+          if (code === COMPLETION_NEEDS_RECONCILIATION && existing.status === 'running') {
+            const reconciling = await applyTransition(ctx, taskId, 'reconciling', {
+              haltCode: code,
+              haltReason: reason,
+            });
+            return { completed: false, task: reconciling, code, reason };
+          }
+          return refuse(code, reason);
         }
 
         const completedTask = await applyTransition(
@@ -615,10 +832,10 @@ export const tasksKit: KitDefinition = {
       },
 
       async runTask(ctx, taskId): Promise<TaskRecord> {
-        // Authenticate the context before checking `inFlight` so a forged or swapped-tenant
-        // context can never attach to another tenant's active execution.
+        // Authenticate the context before checking `inFlight` so a forged, swapped-tenant, or
+        // different-actor context can never attach to another caller's active execution.
         handles.storeFor(ctx);
-        const key = keyOf(ctx.tenantId, taskId);
+        const key = `${ctx.tenantId}\u0000${ctx.actorId ?? ''}\u0000${ctx.mode ?? 'live'}\u0000${taskId}`;
         const pending = inFlight.get(key);
         if (pending) return pending;
         const execution = executeRun(ctx, taskId).finally(() => inFlight.delete(key));
@@ -637,7 +854,32 @@ export const tasksKit: KitDefinition = {
       const store = handles.storeFor(ctx);
       for (const status of PENDING_STATUSES) {
         for (const doc of await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] })) {
-          if (inScope(doc.data)) await applyTransition(ctx, doc.id, 'halted', { haltCode, haltReason });
+          if (!inScope(doc.data)) continue;
+          // Re-check before transitioning so a task that started running or completed concurrently
+          // is neither unexpectedly halted nor allowed to crash this consumer with an illegal transition.
+          const current = await store.get<TaskRecord>('tasks', doc.id);
+          if (!current || !PENDING_STATUSES.includes(current.data.status) || !inScope(current.data)) continue;
+          // The halt is the halted task's own change: its event names that task and its run, session
+          // and capture, not those of the work whose event caused the halt.
+          const { runId: _cause, sessionId: _causeSession, ...cause } = ctx;
+          const haltCtx: RuntimeContext = {
+            ...cause,
+            taskId: doc.id,
+            ...(current.data.activeRunId !== undefined ? { runId: current.data.activeRunId } : {}),
+            ...(current.data.sessionId !== undefined ? { sessionId: current.data.sessionId } : {}),
+            ...(current.data.mode !== undefined && current.data.mode !== 'live' ? { mode: current.data.mode } : {}),
+            capture: narrowestCapture(ctx.capture, current.data.capture),
+          };
+          try {
+            // Only from a pending status: a task that started running since is left to its own checks.
+            await applyTransition(haltCtx, doc.id, 'halted', { haltCode, haltReason }, undefined, PENDING_STATUSES);
+          } catch (err) {
+            // If another worker started or closed the task between our read and commit, leave it alone.
+            if (isCasConflict(err) || (err as { code?: unknown }).code === TASK_STATUS_CHANGED) continue;
+            const after = await store.get<TaskRecord>('tasks', doc.id);
+            if (!after || !PENDING_STATUSES.includes(after.data.status)) continue;
+            throw err;
+          }
         }
       }
     };
@@ -645,22 +887,100 @@ export const tasksKit: KitDefinition = {
     return {
       ports: { [TASKS_PORT]: tasksPort },
       events: {
-        /** Wakes the waiting tasks the signal resolves; a repeated delivery finds them no longer waiting. */
+        /**
+         * Wakes the waiting tasks the signal resolves. The resolution is recorded with the tasks it
+         * wakes as its consumers; a repeated delivery wakes only those (if one was not woken yet),
+         * never a task that parked on the same kind and ref afterwards.
+         */
         [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
           const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
           if (typeof signal.kind !== 'string' || typeof signal.ref !== 'string') return;
+          const { kind, ref } = signal;
+          const targetTaskId = typeof signal.taskId === 'string' ? signal.taskId : undefined;
           const store = handles.storeFor(ctx);
-          const candidates =
-            typeof signal.taskId === 'string'
-              ? [await store.get<TaskRecord>('tasks', signal.taskId)].filter((d) => d !== undefined)
-              : await store.query<TaskRecord>('tasks', { index: 'by_wait_ref', values: [signal.ref] });
-          for (const doc of candidates) {
-            const waitingFor = doc.data.waitingFor;
-            if (doc.data.status !== 'waiting' || waitingFor?.kind !== signal.kind || waitingFor.ref !== signal.ref) continue;
-            await applyTransition(ctx, doc.id, 'queued', {
-              waitingFor: undefined,
-              signal: { kind: signal.kind, ref: signal.ref, ...(signal.outcome !== undefined ? { outcome: signal.outcome } : {}) },
+          const id = signalWaitId(kind, ref);
+          const waitsHere = (task: TaskRecord): boolean =>
+            task.status === 'waiting' && task.waitingFor?.kind === kind && task.waitingFor.ref === ref;
+          // Recorded first, so a task that parks on this signal after this point finds it resolved (and
+          // uses it only if nothing was waiting for it), and one that parked before is found here (the
+          // wait document orders the two).
+          let toWake: { data: TaskRecord }[] = [];
+          await retryOnCasConflict(async () => {
+            const waitDoc = await store.get<SignalWait>(SIGNAL_WAITS, id);
+            const previous = waitDoc?.data.resolved;
+            const repeated = previous?.id === ev.id;
+            const resolution: SignalResolution = repeated
+              ? previous!
+              : {
+                  id: ev.id,
+                  ...(signal.outcome !== undefined ? { outcome: signal.outcome } : {}),
+                  ...(targetTaskId !== undefined ? { taskId: targetTaskId } : {}),
+                  ...(ev.actorId !== undefined ? { resolvedBy: ev.actorId } : {}),
+                };
+            const candidates =
+              targetTaskId !== undefined
+                ? [await store.get<TaskRecord>('tasks', targetTaskId)].filter((d) => d !== undefined)
+                : await store.query<TaskRecord>('tasks', { index: 'by_wait_ref', values: [ref] });
+            const consumers = resolution.consumedBy ?? [];
+            toWake = candidates.filter(
+              (doc) =>
+                waitsHere(doc.data) &&
+                doc.data.signal?.resolutionId !== ev.id &&
+                (consumers.length === 0 || consumers.includes(doc.id))
+            );
+            const consumedBy = [...new Set([...consumers, ...toWake.map((doc) => doc.data.id)])];
+            if (repeated && consumedBy.length === consumers.length) return;
+            const next: SignalWait = {
+              kind,
+              ref,
+              resolved: { ...resolution, ...(consumedBy.length > 0 ? { consumedBy } : {}) },
+            };
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: SIGNAL_WAITS,
+                  id,
+                  data: next as unknown as Record<string, unknown>,
+                  expectedVersion: waitDoc?.version ?? 0,
+                },
+              ],
             });
+          });
+          for (const doc of toWake) {
+            // Scope the wake event to the woken task's id, run, session and capture (the resolver's
+            // actor stays on the kernel binding as the waker, while `runTask` runs for `task.actorId`).
+            const { runId: _resolverRun, sessionId: _resolverSession, ...resolver } = ctx;
+            const wakeCtx: RuntimeContext = {
+              ...resolver,
+              taskId: doc.data.id,
+              ...(doc.data.activeRunId !== undefined ? { runId: doc.data.activeRunId } : {}),
+              ...(doc.data.sessionId !== undefined ? { sessionId: doc.data.sessionId } : {}),
+              ...(doc.data.mode !== undefined && doc.data.mode !== 'live' ? { mode: doc.data.mode } : {}),
+              capture: narrowestCapture(ctx.capture, doc.data.capture),
+            };
+            try {
+              await applyTransition(
+                wakeCtx,
+                doc.data.id,
+                'queued',
+                {
+                  waitingFor: undefined,
+                  signal: {
+                    kind,
+                    ref,
+                    ...(signal.outcome !== undefined ? { outcome: signal.outcome } : {}),
+                    ...(ev.actorId !== undefined ? { resolvedBy: ev.actorId } : {}),
+                    resolutionId: ev.id,
+                  },
+                },
+                undefined,
+                ['waiting']
+              );
+            } catch (err) {
+              // No longer waiting (halted, or woken some other way): nothing to wake.
+              if ((err as { code?: unknown }).code !== TASK_STATUS_CHANGED) throw err;
+            }
           }
         },
         /** An operator stop: work that has not started does not start. */

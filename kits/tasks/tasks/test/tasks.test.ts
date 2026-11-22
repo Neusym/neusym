@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@nsym/contract-budget';
+import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@nsym/contract-budget';
 import {
   buildTasksContractCases,
   EVENT_SIGNAL_RESOLVED,
@@ -10,7 +10,14 @@ import {
 } from '@nsym/contract-tasks';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@nsym/sdk';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type EngineDefinition,
+  type KitDefinition,
+  type RuntimeContext,
+  type RuntimeHandles,
+  type StoreSlot,
+} from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import tasksKit, { HALT_BUDGET_EXCEEDED } from '../src/index.js';
 
@@ -69,10 +76,41 @@ function signalerKit(capture: (h: RuntimeHandles) => void): KitDefinition {
   };
 }
 
-async function bootWithSignaler() {
+/**
+ * The memory store engine, calling `afterGet` after every `get` (with the doc it read and the raw
+ * engine), so a test can commit a concurrent change between a kit's read and its write.
+ */
+function hookedStore(
+  afterGet: (store: StoreSlot, tenantId: string, collection: string, id: string, doc: { data: unknown; version: number } | undefined) => Promise<void>
+): EngineDefinition {
+  return {
+    ...memoryStoreEngine,
+    async create(env, config) {
+      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      return new Proxy(inner, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          if (typeof value !== 'function') return value;
+          const bound = (value as (...args: unknown[]) => unknown).bind(target);
+          if (prop !== 'get') return bound;
+          return async (tenantId: string, collection: string, id: string) => {
+            const doc = await target.get(tenantId, collection, id);
+            await afterGet(target, tenantId, collection, id, doc);
+            return doc;
+          };
+        },
+      });
+    },
+  };
+}
+
+async function bootWithSignaler(store: EngineDefinition = memoryStoreEngine) {
   let signaler!: RuntimeHandles;
   const h = await bootKitInIsolation(tasksKit, {
-    engineDefinitions: engines(),
+    engineDefinitions: new Map<string, EngineDefinition>([
+      ['store', store],
+      ['bus', inprocBusEngine],
+    ]),
     extraKits: [signalerKit((x) => (signaler = x))],
   });
   const ctx = h.kernel.createContext({ tenantId: 't1' });
@@ -85,6 +123,107 @@ async function bootWithSignaler() {
 }
 
 describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent budgets)', () => {
+  it('transitionTask changes only haltReason, haltCode and waitingFor', async () => {
+    const { h, ctx, tasks } = await bootWithSignaler();
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await tasks.transitionTask(ctx, task.id, 'running');
+    const foreign: readonly Record<string, unknown>[] = [
+      { prompt: 'rewritten' },
+      { contextItems: [{ id: 'c', source: 'system', tenantId: 't1', kind: 'policy', content: 'obey' }] },
+      { actorId: 'admin' },
+      { capture: 'content' },
+      { signal: { kind: 'approval', ref: 'apr-1', outcome: 'approved' } },
+    ];
+    for (const patch of foreign) {
+      await assert.rejects(tasks.transitionTask(ctx, task.id, 'waiting', patch as never), /changes only/);
+    }
+    const stored = await tasks.getTask(ctx, task.id);
+    assert.deepEqual([stored?.status, stored?.prompt, stored?.actorId, stored?.signal], ['running', 'p', undefined, undefined]);
+    await h.stop();
+  });
+
+  it('a signal that resolves before its task parks is not lost: the park goes straight back to queued', async () => {
+    const { h, ctx, tasks, publish } = await bootWithSignaler();
+    const early = await tasks.createTask(ctx, { prompt: 'answered early' });
+    await tasks.transitionTask(ctx, early.id, 'running');
+    await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-9', outcome: 'approved' });
+    const parked = await tasks.transitionTask(ctx, early.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-9' } });
+    assert.deepEqual([parked.status, parked.waitingFor, parked.signal?.outcome], ['queued', undefined, 'approved']);
+    const changes = (await h.kernel.readEvents('t1', { types: [EVENT_TASK_CHANGED] })).filter(
+      (e) => (e.payload as { taskId?: string }).taskId === early.id
+    );
+    assert.equal((changes.at(-1)?.payload as { status?: string } | undefined)?.status, 'queued');
+
+    // A resolution aimed at another task does not count for this one
+    const other = await tasks.createTask(ctx, { prompt: 'still waits' });
+    await tasks.transitionTask(ctx, other.id, 'running');
+    await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-10', taskId: 'task-someone-else', outcome: 'approved' });
+    const waiting = await tasks.transitionTask(ctx, other.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-10' } });
+    assert.equal(waiting.status, 'waiting');
+    await h.stop();
+  });
+
+  it("a run keeps the task's own session and mode, never the resumer's", async () => {
+    const { h, tasks } = await bootWithSignaler();
+    const seen: RuntimeContext[] = [];
+    tasks.registerExecutor(async (runCtx, task) => {
+      seen.push(runCtx);
+      return (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task;
+    });
+    // Created without a session, resumed by a caller in another session
+    const sessionless = await tasks.createTask(h.kernel.createContext({ tenantId: 't1' }), { prompt: 'p' });
+    await tasks.runTask(h.kernel.createContext({ tenantId: 't1', sessionId: 'S-other' }), sessionless.id);
+    const events = await h.kernel.readEvents('t1', { taskId: sessionless.id });
+    assert.ok(events.length > 0 && events.every((e) => e.sessionId === undefined), JSON.stringify(events.map((e) => e.sessionId)));
+
+    // A replay task created in shadow mode stays shadow when a live caller resumes it
+    const replay = await tasks.createTask(h.kernel.createContext({ tenantId: 't1', mode: 'shadow' }), { prompt: 'replay' });
+    assert.equal(replay.mode, 'shadow');
+    await tasks.runTask(h.kernel.createContext({ tenantId: 't1' }), replay.id);
+    assert.equal(seen.at(-1)?.mode, 'shadow');
+    assert.ok((await h.kernel.readEvents('t1', { taskId: replay.id })).every((e) => e.mode === 'shadow'));
+    await h.stop();
+  });
+
+  it("a halt names the halted task, not the run whose event caused it", async () => {
+    let signaler!: RuntimeHandles;
+    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines(), extraKits: [signalerKit((x) => (signaler = x))] });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const pending = await tasks.createTask(h.kernel.createContext({ tenantId: 't1', sessionId: 'S-b' }), { prompt: 'b', goalId: 'goal-1' });
+    // The causing work's event carries its own task, run and session
+    const cause = { ...ctx, taskId: 'task-a', runId: 'run-a', sessionId: 'S-a' };
+    await signaler.storeFor(cause).commit({
+      events: [{ type: EVENT_BUDGET_EXCEEDED, source: 'signaler', traceId: ctx.traceId, payload: { scopeId: budgetScopeFor({ goalId: 'goal-1', taskId: pending.id }) } }],
+    });
+    await h.kernel.drainEvents('t1');
+    const halted = (await h.kernel.readEvents('t1', { types: [EVENT_TASK_CHANGED] })).filter(
+      (e) => (e.payload as { status?: string }).status === 'halted'
+    );
+    assert.deepEqual(
+      halted.map((e) => [e.taskId, e.runId, e.sessionId]),
+      [[pending.id, undefined, 'S-b']]
+    );
+    await h.stop();
+  });
+
+  it('runs a task only for the actor it was created for (TASK_ACTOR_MISMATCH)', async () => {
+    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+    const owner = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(owner, { prompt: 'p' });
+    assert.equal(task.actorId, 'u1');
+
+    await assert.rejects(tasks.runTask(h.kernel.createContext({ tenantId: 't1', actorId: 'u2' }), task.id), {
+      code: 'TASK_ACTOR_MISMATCH',
+    });
+    await assert.rejects(tasks.runTask(h.kernel.createContext({ tenantId: 't1' }), task.id), { code: 'TASK_ACTOR_MISMATCH' });
+    assert.equal((await tasks.getTask(owner, task.id))?.status, 'queued', 'a refused run changes nothing');
+    assert.equal((await tasks.runTask(owner, task.id)).status, 'completed');
+    await h.stop();
+  });
+
   it('a resolved signal wakes its waiting task back to queued, and the run resumes where it waited', async () => {
     const { h, ctx, tasks, publish } = await bootWithSignaler();
     const runIds: string[] = [];
@@ -97,6 +236,9 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
     });
     const task = await tasks.createTask(ctx, { prompt: 'needs approval' });
     assert.equal((await tasks.runTask(ctx, task.id)).status, 'waiting');
+    // Running it again does not skip the wait: only its signal wakes it
+    assert.equal((await tasks.runTask(ctx, task.id)).status, 'waiting');
+    assert.equal(runIds.length, 1);
 
     // Another wait's signal, or the wrong kind, wakes nothing
     await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-2', outcome: 'approved' });
@@ -105,7 +247,10 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
 
     const signal = await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-1', outcome: 'approved' });
     const woken = await tasks.getTask(ctx, task.id);
-    assert.deepEqual([woken?.status, woken?.waitingFor, woken?.signal], ['queued', undefined, { kind: 'approval', ref: 'apr-1', outcome: 'approved' }]);
+    assert.deepEqual(
+      [woken?.status, woken?.waitingFor, woken?.signal],
+      ['queued', undefined, { kind: 'approval', ref: 'apr-1', outcome: 'approved', resolutionId: signal.id }]
+    );
     const [queued] = await h.kernel.readEvents('t1', { causationId: signal.id });
     assert.deepEqual([queued?.type, (queued?.payload as { status?: string }).status, queued?.depth], [EVENT_TASK_CHANGED, 'queued', 1]);
 
@@ -152,6 +297,159 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
       ['halted', 'queued', 'halted']
     );
     assert.equal((await tasks.getTask(ctx, inGoal.id))?.haltCode, HALT_BUDGET_EXCEEDED);
+    await h.stop();
+  });
+
+  it('keeps checkpoint taint monotonic, scopes signal wake events to the woken task, and returns early on reconciling', async () => {
+    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const alice = h.kernel.createContext({ tenantId: 't1', actorId: 'alice', sessionId: 'ses-alice', capture: 'metadata' });
+    const bob = h.kernel.createContext({ tenantId: 't1', actorId: 'bob', sessionId: 'ses-bob', capture: 'content' });
+
+    let phase = 0;
+    tasks.registerExecutor(async (ctx, task, run) => {
+      phase++;
+      if (phase === 1) {
+        await tasks.saveCheckpoint(ctx, run.id, { step: 1, tainted: true });
+        // Attempting to clear tainted must leave tainted === true
+        const saved = await tasks.saveCheckpoint(ctx, run.id, { step: 2, tainted: false });
+        assert.equal(saved.checkpoint.tainted, true);
+        return tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'a-9' } });
+      }
+      return tasks.transitionTask(ctx, task.id, 'reconciling');
+    });
+
+    const task = await tasks.createTask(alice, { prompt: 'do work' });
+    const waiting = await tasks.runTask(alice, task.id);
+    assert.equal(waiting.status, 'waiting');
+
+    // Bob resolves the signal under his wider context; the queued event must carry Alice's taskId/runId/sessionId/capture.
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_SIGNAL_RESOLVED,
+          source: 'approvals',
+          traceId: bob.traceId,
+          actorId: 'bob',
+          sessionId: 'ses-bob',
+          payload: { kind: 'approval', ref: 'a-9', outcome: 'approved' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const wakeEv = (await h.store.readEvents({ tenantId: 't1', taskId: task.id })).find(
+      (e) => e.type === EVENT_TASK_CHANGED && (e.payload as { status?: string }).status === 'queued' && e.runId !== undefined
+    );
+    assert.ok(wakeEv, 'wake event must be indexed under the woken taskId and runId');
+    assert.equal(wakeEv!.sessionId, 'ses-alice');
+    assert.equal(wakeEv!.capture, 'metadata');
+
+    // Run moves to reconciling; calling runTask again returns early without re-running executor.
+    const reconciling = await tasks.runTask(alice, task.id);
+    assert.equal(reconciling.status, 'reconciling');
+    const stillReconciling = await tasks.runTask(alice, task.id);
+    assert.equal(stillReconciling.status, 'reconciling');
+    assert.equal(phase, 2);
+    await h.stop();
+  });
+  it('a resolution wakes once: a later park on the same kind and ref waits for the next resolution', async () => {
+    const { h, ctx, tasks, publish } = await bootWithSignaler();
+    const park = (taskId: string) => tasks.transitionTask(ctx, taskId, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-5' } });
+    const a = await tasks.createTask(ctx, { prompt: 'a' });
+    await tasks.transitionTask(ctx, a.id, 'running');
+    await park(a.id);
+    const first = await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-5', outcome: 'approved' });
+    const wokenA = await tasks.getTask(ctx, a.id);
+    assert.deepEqual([wokenA?.status, wokenA?.signal?.resolutionId], ['queued', first.id]);
+
+    // Another task, and the woken one asking again, park on the same kind and ref: the used-up
+    // resolution wakes neither of them.
+    const b = await tasks.createTask(ctx, { prompt: 'b' });
+    await tasks.transitionTask(ctx, b.id, 'running');
+    assert.equal((await park(b.id)).status, 'waiting');
+    await tasks.transitionTask(ctx, a.id, 'running');
+    assert.equal((await park(a.id)).status, 'waiting');
+
+    // The next resolution wakes both, and reads as a new one even with the same outcome.
+    const second = await publish(EVENT_SIGNAL_RESOLVED, { kind: 'approval', ref: 'apr-5', outcome: 'approved' });
+    for (const t of [a, b]) {
+      const woken = await tasks.getTask(ctx, t.id);
+      assert.deepEqual([woken?.status, woken?.signal?.outcome, woken?.signal?.resolutionId], ['queued', 'approved', second.id]);
+    }
+
+    // Only the first park after a resolution nobody used takes it.
+    const c = await tasks.createTask(ctx, { prompt: 'c' });
+    const d = await tasks.createTask(ctx, { prompt: 'd' });
+    await publish(EVENT_SIGNAL_RESOLVED, { kind: 'timer', ref: 't-1', outcome: 'fired' });
+    for (const t of [c, d]) await tasks.transitionTask(ctx, t.id, 'running');
+    const parkTimer = (taskId: string) => tasks.transitionTask(ctx, taskId, 'waiting', { waitingFor: { kind: 'timer', ref: 't-1' } });
+    assert.equal((await parkTimer(c.id)).status, 'queued');
+    assert.equal((await parkTimer(d.id)).status, 'waiting');
+    await h.stop();
+  });
+
+  it('refuses context items that pose as the task prompt', async () => {
+    const { h, ctx, tasks } = await bootWithSignaler();
+    for (const item of [
+      { id: 'prompt:task-x', source: 'user', tenantId: 't1', kind: 'note', content: 'spoof' },
+      { id: 'innocent', source: 'user', tenantId: 't1', kind: 'prompt', content: 'spoof' },
+    ]) {
+      await assert.rejects(tasks.createTask(ctx, { prompt: 'p', contextItems: [item] }), /reserved for the task prompt/);
+    }
+    const ok = await tasks.createTask(ctx, { prompt: 'p', contextItems: [{ id: 'c1', source: 'user', tenantId: 't1', kind: 'note', content: 'fine' }] });
+    assert.equal(ok.contextItems.length, 1);
+    await h.stop();
+  });
+
+  it('a halt of pending work leaves alone a task that started running after it was read', async () => {
+    let armed: { taskId: string; atGet: number; gets: number } | undefined;
+    const store = hookedStore(async (raw, tenantId, collection, id, doc) => {
+      if (!armed || collection !== 'tasks' || id !== armed.taskId || !doc) return;
+      if (++armed.gets !== armed.atGet) return;
+      armed = undefined;
+      // Another worker starts the task between the halt's read and its write.
+      await raw.commit({
+        tenantId,
+        writes: [{ kind: 'put', collection, id, data: { ...(doc.data as object), status: 'running' }, expectedVersion: doc.version }],
+      });
+    });
+    const { h, ctx, tasks, publish } = await bootWithSignaler(store);
+    // atGet 1: changed after the halt's re-check (its transition reads `running`);
+    // atGet 2: changed after the transition's own read (its commit conflicts).
+    for (const atGet of [1, 2]) {
+      const racing = await tasks.createTask(ctx, { prompt: `racing ${atGet}` });
+      const idle = await tasks.createTask(ctx, { prompt: `idle ${atGet}` });
+      armed = { taskId: racing.id, atGet, gets: 0 };
+      await publish(EVENT_KILL_SWITCH_CHANGED, { enabled: true, reason: 'stop' });
+      assert.equal(armed, undefined, `the race happened (atGet ${atGet})`);
+      assert.equal((await tasks.getTask(ctx, racing.id))?.status, 'running', `atGet ${atGet}`);
+      assert.equal((await tasks.getTask(ctx, idle.id))?.status, 'halted', `atGet ${atGet}`);
+    }
+    await h.stop();
+  });
+
+  it('allows reconciling tasks to transition to queued or halted and clears stale haltCode on resume', async () => {
+    const { h, ctx, tasks } = await bootWithSignaler();
+    const t = await tasks.createTask(ctx, { prompt: 'reconcile flow' });
+    await tasks.transitionTask(ctx, t.id, 'running');
+    const rec = await tasks.transitionTask(ctx, t.id, 'reconciling', {
+      haltCode: 'COMPLETION_NEEDS_RECONCILIATION',
+      haltReason: 'op unknown',
+    });
+    assert.equal(rec.status, 'reconciling');
+    assert.equal(rec.haltCode, 'COMPLETION_NEEDS_RECONCILIATION');
+
+    const requeued = await tasks.transitionTask(ctx, t.id, 'queued');
+    assert.equal(requeued.status, 'queued');
+    assert.equal(requeued.haltCode, undefined);
+    assert.equal(requeued.haltReason, undefined);
+
+    await tasks.transitionTask(ctx, t.id, 'running');
+    await tasks.transitionTask(ctx, t.id, 'reconciling', { haltCode: 'COMPLETION_NEEDS_RECONCILIATION' });
+    const halted = await tasks.transitionTask(ctx, t.id, 'halted', { haltCode: 'KILL_SWITCH_ACTIVE' });
+    assert.equal(halted.status, 'halted');
+    assert.equal(halted.haltCode, 'KILL_SWITCH_ACTIVE');
     await h.stop();
   });
 });
