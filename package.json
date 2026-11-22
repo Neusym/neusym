@@ -14,7 +14,8 @@
     "profiles",
     "scenarios",
     "apps/*",
-    "examples/demo-product/connectors/*"
+    "examples/demo-product/connectors/*",
+    "examples/demo-product/status-report"
   ],
   "scripts": {
     "build": "tsc -b",
