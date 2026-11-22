@@ -191,6 +191,9 @@
       "path": "./kits/permissions/action-gate"
     },
     {
+      "path": "./kits/runtime/operation-journal"
+    },
+    {
       "path": "./kits/assurance/audit-ledger"
     }
   ]

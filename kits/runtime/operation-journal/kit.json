@@ -9,6 +9,7 @@
   ],
   "requires": [],
   "optional": [
+    "secrets@1",
     "tools@1"
   ],
   "owns": [
@@ -28,6 +29,18 @@
           "name": "by_status",
           "fields": [
             "status"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
           ]
         }
       ]
