@@ -227,6 +227,83 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
         }),
     },
     {
+      name: 'two buses on one store (two processes): the later delivery takes the tenant over, and the earlier one stops without counting a failure',
+      run: () =>
+        withFixture(async ({ store, bus, recreateBus }) => {
+          const other = recreateBus();
+          try {
+            const calls: string[] = [];
+            /** Holds the first bus inside its handler for one event, until released. */
+            let hold: { name: string; entered: () => void; gate: Promise<void> } | undefined;
+            let release = (): void => undefined;
+            const holdFirstOn = (name: string): Promise<void> =>
+              new Promise<void>((resolveEntered) => {
+                const gate = new Promise<void>((resolve) => (release = () => resolve()));
+                hold = { name, entered: () => resolveEntered(), gate };
+              });
+            const nameOf = (ev: StoredEvent) => (ev.payload as { name: string }).name;
+            const subscribe = (b: BusEngine, who: string) =>
+              b.subscribe({
+                consumerId: 'reactor',
+                eventTypes: ['job'],
+                onFailure: 'dead-letter',
+                maxAttempts: 2,
+                handler: async (ev) => {
+                  calls.push(`${who}:${nameOf(ev)}`);
+                  if (who === 'first' && hold?.name === nameOf(ev)) {
+                    const { entered, gate } = hold;
+                    hold = undefined;
+                    entered();
+                    await gate;
+                  }
+                  if (nameOf(ev) === 'bad') throw new Error(`${who} cannot handle bad`);
+                },
+              });
+            subscribe(bus, 'first');
+            subscribe(other, 'second');
+            await bus.start?.();
+            await other.start?.();
+            const jobs = (...names: string[]) =>
+              store.commit({ tenantId: 't1', events: names.map((name) => ({ type: 'job', source: 'p1', traceId: 'tr', payload: { name } })) });
+
+            // The first bus is inside its handler when the second starts: the second delivers everything
+            const [, two] = (await jobs('one', 'two')).events as [StoredEvent, StoredEvent];
+            let entered = holdFirstOn('one');
+            let firstRun = bus.drain('t1');
+            await entered;
+            const taken = await other.drain('t1');
+            assert.deepEqual([taken.delivered, taken.failed], [2, 0]);
+            release();
+            assert.equal((await firstRun).failed, 0);
+            // ...and the first stopped after the handler it was in, without handling "two"
+            assert.deepEqual(calls, ['first:one', 'second:one', 'second:two']);
+            assert.equal(await store.getCursor('t1', 'reactor'), two.seq);
+
+            // A failing event: the attempt of the delivery taken over is not counted
+            calls.length = 0;
+            await jobs('bad');
+            entered = holdFirstOn('bad');
+            firstRun = bus.drain('t1');
+            await entered;
+            const counted = await other.drain('t1');
+            assert.deepEqual(counted.failures?.map((f) => [f.attempts, f.deadLettered]), [[1, false]]);
+            release();
+            const stopped = await firstRun;
+            assert.deepEqual([stopped.failed, stopped.failures ?? []], [0, []]);
+            assert.deepEqual(
+              (await store.listDeliveryFailures({ tenantId: 't1' })).map((f) => [f.consumerId, f.status, f.attempts]),
+              [['reactor', 'retrying', 1]]
+            );
+            // So maxAttempts counts attempts across both buses: the next one is the last
+            const last = await bus.drain('t1');
+            assert.deepEqual(last.failures?.map((f) => [f.attempts, f.deadLettered]), [[2, true]]);
+            assert.deepEqual(calls, ['first:bad', 'second:bad', 'first:bad']);
+          } finally {
+            await other.close?.();
+          }
+        }),
+    },
+    {
       name: 'startAt latest skips events from before the consumer was first registered, and keeps its place after restart',
       run: () =>
         withFixture(async ({ store, bus, recreateBus }) => {
