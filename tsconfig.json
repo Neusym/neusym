@@ -155,6 +155,9 @@
       "path": "./contracts/blobs"
     },
     {
+      "path": "./contracts/goals"
+    },
+    {
       "path": "./contracts/artifacts"
     }
   ]

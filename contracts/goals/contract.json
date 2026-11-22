@@ -2,7 +2,7 @@
   "port": "goals@1",
   "kind": "kit",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Finite & continuous goals with monotonic revision, scope, and acceptance criteria.",
   "capabilities": [],
   "events": [
