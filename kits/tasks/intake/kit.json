@@ -12,7 +12,6 @@
   ],
   "optional": [],
   "owns": [
-    "session",
     "intake_record"
   ],
   "collections": [

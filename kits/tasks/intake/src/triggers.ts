@@ -25,12 +25,12 @@ export interface TriggerRule {
 
 const ENVELOPE_FIELDS = ['type', 'id', 'source', 'runId', 'taskId', 'actorId'] as const;
 type EnvelopeField = (typeof ENVELOPE_FIELDS)[number];
-const PLACEHOLDER = /\{\{\s*([A-Za-z]+)\s*\}\}/g;
+const PLACEHOLDER = /\{\{([^}]*)\}\}/g;
 
 function readPath(value: unknown, path: string): unknown {
   let cur = value;
   for (const segment of path.split('.')) {
-    if (cur === null || typeof cur !== 'object') return undefined;
+    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, segment)) return undefined;
     cur = (cur as Record<string, unknown>)[segment];
   }
   return cur;
@@ -43,7 +43,8 @@ export function parseTriggerRules(raw: unknown): readonly TriggerRule[] {
   for (const rule of rules) {
     if (seen.has(rule.id)) throw new Error(`intake: trigger id "${rule.id}" is used twice.`);
     seen.add(rule.id);
-    for (const [, field] of rule.prompt.matchAll(PLACEHOLDER)) {
+    for (const [, rawField] of rule.prompt.matchAll(PLACEHOLDER)) {
+      const field = (rawField ?? '').trim();
       if (!ENVELOPE_FIELDS.includes(field as EnvelopeField)) {
         throw new Error(
           `intake: trigger "${rule.id}" names "{{${field}}}" in its prompt; a prompt may name only ${ENVELOPE_FIELDS.map((f) => `{{${f}}}`).join(', ')}. The payload reaches the task as context.`
@@ -61,7 +62,10 @@ export function matchesTrigger(rule: TriggerRule, ev: StoredEvent): boolean {
 }
 
 export function renderTriggerPrompt(rule: TriggerRule, ev: StoredEvent): string {
-  return rule.prompt.replace(PLACEHOLDER, (_match, field: EnvelopeField) => String(ev[field] ?? ''));
+  return rule.prompt.replace(PLACEHOLDER, (_match, rawField: string) => {
+    const field = rawField.trim() as EnvelopeField;
+    return String(ev[field] ?? '');
+  });
 }
 
 /** The event as the task sees it: a context item intake stamps as coming from the trigger, tainted. */

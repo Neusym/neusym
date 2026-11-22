@@ -86,7 +86,15 @@ export const intakeKit: KitDefinition = {
   create(handles, config) {
     const dedupeWindowMs = (config.dedupeWindowSeconds as number) * 1000;
     const requireTrustedProducer = config.requireTrustedProducer as boolean;
-    const trustedContextProducers = new Set(config.trustedContextProducers as readonly string[]);
+    const rawTrustedContextProducers = config.trustedContextProducers as readonly string[];
+    for (const producer of rawTrustedContextProducers) {
+      if (producer.startsWith(EVENT_TRIGGER_SOURCE_PREFIX)) {
+        throw new Error(
+          `intake: trustedContextProducers cannot include reserved event-trigger prefix "${producer}".`
+        );
+      }
+    }
+    const trustedContextProducers = new Set(rawTrustedContextProducers);
     const triggerRules = parseTriggerRules(config.triggers);
     const trustedProducers = new Map<string, string>();
 
@@ -94,11 +102,13 @@ export const intakeKit: KitDefinition = {
      * Context carried by a trigger is whatever the producer sent. Its `source` is replaced by the
      * producer's identity so the content cannot present itself as `system` or `user`, and it is
      * marked `tainted`, so no label the producer chose (a `kind`, a `tainted: false`) can make it
-     * read as trusted. Producers the host lists in `trustedContextProducers` keep what they declare.
+     * read as trusted. Producers the host lists in `trustedContextProducers` keep what they declare,
+     * but only when they authenticated with their registered token: a name alone proves nothing
+     * (with `requireTrustedProducer: false`, anyone can send under any unregistered name).
      */
-    const stampContextItems = (trigger: TriggerInput): ContextItem[] =>
+    const stampContextItems = (trigger: TriggerInput, authenticated: boolean): ContextItem[] =>
       (trigger.contextItems ?? []).map((item) =>
-        trustedContextProducers.has(trigger.source)
+        authenticated && trustedContextProducers.has(trigger.source)
           ? item
           : {
               ...item,
@@ -122,6 +132,8 @@ export const intakeKit: KitDefinition = {
       async admit(ctx: RuntimeContext, trigger: TriggerInput, verifyProducer: boolean): Promise<IntakeDecision> {
         const store = handles.storeFor(ctx);
         const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+        /** Set once the producer presented its registered token (never for event triggers). */
+        let authenticated = false;
 
         const reject = async (
           code: string,
@@ -153,7 +165,7 @@ export const intakeKit: KitDefinition = {
             return await tasks.createTask(ctx, {
               id: taskId,
               prompt: trigger.prompt,
-              contextItems: stampContextItems(trigger),
+              contextItems: stampContextItems(trigger, authenticated),
               goalId: trigger.goalId,
             });
           } catch (err) {
@@ -179,6 +191,10 @@ export const intakeKit: KitDefinition = {
         };
 
         // 0. The envelope comes from outside: check its shape before trusting any field
+        const contextItemsInvalid =
+          trigger?.contextItems !== undefined &&
+          (!Array.isArray(trigger.contextItems) ||
+            trigger.contextItems.some((item) => item === null || typeof item !== 'object' || Array.isArray(item)));
         if (
           trigger === null ||
           typeof trigger !== 'object' ||
@@ -186,11 +202,11 @@ export const intakeKit: KitDefinition = {
           !isNonEmptyString(trigger.eventId) ||
           typeof trigger.prompt !== 'string' ||
           (trigger.eventTimestampMs !== undefined && !Number.isFinite(trigger.eventTimestampMs)) ||
-          (trigger.contextItems !== undefined && !Array.isArray(trigger.contextItems))
+          contextItemsInvalid
         ) {
           return reject(
             'MALFORMED_TRIGGER',
-            'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, and contextItems as a list if any.'
+            'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, and contextItems as a list of objects if any.'
           );
         }
 
@@ -214,6 +230,8 @@ export const intakeKit: KitDefinition = {
             !constantTimeEqual(trigger.producerToken, expectedToken)
           ) {
             return reject('SPOOFED_PRODUCER', `Event producer "${trigger.source}" failed authentication.`);
+          } else {
+            authenticated = true;
           }
         }
 
