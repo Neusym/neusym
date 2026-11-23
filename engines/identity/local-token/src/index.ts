@@ -29,6 +29,11 @@ export function signLocalWebhookPayload(
   rawBody: string,
   binding?: { readonly source?: string; readonly eventId?: string }
 ): string {
+  // review #37: fields are joined with ".", so a source or event id holding one would let a signed
+  // request be re-split (part of the body moved into the event id) and replayed under a new id.
+  if (binding?.source?.includes('.') || binding?.eventId?.includes('.')) {
+    throw new Error('Webhook source and event id must not contain ".".');
+  }
   const prefix =
     binding?.source !== undefined || binding?.eventId !== undefined
       ? `${binding.source ?? ''}.${String(timestampMs)}.${binding.eventId ?? ''}`
@@ -93,8 +98,11 @@ export function createLocalTokenIdentityEngine(options: LocalTokenIdentityOption
         };
       }
 
-      const ts = typeof input.timestampMs === 'number' ? input.timestampMs : Number(input.timestampMs);
-      if (!Number.isFinite(ts)) {
+      // review #37: one canonical timestamp text (an integer of milliseconds), so the signed string
+      // has one reading; "1.7e12" or "1700000000000.0" are refused rather than signed as given.
+      const tsText = typeof input.timestampMs === 'number' ? String(input.timestampMs) : input.timestampMs;
+      const ts = /^\d+$/.test(tsText) ? Number(tsText) : Number.NaN;
+      if (!Number.isSafeInteger(ts)) {
         return {
           valid: false,
           code: 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW',
@@ -114,8 +122,15 @@ export function createLocalTokenIdentityEngine(options: LocalTokenIdentityOption
       if (typeof input.eventId !== 'string' || input.eventId.trim().length === 0) {
         return { valid: false, code: 'INVALID_WEBHOOK_EVENT_ID', reason: 'Webhook eventId must be non-empty.' };
       }
+      if (input.eventId.includes('.') || input.source.includes('.')) {
+        return {
+          valid: false,
+          code: 'INVALID_WEBHOOK_EVENT_ID',
+          reason: 'Webhook source and eventId must not contain ".".',
+        };
+      }
 
-      const expected = signLocalWebhookPayload(sourceCfg.secret, input.timestampMs, input.rawBody, {
+      const expected = signLocalWebhookPayload(sourceCfg.secret, tsText, input.rawBody, {
         source: input.source,
         eventId: input.eventId,
       });

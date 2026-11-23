@@ -92,4 +92,38 @@ describe('@nsym/engine-identity-local-token (identity@1 contract + secrets wirin
     assert.equal(wh.tenantId, 't-env');
     assert.equal(wh.actorId, 'svc-user');
   });
+
+  it('review #37: a signed request cannot be re-split into a new event id or timestamp text', async () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const identity = createLocalTokenIdentityEngine({
+      tokens: {},
+      webhooks: { crm: { secret: 'whsec-crm', tenantId: 't1' } },
+      webhookReplayWindowMs: 300_000,
+      clock,
+    });
+    const ts = clock.nowMs();
+    // The original, signed delivery: event "evt-1" with a body that holds a ".".
+    const body = 'c.X';
+    const sig = signLocalWebhookPayload('whsec-crm', ts, body, { source: 'crm', eventId: 'evt-1' });
+    assert.equal((await identity.verifyWebhook({ source: 'crm', timestampMs: ts, eventId: 'evt-1', rawBody: body, signature: sig })).valid, true);
+
+    // The same signed bytes re-split: "c" moved from the body into the event id, to pass replay
+    // detection as a new event. Before the fix this verified.
+    const resplit = await identity.verifyWebhook({ source: 'crm', timestampMs: ts, eventId: 'evt-1.c', rawBody: 'X', signature: sig });
+    assert.equal(resplit.valid, false);
+    assert.equal(resplit.code, 'INVALID_WEBHOOK_EVENT_ID');
+
+    // A timestamp in another text form for the same instant is refused, not signed as given.
+    const odd = await identity.verifyWebhook({
+      source: 'crm',
+      timestampMs: '1.7e12',
+      eventId: 'evt-2',
+      rawBody: body,
+      signature: signLocalWebhookPayload('whsec-crm', '1.7e12', body, { source: 'crm', eventId: 'evt-2' }),
+    });
+    assert.equal(odd.valid, false);
+
+    // Signing helpers refuse to produce an ambiguous signature.
+    assert.throws(() => signLocalWebhookPayload('k', ts, body, { source: 'crm', eventId: 'a.b' }), /must not contain/);
+  });
 });
