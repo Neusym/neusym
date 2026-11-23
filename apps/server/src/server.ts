@@ -186,7 +186,8 @@ function headerValue(req: IncomingMessage, name: string): string | undefined {
   return typeof v === 'string' ? v : undefined;
 }
 
-function mapDomainError(err: unknown): HttpError {
+/** @internal Maps an error thrown by a port to the HTTP error the client sees (exported for tests). */
+export function mapDomainError(err: unknown): HttpError {
   if (err instanceof HttpError) return err;
   const code =
     err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
@@ -215,10 +216,11 @@ function mapDomainError(err: unknown): HttpError {
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_RECONCILE_STATUS':
       return new HttpError(400, code, msg);
-    case 'INTERNAL_ERROR':
-      return new HttpError(500, 'INTERNAL_ERROR', 'Internal server error.');
     default:
-      return new HttpError(400, code, msg);
+      // review #26: only the domain codes above reach the client. Anything else, such as a Node
+      // ENOENT/EACCES or a SQLite error, is an internal failure whose message may carry paths or
+      // internals, so it is never echoed.
+      return new HttpError(500, 'INTERNAL_ERROR', 'Internal server error.');
   }
 }
 

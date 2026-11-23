@@ -11,6 +11,7 @@ import {
   matchRoutePolicy,
   SERVER_ERROR_CODES,
   SERVER_ROUTES,
+  mapDomainError,
 } from '../src/index.js';
 
 const serverSourcePath = resolve(import.meta.dirname, '../../src/server.ts');
@@ -141,5 +142,19 @@ describe('@nsym/server closed-table route & error-code policy', () => {
     assert.equal(snap.approvals[0]!.id, 'apr_1');
     assert.equal(snap.operations[0]!.opKey, 'op_1');
     assert.equal(snap.deliveryFailures[0]!.consumerId, 'evals');
+  });
+
+  it('review #26: unknown error codes become a generic 500 that never echoes the message', () => {
+    const fsError = Object.assign(new Error("ENOENT: no such file or directory, open '/srv/nsym/tenants/t1/state.db'"), {
+      code: 'ENOENT',
+    });
+    const mapped = mapDomainError(fsError);
+    assert.deepEqual([mapped.status, mapped.code], [500, 'INTERNAL_ERROR']);
+    assert.ok(!mapped.message.includes('/srv/nsym'), 'path leaked to the client');
+    const sqlite = mapDomainError(Object.assign(new Error('SQLITE_ERROR: no such table: docs'), { code: 'ERR_SQLITE_ERROR' }));
+    assert.deepEqual([sqlite.status, sqlite.message], [500, 'Internal server error.']);
+    // Known domain codes keep their status and message.
+    const stale = mapDomainError(Object.assign(new Error('Approval "apr_1" is stale.'), { code: 'APPROVAL_STALE' }));
+    assert.deepEqual([stale.status, stale.code, stale.message], [409, 'APPROVAL_STALE', 'Approval "apr_1" is stale.']);
   });
 });
