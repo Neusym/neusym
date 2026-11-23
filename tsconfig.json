@@ -317,6 +317,9 @@
       "path": "./engines/index/local-fts"
     },
     {
+      "path": "./engines/index/postgres"
+    },
+    {
       "path": "./contracts/ingestion"
     },
     {
