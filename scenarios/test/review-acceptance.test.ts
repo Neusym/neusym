@@ -29,7 +29,7 @@ import {
   loadWorkspaceConfig,
 } from '@nsym/loader';
 import budgetKit from '@nsym/kit-budget';
-import harnessKit from '@nsym/kit-harness';
+import harnessKit, { estimateInputTokens } from '@nsym/kit-harness';
 import injectionGuardKit from '@nsym/kit-injection-guard';
 import intakeKit from '@nsym/kit-intake';
 import observabilityKit from '@nsym/kit-observability';
@@ -85,6 +85,8 @@ async function bootReviewWorkspace(opts: {
   clock?: FakeClock;
   ids?: SeqIdGenerator;
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  /** What the scripted model says its tokens cost (`model@1` `pricing`). */
+  modelPrices?: { inputUsdPerToken: number; outputUsdPerToken: number };
 } = {}) {
   const clock = opts.clock ?? new FakeClock();
   const ids = opts.ids ?? new SeqIdGenerator();
@@ -117,7 +119,7 @@ async function bootReviewWorkspace(opts: {
       : undefined,
     runtimeOverrides: {
       vault: { env: opts.envSecrets ?? {} },
-      model: { turns: opts.turns ?? [] },
+      model: { turns: opts.turns ?? [], ...(opts.modelPrices ? { prices: opts.modelPrices } : {}) },
     },
     clock,
     ids,
@@ -1389,21 +1391,86 @@ describe('Level `review` (M1): run integrity, spend and release boundaries', () 
     const ctx = ws.kernel.createContext({ tenantId: 't1' });
     const admitted = await ws.admit(ctx, { source: 'cli', eventId: 'e1', declaredTenantId: 't1', prompt: 'p' });
     const budget = ws.kernel.requirePort<BudgetPort>(BUDGET_PORT);
-    await budget.setScopeBudget(ctx, admitted.taskId!, { maxTokens: 200 });
+    await budget.setScopeBudget(ctx, admitted.taskId!, { maxTokens: 400 });
 
     const halted = await ws.tasks.runTask(ctx, admitted.taskId!);
     assert.equal(halted.status, 'halted');
     assert.equal(halted.haltCode, 'BUDGET_TOKENS_EXCEEDED');
     const calls = ws.model.getCalls();
     assert.equal(calls.length, 2);
-    // Each request is capped at what the scope has left.
-    assert.equal(calls[0]!.request.maxTokens, 200);
-    assert.equal(calls[1]!.request.maxTokens, 60);
+    // Each request is capped at what the scope has left once the call's estimated input is set
+    // aside. The first call read 100 tokens, more than estimated, and the next estimate carries the
+    // difference. The third call could not fit in the 120 tokens left, so the run stopped before it.
+    const [first, second] = calls.map((c) => estimateInputTokens(c.request));
+    assert.equal(calls[0]!.request.maxTokens, 400 - first!);
+    assert.equal(calls[1]!.request.maxTokens, 400 - 140 - (second! + 100 - first!));
     assert.equal((await budget.getScopeBudget(ctx, admitted.taskId!))?.usedTokens, 280);
 
     // Delivering the model.called events later counts nothing twice.
     await ws.kernel.drainEvents('t1');
     assert.equal((await budget.getScopeBudget(ctx, admitted.taskId!))?.usedTokens, 280);
+    await ws.stop();
+  });
+
+  it('§7 #13: a model that writes every output token it may never takes the scope past maxTokens with its input', async () => {
+    // The model reads a token per four characters (typical English) and writes its whole allowance.
+    const greedy: ScriptedTurn = (request) => {
+      const chars = request.messages.reduce((n, m) => n + m.content.length, 0) + JSON.stringify(request.tools ?? []).length;
+      return {
+        modelId: 'scripted-v1',
+        text: 'done',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: { inputTokens: Math.ceil(chars / 4), outputTokens: request.maxTokens ?? 4_000, costUsd: 0 },
+      };
+    };
+    const ws = await bootReviewWorkspace({ turns: [greedy] });
+    const ctx = ws.kernel.createContext({ tenantId: 't1' });
+    const admitted = await ws.admit(ctx, { source: 'cli', eventId: 'e1', declaredTenantId: 't1', prompt: 'Summarize the open items.' });
+    const budget = ws.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    await budget.setScopeBudget(ctx, admitted.taskId!, { maxTokens: 2_000 });
+
+    assert.equal((await ws.tasks.runTask(ctx, admitted.taskId!)).status, 'completed');
+    const used = (await budget.getScopeBudget(ctx, admitted.taskId!))!.usedTokens;
+    assert.ok(used <= 2_000, `the call used ${used} of the scope's 2000 tokens`);
+    // The model is asked for what is left once its input is set aside.
+    const request = ws.model.getCalls()[0]!.request;
+    assert.equal(request.maxTokens, 2_000 - estimateInputTokens(request));
+    await ws.stop();
+  });
+
+  it("§7 #13: with the model's prices known, a call's reserved cost keeps the scope within maxCostUsd", async () => {
+    const modelPrices = { inputUsdPerToken: 0.00001, outputUsdPerToken: 0.00002 };
+    // The model writes 4000 tokens unless told to stop sooner, and charges at its prices.
+    const greedy: ScriptedTurn = (request) => {
+      const chars = request.messages.reduce((n, m) => n + m.content.length, 0) + JSON.stringify(request.tools ?? []).length;
+      const inputTokens = Math.ceil(chars / 4);
+      const outputTokens = request.maxTokens ?? 4_000;
+      return {
+        modelId: 'scripted-v1',
+        text: 'done',
+        toolCalls: [],
+        finishReason: 'stop',
+        usage: {
+          inputTokens,
+          outputTokens,
+          costUsd: inputTokens * modelPrices.inputUsdPerToken + outputTokens * modelPrices.outputUsdPerToken,
+        },
+      };
+    };
+    const ws = await bootReviewWorkspace({ turns: [greedy], modelPrices });
+    const ctx = ws.kernel.createContext({ tenantId: 't1' });
+    const admitted = await ws.admit(ctx, { source: 'cli', eventId: 'e1', declaredTenantId: 't1', prompt: 'Summarize the open items.' });
+    const budget = ws.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    await budget.setScopeBudget(ctx, admitted.taskId!, { maxCostUsd: 0.02 });
+
+    assert.equal((await ws.tasks.runTask(ctx, admitted.taskId!)).status, 'completed');
+    const spent = (await budget.getScopeBudget(ctx, admitted.taskId!))!.usedCostUsd;
+    assert.ok(spent <= 0.02 + 1e-12, `the call cost ${spent} USD of the scope's 0.02`);
+    // The output cap is what the money left after the estimated input buys.
+    const request = ws.model.getCalls()[0]!.request;
+    const inputCost = estimateInputTokens(request) * modelPrices.inputUsdPerToken;
+    assert.equal(request.maxTokens, Math.floor((0.02 - inputCost) / modelPrices.outputUsdPerToken + 1e-6));
     await ws.stop();
   });
 

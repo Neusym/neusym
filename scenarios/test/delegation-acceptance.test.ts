@@ -222,7 +222,7 @@ describe('Delegation, shared scope budgets & named-arbiter disputes (M6 · v5-07
     // Parent task has NO goalId: sub-tasks inherit parent.id as their shared scopeId
     const parent = await tasks.createTask(ctx, { prompt: 'Coordinated sub-tasks under one budget' });
     assert.equal(parent.goalId, undefined);
-    await budget.setScopeBudget(ctx, parent.id, { maxTokens: 120, maxSteps: 3 });
+    await budget.setScopeBudget(ctx, parent.id, { maxTokens: 400, maxSteps: 3 });
 
     const sub1 = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'First bounded sub-task', assignee: 'agent-a' });
     const sub2 = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'Second bounded sub-task', assignee: 'agent-b' });
@@ -232,8 +232,9 @@ describe('Delegation, shared scope budgets & named-arbiter disputes (M6 · v5-07
     assert.equal(sub1.childTask.scopeId, parent.id);
     assert.equal(sub2.childTask.scopeId, parent.id);
 
-    // Run only sub1 directly first while sub2 stays queued: default scripted turn spends 140 > 120 maxTokens
-    model.enqueue({ text: 'sub1 finished', usage: { inputTokens: 90, outputTokens: 50, costUsd: 0.001 } });
+    // Run only sub1 directly first while sub2 stays queued: its call reads more than the harness
+    // estimated (an estimate is not exact), so it spends 420 > 400 maxTokens
+    model.enqueue({ text: 'sub1 finished', usage: { inputTokens: 300, outputTokens: 120, costUsd: 0.001 } });
     const sub1Result = await tasks.runTask(ctx, sub1.childTask.id);
     assert.equal(sub1Result.status, 'completed');
 
