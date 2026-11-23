@@ -117,4 +117,68 @@ describe('@nsym/kit-rules (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('review #50/#62: completion rules read structured output and count each evidence id once', async () => {
+    const h = await bootKitInIsolation(rulesKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: {
+        tables: [
+          {
+            id: 'reporting',
+            domain: 'ops',
+            rules: [
+              {
+                id: 'tag-required',
+                point: POINT_TASK_COMPLETE,
+                decision: 'deny',
+                code: 'RULE_TAG_MISSING',
+                reason: 'Completion must carry [VERIFIED].',
+                when: { outputMissing: '[VERIFIED]' },
+              },
+              {
+                id: 'two-sources',
+                point: POINT_TASK_COMPLETE,
+                decision: 'deny',
+                code: 'RULE_TOO_FEW_SOURCES',
+                reason: 'Completion needs two observations.',
+                when: { minEvidenceIds: 2 },
+              },
+              {
+                id: 'no-secrets',
+                point: POINT_TASK_COMPLETE,
+                decision: 'deny',
+                code: 'RULE_SECRET_IN_OUTPUT',
+                reason: 'No credentials in answers.',
+                when: { outputIncludes: 'password' },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const complete = (input: { output?: string; structuredOutput?: unknown; evidenceIds: string[] }) =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { taskId: 't-1', ...input });
+
+      // #62: a structured answer carrying the tag satisfies the rule; one leaking a credential is caught.
+      assert.equal(
+        (await complete({ structuredOutput: { status: '[VERIFIED]' }, evidenceIds: ['o1', 'o2'] })).decision,
+        'allow'
+      );
+      assert.equal(
+        (await complete({ structuredOutput: { status: '[VERIFIED]', note: 'password: hunter2' }, evidenceIds: ['o1', 'o2'] }))
+          .code,
+        'RULE_SECRET_IN_OUTPUT'
+      );
+      // #50: the same observation twice is one source.
+      assert.equal(
+        (await complete({ output: '[VERIFIED]', evidenceIds: ['o1', 'o1'] })).code,
+        'RULE_TOO_FEW_SOURCES'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
 });

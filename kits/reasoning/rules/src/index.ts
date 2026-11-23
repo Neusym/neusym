@@ -19,7 +19,7 @@ import {
   TOOLS_POINTS,
   type ActionAuthorizeInput,
 } from '@nsym/contract-tools';
-import type { GuardVote, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
+import { stableJson, type GuardVote, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RULES_KIT: KitManifest = kitJson as KitManifest;
@@ -92,14 +92,17 @@ function matchesActionRule(when: DeclarativeRuleCondition | undefined, proposal:
 function matchesCompletionRule(when: DeclarativeRuleCondition | undefined, input: TaskCompleteInput): boolean {
   if (!when) return true;
   if (when.goalId !== undefined && input.goalId !== when.goalId) return false;
-  const text = input.output ?? '';
+  // review #62: a completion's answer is its text and its structured output alike.
+  const text = [input.output ?? '', input.structuredOutput !== undefined ? stableJson(input.structuredOutput) : '']
+    .filter((part) => part.length > 0)
+    .join('\n');
   if (when.outputIncludes !== undefined && !text.toLowerCase().includes(when.outputIncludes.toLowerCase())) {
     return false;
   }
   if (when.outputMissing !== undefined && text.toLowerCase().includes(when.outputMissing.toLowerCase())) {
     return false;
   }
-  if (when.minEvidenceIds !== undefined && input.evidenceIds.length >= when.minEvidenceIds) {
+  if (when.minEvidenceIds !== undefined && new Set(input.evidenceIds).size >= when.minEvidenceIds) {
     return false;
   }
   return true;
