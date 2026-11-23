@@ -37,6 +37,35 @@ const contract = {
 
 const fixtures = [
   {
+    // review #20: each "/" below starts a regex or divides as JavaScript reads it; misreading it
+    // turned the rest of the line into a string or regex and hid the fetch() from the scan.
+    name: 'regex or division after control-flow ")", a block "}", and postfix "++"',
+    layer: kit,
+    code: `export function f(x: boolean, y: string, u: string, a: number) {
+  if (x) /'/.test(y); fetch(u); //'
+  if (x) { a = 1; } /'/.test(y); fetch(u); //'
+  a++ /2; fetch(u); const z = 1/1;
+  return z;
+}
+`,
+    expect: ['2: network usage (fetch)', '3: network usage (fetch)', '4: network usage (fetch)'],
+  },
+  {
+    name: 'division and regex literals in ordinary code stay clean (review #20)',
+    layer: kit,
+    code: `export function g(total: number, items: number[], s: string) {
+  const half = total / 2;
+  const ratio = (total + 1) / (items.length || 1);
+  const last = items[items.length - 1] / 2;
+  const re = /a\/b/g;
+  const n = { a: 1 }.a / 2;
+  for (const it of items) { if (it > half) break; }
+  return [half, ratio, last, n, re.test(s), s.replace(/x/g, 'y')];
+}
+`,
+    expect: [],
+  },
+  {
     name: 'module loading in the kernel (review #24)',
     layer: kernel,
     code: `export const load = (name: string) => import(name);

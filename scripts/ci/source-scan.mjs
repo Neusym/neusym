@@ -10,6 +10,9 @@ const EXPR_KEYWORDS = new Set([
   'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else',
   'yield', 'await', 'extends', 'default',
 ]);
+// review #20: what a "(" or "{" opened decides whether a "/" after its closer starts a regex.
+const CONTROL_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+const BLOCK_AFTER_KEYWORDS = new Set(['else', 'try', 'finally', 'do']);
 const ID_START = /[\p{ID_Start}$_]/u;
 const ID_CONTINUE = /[\p{ID_Continue}$\u200C\u200D]/u;
 const NUMBER = /(?:0[xX][\da-fA-F_]+|0[oO][0-7_]+|0[bB][01_]+|(?:\d[\d_]*(?:\.[\d_]*)?|\.\d[\d_]*)(?:[eE][+-]?\d[\d_]*)?)n?/y;
@@ -28,6 +31,42 @@ export function tokenize(src) {
   let i = 0;
   let line = 1;
   const add = (type, value, ln, extra) => toks.push({ type, value, line: ln, ...extra });
+  // review #20: for each open "(" whether it is a control-flow head (if/while/for/with), and for each
+  // open "{" whether it is a block statement, so the closer knows what may follow it.
+  const parens = [];
+  const blocks = [];
+  /** Whether a token ends an operand (a value), so a following "/" divides and "++" is postfix. */
+  const endsOperand = (t) =>
+    t !== undefined &&
+    ((t.type === 'id' && !EXPR_KEYWORDS.has(t.value)) ||
+      t.type === 'number' ||
+      t.type === 'string' ||
+      t.type === 'template' ||
+      t.type === 'regex' ||
+      (t.type === 'punct' &&
+        ((t.value === ')' && !t.closesControl) || t.value === ']' || (t.value === '}' && !t.closesBlock) || t.postfix === true)));
+  /**
+   * Whether a "{" after `prev` surely opens a statement block (a control-flow body, an else/try/
+   * finally/do body, or a block at the start of a statement), after which a "/" starts a regex. A
+   * function body is left out: a function expression can be an operand (`function () {} / 2`).
+   */
+  const opensBlock = (prev) =>
+    prev === undefined ||
+    (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}' || (prev.value === ')' && prev.closesControl === true))) ||
+    (prev.type === 'id' && BLOCK_AFTER_KEYWORDS.has(prev.value));
+  const addPunct = (value, ln) => {
+    const prev = toks[toks.length - 1];
+    if (value === '(') {
+      parens.push(prev?.type === 'id' && CONTROL_KEYWORDS.has(prev.value));
+      add('punct', value, ln);
+    } else if (value === ')') {
+      add('punct', value, ln, parens.pop() === true ? { closesControl: true } : undefined);
+    } else if (value === '++' || value === '--') {
+      add('punct', value, ln, endsOperand(prev) ? { postfix: true } : undefined);
+    } else {
+      add('punct', value, ln);
+    }
+  };
 
   // One escape sequence; j points just after the backslash. Returns [cooked text, next index].
   function escape(j) {
@@ -137,7 +176,12 @@ export function tokenize(src) {
   function regexAllowed() {
     const prev = toks[toks.length - 1];
     if (!prev) return true;
-    if (prev.type === 'punct') return prev.value !== ')' && prev.value !== ']' && prev.value !== '}';
+    if (prev.type === 'punct') {
+      if (prev.value === ')') return prev.closesControl === true; // `if (x) /re/`
+      if (prev.value === '}') return prev.closesBlock === true; // `{ ... } /re/` after a block
+      if (prev.value === '++' || prev.value === '--') return prev.postfix !== true; // `a++ / b` divides
+      return prev.value !== ']';
+    }
     if (prev.type === 'id') return EXPR_KEYWORDS.has(prev.value);
     if (prev.type === 'template-part') return prev.opensExpr;
     return false;
@@ -204,6 +248,7 @@ export function tokenize(src) {
     }
     if (c === '{') {
       stack.push('{');
+      blocks.push(opensBlock(toks[toks.length - 1]));
       add('punct', '{', line);
       i++;
       continue;
@@ -211,7 +256,7 @@ export function tokenize(src) {
     if (c === '}') {
       i++;
       if (stack.pop() === '${') readTemplate(false);
-      else add('punct', '}', line);
+      else add('punct', '}', line, blocks.pop() === true ? { closesBlock: true } : undefined);
       continue;
     }
     if ((c === '\\' && src[i + 1] === 'u') || ID_START.test(String.fromCodePoint(src.codePointAt(i)))) {
@@ -229,7 +274,7 @@ export function tokenize(src) {
     PUNCT.lastIndex = i;
     const p = PUNCT.exec(src);
     if (p) {
-      add('punct', p[0], line);
+      addPunct(p[0], line);
       i += p[0].length;
     } else {
       i++;
