@@ -37,6 +37,7 @@ import type {
   KitDefinition,
   KitInstance,
   PortContract,
+  TenantBinding,
   ProfileManifest,
   ReadEventsOptions,
   RuntimeContext,
@@ -127,11 +128,46 @@ const ENGINE_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'fl
  * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
  * so only an explicit allowlist can keep engine internals (tokens, helpers) away from kits.
  */
+/** Binds `tenantId` into `args` as `binding` says, or refuses a call naming another tenant (review #2). */
+function bindTenant(port: string, member: string, binding: TenantBinding, args: unknown[], tenantId: string): void {
+  if (binding === 'none' || binding === 'platform') return;
+  const refuse = (named: unknown): StoreError =>
+    new StoreError(
+      'CONTEXT_TENANT_MISMATCH',
+      `${port} ${member}() named tenant ${JSON.stringify(named)} for a context of tenant "${tenantId}".`,
+      { port, member, tenantId, named }
+    );
+  if (binding.field === undefined) {
+    if (args[binding.arg] !== tenantId) throw refuse(args[binding.arg]);
+    return;
+  }
+  const field = binding.field;
+  const bound = (value: unknown): Record<string, unknown> => {
+    if (value === undefined || value === null) return { [field]: tenantId };
+    if (typeof value !== 'object' || Array.isArray(value)) throw refuse(undefined);
+    const named = (value as Record<string, unknown>)[field];
+    if (named !== undefined && named !== tenantId) throw refuse(named);
+    return named === tenantId ? (value as Record<string, unknown>) : { ...(value as Record<string, unknown>), [field]: tenantId };
+  };
+  if (binding.each === true) {
+    const list = args[binding.arg];
+    if (!Array.isArray(list)) throw refuse(undefined);
+    args[binding.arg] = list.map(bound);
+    return;
+  }
+  args[binding.arg] = bound(args[binding.arg]);
+}
+
 function methodFacade(
   port: string,
   instance: unknown,
   allowedMembers: readonly string[],
-  readMembers: readonly string[] = []
+  readMembers: readonly string[] = [],
+  /**
+   * review #2: for a tenant-bound port, what each member becomes on the kit's facade (`undefined`
+   * leaves it off); called with the guard-checked method.
+   */
+  bindMember?: (member: string, method: (...args: unknown[]) => unknown) => ((...args: unknown[]) => unknown) | undefined
 ): object {
   if (instance === null || typeof instance !== 'object') return Object.freeze({});
   const allow = new Set<PropertyKey>(allowedMembers);
@@ -148,7 +184,7 @@ function methodFacade(
       if (typeof value === 'function') {
         const method = (value as (...args: unknown[]) => unknown).bind(instance);
         // review #5: a guard's Phase 1 is read-only through engines too, not only through the store.
-        facade[key] = reads.has(key)
+        const checkedMethod = reads.has(key)
           ? method
           : (...args: unknown[]) => {
               const frame = currentGuardPhase();
@@ -162,6 +198,12 @@ function methodFacade(
               }
               return method(...args);
             };
+        if (bindMember === undefined) {
+          facade[key] = checkedMethod;
+        } else {
+          const bound = bindMember(String(key), checkedMethod);
+          if (bound !== undefined) facade[key] = bound;
+        }
       } else if (value === null || ['string', 'number', 'boolean', 'bigint', 'undefined'].includes(typeof value)) {
         facade[key] = value;
       } else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
@@ -754,12 +796,12 @@ export class Kernel {
         // options) are the host's, and a kit holding one could write any tenant's data unchecked.
         getPort: <T = unknown>(port: string): T | undefined => {
           assertPortAccess(port);
-          return this.kitPort<T>(port);
+          return this.kitPort<T>(port, kitId);
         },
         requirePort: <T = unknown>(port: string): T => {
           assertPortAccess(port);
           this.requirePort(port);
-          return this.kitPort<T>(port) as T;
+          return this.kitPort<T>(port, kitId) as T;
         },
         // Every runner checks the context: guards read and commit for `ctx.tenantId`, so a forged
         // context would let a kit run them against another tenant's data.
@@ -1101,7 +1143,7 @@ export class Kernel {
   }
 
   /** What kits get for `port`: a kit's port as a frozen facade, an engine as a method-only facade. */
-  private kitPort<T>(port: string): T | undefined {
+  private kitPort<T>(port: string, kitId: string): T | undefined {
     const value = this.ports.get(port);
     if (value === undefined) return undefined;
     if (!this.enginePorts.has(port)) {
@@ -1112,9 +1154,14 @@ export class Kernel {
       }
       return facade as T;
     }
-    let facade = this.engineFacades.get(port);
+    const contract = this.plan.portContracts.get(port);
+    const binding = contract?.tenantBinding;
+    // A tenant-bound port's facade differs by whether the kit may use its platform members.
+    const platform = binding !== undefined && this.plan.contextIssuerGrants?.has(kitId) === true;
+    const facadeKey = binding === undefined ? port : `${port}\u0000${platform ? 'platform' : 'tenant'}`;
+    let facade = this.engineFacades.get(facadeKey);
     if (!facade) {
-      const members = this.plan.portContracts.get(port)?.members;
+      const members = contract?.members;
       if (members === undefined) {
         throw new StoreError(
           'PORT_MEMBERS_UNDECLARED',
@@ -1122,8 +1169,25 @@ export class Kernel {
           { port }
         );
       }
-      facade = methodFacade(port, value, members, this.plan.portContracts.get(port)?.readMembers);
-      this.engineFacades.set(port, facade);
+      facade = methodFacade(
+        port,
+        value,
+        members,
+        contract?.readMembers,
+        binding === undefined
+          ? undefined
+          : (member, method) => {
+              const b = Object.hasOwn(binding, member) ? binding[member] : undefined;
+              if (b === undefined || (b === 'platform' && !platform)) return undefined;
+              // review #2: context-first; the context is checked like storeFor's, then its tenant bound.
+              return (ctx: unknown, ...args: unknown[]) => {
+                const checked = this.checkedContext(ctx as RuntimeContext, kitId);
+                bindTenant(port, member, b, args, checked.tenantId);
+                return method(...args);
+              };
+            }
+      );
+      this.engineFacades.set(facadeKey, facade);
     }
     return facade as T;
   }
