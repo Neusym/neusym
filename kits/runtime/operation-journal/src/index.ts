@@ -20,6 +20,7 @@ import {
 import {
   TOOLS_CONTRACT,
   TOOLS_POINTS,
+  isActionNotStarted,
   type ActionAuthorizeInput,
   type ActionExecuteInput,
   type ActionExecuteOutput,
@@ -384,6 +385,22 @@ export const operationJournalKit: KitDefinition = {
           try {
             rawResult = await next(ctx, input);
           } catch (err) {
+            // review #45: a stage after this one refused before anything ran (an open circuit
+            // breaker). The outcome is known, nothing happened, so drop the write-ahead record and
+            // leave the opKey free for a later attempt instead of demanding reconciliation.
+            if (isActionNotStarted(err)) {
+              await store.commit({
+                writes: [
+                  {
+                    kind: 'delete',
+                    collection: OPERATIONS_COLLECTION,
+                    id: docId,
+                    expectedVersion: preparedVersion,
+                  },
+                ],
+              });
+              throw err;
+            }
             const nextStatus: OperationStatus = isDefinitiveRejection(err) ? 'REJECTED' : 'UNKNOWN';
             const errCode =
               err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'

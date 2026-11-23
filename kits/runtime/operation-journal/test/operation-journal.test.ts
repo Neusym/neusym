@@ -7,6 +7,7 @@ import {
 } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
 import {
+  ACTION_OUTCOME_NOT_STARTED,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
   type ActionExecuteInput,
@@ -59,6 +60,39 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
       await tc.run();
     });
   }
+
+  it('review #45: a call refused before it started leaves no record, so the opKey can run later', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const call = (inner: () => Promise<ActionExecuteOutput>) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args: { amount: 7 }, opKey: 'op-breaker' },
+          inner
+        );
+
+      // An open circuit breaker refuses before the tool runs.
+      await assert.rejects(
+        call(async () => {
+          throw Object.assign(new Error('circuit open'), { code: 'CIRCUIT_OPEN', outcome: ACTION_OUTCOME_NOT_STARTED });
+        }),
+        { code: 'CIRCUIT_OPEN' }
+      );
+      assert.equal(await operations.getByOpKey(ctx, 'op-breaker'), undefined);
+      const comp = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { taskId: 'task-1', output: 'done', evidenceIds: [] });
+      assert.notEqual(comp.code, COMPLETION_NEEDS_RECONCILIATION);
+
+      // Once the breaker closes, the same opKey runs normally.
+      const res = await call(async () => ({ untrusted: false, data: { receipt: 'rcpt-7' } }));
+      assert.deepEqual(res.data, { receipt: 'rcpt-7' });
+      assert.equal((await operations.getByOpKey(ctx, 'op-breaker'))?.status, 'CONFIRMED');
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('deduplicates repeated opKey across runs, rejects param changes, blocks restore writes, and gates completion on UNKNOWN', async () => {
     const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
