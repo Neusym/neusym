@@ -47,9 +47,11 @@ export function budgetScopeFor(target: BudgetTarget): string | undefined {
 /** Halt codes a `budget@1` provider's step guard refuses a step with. */
 export const HALT_KILL_SWITCH_ACTIVE = 'KILL_SWITCH_ACTIVE' as const;
 /**
- * Refusal code when every output token a scope has left is reserved by other runs' model calls in
- * flight. Transient, not exhaustion: an executor requeues the run (with backoff) instead of halting
- * it, which is why it deliberately does not start with `BUDGET_HALT_CODE_PREFIX`.
+ * Refusal code when a step's model call does not fit in what a scope has left only because other
+ * runs' model calls in flight reserved it. Transient, not exhaustion: an executor requeues the run
+ * (with backoff) instead of halting it, which is why it deliberately does not start with
+ * `BUDGET_HALT_CODE_PREFIX`. A call that would not fit even with no other reservation is refused
+ * with `BUDGET_TOKENS_EXCEEDED` or `BUDGET_COST_EXCEEDED` instead.
  */
 export const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED' as const;
 /**
@@ -74,24 +76,32 @@ export interface BudgetLedger {
   usedTokens: number;
   usedCostUsd: number;
   /**
-   * Output tokens set aside for model calls in flight, by run id (a run makes one model call at a
+   * Tokens and cost set aside for model calls in flight, by run id (a run makes one model call at a
    * time). A provider's `harness.step` guard reserves them before the call, and `recordModelUsage`
    * (or `releaseTokenReservation`, for a call that failed) frees them, so runs sharing a scope never
-   * ask for the same tokens at once.
+   * ask for the same tokens or the same money at once.
    */
   reservations?: Readonly<Record<string, TokenReservation>>;
 }
 
-/** Output tokens one run has set aside on a scope for the model call it is about to make. */
+/** What one run has set aside on a scope for the model call it is about to make. */
 export interface TokenReservation {
+  /** Every token the call may use: its estimated input plus its output cap. */
   readonly tokens: number;
+  /**
+   * The part of `tokens` that is the call's estimated input; the rest caps its output. Absent (a
+   * reservation made before inputs were reserved) means 0.
+   */
+  readonly inputTokens?: number;
+  /** The most the call may cost, in USD. Absent when the model's prices were not known. */
+  readonly costUsd?: number;
   /** The executor step that reserved them. */
   readonly step: number;
   /** When they were reserved (`ctx.nowMs()`); a provider lets a reservation that is never freed lapse. */
   readonly reservedAtMs: number;
 }
 
-/** Output tokens reserved on a scope by every run except `exceptRunId`. */
+/** Tokens (input and output) reserved on a scope by every run except `exceptRunId`. */
 export function reservedTokens(ledger: BudgetLedger, exceptRunId?: string): number {
   let total = 0;
   for (const [runId, r] of Object.entries(ledger.reservations ?? {})) {
@@ -101,15 +111,17 @@ export function reservedTokens(ledger: BudgetLedger, exceptRunId?: string): numb
 }
 
 /**
- * The most output tokens a run's model call at `step` may ask for on a scope with a token limit
- * (`undefined` without one): what the run reserved for that step, else what the scope has neither
- * used nor reserved for other calls. Never below 1, since a model request needs a positive limit.
+ * The most output tokens a run's model call at `step` may ask for: the output part of what the run
+ * reserved for that step, else, on a scope with a token limit, what the scope has neither used nor
+ * reserved for other calls (`undefined` without one). Never below 1, since a model request needs a
+ * positive limit.
  */
 export function modelCallAllowance(ledger: BudgetLedger, runId: string | undefined, step: number): number | undefined {
   // The run's reservation for this step caps the call first: it also carries a per-call ceiling on
-  // a scope without maxTokens (review #63).
+  // a scope without maxTokens (review #63), and a cost cap (§7 #13). Its input part is for what the
+  // call reads, so it is not the model's to write.
   const own = runId !== undefined ? ledger.reservations?.[runId] : undefined;
-  if (own !== undefined && own.step === step) return Math.max(1, own.tokens);
+  if (own !== undefined && own.step === step) return Math.max(1, own.tokens - (own.inputTokens ?? 0));
   const max = ledger.limits.maxTokens;
   if (max === undefined) return undefined;
   return Math.max(1, max - ledger.usedTokens - reservedTokens(ledger, runId));
