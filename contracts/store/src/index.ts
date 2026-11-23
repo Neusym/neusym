@@ -196,6 +196,42 @@ export function buildStoreContractCases(createFixture: StoreContractFixtureBuild
         }),
     },
     {
+      name: 'a deleted and recreated document never reuses a version (review #32)',
+      run: () =>
+        withFixture(async ({ store }) => {
+          const put = (expectedVersion: number, status: string) =>
+            store.commit({
+              tenantId: 't1',
+              writes: [{ kind: 'put', collection: 'items', id: 'a', data: { status, owner: 'u1' }, expectedVersion }],
+            });
+          await put(0, 'open');
+          await put(1, 'done');
+          // A writer read version 2, then the document was deleted and created again.
+          await store.commit({ tenantId: 't1', writes: [{ kind: 'delete', collection: 'items', id: 'a', expectedVersion: 2 }] });
+          assert.equal(await store.get('t1', 'items', 'a'), undefined);
+          await put(0, 'reopened');
+          const recreated = await store.get('t1', 'items', 'a');
+          assert.equal(recreated?.version, 3, 'the recreated document continues after the deleted one');
+          await expectStoreError(() => put(2, 'stale'), 'CAS_CONFLICT');
+          await expectStoreError(() => put(1, 'stale'), 'CAS_CONFLICT');
+          // A delete and a put in one commit continue the same count.
+          await store.commit({
+            tenantId: 't1',
+            writes: [
+              { kind: 'delete', collection: 'items', id: 'a', expectedVersion: 3 },
+              { kind: 'put', collection: 'items', id: 'a', data: { status: 'again', owner: 'u1' }, expectedVersion: 0 },
+            ],
+          });
+          assert.equal((await store.get('t1', 'items', 'a'))?.version, 4);
+          // Only within the tenant: another tenant's document of the same id starts at 1.
+          await store.commit({
+            tenantId: 't2',
+            writes: [{ kind: 'put', collection: 'items', id: 'a', data: { status: 'open', owner: 'u2' }, expectedVersion: 0 }],
+          });
+          assert.equal((await store.get('t2', 'items', 'a'))?.version, 1);
+        }),
+    },
+    {
       name: 'declared composite index queries, index updates, and undeclared checks',
       run: () =>
         withFixture(async ({ store }) => {
