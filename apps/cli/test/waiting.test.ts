@@ -80,6 +80,17 @@ describe('@nsym/cli waiting module', () => {
       const settled = await executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed', '--as', 'carol', '--note', 'Seen in the CRM']);
       assert.match(settled.stdout, /^operation op-crm-2: CONFIRMED by carol · tool=crm\.write\nnote: Seen in the CRM$/);
       assert.equal((await executeCommand(session, 'waiting', [])).stdout, 'waiting (default): nothing pending.');
+
+      // review #95: the approval's grant is on the audit chain; its head is handed out to keep elsewhere.
+      const anchored = await executeCommand(session, 'audit', ['--json'], 'anchor');
+      const { anchor } = JSON.parse(anchored.stdout) as { anchor: { seq: number; hash: string } };
+      assert.ok(anchor.seq >= 1);
+      const holds = await executeCommand(session, 'audit', ['--anchor', `${anchor.seq}:${anchor.hash}`], 'verify');
+      assert.deepEqual([holds.exitCode, /holds 1 anchor/.test(holds.stdout)], [0, true]);
+      const forged = await executeCommand(session, 'audit', ['--anchor', `${anchor.seq}:${'0'.repeat(64)}`], 'verify');
+      assert.equal(forged.exitCode, 1);
+      assert.match(forged.stdout, /^audit chain BROKEN at seq \d+: .*rewritten/);
+      await assert.rejects(() => executeCommand(session, 'audit', ['--anchor', 'x'], 'verify'), /--anchor is/);
     } finally {
       await session.close();
       rmSync(dir, { recursive: true, force: true });

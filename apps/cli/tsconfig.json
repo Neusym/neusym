@@ -33,6 +33,9 @@
       "path": "../../contracts/operations"
     },
     {
+      "path": "../../contracts/audit"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {

@@ -41,6 +41,8 @@ Events reach their listeners as they are committed (the kernel's automatic deliv
 | `nsym approve <dir> <approvalId> --as <actorId> [--reason t] [--target-state hash] [--json]` | Approves a pending request for the person `--as` names. Self-approval is refused, as everywhere. The approval issues a single-use grant for exactly the requested call and wakes the task waiting on it; `nsym work` runs it on. `--target-state` is required when the request is bound to a target state. |
 | `nsym reject <dir> <approvalId> --as <actorId> [--reason t] [--json]` | Rejects a pending request. The waiting task wakes and its call is refused. |
 | `nsym reconcile <dir> <opKey> <confirmed\|rejected> --as <actorId> [--note t] [--error-code c] [--json]` | Records what happened to an operation whose outcome was unknown, once someone has checked the external system. A task held in `reconciling` goes back to the queue when none of its operations is unresolved. |
+| `nsym audit anchor <dir> [--json]` | The head of the tenant's audit chain (`<seq>:<hash>`), once the chain verifies. Keep it where the store's writers cannot reach. |
+| `nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]` | Verifies the audit chain, and that it still holds every anchor given: a rewrite that recomputed every hash and the head inside the store still fails. Exit code 1 when it does not verify. |
 
 `--as` names the person the decision is recorded for (`decidedBy`, `reconciledBy`). The CLI trusts whoever runs it with the workspace, so it has no identity of its own to decide with. `@nsym/server` takes the decider from the caller's token instead.
 

@@ -9,6 +9,7 @@ import {
   type RunCategory,
 } from '@nsym/contract-diagnostics';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
+import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
 import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
@@ -86,6 +87,8 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
   reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
+  'audit:anchor': { values: [], switches: ['json'] },
+  'audit:verify': { values: ['anchor'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
 };
@@ -673,6 +676,46 @@ async function reconcileOperation(session: WorkspaceSession, args: ParsedArgs): 
   return { exitCode: 0, stdout: [renderOperation(operation), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
 }
 
+/**
+ * `nsym audit anchor <dir> [--json]` prints the head of the tenant's audit chain as an anchor to keep
+ * somewhere the store's writers cannot reach. `nsym audit verify <dir> [--anchor <seq>:<hash>]...
+ * [--json]` verifies the chain, and that it still holds every anchor given (review #95): a rewrite
+ * that recomputed every hash and the head inside the store still fails against an anchor kept outside.
+ * Exit code 1 when the chain does not verify.
+ */
+async function auditCommand(session: WorkspaceSession, sub: string | undefined, args: ParsedArgs): Promise<CommandResult> {
+  const audit = requirePort<AuditPort>(session, AUDIT_PORT);
+  const ctx = session.newContext();
+  if (sub === 'anchor') {
+    const anchor = await audit.getAnchor(ctx);
+    if (args.switches.has('json')) return json({ anchor: anchor ?? null });
+    return {
+      exitCode: 0,
+      stdout: anchor
+        ? `anchor ${anchor.seq}:${anchor.hash} (tenant ${anchor.tenantId})\nkeep it outside this workspace; nsym audit verify <dir> --anchor ${anchor.seq}:${anchor.hash} checks the chain still holds it`
+        : `The audit chain of tenant ${ctx.tenantId} is empty: nothing to anchor yet.`,
+    };
+  }
+  if (sub === 'verify') {
+    const anchors: AuditAnchor[] = all(args, 'anchor').map((raw) => {
+      const match = /^([1-9]\d{0,15}):([0-9a-f]{64})$/.exec(raw);
+      if (!match) throw new Error(`--anchor is "<seq>:<64 hex digits>", got "${raw}".`);
+      return { tenantId: ctx.tenantId, seq: Number(match[1]), hash: match[2]! };
+    });
+    const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
+    const exitCode = verification.valid ? 0 : 1;
+    if (args.switches.has('json')) return { ...json({ verification }), exitCode };
+    return {
+      exitCode,
+      stdout: verification.valid
+        ? `audit chain ok: ${verification.count} entr${verification.count === 1 ? 'y' : 'ies'}` +
+          (anchors.length > 0 ? `, holds ${anchors.length} anchor(s)` : ' (no anchor given: a rewrite of the whole chain would not show)')
+        : `audit chain BROKEN at seq ${verification.brokenAtSeq ?? '?'}: ${verification.reason ?? 'invalid'}`,
+    };
+  }
+  throw new Error('Usage: nsym audit anchor <dir> [--json] | nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]');
+}
+
 /** Commands that open a workspace session. `eval` takes a subcommand before the directory. */
 export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'run',
@@ -686,6 +729,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'approve',
   'reject',
   'reconcile',
+  'audit',
   'session',
   'sessions',
 ]);
@@ -701,7 +745,7 @@ export async function executeCommand(
   sub?: string
 ): Promise<CommandResult> {
   const args = parseArgs(argv);
-  const flagKey = command === 'eval' && sub !== undefined ? `eval:${sub}` : command;
+  const flagKey = (command === 'eval' || command === 'audit') && sub !== undefined ? `${command}:${sub}` : command;
   assertAllowedFlags(flagKey, args);
   switch (command) {
     case 'run':
@@ -726,6 +770,8 @@ export async function executeCommand(
       return decideApproval(session, 'rejected', args);
     case 'reconcile':
       return reconcileOperation(session, args);
+    case 'audit':
+      return auditCommand(session, sub, args);
     case 'session':
       return showSession(session, args);
     case 'sessions':

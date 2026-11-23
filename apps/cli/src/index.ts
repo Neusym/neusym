@@ -169,6 +169,8 @@ export const USAGE = [
   '  nsym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
   '  nsym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
   '  nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
+  '  nsym audit anchor <dir> [--json]',
+  '  nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
 ].join('\n');
@@ -233,8 +235,10 @@ export async function runCli(
     return { exitCode: 1, stdout: USAGE };
   }
 
-  const sub = cmd === 'eval' ? afterCmd[0] : undefined;
-  const { rest, tenantId, turnsFile, capture } = takeGlobalOptions(cmd === 'eval' ? afterCmd.slice(1) : afterCmd);
+  // `eval` and `audit` take a subcommand before the directory.
+  const hasSub = cmd === 'eval' || cmd === 'audit';
+  const sub = hasSub ? afterCmd[0] : undefined;
+  const { rest, tenantId, turnsFile, capture } = takeGlobalOptions(hasSub ? afterCmd.slice(1) : afterCmd);
   const [dir, ...commandArgs] = rest;
   if (dir === undefined) return { exitCode: 1, stdout: USAGE };
 
