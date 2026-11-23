@@ -282,6 +282,22 @@ export interface ReportOptions {
   includeShadow?: boolean;
 }
 
+export interface PruneFeedbackOptions {
+  /** Delete feedback records created more than this many days ago. */
+  olderThanDays?: number;
+  /** Delete feedback records created strictly before this ISO-8601 timestamp (`createdAt < beforeIso`). */
+  beforeIso?: string;
+}
+
+export interface PruneFeedbackResult {
+  /** Cutoff timestamp used (`createdAt < before`). */
+  readonly before: string;
+  /** Feedback records deleted for this tenant. */
+  readonly removed: number;
+  /** Feedback records kept for this tenant. */
+  readonly kept: number;
+}
+
 export interface DiagnosticsPort {
   getRun(ctx: RuntimeContext, runId: string): Promise<RunSummary | undefined>;
   listRuns(ctx: RuntimeContext, filter?: RunFilter): Promise<readonly RunSummary[]>;
@@ -296,6 +312,11 @@ export interface DiagnosticsPort {
   listFeedback(ctx: RuntimeContext, runId: string): Promise<readonly FeedbackRecord[]>;
   getSession(ctx: RuntimeContext, sessionId: string): Promise<SessionSummary | undefined>;
   listSessions(ctx: RuntimeContext, filter?: SessionFilter): Promise<readonly SessionSummary[]>;
+  /**
+   * Deletes old feedback records for this tenant while leaving run summaries, session summaries,
+   * and aggregate feedback counts intact.
+   */
+  pruneFeedback?(ctx: RuntimeContext, options: PruneFeedbackOptions): Promise<PruneFeedbackResult>;
 }
 
 /** An event the contract suite publishes, as the kit that owns it (or, for `guard.refused`, the kernel) would. */
