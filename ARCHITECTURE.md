@@ -93,7 +93,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 |---|---:|---|---|---|
 | `runtime` (Runtime) | 8 | `harness`, `operation-journal`, `resilience`, `sandbox`, `scheduler`, `worker-pool` | — | `outbox` *(shelved)*, `saga` |
 | `tasks` (Tasks) | 5 | `completion-gate`, `goals`, `intake`, `planner`, `tasks` | — | — |
-| `knowledge` (Knowledge) | 11 | `ontology` | `ingestion`, `lineage`, `memory`, `retrieval`, `search-keyword` | `digital-twin`, `knowledge-graph`, `memory-consolidation`, `search-graph`, `search-vector` |
+| `knowledge` (Knowledge) | 11 | `ingestion`, `ontology` | `lineage`, `memory`, `retrieval`, `search-keyword` | `digital-twin`, `knowledge-graph`, `memory-consolidation`, `search-graph`, `search-vector` |
 | `model` (Model) | 3 | `skills` | — | `model-registry`, `model-router` |
 | `reasoning` (Reasoning) | 4 | `rules`, `validators` | — | `reasoner`, `solver` |
 | `permissions` (Permissions) | 7 | `action-gate`, `approvals`, `budget`, `injection-guard`, `tenancy` | `policy-engine`, `supply-chain` | — |
@@ -101,7 +101,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `collaboration` (Collaboration) | 5 | `artifacts`, `delegation` | `workspace-ui` | `a2a-bridge`, `blackboard` |
 | `assurance` (Assurance) | 5 | `audit-ledger`, `diagnostics`, `evals`, `observability`, `release-manager` | — | — |
 
-**Catalog accounting (auto-checked):** **29** kits built + **8** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **30** kits built + **7** designed + **16** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---
