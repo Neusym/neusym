@@ -94,6 +94,11 @@ export class MemoryStore implements StoreEngine {
 
   private readonly collections = new Map<string, CollectionSpec>();
   private readonly docs = new Map<string, StoredDoc<Record<string, unknown>>>();
+  /**
+   * review #32: the version a deleted document had, so the document created again under its id
+   * continues from it, and a write that read it before the delete fails its CAS.
+   */
+  private readonly tombstones = new Map<string, number>();
   private readonly fences = new Map<string, number>();
   private readonly events: StoredEvent[] = [];
   private readonly eventIds = new Set<string>();
@@ -199,12 +204,15 @@ export class MemoryStore implements StoreEngine {
     const writes = request.writes ?? [];
     // Validate all writes on a virtual overlay so multi-write commits are 100% atomic
     const overlay = new Map<string, StoredDoc<Record<string, unknown>> | null>();
+    const overlayTombstones = new Map<string, number>();
 
     for (const op of writes) {
       this.assertCollection(op.collection);
       const key = docKey(request.tenantId, op.collection, op.id);
       const current = overlay.has(key) ? (overlay.get(key) ?? undefined) : this.docs.get(key);
       const currentVersion = current?.version ?? 0;
+      // An absent document continues after the version it was deleted at, if it was.
+      const baseVersion = current?.version ?? overlayTombstones.get(key) ?? this.tombstones.get(key) ?? 0;
 
       if (op.expectedVersion !== undefined && op.expectedVersion !== currentVersion) {
         throw new StoreError(
@@ -219,11 +227,12 @@ export class MemoryStore implements StoreEngine {
           tenantId: request.tenantId,
           collection: op.collection,
           id: op.id,
-          version: currentVersion + 1,
+          version: baseVersion + 1,
           data: toJson(op.data),
           updatedAt: nowIso,
         });
       } else {
+        if (current !== undefined) overlayTombstones.set(key, current.version);
         overlay.set(key, null);
       }
     }
@@ -264,6 +273,7 @@ export class MemoryStore implements StoreEngine {
       if (nextDoc === null) this.docs.delete(key);
       else this.docs.set(key, nextDoc);
     }
+    for (const [key, version] of overlayTombstones) this.tombstones.set(key, version);
 
     this.commitSeq++;
     const appendedEvents: StoredEvent[] = [];
