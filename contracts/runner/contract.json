@@ -13,5 +13,8 @@
   "members": [
     "exec"
   ],
-  "readMembers": []
+  "readMembers": [],
+  "tenantBinding": {
+    "exec": "none"
+  }
 }

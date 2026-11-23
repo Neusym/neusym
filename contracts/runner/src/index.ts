@@ -10,6 +10,7 @@ export const RUNNER_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
+  tenantBinding: contractJson.tenantBinding as PortContract['tenantBinding'],
   description: contractJson.description,
 };
 
