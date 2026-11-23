@@ -22,6 +22,23 @@ export const TOOLS_CONTRACT: PortContract = {
 export const POINT_ACTION_AUTHORIZE = 'action.authorize' as const;
 /** Ordered intercepts wrapping an authorized tool's execution; run by the `tools@1` provider. */
 export const POINT_ACTION_EXECUTE = 'action.execute' as const;
+
+/**
+ * The `outcome` an `action.execute` stage sets on the error it throws when it refused the call
+ * before anything after it (and so the tool) ran, such as an open circuit breaker. Stages before it,
+ * like a write-ahead operation journal, may then forget the attempt instead of recording its
+ * outcome as unknown: nothing happened.
+ */
+export const ACTION_OUTCOME_NOT_STARTED = 'not_started' as const;
+
+/** Whether an error thrown through `action.execute` says the call never started (`ACTION_OUTCOME_NOT_STARTED`). */
+export function isActionNotStarted(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    (err as { outcome?: unknown }).outcome === ACTION_OUTCOME_NOT_STARTED
+  );
+}
 export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
 
 /** The extension points this contract owns. */
