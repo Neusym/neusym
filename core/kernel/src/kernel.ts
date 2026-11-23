@@ -48,6 +48,7 @@ import type {
   WorkspaceLevel,
 } from '@nsym/sdk';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
+import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
 import { orderEnginesByDependencies } from './engine-order.js';
 import { ExtensionExecutor } from './executor.js';
 import { planWorkspace } from './planner.js';
@@ -632,7 +633,8 @@ export class Kernel {
       mode: issued && issued.mode !== 'live' ? issued.mode : (ctx.mode ?? 'live'),
       ...(issued?.actorId !== undefined ? { actorId: issued.actorId } : {}),
       ...(issued?.causationId !== undefined ? { causationId: issued.causationId } : {}),
-      depth: issued?.eventDepth ?? 0,
+      // review #6: never shallower than the delivery being handled, whichever context commits.
+      depth: Math.max(issued?.eventDepth ?? 0, currentDeliveryDepth()),
       capture,
       ...(this.keepsSession(ctx.sessionId, capture) ? {} : { sessionId: null }),
     });
@@ -839,7 +841,7 @@ export class Kernel {
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
             // One span per delivery, under the span that committed the event (detail `stages` only).
-            await this.tracer.run(
+            await runInDelivery((ev.depth ?? 0) + 1, () => this.tracer.run(
               ctx,
               `event ${ev.type}`,
               kitId,
@@ -849,7 +851,7 @@ export class Kernel {
                 if (wildcard) await wildcard(ev, span.ctx);
               },
               { stage: true }
-            );
+            ));
           },
         });
       }
