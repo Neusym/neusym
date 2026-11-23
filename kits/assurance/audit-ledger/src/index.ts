@@ -1,10 +1,12 @@
 import {
   AUDIT_CONTRACT,
   AUDIT_PORT,
+  type AuditAnchor,
   type AuditChainVerification,
   type AuditEntry,
   type AuditPort,
   type ListAuditEntriesFilter,
+  type VerifyChainOptions,
 } from '@nsym/contract-audit';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
@@ -176,7 +178,7 @@ export const auditLedgerKit: KitDefinition = {
         return docs[0]?.data;
       },
 
-      async verifyChain(ctx: RuntimeContext): Promise<AuditChainVerification> {
+      async verifyChain(ctx: RuntimeContext, options?: VerifyChainOptions): Promise<AuditChainVerification> {
         const store = handles.storeFor(ctx);
         const entries = await auditPort.listEntries(ctx);
         const headDoc = await store.get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
@@ -239,7 +241,51 @@ export const auditLedgerKit: KitDefinition = {
           }
         }
 
+        // review #95: anchors kept outside the store catch what the store alone cannot, a chain
+        // rewritten from its start with every hash and the head recomputed. The chain must still
+        // hold each anchor's hash at its seq.
+        for (const anchor of options?.anchors ?? []) {
+          if (anchor.tenantId !== ctx.tenantId) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: anchor.seq,
+              reason: `Anchor at seq ${anchor.seq} belongs to tenant "${anchor.tenantId}", not this chain's.`,
+            };
+          }
+          const anchored = entries[anchor.seq - 1];
+          if (anchored === undefined) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: anchor.seq,
+              reason: `The chain ends at seq ${entries.length}, before anchored seq ${anchor.seq}: it was cut back.`,
+            };
+          }
+          if (anchored.hash !== anchor.hash) {
+            return {
+              valid: false,
+              count: entries.length,
+              brokenAtSeq: anchor.seq,
+              reason: `Entry seq ${anchor.seq} does not hold the anchored hash: the chain was rewritten.`,
+            };
+          }
+        }
+
         return { valid: true, count: entries.length };
+      },
+
+      async getAnchor(ctx: RuntimeContext): Promise<AuditAnchor | undefined> {
+        const verification = await auditPort.verifyChain(ctx);
+        if (!verification.valid) {
+          throw Object.assign(
+            new Error(`The audit chain does not verify, so its head is not anchored: ${verification.reason ?? 'invalid'}`),
+            { code: 'AUDIT_CHAIN_INVALID' }
+          );
+        }
+        if (verification.count === 0) return undefined;
+        const last = await auditPort.getEntry(ctx, verification.count);
+        return last ? { tenantId: ctx.tenantId, seq: last.seq, hash: last.hash } : undefined;
       },
     };
 

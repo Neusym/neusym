@@ -45,10 +45,32 @@ export interface ListAuditEntriesFilter {
   limit?: number;
 }
 
+/**
+ * A point in a tenant's chain, handed out to be kept outside the store (review #95). A chain that
+ * still holds `hash` at `seq` extends it. A chain rewritten or cut back at or before `seq` does not,
+ * even when whoever rewrote it could also recompute every hash and the head inside the store.
+ */
+export interface AuditAnchor {
+  readonly tenantId: string;
+  readonly seq: number;
+  readonly hash: string;
+}
+
+export interface VerifyChainOptions {
+  /** Anchors kept outside the store: the chain must still hold each one. */
+  readonly anchors?: readonly AuditAnchor[];
+}
+
 export interface AuditPort {
   listEntries(ctx: RuntimeContext, filter?: ListAuditEntriesFilter): Promise<readonly AuditEntry[]>;
   getEntry(ctx: RuntimeContext, seq: number): Promise<AuditEntry | undefined>;
-  verifyChain(ctx: RuntimeContext): Promise<AuditChainVerification>;
+  verifyChain(ctx: RuntimeContext, options?: VerifyChainOptions): Promise<AuditChainVerification>;
+  /**
+   * The head of the caller's chain as an anchor, once the whole chain verifies (a chain that does
+   * not is refused with `AUDIT_CHAIN_INVALID`, so a tampered head is never anchored). Undefined while
+   * the chain is empty.
+   */
+  getAnchor(ctx: RuntimeContext): Promise<AuditAnchor | undefined>;
 }
 
 export interface AuditContractFixture {
@@ -88,6 +110,36 @@ export function buildAuditContractCases(
 
           // Tenant isolation: another tenant sees none of these entries
           assert.equal((await fixture.audit.listEntries(fixture.otherTenantCtx)).length, 0);
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'hands out the chain head as an anchor, and verifies the chain against anchors kept outside it',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          assert.equal(await fixture.audit.getAnchor(fixture.ctx), undefined);
+          await fixture.emitSampleEvents();
+          const anchor = await fixture.audit.getAnchor(fixture.ctx);
+          const entries = await fixture.audit.listEntries(fixture.ctx);
+          assert.deepEqual(anchor, { tenantId: fixture.ctx.tenantId, seq: entries.length, hash: entries.at(-1)!.hash });
+          assert.equal((await fixture.audit.verifyChain(fixture.ctx, { anchors: [anchor!] })).valid, true);
+
+          // The chain still extends an earlier anchor after more entries.
+          await fixture.emitSampleEvents();
+          assert.equal((await fixture.audit.verifyChain(fixture.ctx, { anchors: [anchor!] })).valid, true);
+
+          // An anchor the chain does not hold: a different hash, a seq past its end, another tenant's.
+          const rewritten = await fixture.audit.verifyChain(fixture.ctx, { anchors: [{ ...anchor!, hash: '0'.repeat(64) }] });
+          assert.deepEqual([rewritten.valid, rewritten.brokenAtSeq], [false, anchor!.seq]);
+          const truncated = await fixture.audit.verifyChain(fixture.ctx, { anchors: [{ ...anchor!, seq: 10_000 }] });
+          assert.equal(truncated.valid, false);
+          const foreign = await fixture.audit.verifyChain(fixture.ctx, { anchors: [{ ...anchor!, tenantId: 'someone-else' }] });
+          assert.equal(foreign.valid, false);
+          // Another tenant's chain is empty: no anchor to hand out.
+          assert.equal(await fixture.audit.getAnchor(fixture.otherTenantCtx), undefined);
         } finally {
           await fixture.cleanup?.();
         }

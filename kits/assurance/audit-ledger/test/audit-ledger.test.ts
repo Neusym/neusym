@@ -205,4 +205,91 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
       await h.stop();
     }
   });
+  it('review #95: an anchor kept outside the store catches a rewrite that recomputed every hash and the head', async () => {
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [1, 2, 3].map((n) => ({
+          type: 'grant.issued',
+          source: 'action-gate',
+          traceId: ctx.traceId,
+          payload: { grantId: `g-${n}`, policyVersion: 'pol-1' },
+        })),
+      });
+      await h.kernel.drainEvents('tenant-a');
+      // The operator keeps the head somewhere the store's writers cannot reach.
+      const anchor = (await audit.getAnchor(ctx))!;
+      assert.equal(anchor.seq, 3);
+
+      // Someone with write access to the store rewrites entry 2 and recomputes the rest of the
+      // unkeyed chain and its head.
+      const entries = await audit.listEntries(ctx);
+      let prevHash = entries[0]!.hash;
+      const writes = [];
+      for (const entry of entries.slice(1)) {
+        const forged = {
+          ...entry,
+          prevHash,
+          ...(entry.seq === 2 ? { payloadSummary: { ...entry.payloadSummary, grantId: 'g-forged' } } : {}),
+        };
+        const { hash: _old, ...rest } = forged;
+        const hash = sha256Hex(
+          stableJson({
+            alg: 'sha256',
+            seq: rest.seq,
+            tenantId: rest.tenantId,
+            eventId: rest.eventId,
+            eventSeq: rest.eventSeq,
+            eventType: rest.eventType,
+            source: rest.source,
+            actorId: rest.actorId,
+            taskId: rest.taskId,
+            runId: rest.runId,
+            traceId: rest.traceId,
+            policyVersion: rest.policyVersion,
+            payloadSummary: rest.payloadSummary,
+            prevHash: rest.prevHash,
+            recordedAt: rest.recordedAt,
+          })
+        );
+        writes.push({ kind: 'put' as const, collection: 'audit_entries', id: entry.id, data: { ...forged, hash } });
+        prevHash = hash;
+      }
+      writes.push({ kind: 'put' as const, collection: 'audit_head', id: 'head', data: { lastSeq: entries.length, lastHash: prevHash } });
+      await h.store.commit({ tenantId: 'tenant-a', writes });
+
+      // The store alone cannot tell: the rewritten chain is consistent.
+      assert.equal((await audit.verifyChain(ctx)).valid, true);
+      // The anchor can.
+      const verdict = await audit.verifyChain(ctx, { anchors: [anchor] });
+      assert.deepEqual([verdict.valid, verdict.brokenAtSeq], [false, 3]);
+      assert.match(verdict.reason ?? '', /rewritten/);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('never anchors a head the chain does not verify to', async () => {
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [{ type: 'grant.issued', source: 'action-gate', traceId: ctx.traceId, payload: { grantId: 'g-1' } }],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      const [entry] = await audit.listEntries(ctx);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        writes: [{ kind: 'put', collection: 'audit_entries', id: entry!.id, data: { ...entry!, eventType: 'grant.revoked' } }],
+      });
+      await assert.rejects(audit.getAnchor(ctx), { code: 'AUDIT_CHAIN_INVALID' });
+    } finally {
+      await h.stop();
+    }
+  });
 });
