@@ -367,6 +367,9 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           const dead = await queue.getJob('t1', enqueued.id);
           assert.equal(dead?.status, 'dead');
           assert.match(dead?.lastError ?? '', /lease expired/);
+          // A dead job holds no lease (review #34).
+          assert.equal(dead?.leasedBy, undefined);
+          assert.equal(dead?.leaseExpiresAtMs, undefined);
         }),
     },
     {
