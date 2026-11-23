@@ -8,7 +8,9 @@
     "audit@1"
   ],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "secrets@1"
+  ],
   "owns": [
     "audit_entry"
   ],
@@ -60,6 +62,11 @@
         "enum": [
           "sha256"
         ]
+      },
+      "chainKeyTarget": {
+        "description": "secrets@1 credential target whose leased value keys the chain (HMAC-SHA256). Set, every entry is keyed and verifyChain requires it, so someone who can write the store cannot recompute the chain. Unset, the chain is an unkeyed SHA-256 chain.",
+        "type": "string",
+        "minLength": 1
       }
     }
   }

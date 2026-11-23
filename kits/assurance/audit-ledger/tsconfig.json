@@ -12,6 +12,9 @@
       "path": "../../../contracts/audit"
     },
     {
+      "path": "../../../contracts/secrets"
+    },
+    {
       "path": "../../../core/testkit"
     },
     {

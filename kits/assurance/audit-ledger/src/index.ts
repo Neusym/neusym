@@ -6,8 +6,10 @@ import {
   type AuditPort,
   type ListAuditEntriesFilter,
 } from '@nsym/contract-audit';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   StoreError,
+  hmacSha256Hex,
   sha256Hex,
   stableJson,
   type KitDefinition,
@@ -87,13 +89,16 @@ function summarizePayload(payload: unknown): {
   return { summary, ...(policyVersion !== undefined ? { policyVersion } : {}) };
 }
 
+/** HMAC-SHA256 under the chain key when one is configured (review #95), else plain SHA-256. */
 function computeEntryHash(
   hashAlgorithm: string,
-  entry: Omit<AuditEntry, 'hash'>
+  entry: Omit<AuditEntry, 'hash'>,
+  chainKey?: string
 ): string {
-  return sha256Hex(
+  const digest = (text: string): string => (chainKey !== undefined ? hmacSha256Hex(chainKey, text) : sha256Hex(text));
+  return digest(
     stableJson({
-      alg: hashAlgorithm,
+      alg: chainKey !== undefined ? 'hmac-sha256' : hashAlgorithm,
       seq: entry.seq,
       tenantId: entry.tenantId,
       eventId: entry.eventId,
@@ -115,10 +120,25 @@ function computeEntryHash(
 export const auditLedgerKit: KitDefinition = {
   manifest: AUDIT_LEDGER_KIT,
   contracts: {
-    ports: [AUDIT_CONTRACT],
+    ports: [AUDIT_CONTRACT, SECRETS_CONTRACT],
   },
   create(handles, config) {
     const hashAlgorithm = config.hashAlgorithm as string;
+    const chainKeyTarget = config.chainKeyTarget as string | undefined;
+
+    /**
+     * review #95: the key the chain is computed under, leased from secrets@1 (never stored with the
+     * ledger), or undefined for an unkeyed chain. With a target configured, a missing key is an
+     * error: the ledger never silently falls back to an unkeyed chain.
+     */
+    const chainKeyFor = async (ctx: RuntimeContext): Promise<string | undefined> => {
+      if (chainKeyTarget === undefined) return undefined;
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      if (!secrets) {
+        throw new Error(`audit-ledger chainKeyTarget "${chainKeyTarget}" needs secrets@1, which is not bound.`);
+      }
+      return (await secrets.leaseForTarget(ctx, chainKeyTarget)).secretValue;
+    };
 
     const auditPort: AuditPort = {
       async listEntries(
@@ -160,6 +180,7 @@ export const auditLedgerKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const entries = await auditPort.listEntries(ctx);
         const headDoc = await store.get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
+        const chainKey = await chainKeyFor(ctx);
         let expectedPrevHash: string = GENESIS_HASH;
         let expectedSeq = 1;
 
@@ -181,7 +202,7 @@ export const auditLedgerKit: KitDefinition = {
             };
           }
           const { hash, ...withoutHash } = entry;
-          const expectedHash = computeEntryHash(hashAlgorithm, withoutHash);
+          const expectedHash = computeEntryHash(hashAlgorithm, withoutHash, chainKey);
           if (hash !== expectedHash) {
             return {
               valid: false,
@@ -257,7 +278,7 @@ export const auditLedgerKit: KitDefinition = {
           prevHash,
           recordedAt,
         };
-        const hash = computeEntryHash(hashAlgorithm, baseEntry);
+        const hash = computeEntryHash(hashAlgorithm, baseEntry, await chainKeyFor(ctx));
         const entry: AuditEntry = { ...baseEntry, hash };
 
         const nextHead: AuditHead = {

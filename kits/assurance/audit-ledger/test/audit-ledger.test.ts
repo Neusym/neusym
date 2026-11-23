@@ -3,7 +3,8 @@ import { describe, it } from 'node:test';
 import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@nsym/contract-audit';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import auditLedgerKit from '../src/index.js';
 
@@ -125,6 +126,81 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
       const truncated = await audit.verifyChain(ctx);
       assert.equal(truncated.valid, false);
       assert.equal(truncated.brokenAtSeq, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #95: with a chain key, recomputing the chain without the key is detected', async () => {
+    const KEY = 'audit-chain-key-7f3c';
+    const secrets = {
+      leaseForTarget: async () => ({ leaseId: 'l', refId: 'r', target: 'audit', secretValue: KEY, expiresAtMs: 0 }),
+      redactText: (_ctx: unknown, t: string) => t,
+      redactValue: (_ctx: unknown, v: unknown) => v,
+      containsSecret: () => false,
+      registerRef: async () => undefined,
+    } as unknown as SecretsPort;
+    const h = await bootKitInIsolation(auditLedgerKit, {
+      level: 'execute',
+      engineDefinitions: engines(),
+      kitConfig: { chainKeyTarget: 'audit' },
+      stubPorts: { [SECRETS_PORT]: secrets },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [1, 2, 3].map((n) => ({
+          type: 'grant.issued',
+          source: 'action-gate',
+          traceId: ctx.traceId,
+          payload: { grantId: `g-${n}`, policyVersion: 'pol-1' },
+        })),
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal((await audit.verifyChain(ctx)).valid, true);
+
+      // An attacker with write access to the store rewrites entry 2 and recomputes every later hash
+      // and the head with plain SHA-256, as it could for an unkeyed chain.
+      const entries = await audit.listEntries(ctx);
+      let prevHash = entries[0]!.hash;
+      const writes = [];
+      for (const entry of entries.slice(1)) {
+        const forged = {
+          ...entry,
+          prevHash,
+          ...(entry.seq === 2 ? { payloadSummary: { ...entry.payloadSummary, grantId: 'g-forged' } } : {}),
+        };
+        const { hash: _old, ...withoutHash } = forged;
+        const hash = sha256Hex(
+          stableJson({
+            alg: 'sha256',
+            seq: withoutHash.seq,
+            tenantId: withoutHash.tenantId,
+            eventId: withoutHash.eventId,
+            eventSeq: withoutHash.eventSeq,
+            eventType: withoutHash.eventType,
+            source: withoutHash.source,
+            actorId: withoutHash.actorId,
+            taskId: withoutHash.taskId,
+            runId: withoutHash.runId,
+            traceId: withoutHash.traceId,
+            policyVersion: withoutHash.policyVersion,
+            payloadSummary: withoutHash.payloadSummary,
+            prevHash: withoutHash.prevHash,
+            recordedAt: withoutHash.recordedAt,
+          })
+        );
+        writes.push({ kind: 'put' as const, collection: 'audit_entries', id: entry.id, data: { ...forged, hash } });
+        prevHash = hash;
+      }
+      writes.push({ kind: 'put' as const, collection: 'audit_head', id: 'head', data: { lastSeq: entries.length, lastHash: prevHash } });
+      await h.store.commit({ tenantId: 'tenant-a', writes });
+
+      const verdict = await audit.verifyChain(ctx);
+      assert.equal(verdict.valid, false);
+      assert.equal(verdict.brokenAtSeq, 2);
     } finally {
       await h.stop();
     }
