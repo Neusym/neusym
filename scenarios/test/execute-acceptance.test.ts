@@ -279,7 +279,14 @@ describe('M3 Execute Level Acceptance Scenarios (v5-14..17, v5-21, v5-28) & Proo
         taskId: task.id,
       });
 
-      // Transition reconciling -> running and complete cleanly now that no open operations remain
+      // review #46: settling the last unknown operation queues the task again by itself, so its run
+      // resumes instead of staying parked in `reconciling` until someone moves it by hand.
+      await h.kernel.drainEvents('tenant-a');
+      const resumed = await tasks.getTask(ctx, task.id);
+      assert.equal(resumed?.status, 'queued');
+      assert.equal(resumed?.haltCode, undefined);
+
+      // The resumed run completes cleanly now that no open operations remain
       await tasks.transitionTask(ctx, task.id, 'running');
       const done = await tasks.completeTask(ctx, task.id, {
         output: 'Shipment SHP-1 reconciled and confirmed.',
