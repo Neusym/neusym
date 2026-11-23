@@ -15,6 +15,7 @@ import {
   type ReconcileOperationInput,
 } from '@nsym/contract-operations';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import type { Kernel } from '@nsym/kernel';
 import {
@@ -472,6 +473,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       case 'workers.run_pending': {
         const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
         if (!workers) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKERS_PORT}" is not loaded.`);
+        // Due timers fire first (when a scheduler is loaded): a timer's signal wakes the task parked
+        // on it, and the woken task reaches the queue as events deliver.
+        const timers = kernel.getPort<TimersPort>(TIMERS_PORT);
+        const fired = timers ? await timers.fireDue() : undefined;
+        if (fired && fired.leased > 0) await kernel.settleEvents();
         const summary = await workers.runPending();
         await kernel.settleEvents();
         const tenantOutcomes = summary.outcomes.filter((o) => o.tenantId === principal.tenantId);
@@ -480,6 +486,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             leased: tenantOutcomes.length,
             outcomes: tenantOutcomes,
           },
+          ...(fired
+            ? { timers: { outcomes: fired.outcomes.filter((o) => o.tenantId === principal.tenantId) } }
+            : {}),
         });
         return;
       }

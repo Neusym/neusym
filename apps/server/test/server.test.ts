@@ -5,6 +5,8 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
+import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -235,6 +237,62 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       });
       assert.equal(replayRes.status, 409);
       assert.equal(((await replayRes.json()) as { error: string }).error, 'WEBHOOK_REPLAY');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+  it('fires due timers before running pending work, so a task parked on a timer wakes and runs', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-timers-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-worker-pool@0.1.0',
+          '@nsym/kit-scheduler@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool', 'scheduler'] },
+      })
+    );
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'checked again' }] }, vault: { env: {} } },
+    });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator', 'client'] } },
+    });
+    try {
+      const ctx = ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op' });
+      const tasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const scheduler = ws.kernel.requirePort<SchedulerPort>(SCHEDULER_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'check again later' });
+      await tasks.transitionTask(ctx, task.id, 'running');
+      const timer = await scheduler.scheduleTimer(ctx, { delayMs: 0, taskId: task.id });
+      await tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: TIMER_SIGNAL_KIND, ref: timer.id } });
+
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const res = await fetch(`${url}/workers/run-pending`, { method: 'POST', headers: { authorization: 'Bearer tok-op' } });
+      assert.equal(res.status, 200);
+      const body = (await res.json()) as {
+        summary: { outcomes: { taskId: string; outcome: string }[] };
+        timers?: { outcomes: { timerId: string; outcome: string }[] };
+      };
+      assert.deepEqual(body.timers?.outcomes.map((o) => [o.timerId, o.outcome]), [[timer.id, 'fired']]);
+      assert.ok(body.summary.outcomes.some((o) => o.taskId === task.id && o.outcome === 'completed'));
+      assert.equal((await tasks.getTask(ctx, task.id))?.status, 'completed');
     } finally {
       await srv.close();
       await ws.close();
