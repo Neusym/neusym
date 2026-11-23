@@ -22,6 +22,19 @@ export const secretsKit: KitDefinition = {
   create(handles, config) {
     const vault = handles.requirePort<VaultEngine>(VAULT_PORT);
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
+    // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*').
+    const allowedVaultKeys = config.allowedVaultKeys as readonly string[] | undefined;
+    const assertVaultKeyAllowed = (vaultKey: string): void => {
+      if (allowedVaultKeys === undefined) return;
+      const allowed = allowedVaultKeys.some((pattern) =>
+        pattern.endsWith('*') ? vaultKey.startsWith(pattern.slice(0, -1)) : vaultKey === pattern
+      );
+      if (!allowed) {
+        throw Object.assign(new Error(`Vault key "${vaultKey}" is not on the secrets allowedVaultKeys list.`), {
+          code: 'VAULT_KEY_NOT_ALLOWED',
+        });
+      }
+    };
     // Secrets leased through this kit are scoped per tenant so one tenant's leased value never
     // acts as an output-blocking oracle against another tenant.
     const activeSecretsByTenant = new Map<string, Set<string>>();
@@ -132,6 +145,7 @@ export const secretsKit: KitDefinition = {
 
     const secretsPort: SecretsPort = {
       async registerRef(ctx, ref) {
+        assertVaultKeyAllowed(ref.vaultKey);
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -151,6 +165,7 @@ export const secretsKit: KitDefinition = {
         if (!ref) {
           throw new Error(`No credential_ref registered for target "${target}".`);
         }
+        assertVaultKeyAllowed(ref.vaultKey);
         const lease = await vault.lease(ref.vaultKey, ref.ttlSeconds ?? defaultTtl);
         let tenantSecrets = activeSecretsByTenant.get(store.tenantId);
         if (!tenantSecrets) {

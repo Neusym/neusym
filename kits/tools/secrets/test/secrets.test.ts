@@ -35,6 +35,40 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     it(`contract: ${tc.name}`, () => tc.run());
   }
 
+  it('review #11: with allowedVaultKeys set, refs may name only those vault keys', async () => {
+    const h = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: engines(),
+      kitConfig: { allowedVaultKeys: ['CRM_API_KEY', 'ERP_*'] },
+      runtimeOverrides: { vault: { env: { CRM_API_KEY: 'crm-1', ERP_TOKEN: 'erp-1', AWS_SECRET_ACCESS_KEY: 'aws-1' } } },
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await secrets.registerRef(ctx, { id: 'crm', target: 'crm', vaultKey: 'CRM_API_KEY' });
+      await secrets.registerRef(ctx, { id: 'erp', target: 'erp', vaultKey: 'ERP_TOKEN' });
+      assert.equal((await secrets.leaseForTarget(ctx, 'erp')).secretValue, 'erp-1');
+      await assert.rejects(
+        secrets.registerRef(ctx, { id: 'aws', target: 'aws', vaultKey: 'AWS_SECRET_ACCESS_KEY' }),
+        { code: 'VAULT_KEY_NOT_ALLOWED' }
+      );
+      // A ref stored before the list existed (written straight to the store) cannot be leased either.
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'credential_refs',
+            id: 'old',
+            data: { id: 'old', target: 'legacy', vaultKey: 'AWS_SECRET_ACCESS_KEY' },
+          },
+        ],
+      });
+      await assert.rejects(secrets.leaseForTarget(ctx, 'legacy'), { code: 'VAULT_KEY_NOT_ALLOWED' });
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('redacts leased secrets in context.build filter and blocks them in output.release guard', async () => {
     const SECRET = 'sk-leak-check-123';
     const h = await bootKitInIsolation(secretsKit, {
