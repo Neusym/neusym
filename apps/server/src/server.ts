@@ -7,6 +7,7 @@ import {
   type DecideApprovalInput,
 } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import {
   OPERATIONS_PORT,
@@ -47,10 +48,21 @@ export interface WebhookSourceConfig {
   readonly promptTemplate?: string;
 }
 
+export interface ServerWorkerLoopOptions {
+  readonly enabled?: boolean;
+  readonly intervalMs?: number;
+  readonly limit?: number;
+  readonly onError?: (err: unknown) => void;
+}
+
 export interface OperatorServerOptions {
   readonly kernel: Kernel;
   /** Bearer token -> authenticated principal mapping. */
-  readonly tokens: Readonly<Record<string, ServerPrincipal>>;
+  readonly tokens?: Readonly<Record<string, ServerPrincipal>>;
+  /** Optional `identity@1` engine used when static `tokens` do not match a Bearer caller. */
+  readonly identity?: IdentityEngine;
+  /** Optional background tick loop driving due timers + queued workers automatically. */
+  readonly workerLoop?: ServerWorkerLoopOptions;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -59,6 +71,29 @@ export interface OperatorServerOptions {
   readonly webhookReplayWindowMs?: number;
   /** Maximum request body size in bytes (default: 1 MiB). */
   readonly maxBodyBytes?: number;
+}
+
+/** Runs one server worker pass: fires due scheduler timers first, then runs queued worker jobs. */
+export async function runServerWorkerTick(
+  kernel: Kernel,
+  options?: { readonly limit?: number }
+): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
+  const timers = kernel.getPort<TimersPort>(TIMERS_PORT);
+  const fired = timers ? await timers.fireDue() : undefined;
+  if (fired && fired.leased > 0) {
+    await kernel.settleEvents();
+  }
+  const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
+  const summary = workers
+    ? await workers.runPending(options?.limit !== undefined ? { limit: options.limit } : undefined)
+    : undefined;
+  if (summary && summary.leased > 0) {
+    await kernel.settleEvents();
+  }
+  return {
+    timersLeased: fired?.leased ?? 0,
+    tasksLeased: summary?.leased ?? 0,
+  };
 }
 
 export interface OperatorServerHandle {
@@ -205,12 +240,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const webhooks = options.webhooks ?? {};
 
   // Pre-hashed bearer tokens for constant-time auth checks (reject empty tokens)
-  const tokenEntries = Object.entries(options.tokens)
+  const tokenEntries = Object.entries(options.tokens ?? {})
     .filter(([token]) => token.trim().length > 0)
     .map(([token, principal]) => ({
       tokenHash: sha256Buf(token.trim()),
       principal,
     }));
+  const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
 
   // Authenticated session ownership map: `${tenantId}\0${sessionId}` -> `actorId` (§7 #17)
   const MAX_TRACKED_SESSIONS = 10_000;
@@ -218,16 +254,30 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // Webhook replay cache: `${source}\0${eventId}` -> seenAtMs
   const webhookSeen = new Map<string, number>();
 
-  const authenticate = (req: IncomingMessage): ServerPrincipal => {
+  const authenticate = async (req: IncomingMessage): Promise<ServerPrincipal> => {
     const auth = headerValue(req, 'authorization');
     if (!auth || !auth.startsWith('Bearer ')) {
       throw new HttpError(401, 'UNAUTHORIZED', 'Missing or malformed Bearer token.');
     }
-    const candidateHash = sha256Buf(auth.slice('Bearer '.length).trim());
+    const rawToken = auth.slice('Bearer '.length).trim();
+    const candidateHash = sha256Buf(rawToken);
     let matched: ServerPrincipal | undefined;
     for (const entry of tokenEntries) {
       if (timingSafeEqual(candidateHash, entry.tokenHash)) {
         matched = entry.principal;
+      }
+    }
+    if (!matched) {
+      const identity = options.identity ?? kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+      if (identity) {
+        const verified = await identity.verifyBearer(rawToken);
+        if (verified.authenticated) {
+          matched = {
+            tenantId: verified.principal.tenantId,
+            actorId: verified.principal.actorId,
+            roles: verified.principal.roles.filter((r): r is ServerRole => validRoles.has(r as ServerRole)),
+          };
+        }
       }
     }
     if (!matched) {
@@ -419,7 +469,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
 
     // All remaining endpoints require Bearer auth and any roles declared in SERVER_ROUTES.
-    const principal = authenticate(req);
+    const principal = await authenticate(req);
     if (policy.roles && policy.roles.length > 0) {
       requireRole(principal, policy.roles);
     }
@@ -625,6 +675,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
   });
 
+  let workerTimer: ReturnType<typeof setInterval> | undefined;
+  let workerTickInFlight: Promise<void> | undefined;
+  let closing = false;
+
   return {
     server,
     listen(port = 0, host = '127.0.0.1') {
@@ -632,6 +686,24 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         server.once('error', reject);
         server.listen(port, host, () => {
           server.removeListener('error', reject);
+          if (options.workerLoop?.enabled && !closing && workerTimer === undefined) {
+            const intervalMs = Math.max(10, Math.floor(options.workerLoop.intervalMs ?? 500));
+            const limit = options.workerLoop.limit;
+            const onError = options.workerLoop.onError;
+            const runTick = () => {
+              if (closing || workerTickInFlight) return;
+              workerTickInFlight = runServerWorkerTick(kernel, limit !== undefined ? { limit } : undefined)
+                .then(() => undefined)
+                .catch((err) => {
+                  onError?.(err);
+                })
+                .finally(() => {
+                  workerTickInFlight = undefined;
+                });
+            };
+            workerTimer = setInterval(runTick, intervalMs);
+            workerTimer.unref?.();
+          }
           const addr = server.address() as { address: string; port: number };
           resolvePromise({
             host: addr.address,
@@ -641,8 +713,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         });
       });
     },
-    close() {
-      return new Promise((resolvePromise, reject) => {
+    async close() {
+      closing = true;
+      if (workerTimer !== undefined) {
+        clearInterval(workerTimer);
+        workerTimer = undefined;
+      }
+      if (workerTickInFlight !== undefined) {
+        await workerTickInFlight;
+      }
+      return new Promise<void>((resolvePromise, reject) => {
         if (!server.listening) {
           resolvePromise();
           return;

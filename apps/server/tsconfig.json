@@ -39,6 +39,9 @@
       "path": "../../contracts/diagnostics"
     },
     {
+      "path": "../../contracts/identity"
+    },
+    {
       "path": "../../contracts/scheduler"
     },
     {
@@ -46,6 +49,9 @@
     },
     {
       "path": "../../contracts/workers"
+    },
+    {
+      "path": "../../engines/identity/local-token"
     }
   ],
   "include": [

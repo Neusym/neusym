@@ -19,8 +19,14 @@ async function main(): Promise<void> {
   }
   const portIdx = args.indexOf('--port');
   const hostIdx = args.indexOf('--host');
+  const intervalIdx = args.indexOf('--worker-interval-ms');
+  const watch = args.includes('--watch');
   const port = portIdx >= 0 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 3000;
   const host = hostIdx >= 0 && args[hostIdx + 1] ? args[hostIdx + 1]! : '127.0.0.1';
+  const intervalMs =
+    intervalIdx >= 0 && args[intervalIdx + 1] && /^\d+$/.test(args[intervalIdx + 1]!)
+      ? Number(args[intervalIdx + 1]!)
+      : undefined;
 
   const token = process.env.NSYM_OPERATOR_TOKEN;
   if (!token) {
@@ -33,7 +39,20 @@ async function main(): Promise<void> {
   };
 
   const ws = await openServerWorkspace(resolve(wsDir));
-  const srv = createOperatorServer({ kernel: ws.kernel, tokens, clock: ws.clock, ids: ws.ids });
+  const srv = createOperatorServer({
+    kernel: ws.kernel,
+    tokens,
+    clock: ws.clock,
+    ids: ws.ids,
+    ...(watch
+      ? {
+          workerLoop: {
+            enabled: true,
+            ...(intervalMs !== undefined ? { intervalMs } : {}),
+          },
+        }
+      : {}),
+  });
   const bound = await srv.listen(port, host);
   console.log(`nsym-server listening on ${bound.url} (level: ${ws.level})`);
 

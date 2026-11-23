@@ -8,6 +8,7 @@ import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { createLocalTokenIdentityEngine } from '@nsym/engine-identity-local-token';
 import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -342,6 +343,107 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         /unknown config key/i
       );
     } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('continuous workerLoop fires due timers and executes queued tasks without manual run-pending calls', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-watch-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-worker-pool@0.1.0',
+          '@nsym/kit-scheduler@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool', 'scheduler'] },
+      })
+    );
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'processed automatically' }] }, vault: { env: {} } },
+    });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator', 'client'] } },
+      workerLoop: { enabled: true, intervalMs: 25 },
+    });
+    try {
+      const ctx = ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op' });
+      const tasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const scheduler = ws.kernel.requirePort<SchedulerPort>(SCHEDULER_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'background check' });
+      await tasks.transitionTask(ctx, task.id, 'running');
+      const timer = await scheduler.scheduleTimer(ctx, { delayMs: 0, taskId: task.id });
+      await tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: TIMER_SIGNAL_KIND, ref: timer.id } });
+
+      await srv.listen(0, '127.0.0.1');
+      const deadline = Date.now() + 3_000;
+      let latest = await tasks.getTask(ctx, task.id);
+      while (latest?.status !== 'completed' && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 20));
+        latest = await tasks.getTask(ctx, task.id);
+      }
+      assert.equal(latest?.status, 'completed');
+      assert.equal(latest?.output, 'processed automatically');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('authenticates Bearer requests through @nsym/engine-identity-local-token (identity@1)', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
+    const identity = createLocalTokenIdentityEngine({
+      tokens: {
+        'id-tok-1': {
+          tenantId: 'tenant-id',
+          actorId: 'svc-1',
+          roles: ['operator'],
+        },
+      },
+    });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      identity,
+      clock: ws.clock,
+      ids: ws.ids,
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const denied = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer wrong' },
+        body: JSON.stringify({ prompt: 'Hello' }),
+      });
+      assert.equal(denied.status, 401);
+
+      const allowed = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer id-tok-1' },
+        body: JSON.stringify({ prompt: 'Hello via identity' }),
+      });
+      assert.equal(allowed.status, 201);
+      const body = (await allowed.json()) as { task: { tenantId: string; actorId?: string }; sessionId: string };
+      assert.equal(body.task.tenantId, 'tenant-id');
+      assert.equal(body.task.actorId, 'svc-1');
+      assert.ok(body.sessionId.length > 0);
+    } finally {
+      await srv.close();
+      await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
