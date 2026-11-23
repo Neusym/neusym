@@ -229,4 +229,148 @@ describe('@nsym/kit-memory (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('review #77: a context with no actor never sees actor-private claims', async () => {
+    const h = await bootKitInIsolation(memoryKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: { includeCandidateClaimsInContext: true },
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+    });
+    try {
+      const aliceCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const systemCtx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
+
+      const pref = await memory.admitClaim(aliceCtx, {
+        id: 'pref-health',
+        kind: 'preference',
+        content: { note: 'alice private health note' },
+        source: 'fb-1',
+      });
+      assert.equal(pref.claim?.scope, 'actor');
+      await memory.admitClaim(aliceCtx, {
+        id: 'fact-shared',
+        kind: 'fact',
+        content: { note: 'shared tenant note' },
+        source: 'doc-1',
+      });
+
+      assert.equal(await memory.getClaim(systemCtx, 'pref-health'), undefined);
+      assert.deepEqual(
+        (await memory.queryClaims(systemCtx)).map((c) => c.id),
+        ['fact-shared']
+      );
+      const built = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, systemCtx, {}, []);
+      assert.deepEqual(
+        built.map((i) => i.id),
+        ['fact-shared']
+      );
+
+      // The owner still sees it.
+      assert.equal((await memory.getClaim(aliceCtx, 'pref-health'))?.id, 'pref-health');
+
+      // An actor-scoped claim cannot be admitted without an owner.
+      const ownerless = await memory.admitClaim(systemCtx, {
+        kind: 'fact',
+        content: { note: 'nobody owns this' },
+        source: 'timer',
+        scope: 'actor',
+      });
+      assert.equal(ownerless.admitted, false);
+      assert.equal(ownerless.code, 'ACTOR_SCOPE_REQUIRES_ACTOR');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #71: admitting an existing id cannot take over, revive or replace a verified claim', async () => {
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(memoryKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const aliceCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const bobCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+      await scopes.grantScope(aliceCtx, { id: 'sc:hr', tenantId: 'tenant-a', actorId: 'alice' });
+      const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
+      const content = async (id: string) =>
+        (await h.store.get('tenant-a', 'memory_claims', id))?.data as
+          | { content: unknown; status: string }
+          | undefined;
+
+      // Another actor cannot overwrite Alice's claim, whether or not they can see it.
+      await memory.admitClaim(aliceCtx, {
+        id: 'shared-id',
+        kind: 'fact',
+        content: 'alice original',
+        source: 'doc-1',
+      });
+      const takeover = await memory.admitClaim(bobCtx, {
+        id: 'shared-id',
+        kind: 'fact',
+        content: 'bob replacement',
+        source: 'doc-2',
+      });
+      assert.equal(takeover.admitted, false);
+      assert.equal(takeover.code, 'CLAIM_ID_CONFLICT');
+      assert.equal((await content('shared-id'))?.content, 'alice original');
+
+      await memory.admitClaim(aliceCtx, {
+        id: 'hr-only',
+        kind: 'fact',
+        content: 'hr restricted',
+        source: 'doc-3',
+        allowedScopes: ['sc:hr'],
+      });
+      const hidden = await memory.admitClaim(bobCtx, {
+        id: 'hr-only',
+        kind: 'fact',
+        content: 'bob overwrite',
+        source: 'doc-4',
+      });
+      assert.equal(hidden.code, 'CLAIM_ID_CONFLICT');
+      assert.equal((await content('hr-only'))?.content, 'hr restricted');
+
+      // An invalidated claim stays invalidated.
+      await memory.admitClaim(aliceCtx, { id: 'gone', kind: 'fact', content: 'old', source: 'doc-5' });
+      await memory.invalidateClaim(aliceCtx, 'gone', 'source_deleted');
+      const revive = await memory.admitClaim(aliceCtx, {
+        id: 'gone',
+        kind: 'fact',
+        content: 'revived',
+        source: 'doc-5',
+      });
+      assert.equal(revive.code, 'CLAIM_INVALIDATED');
+      assert.equal((await content('gone'))?.status, 'invalidated');
+
+      // A verified claim is not replaced by a new candidate.
+      await memory.admitClaim(aliceCtx, { id: 'ok', kind: 'fact', content: 'checked', source: 'doc-6' });
+      await memory.verifyClaim(aliceCtx, 'ok');
+      const replaceVerified = await memory.admitClaim(aliceCtx, {
+        id: 'ok',
+        kind: 'fact',
+        content: 'unchecked',
+        source: 'doc-6',
+      });
+      assert.equal(replaceVerified.code, 'CLAIM_VERIFIED');
+      assert.equal((await content('ok'))?.content, 'checked');
+      assert.equal((await content('ok'))?.status, 'verified');
+
+      // The owner can still update their own candidate.
+      await memory.admitClaim(aliceCtx, { id: 'draft', kind: 'fact', content: 'v1', source: 'doc-7' });
+      const update = await memory.admitClaim(aliceCtx, {
+        id: 'draft',
+        kind: 'fact',
+        content: 'v2',
+        source: 'doc-7',
+      });
+      assert.equal(update.admitted, true);
+      assert.equal((await content('draft'))?.content, 'v2');
+    } finally {
+      await h.stop();
+    }
+  });
 });

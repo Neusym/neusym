@@ -69,13 +69,17 @@ function renderClaimText(claim: Pick<MemoryClaimRecord, 'title' | 'content' | 'k
   return parts.join('\n');
 }
 
+/**
+ * Whether `ctx` may read `claim`. Fails closed: an actor-scoped claim is visible only to its owner,
+ * so a context with no actor (a timer, a system task) never sees anyone's private claims.
+ */
 function isClaimVisible(
   claim: MemoryClaimRecord,
   ctx: RuntimeContext,
   scopeFilter: IndexScopeFilter | undefined
 ): boolean {
   if (scopeFilter?.revoked === true) return false;
-  if (claim.scope === 'actor' && claim.actorId && ctx.actorId && claim.actorId !== ctx.actorId) {
+  if (claim.scope === 'actor' && (!claim.actorId || claim.actorId !== ctx.actorId)) {
     return false;
   }
   if (claim.allowedScopes && claim.allowedScopes.length > 0) {
@@ -83,6 +87,37 @@ function isClaimVisible(
     if (!claim.allowedScopes.some((s) => active.includes(s))) return false;
   }
   return true;
+}
+
+/**
+ * Why an admission may not replace the claim already stored under its id, if it may not. Only
+ * the claim's owner may replace it, only while it is visible to them, and never once it is
+ * invalidated (no revival) or verified (verified content changes only through a new claim).
+ */
+function replacementRefusal(
+  existing: MemoryClaimRecord,
+  ctx: RuntimeContext,
+  scopeFilter: IndexScopeFilter | undefined
+): { readonly code: string; readonly reason: string } | undefined {
+  if (existing.actorId !== ctx.actorId || !isClaimVisible(existing, ctx, scopeFilter)) {
+    return {
+      code: 'CLAIM_ID_CONFLICT',
+      reason: `Memory claim id "${existing.id}" is already in use.`,
+    };
+  }
+  if (existing.status === 'invalidated') {
+    return {
+      code: 'CLAIM_INVALIDATED',
+      reason: `Memory claim "${existing.id}" was invalidated and cannot be revived; admit a new claim instead.`,
+    };
+  }
+  if (existing.status === 'verified') {
+    return {
+      code: 'CLAIM_VERIFIED',
+      reason: `Memory claim "${existing.id}" is verified and cannot be replaced; invalidate it and admit a new claim.`,
+    };
+  }
+  return undefined;
 }
 
 export const memoryKit: KitDefinition = {
@@ -192,8 +227,21 @@ export const memoryKit: KitDefinition = {
           };
         }
 
+        if (input.scope === 'actor' && !ctx.actorId) {
+          return {
+            admitted: false,
+            code: 'ACTOR_SCOPE_REQUIRES_ACTOR',
+            reason: 'An actor-scoped memory claim needs an actor to own it.',
+          };
+        }
+
         const store = handles.storeFor(ctx);
         const claimId = input.id?.trim() || handles.ids.next('mem');
+        const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
+        if (existing) {
+          const refusal = replacementRefusal(existing.data, ctx, scope);
+          if (refusal) return { admitted: false, ...refusal };
+        }
         const recalled = [...new Set(input.recalledClaimIds ?? [])];
         const derivedFrom = [...new Set(input.derivedFromClaimIds ?? [])];
 
@@ -244,7 +292,6 @@ export const memoryKit: KitDefinition = {
           };
         }
 
-        const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
         const now = ctx.nowIso();
         // Episodes and preferences ALWAYS enter as candidates; facts use kit config (default 'candidate').
         const initialStatus: MemoryClaimStatus =
