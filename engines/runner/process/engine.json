@@ -15,6 +15,88 @@
       "testOnly": {
         "type": "boolean",
         "default": true
+      },
+      "maxTimeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 3600000,
+        "default": 120000
+      },
+      "maxPatchFileBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 1048576
+      },
+      "maxPatchTotalBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 4194304
+      },
+      "allowedMountRoots": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "workspaces": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "baseDir"
+          ],
+          "properties": {
+            "baseDir": {
+              "type": "string",
+              "minLength": 1
+            },
+            "image": {
+              "type": "string",
+              "minLength": 1
+            },
+            "excludeDirs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "excludePatterns": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "mounts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "hostPath",
+                  "target"
+                ],
+                "properties": {
+                  "hostPath": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "target": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "readOnly": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   },

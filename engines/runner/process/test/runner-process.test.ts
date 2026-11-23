@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
 import { createProcessRunnerEngine } from '../src/index.js';
@@ -37,5 +40,127 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
     assert.equal(symRes.exitCode, 0);
     assert.ok(symRes.patches?.some((p) => p.path === 'real.txt' && p.content === 'safe'));
     assert.ok(!symRes.patches?.some((p) => p.path === 'leak.txt'), 'symlink must never be extracted into patches');
+  });
+
+  it('snapshots named workspaces, excludes secrets, isolates relative RO mounts, diffs patches, and enforces mount checks', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-proc-ws-'));
+    try {
+      const allowedRoot = join(tmpRoot, 'allowed');
+      const outsideRoot = join(tmpRoot, 'outside');
+      const repoDir = join(allowedRoot, 'src-tree');
+      const roLibDir = join(allowedRoot, 'ro-lib');
+      mkdirSync(join(repoDir, 'sub'), { recursive: true });
+      mkdirSync(roLibDir, { recursive: true });
+      mkdirSync(outsideRoot, { recursive: true });
+
+      writeFileSync(join(repoDir, 'sub', 'code.txt'), 'v1', 'utf8');
+      writeFileSync(join(repoDir, '.env'), 'SECRET=1', 'utf8');
+      writeFileSync(join(repoDir, '.env.example'), 'SECRET=placeholder', 'utf8');
+      writeFileSync(join(repoDir, 'cert.pem'), 'PEM_SECRET', 'utf8');
+      writeFileSync(join(roLibDir, 'lib.txt'), 'from-ro-lib', 'utf8');
+      symlinkSync('/etc/hosts', join(repoDir, 'ext-link.txt'));
+
+      const runner = createProcessRunnerEngine({
+        testOnly: true,
+        maxPatchFileBytes: 1024,
+        maxPatchTotalBytes: 2048,
+        allowedMountRoots: [allowedRoot],
+        workspaces: {
+          'src-tree': {
+            baseDir: repoDir,
+            mounts: [{ hostPath: roLibDir, target: 'vendor/lib', readOnly: true }],
+          },
+        },
+      });
+
+      const res = await runner.exec({
+        workspace: 'src-tree',
+        cwd: 'sub',
+        files: {
+          // Attempting to stage a file inside the RO mount target must be overwritten by the RO mount snapshot
+          'vendor/lib/injected.txt': 'should-not-stick',
+        },
+        command: process.execPath,
+        args: [
+          '-e',
+          [
+            "const fs = require('node:fs');",
+            "const out = {",
+            "  envExists: fs.existsSync('../.env'),",
+            "  envExampleExists: fs.existsSync('../.env.example'),",
+            "  pemExists: fs.existsSync('../cert.pem'),",
+            "  linkExists: fs.existsSync('../ext-link.txt'),",
+            "  roLib: fs.readFileSync('../vendor/lib/lib.txt', 'utf8'),",
+            "  injectedExists: fs.existsSync('../vendor/lib/injected.txt'),",
+            "  code: fs.readFileSync('code.txt', 'utf8')",
+            "};",
+            "fs.writeFileSync('code.txt', 'v2');",
+            "fs.writeFileSync('../vendor/lib/lib.txt', 'mutated-in-sandbox');",
+            "console.log(JSON.stringify(out));",
+          ].join(' '),
+        ],
+        extractPatch: true,
+      });
+
+      assert.equal(res.exitCode, 0, res.stderr);
+      const parsed = JSON.parse(res.stdout.trim()) as {
+        envExists: boolean;
+        envExampleExists: boolean;
+        pemExists: boolean;
+        linkExists: boolean;
+        roLib: string;
+        injectedExists: boolean;
+        code: string;
+      };
+      assert.deepEqual(parsed, {
+        envExists: false,
+        envExampleExists: true,
+        pemExists: false,
+        linkExists: false,
+        roLib: 'from-ro-lib',
+        injectedExists: false,
+        code: 'v1',
+      });
+      // Host repo and RO lib on disk stay untouched
+      assert.equal(readFileSync(join(repoDir, 'sub', 'code.txt'), 'utf8'), 'v1');
+      assert.equal(readFileSync(join(roLibDir, 'lib.txt'), 'utf8'), 'from-ro-lib');
+      // Patch includes sub/code.txt only, never vendor/lib
+      assert.deepEqual(res.patches, [{ path: 'sub/code.txt', kind: 'modified', content: 'v2' }]);
+
+      // Truncation reporting
+      const bigRes = await runner.exec({
+        command: process.execPath,
+        args: ['-e', "require('node:fs').writeFileSync('big.txt', 'B'.repeat(1500))"],
+        extractPatch: true,
+      });
+      assert.equal(bigRes.patchesTruncated, true);
+      assert.deepEqual(bigRes.patches, []);
+
+      // Security rejections
+      await assert.rejects(
+        () =>
+          runner.exec({
+            baseDir: repoDir,
+            mounts: [{ hostPath: roLibDir, target: 'vendor/lib', readOnly: false }],
+            command: process.execPath,
+          }),
+        /writable mounts/i
+      );
+      await assert.rejects(
+        () =>
+          runner.exec({
+            baseDir: repoDir,
+            mounts: [{ hostPath: roLibDir, target: '/cache/lib', readOnly: true }],
+            command: process.execPath,
+          }),
+        /workspace-relative/i
+      );
+      await assert.rejects(
+        () => runner.exec({ baseDir: outsideRoot, command: process.execPath }),
+        /outside allowedMountRoots/
+      );
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

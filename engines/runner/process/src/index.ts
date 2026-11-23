@@ -1,22 +1,34 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import {
+  DEFAULT_EXCLUDE_DIRS,
+  DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_CONTRACT,
+  assertSafeMountTarget,
   assertSafeRelativePath,
+  assertSafeWorkspaceName,
+  isExcludedSecretFileName,
+  matchesSimplePattern,
   type RunnerEngine,
   type RunnerExecRequest,
   type RunnerExecResult,
   type RunnerFilePatch,
+  type RunnerMountSpec,
+  type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
@@ -24,76 +36,313 @@ import engineJson from '../engine.json' with { type: 'json' };
 export const PROCESS_RUNNER_MANIFEST: EngineManifest = engineJson as EngineManifest;
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 262_144;
-
-function walkFiles(root: string, prefix = '', out = new Map<string, string>()): Map<string, string> {
-  for (const entry of readdirSync(root)) {
-    const full = join(root, entry);
-    const rel = prefix ? `${prefix}/${entry}` : entry;
-    const st = lstatSync(full);
-    if (st.isSymbolicLink()) {
-      // Never follow symlinks created inside untrusted workspaces
-      continue;
-    }
-    if (st.isDirectory()) {
-      walkFiles(full, rel, out);
-    } else if (st.isFile()) {
-      out.set(rel, readFileSync(full, 'utf8'));
-    }
-  }
-  return out;
-}
-
-function diffWorkspace(
-  before: Readonly<Record<string, string>>,
-  after: ReadonlyMap<string, string>
-): readonly RunnerFilePatch[] {
-  const patches: RunnerFilePatch[] = [];
-  for (const [path, content] of after) {
-    if (!Object.hasOwn(before, path)) {
-      patches.push({ path, kind: 'added', content });
-    } else if (before[path] !== content) {
-      patches.push({ path, kind: 'modified', content });
-    }
-  }
-  for (const path of Object.keys(before)) {
-    if (!after.has(path)) {
-      patches.push({ path, kind: 'deleted' });
-    }
-  }
-  return patches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-}
+const DEFAULT_MAX_PATCH_FILE_BYTES = 1_048_576;
+const DEFAULT_MAX_PATCH_TOTAL_BYTES = 4_194_304;
 
 export interface ProcessRunnerOptions {
   testOnly?: boolean;
+  maxTimeoutMs?: number;
+  maxPatchFileBytes?: number;
+  maxPatchTotalBytes?: number;
+  allowedMountRoots?: readonly string[];
+  workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
+}
+
+function sha256(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function assertValidHostMountPath(hostPath: string): void {
+  if (
+    typeof hostPath !== 'string' ||
+    hostPath.length === 0 ||
+    hostPath.includes('\0') ||
+    hostPath.includes('\n') ||
+    hostPath.includes('\r') ||
+    hostPath.includes(':')
+  ) {
+    throw new Error(`Invalid runner mount hostPath "${String(hostPath)}".`);
+  }
+}
+
+function resolveMountRoots(roots: readonly string[] | undefined): readonly string[] {
+  if (!roots || roots.length === 0) return [];
+  const resolved: string[] = [];
+  for (const r of roots) {
+    if (typeof r !== 'string' || r.trim().length === 0 || !existsSync(r)) continue;
+    const real = realpathSync(r);
+    if (statSync(real).isDirectory()) resolved.push(real);
+  }
+  return resolved;
+}
+
+function resolveAllowedHostDir(
+  hostPath: string,
+  allowedRealRoots: readonly string[],
+  requireRootCheck: boolean
+): string {
+  assertValidHostMountPath(hostPath);
+  if (!existsSync(hostPath)) {
+    throw new Error(`Sandbox directory "${hostPath}" does not exist.`);
+  }
+  const real = realpathSync(hostPath);
+  if (!statSync(real).isDirectory()) {
+    throw new Error(`Sandbox path "${hostPath}" must be a directory.`);
+  }
+  if (requireRootCheck) {
+    if (allowedRealRoots.length === 0) {
+      throw new Error('Sandbox ad-hoc baseDir/mounts require configured allowedMountRoots.');
+    }
+    const inside = allowedRealRoots.some((root) =>
+      root === sep ? real.startsWith(sep) : real === root || real.startsWith(root + sep)
+    );
+    if (!inside) {
+      throw new Error(`Sandbox path "${hostPath}" is outside allowedMountRoots.`);
+    }
+  }
+  return real;
+}
+
+function snapshotDirectory(options: {
+  srcRoot: string;
+  destRoot: string;
+  excludeDirs: ReadonlySet<string>;
+  excludePatterns: readonly string[];
+  relativeMountTargets: ReadonlySet<string>;
+  baselineHashes?: Map<string, string>;
+  prefix?: string;
+}): void {
+  const { srcRoot, destRoot, excludeDirs, excludePatterns, relativeMountTargets, baselineHashes, prefix = '' } = options;
+  for (const entry of readdirSync(srcRoot)) {
+    const rel = prefix ? `${prefix}/${entry}` : entry;
+    if (relativeMountTargets.has(rel)) continue;
+    const srcFull = join(srcRoot, entry);
+    const st = lstatSync(srcFull);
+    if (st.isSymbolicLink()) {
+      // Never follow symlinks when snapshotting host trees
+      continue;
+    }
+    if (st.isDirectory()) {
+      if (excludeDirs.has(entry)) continue;
+      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
+      snapshotDirectory({
+        srcRoot: srcFull,
+        destRoot,
+        excludeDirs,
+        excludePatterns,
+        relativeMountTargets,
+        baselineHashes,
+        prefix: rel,
+      });
+    } else if (st.isFile()) {
+      if (isExcludedSecretFileName(rel)) continue;
+      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
+      const buf = readFileSync(srcFull);
+      const destFull = join(destRoot, rel);
+      mkdirSync(dirname(destFull), { recursive: true });
+      writeFileSync(destFull, buf);
+      baselineHashes?.set(rel, sha256(buf));
+    }
+  }
+}
+
+function hasIgnoredSegment(
+  relPath: string,
+  ignoreDirs: ReadonlySet<string>,
+  relativeMountTargets: ReadonlySet<string>
+): boolean {
+  if (relativeMountTargets.has(relPath)) return true;
+  const parts = relPath.split('/');
+  let prefix = '';
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    prefix = prefix ? `${prefix}/${part}` : part;
+    if (relativeMountTargets.has(prefix)) return true;
+    if (i < parts.length - 1 && ignoreDirs.has(part)) return true;
+  }
+  return false;
+}
+
+function collectPatchDiff(options: {
+  workDir: string;
+  baselineHashes: ReadonlyMap<string, string>;
+  ignoreDirs: ReadonlySet<string>;
+  relativeMountTargets: ReadonlySet<string>;
+  maxPatchFileBytes: number;
+  maxPatchTotalBytes: number;
+}): { patches: readonly RunnerFilePatch[]; patchesTruncated: boolean } {
+  const { workDir, baselineHashes, ignoreDirs, relativeMountTargets, maxPatchFileBytes, maxPatchTotalBytes } = options;
+  const patches: RunnerFilePatch[] = [];
+  const seenFiles = new Set<string>();
+  const budget = { usedBytes: 0, truncated: false };
+
+  const walk = (dir: string, prefix = ''): void => {
+    for (const entry of readdirSync(dir)) {
+      const rel = prefix ? `${prefix}/${entry}` : entry;
+      if (relativeMountTargets.has(rel)) continue;
+      const full = join(dir, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        // Never follow symlinks created inside untrusted workspaces
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (ignoreDirs.has(entry)) continue;
+        walk(full, rel);
+      } else if (st.isFile()) {
+        seenFiles.add(rel);
+        const prevHash = baselineHashes.get(rel);
+        const buf = readFileSync(full);
+        const currHash = sha256(buf);
+        if (prevHash !== undefined && currHash === prevHash) {
+          continue;
+        }
+        if (buf.byteLength > maxPatchFileBytes || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
+          budget.truncated = true;
+          continue;
+        }
+        budget.usedBytes += buf.byteLength;
+        patches.push({
+          path: rel,
+          kind: prevHash === undefined ? 'added' : 'modified',
+          content: buf.toString('utf8'),
+        });
+      }
+    }
+  };
+
+  walk(workDir);
+
+  for (const rel of baselineHashes.keys()) {
+    if (!seenFiles.has(rel) && !hasIgnoredSegment(rel, ignoreDirs, relativeMountTargets)) {
+      patches.push({ path: rel, kind: 'deleted' });
+    }
+  }
+
+  patches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { patches, patchesTruncated: budget.truncated };
 }
 
 export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): RunnerEngine {
   if (options.testOnly === false) {
     throw new Error('runner-process is test-only and requires testOnly: true.');
   }
+  const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
+  const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
+  const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
+  const configuredWorkspaces = options.workspaces ?? {};
 
   return {
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
       if (typeof request.command !== 'string' || request.command.trim().length === 0) {
         throw new Error('Runner exec command must be a non-empty string.');
       }
+      if (request.workspace !== undefined && request.baseDir !== undefined) {
+        throw new Error('Runner exec request cannot specify both "workspace" and "baseDir".');
+      }
+      if (request.cwd !== undefined) {
+        assertSafeRelativePath(request.cwd);
+      }
       const files = request.files ?? {};
       for (const relPath of Object.keys(files)) {
         assertSafeRelativePath(relPath);
       }
 
-      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+      const allowedRealRoots = resolveMountRoots(options.allowedMountRoots);
+
+      let wsSpec: RunnerWorkspaceSpec | undefined;
+      let effectiveBaseDir: string | undefined;
+      if (request.workspace !== undefined) {
+        assertSafeWorkspaceName(request.workspace);
+        wsSpec = configuredWorkspaces[request.workspace];
+        if (!wsSpec) {
+          throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
+            code: 'UNKNOWN_RUNNER_WORKSPACE',
+          });
+        }
+        effectiveBaseDir = resolveAllowedHostDir(wsSpec.baseDir, allowedRealRoots, false);
+      } else if (request.baseDir !== undefined) {
+        effectiveBaseDir = resolveAllowedHostDir(request.baseDir, allowedRealRoots, true);
+      }
+
+      const validatedMounts: { realHost: string; target: string }[] = [];
+      const relativeMountTargets = new Set<string>();
+      const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
+        for (const m of list ?? []) {
+          assertSafeMountTarget(m.target);
+          if (m.readOnly === false) {
+            throw new Error('runner-process does not support writable mounts.');
+          }
+          if (m.target.startsWith('/')) {
+            throw new Error('runner-process supports only workspace-relative read-only mounts.');
+          }
+          if (relativeMountTargets.has(m.target)) {
+            throw new Error(`Duplicate sandbox mount target "${m.target}".`);
+          }
+          const realHost = resolveAllowedHostDir(m.hostPath, allowedRealRoots, requireRootCheck);
+          validatedMounts.push({ realHost, target: m.target });
+          relativeMountTargets.add(m.target);
+        }
+      };
+      registerMounts(wsSpec?.mounts, false);
+      registerMounts(request.mounts, true);
+
+      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTimeoutMs));
       const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
       const workDir = mkdtempSync(join(tmpdir(), 'nsym-proc-run-'));
       const startedMs = Date.now();
 
       try {
+        const baselineHashes = new Map<string, string>();
+        const excludeDirs = new Set<string>([
+          ...DEFAULT_EXCLUDE_DIRS,
+          ...(wsSpec?.excludeDirs ?? []),
+          ...(request.excludeDirs ?? []),
+        ]);
+        const excludePatterns = wsSpec?.excludePatterns ?? [];
+
+        if (effectiveBaseDir !== undefined) {
+          snapshotDirectory({
+            srcRoot: effectiveBaseDir,
+            destRoot: workDir,
+            excludeDirs,
+            excludePatterns,
+            relativeMountTargets,
+            baselineHashes,
+          });
+        }
+
         for (const [relPath, content] of Object.entries(files)) {
           const full = join(workDir, relPath);
           mkdirSync(dirname(full), { recursive: true });
-          writeFileSync(full, content, 'utf8');
+          const buf = Buffer.from(content, 'utf8');
+          writeFileSync(full, buf);
+          if (effectiveBaseDir === undefined) {
+            baselineHashes.set(relPath, sha256(buf));
+          }
+        }
+
+        // Materialize read-only relative mounts into isolated copies (never mutating host dirs)
+        for (const mount of validatedMounts) {
+          const destRoot = join(workDir, mount.target);
+          rmSync(destRoot, { recursive: true, force: true });
+          mkdirSync(destRoot, { recursive: true });
+          snapshotDirectory({
+            srcRoot: mount.realHost,
+            destRoot,
+            excludeDirs: new Set(),
+            excludePatterns: [],
+            relativeMountTargets: new Set(),
+          });
+        }
+
+        const execCwd = request.cwd !== undefined ? join(workDir, request.cwd) : workDir;
+        if (request.cwd !== undefined) {
+          if (!existsSync(execCwd) || !statSync(execCwd).isDirectory()) {
+            throw new Error(`Sandbox cwd "${request.cwd}" does not exist as a directory.`);
+          }
         }
 
         // Clean allow-listed env only — NEVER inherit host process.env secrets
@@ -111,7 +360,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           timedOut: boolean;
         }>((resolvePromise, reject) => {
           const child = spawn(request.command, [...(request.args ?? [])], {
-            cwd: workDir,
+            cwd: execCwd,
             env: cleanEnv,
             shell: false,
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -179,12 +428,30 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           });
         });
 
-        const patches = request.extractPatch ? diffWorkspace(files, walkFiles(workDir)) : undefined;
+        const patchResult = request.extractPatch
+          ? collectPatchDiff({
+              workDir,
+              baselineHashes,
+              ignoreDirs: new Set([
+                ...DEFAULT_PATCH_IGNORE_DIRS,
+                ...excludeDirs,
+                ...(request.patchIgnoreDirs ?? []),
+              ]),
+              relativeMountTargets,
+              maxPatchFileBytes,
+              maxPatchTotalBytes,
+            })
+          : undefined;
 
         return {
           ...outcome,
           durationMs: Math.max(0, Date.now() - startedMs),
-          ...(patches !== undefined ? { patches } : {}),
+          ...(patchResult !== undefined
+            ? {
+                patches: patchResult.patches,
+                ...(patchResult.patchesTruncated ? { patchesTruncated: true } : {}),
+              }
+            : {}),
         };
       } finally {
         rmSync(workDir, { recursive: true, force: true });
@@ -197,7 +464,18 @@ export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
   manifest: PROCESS_RUNNER_MANIFEST,
   contract: RUNNER_CONTRACT,
   create(_env, config) {
-    return createProcessRunnerEngine({ testOnly: config.testOnly as boolean });
+    return createProcessRunnerEngine({
+      testOnly: config.testOnly as boolean,
+      ...(typeof config.maxTimeoutMs === 'number' ? { maxTimeoutMs: config.maxTimeoutMs } : {}),
+      ...(typeof config.maxPatchFileBytes === 'number' ? { maxPatchFileBytes: config.maxPatchFileBytes } : {}),
+      ...(typeof config.maxPatchTotalBytes === 'number' ? { maxPatchTotalBytes: config.maxPatchTotalBytes } : {}),
+      ...(Array.isArray(config.allowedMountRoots)
+        ? { allowedMountRoots: config.allowedMountRoots as readonly string[] }
+        : {}),
+      ...(config.workspaces && typeof config.workspaces === 'object' && !Array.isArray(config.workspaces)
+        ? { workspaces: config.workspaces as Readonly<Record<string, RunnerWorkspaceSpec>> }
+        : {}),
+    });
   },
 };
 
