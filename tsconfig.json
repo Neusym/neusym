@@ -327,6 +327,9 @@
     },
     {
       "path": "./kits/knowledge/knowledge-graph"
+    },
+    {
+      "path": "./kits/knowledge/search-graph"
     }
   ]
 }
