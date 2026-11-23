@@ -7,8 +7,10 @@ import {
   isEffectAllowedAtLevel,
   levelContractRules,
   phaseSocketKey,
+  hmacSha256Hex,
   REDACTED,
   redactSecrets,
+  sha256Hex,
   StoreError,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -231,5 +233,19 @@ describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
     // Separate occurrences are each replaced; unrelated text and empty secrets are untouched.
     assert.equal(redactSecrets('s1 and s1s1', ['s1', '']), `${REDACTED} and ${REDACTED}${REDACTED}`);
     assert.equal(redactSecrets('nothing here', ['secret']), 'nothing here');
+  });
+
+  it('review #95: hmacSha256Hex matches node:crypto, for short, long and non-ASCII keys and messages', async () => {
+    const { createHmac } = await import('node:crypto');
+    const cases: [string, string][] = [
+      ['key', 'The quick brown fox jumps over the lazy dog'],
+      ['', ''],
+      ['k'.repeat(64), 'exactly one block of key'],
+      ['k'.repeat(200), 'a key longer than a block is hashed first'],
+      ['anahtar-ğüş', 'mesaj 🚀 '.repeat(50)],
+    ];
+    for (const [key, message] of cases) {
+      assert.equal(hmacSha256Hex(key, message), createHmac('sha256', key).update(message, 'utf8').digest('hex'));
+    }
   });
 });

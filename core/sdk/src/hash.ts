@@ -113,7 +113,45 @@ const SHA256_K = new Uint32Array([
  * cryptographic hash chains (such as the audit ledger).
  */
 export function sha256Hex(text: string): string {
-  const bytes = new TextEncoder().encode(text);
+  return toHex(sha256Bytes(new TextEncoder().encode(text)));
+}
+
+function toHex(bytes: Uint8Array): string {
+  let out = '';
+  for (const b of bytes) out += b.toString(16).padStart(2, '0');
+  return out;
+}
+
+/**
+ * HMAC-SHA256 (RFC 2104) of a UTF-8 message under a UTF-8 key, as 64 lowercase hex digits. Pure,
+ * like `sha256Hex`: a keyed digest for kits that may not use `node:crypto` (review #95: the audit
+ * ledger's chain, which someone with write access to the store could otherwise recompute).
+ */
+export function hmacSha256Hex(key: string, message: string): string {
+  const encoder = new TextEncoder();
+  const rawKey = encoder.encode(key);
+  const keyBytes = rawKey.length > 64 ? sha256Bytes(rawKey) : rawKey;
+  const block = new Uint8Array(64);
+  block.set(keyBytes);
+  const inner = new Uint8Array(64);
+  const outer = new Uint8Array(64);
+  for (let i = 0; i < 64; i++) {
+    inner[i] = block[i]! ^ 0x36;
+    outer[i] = block[i]! ^ 0x5c;
+  }
+  const msg = encoder.encode(message);
+  const innerInput = new Uint8Array(64 + msg.length);
+  innerInput.set(inner);
+  innerInput.set(msg, 64);
+  const innerDigest = sha256Bytes(innerInput);
+  const outerInput = new Uint8Array(64 + innerDigest.length);
+  outerInput.set(outer);
+  outerInput.set(innerDigest, 64);
+  return toHex(sha256Bytes(outerInput));
+}
+
+/** FIPS 180-4 SHA-256 of raw bytes. */
+function sha256Bytes(bytes: Uint8Array): Uint8Array {
   const bitLen = bytes.length * 8;
   const paddedLen = Math.ceil((bytes.length + 9) / 64) * 64;
   const padded = new Uint8Array(paddedLen);
@@ -170,5 +208,8 @@ export function sha256Hex(text: string): string {
     h7 = (h7 + h) >>> 0;
   }
 
-  return [h0, h1, h2, h3, h4, h5, h6, h7].map((v) => v.toString(16).padStart(8, '0')).join('');
+  const out = new Uint8Array(32);
+  const outView = new DataView(out.buffer);
+  [h0, h1, h2, h3, h4, h5, h6, h7].forEach((v, i) => outView.setUint32(i * 4, v, false));
+  return out;
 }
