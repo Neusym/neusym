@@ -54,6 +54,12 @@ export interface EvalScorerResult {
   readonly threshold: number;
   readonly rationale: string;
   readonly skipped?: 'cooldown' | 'no_model' | 'cost_cap';
+  /**
+   * True when no verdict was reached (a cooldown skipped the judge for an answer it has not judged):
+   * the result is left out of scored pass rates and the attempt stands on its deterministic checks,
+   * instead of counting as a failure (review #90).
+   */
+  readonly unscored?: boolean;
   readonly judgeCostUsd?: number;
 }
 
