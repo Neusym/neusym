@@ -257,6 +257,9 @@
       "path": "./kits/runtime/resilience"
     },
     {
+      "path": "./kits/tasks/planner"
+    },
+    {
       "path": "./kits/model/skills"
     }
   ]

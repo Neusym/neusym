@@ -26,6 +26,12 @@
           "fields": [
             "goalId"
           ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
         }
       ]
     }
@@ -49,7 +55,8 @@
     "publishes": [],
     "listens": [
       "goal.revised",
-      "task.changed"
+      "task.changed",
+      "signal.resolved"
     ]
   },
   "configSchema": {
@@ -60,6 +67,11 @@
         "type": "integer",
         "minimum": 0,
         "default": 12
+      },
+      "defaultCheckIntervalMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 60000
       }
     }
   }
