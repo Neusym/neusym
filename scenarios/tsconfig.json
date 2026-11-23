@@ -238,6 +238,60 @@
     },
     {
       "path": "../kits/assurance/release-manager"
+    },
+    {
+      "path": "../contracts/index"
+    },
+    {
+      "path": "../contracts/ingestion"
+    },
+    {
+      "path": "../contracts/lineage"
+    },
+    {
+      "path": "../contracts/memory"
+    },
+    {
+      "path": "../contracts/retrieval"
+    },
+    {
+      "path": "../contracts/policy"
+    },
+    {
+      "path": "../contracts/supply-chain"
+    },
+    {
+      "path": "../contracts/workspace-ui"
+    },
+    {
+      "path": "../engines/index/memory"
+    },
+    {
+      "path": "../engines/index/local-fts"
+    },
+    {
+      "path": "../kits/knowledge/ingestion"
+    },
+    {
+      "path": "../kits/knowledge/lineage"
+    },
+    {
+      "path": "../kits/knowledge/memory"
+    },
+    {
+      "path": "../kits/knowledge/retrieval"
+    },
+    {
+      "path": "../kits/knowledge/search-keyword"
+    },
+    {
+      "path": "../kits/permissions/policy-engine"
+    },
+    {
+      "path": "../kits/permissions/supply-chain"
+    },
+    {
+      "path": "../kits/collaboration/workspace-ui"
     }
   ],
   "include": [
