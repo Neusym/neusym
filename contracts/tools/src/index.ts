@@ -66,6 +66,11 @@ export interface ToolRawResult {
    * Fails safe: a payload is treated as untrusted unless the connector states `untrusted: false`.
    */
   untrusted?: boolean;
+  /**
+   * Optional signal the caller should wait on before continuing (e.g. a delegated child task or
+   * asynchronous callback). The tool gateway forwards this only in `live` mode.
+   */
+  wait?: ToolInvocationWait;
 }
 
 /** What an `action.execute` intercept returns: the tool's raw result, before the gateway checks it. */
@@ -75,6 +80,8 @@ export interface ToolInvokeEnv {
   readonly ctx: RuntimeContext;
   /** Short-lived secret value leased by `secrets@1` when the tool declares `credentialTarget`. */
   readonly secretValue?: string;
+  /** Model's tool call id when the invocation came from a model turn, for correlation (e.g. wait signals). */
+  readonly callId?: string;
 }
 
 export interface ToolDefinition {
@@ -100,6 +107,7 @@ export interface ToolInvocationRequest {
   opKey?: string;
   goalId?: string;
   goalRevision?: number;
+  scopeId?: string;
   tainted?: boolean;
   /** The model's tool call id, carried onto the `action.completed` event to link outcome and call. */
   callId?: string;
@@ -125,11 +133,11 @@ export interface ToolInvocationResult {
   /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
   decidedBy?: string;
   /**
-   * For `require_approval`: what to wait for before calling again, when the gateway opened a request
-   * a person decides (for a commit action, an approval: `kind` is the approvals signal kind and `ref`
-   * the approval id). An executor parks its task on it; the resolution wakes the task, and calling the
-   * same tool with the same arguments again gets the decided outcome. Absent when nothing was opened
-   * (no provider to ask, not live work, or the request could not be opened): the result is then final.
+   * For `require_approval` or `ok`: what to wait for before continuing (`kind` and `ref` of the
+   * resolving `signal.resolved` event). An executor parks its task on it; the resolution wakes
+   * the task, and calling the same tool with the same arguments and `callId` again gets the
+   * decided outcome. Absent when nothing was opened (no provider to ask, not live work, or the
+   * request could not be opened): the result is then final.
    */
   wait?: ToolInvocationWait;
 }
