@@ -83,6 +83,9 @@
       "path": "./engines/bus/inproc"
     },
     {
+      "path": "./engines/bus/postgres"
+    },
+    {
       "path": "./engines/model/scripted"
     },
     {
