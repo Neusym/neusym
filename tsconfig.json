@@ -242,6 +242,9 @@
       "path": "./contracts/delegation"
     },
     {
+      "path": "./contracts/identity"
+    },
+    {
       "path": "./kits/collaboration/delegation"
     },
     {

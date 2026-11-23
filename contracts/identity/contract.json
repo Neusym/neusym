@@ -10,5 +10,9 @@
     "hmac-webhook",
     "oidc",
     "sso"
+  ],
+  "members": [
+    "verifyBearer",
+    "verifyWebhook"
   ]
 }
