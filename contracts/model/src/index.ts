@@ -58,14 +58,6 @@ export interface ModelToolSpec {
   inputSchema: Record<string, unknown>;
 }
 
-/** Optional hints passed by callers or `model-router@1` describing routing preferences. */
-export interface ModelRoutingHints {
-  readonly tier?: string;
-  readonly routeId?: string;
-  readonly tags?: readonly string[];
-  readonly maxCostUsd?: number;
-}
-
 export interface ModelRequest {
   model?: string;
   messages: readonly ModelMessage[];
@@ -76,7 +68,6 @@ export interface ModelRequest {
   maxTokens?: number;
   temperature?: number;
   reasoningEffort?: 'low' | 'medium' | 'high';
-  routingHints?: ModelRoutingHints;
   /** Caller cancellation signal (runtime-only; never persisted in checkpoints). */
   signal?: AbortSignal;
 }
@@ -207,14 +198,20 @@ export function isModelError(err: unknown): err is ModelError {
   return err instanceof ModelError;
 }
 
+/** A `MODEL_*` code an engine may report: `MODEL_` then upper-case letters, digits and underscores. */
+const MODEL_ERROR_CODE = /^MODEL_[A-Z0-9_]{1,64}$/;
+
 /**
- * Extracts a stable `MODEL_*` error code from any thrown error, preserving engine-provided codes
- * (`MODEL_RATE_LIMITED`, `MODEL_CONTENT_FILTERED`, etc.) and recognizing standard timeout/abort errors.
+ * Extracts a stable `MODEL_*` error code from any thrown error, preserving engine-provided `MODEL_*`
+ * codes (`MODEL_RATE_LIMITED`, `MODEL_CONTENT_FILTERED`, ...) and recognizing standard timeout/abort
+ * errors. Any other code (a socket's `ECONNRESET`, a provider's own `context_length_exceeded`) is
+ * `MODEL_CALL_FAILED`, so the codes on `model.called`, route fallbacks and health records stay one
+ * closed vocabulary (contract review #13).
  */
 export function modelErrorCodeOf(err: unknown): string {
   if (err !== null && typeof err === 'object') {
     const code = (err as { code?: unknown }).code;
-    if (typeof code === 'string' && code.length > 0) return code;
+    if (typeof code === 'string' && MODEL_ERROR_CODE.test(code)) return code;
     const name = (err as { name?: unknown }).name;
     if (name === 'TimeoutError' || name === 'AbortError') return 'MODEL_TIMEOUT';
   }
@@ -303,9 +300,22 @@ export function buildModelContractCases(createFixture: ModelContractFixtureBuild
           );
           assert.equal(typeof res.modelId, 'string');
           assert.ok(Array.isArray(res.toolCalls));
-          assert.equal(typeof res.usage.inputTokens, 'number');
-          assert.equal(typeof res.usage.outputTokens, 'number');
-          assert.equal(typeof res.usage.costUsd, 'number');
+          // contract review #2: budgets count usage, so it is whole non-negative tokens and a
+          // finite non-negative cost, never NaN or a negative figure.
+          for (const [field, value] of [
+            ['inputTokens', res.usage.inputTokens],
+            ['outputTokens', res.usage.outputTokens],
+          ] as const) {
+            assert.ok(Number.isInteger(value) && value >= 0, `usage.${field} ${value} is not a whole non-negative number`);
+          }
+          assert.ok(
+            typeof res.usage.costUsd === 'number' && Number.isFinite(res.usage.costUsd) && res.usage.costUsd >= 0,
+            `usage.costUsd ${res.usage.costUsd} is not a finite non-negative number`
+          );
+          for (const field of ['cachedInputTokens', 'reasoningTokens'] as const) {
+            const value = res.usage[field];
+            if (value !== undefined) assert.ok(Number.isInteger(value) && value >= 0, `usage.${field} ${value}`);
+          }
           assert.ok(['stop', 'tool_calls', 'length'].includes(res.finishReason));
         }),
     },
@@ -315,10 +325,15 @@ export function buildModelContractCases(createFixture: ModelContractFixtureBuild
         withFixture(async ({ model, ctx }) => {
           if (model.pricing === undefined) return;
           for (const modelId of [undefined, 'contract-suite-unlisted-model']) {
-            const prices = await model.pricing(ctx, modelId);
+            const prices: ModelPrices | undefined = await model.pricing(ctx, modelId);
             if (prices === undefined) continue;
-            for (const rate of [prices.inputUsdPerToken, prices.outputUsdPerToken]) {
+            const rates: readonly (number | undefined)[] = [prices.inputUsdPerToken, prices.outputUsdPerToken];
+            for (const rate of rates) {
               assert.ok(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0, `price ${rate} for ${modelId ?? 'the default model'}`);
+            }
+            const cachedRate: number | undefined = prices.cachedInputUsdPerToken;
+            if (cachedRate !== undefined) {
+              assert.ok(Number.isFinite(cachedRate) && cachedRate >= 0, `cached price ${cachedRate} for ${modelId ?? 'the default model'}`);
             }
           }
         }),

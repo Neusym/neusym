@@ -110,11 +110,31 @@ const DEEPSEEK_REASONER_CAPS: ModelCapabilities = Object.freeze({
   supportsPromptCaching: true,
 });
 
+/** Claude models that refuse sampling parameters (`temperature`, `top_p`, `top_k`). */
+const ANTHROPIC_NO_SAMPLING_CAPS: ModelCapabilities = Object.freeze({ ...ANTHROPIC_CAPS, supportsTemperature: false });
+
+/** A frozen copy of a catalog entry, so no caller can change a price or capability for everyone else. */
+function frozenEntry(entry: ModelCatalogEntry): ModelCatalogEntry {
+  return Object.freeze({
+    ...entry,
+    pricing: Object.freeze({ ...entry.pricing }),
+    capabilities: Object.freeze({ ...entry.capabilities }),
+  });
+}
+
+/** `entries` with every entry frozen, in an object with no prototype (so `constructor` names no model). */
+function frozenCatalog(entries: Record<string, ModelCatalogEntry>): Readonly<Record<string, ModelCatalogEntry>> {
+  const catalog: Record<string, ModelCatalogEntry> = Object.create(null) as Record<string, ModelCatalogEntry>;
+  for (const [id, entry] of Object.entries(entries)) catalog[id] = frozenEntry(entry);
+  return Object.freeze(catalog);
+}
+
 /**
  * Offline reference catalog of model list prices (USD per 1M tokens), context windows, and wire
  * capabilities. Used as a deterministic fallback when an engine or gateway does not report them.
+ * Entries are frozen; a model it does not list resolves to no price rather than a relative's.
  */
-export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = Object.freeze({
+export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = frozenCatalog({
   // OpenAI GPT-5 & GPT-4 families
   'gpt-5.2': {
     provider: 'openai',
@@ -207,7 +227,106 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = Object
     pricing: { inputUsdPerMillion: 2.0, outputUsdPerMillion: 8.0, cachedInputUsdPerMillion: 0.5 },
     capabilities: OPENAI_REASONING_CAPS,
   },
-  // Anthropic Claude family
+  // Anthropic Claude family (list prices as of 2026-11; cached = prompt-cache read rate)
+  'claude-fable-5-2': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 8.0, outputUsdPerMillion: 40.0, cachedInputUsdPerMillion: 0.2 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-fable-5-1': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 10.0, outputUsdPerMillion: 50.0, cachedInputUsdPerMillion: 1.0 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-fable-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 10.0, outputUsdPerMillion: 50.0, cachedInputUsdPerMillion: 1.0 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-mythos-5-2': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 8.0, outputUsdPerMillion: 40.0, cachedInputUsdPerMillion: 0.2 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-mythos-5-1': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 10.0, outputUsdPerMillion: 50.0, cachedInputUsdPerMillion: 1.0 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-opus-5-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 4.0, outputUsdPerMillion: 20.0, cachedInputUsdPerMillion: 0.2 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-opus-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 5.0, outputUsdPerMillion: 25.0, cachedInputUsdPerMillion: 0.5 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-sonnet-5-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 2.0, outputUsdPerMillion: 10.0, cachedInputUsdPerMillion: 0.1 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-sonnet-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 2.0, outputUsdPerMillion: 10.0, cachedInputUsdPerMillion: 0.2 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-haiku-5-5': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    // The rate for prompts up to 100K tokens; longer prompts cost $0.50 / $2.50.
+    pricing: { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.5, cachedInputUsdPerMillion: 0.01 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-opus-4-8': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 5.0, outputUsdPerMillion: 25.0, cachedInputUsdPerMillion: 0.5 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-opus-4-7': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 5.0, outputUsdPerMillion: 25.0, cachedInputUsdPerMillion: 0.5 },
+    capabilities: ANTHROPIC_NO_SAMPLING_CAPS,
+  },
+  'claude-opus-4-6': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 5.0, outputUsdPerMillion: 25.0, cachedInputUsdPerMillion: 0.5 },
+    capabilities: ANTHROPIC_CAPS,
+  },
+  'claude-sonnet-4-6': {
+    provider: 'anthropic',
+    contextWindow: 1_000_000,
+    maxOutputTokens: 128_000,
+    pricing: { inputUsdPerMillion: 3.0, outputUsdPerMillion: 15.0, cachedInputUsdPerMillion: 0.3 },
+    capabilities: ANTHROPIC_CAPS,
+  },
   'claude-opus-4-5': {
     provider: 'anthropic',
     contextWindow: 200_000,
@@ -247,7 +366,8 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = Object
     provider: 'anthropic',
     contextWindow: 200_000,
     maxOutputTokens: 64_000,
-    pricing: { inputUsdPerMillion: 0.8, outputUsdPerMillion: 4.0, cachedInputUsdPerMillion: 0.08 },
+    // contract review #11: Haiku 4.5 lists at $1 / $5, not Haiku 3.5's $0.80 / $4.
+    pricing: { inputUsdPerMillion: 1.0, outputUsdPerMillion: 5.0, cachedInputUsdPerMillion: 0.1 },
     capabilities: ANTHROPIC_CAPS,
   },
   'claude-3-5-haiku': {
@@ -303,17 +423,16 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = Object
   },
 });
 
-/** Backwards-compatible map of list prices keyed by canonical model prefix. */
-export const MODEL_PRICING_CATALOG: Readonly<Record<string, ModelPricing>> = Object.freeze(
-  Object.fromEntries(
-    Object.entries(MODEL_CATALOG).map(([k, v]) => [
-      k,
-      { inputUsdPerMillion: v.pricing.inputUsdPerMillion, outputUsdPerMillion: v.pricing.outputUsdPerMillion },
-    ])
-  )
-);
+/** Backwards-compatible map of list prices keyed by canonical model id. */
+export const MODEL_PRICING_CATALOG: Readonly<Record<string, ModelPricing>> = (() => {
+  const map: Record<string, ModelPricing> = Object.create(null) as Record<string, ModelPricing>;
+  for (const [k, v] of Object.entries(MODEL_CATALOG)) {
+    map[k] = Object.freeze({ inputUsdPerMillion: v.pricing.inputUsdPerMillion, outputUsdPerMillion: v.pricing.outputUsdPerMillion });
+  }
+  return Object.freeze(map);
+})();
 
-const SORTED_CATALOG_KEYS = Object.keys(MODEL_CATALOG).sort((a, b) => b.length - a.length);
+const SORTED_CATALOG_KEYS = Object.keys(MODEL_CATALOG).sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
 
 /**
  * Splits a model identifier into optional provider prefix and bare model id:
@@ -349,31 +468,37 @@ function normalizeModelId(modelId: string): string {
   return slash >= 0 ? parsed.modelId.slice(slash + 1) : parsed.modelId;
 }
 
-function matchesPrefix(normalized: string, key: string): boolean {
-  return (
-    normalized === key ||
-    normalized.startsWith(`${key}-`) ||
-    normalized.startsWith(`${key}:`) ||
-    normalized.startsWith(`${key}@`)
-  );
+/**
+ * What may follow a model id and still name a snapshot of that same model: a date (`-2024-11-20`,
+ * `-20250514`), a numeric revision (`-0613`, `-001`), `-latest`, or an `@`/`:` tag
+ * (`claude-opus-4-5@20251101`). Anything else names another model: `gpt-5-pro` is not `gpt-5`, and
+ * `claude-opus-4-6` is not `claude-opus-4` (contract review #10).
+ */
+const SNAPSHOT_SUFFIX = /^(?:-(?:\d{4}-\d{2}-\d{2}|\d{8}|\d{3,4}|latest)|[@:][a-z0-9][a-z0-9._-]*)$/;
+
+/** Whether `normalized` is `key` or a dated or tagged snapshot of it. */
+function isSnapshotOf(normalized: string, key: string): boolean {
+  if (normalized === key) return true;
+  return key.length > 0 && normalized.startsWith(key) && SNAPSHOT_SUFFIX.test(normalized.slice(key.length));
 }
 
-/** Looks up catalog metadata by exact match or versioned prefix (`openai/gpt-4o-2024-11-20` -> `gpt-4o`). */
+/**
+ * Looks up catalog metadata by exact id or a dated/tagged snapshot of one
+ * (`openai/gpt-4o-2024-11-20` -> `gpt-4o`). A sibling model (`gpt-5-pro`, `o3-pro`,
+ * `gpt-4o-audio-preview`) is not its base model: it is not found.
+ */
 export function lookupModelCatalog(modelId: string): ModelCatalogEntry | undefined {
+  if (typeof modelId !== 'string') return undefined;
   const normalized = normalizeModelId(modelId);
   if (normalized.length === 0) return undefined;
-  if (MODEL_CATALOG[normalized] !== undefined) {
-    return MODEL_CATALOG[normalized];
-  }
+  if (Object.hasOwn(MODEL_CATALOG, normalized)) return MODEL_CATALOG[normalized];
   for (const key of SORTED_CATALOG_KEYS) {
-    if (matchesPrefix(normalized, key)) {
-      return MODEL_CATALOG[key];
-    }
+    if (isSnapshotOf(normalized, key)) return MODEL_CATALOG[key];
   }
   return undefined;
 }
 
-/** Looks up list pricing by exact match or versioned prefix (`gpt-4o-2024-11-20` -> `gpt-4o`). */
+/** Looks up list pricing by exact id or snapshot (`gpt-4o-2024-11-20` -> `gpt-4o`). */
 export function lookupModelPricing(modelId: string): ModelPricing | undefined {
   const entry = lookupModelCatalog(modelId);
   if (!entry) return undefined;
@@ -391,27 +516,57 @@ export interface PricingResolutionConfig {
   readonly modelPricing?: Readonly<Record<string, ModelPricing>>;
 }
 
+/** A finite non-negative rate, or `undefined`. */
+function validRate(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+}
+
+/**
+ * A configured price usable as is: finite non-negative input and output rates (and cached rate, when
+ * set). Anything else is no price at all, so a typo can never make a model free or cost NaN
+ * (contract review #12).
+ */
+function usablePricing(p: unknown): ModelPricing | undefined {
+  if (p === null || typeof p !== 'object') return undefined;
+  const r = p as Partial<Record<keyof ModelPricing, unknown>>;
+  const input = validRate(r.inputUsdPerMillion);
+  const output = validRate(r.outputUsdPerMillion);
+  if (input === undefined || output === undefined) return undefined;
+  const cached = validRate(r.cachedInputUsdPerMillion);
+  if (r.cachedInputUsdPerMillion !== undefined && cached === undefined) return undefined;
+  return {
+    inputUsdPerMillion: input,
+    outputUsdPerMillion: output,
+    ...(cached !== undefined ? { cachedInputUsdPerMillion: cached } : {}),
+  };
+}
+
 function lookupConfiguredModelPricing(
   modelId: string,
   map?: Readonly<Record<string, ModelPricing>>
 ): ModelPricing | undefined {
-  if (!map) return undefined;
-  if (map[modelId] !== undefined) return map[modelId];
-  const trimmed = modelId.trim();
-  if (map[trimmed] !== undefined) return map[trimmed];
-  const lower = trimmed.toLowerCase();
-  const normalized = normalizeModelId(trimmed);
-  for (const [k, v] of Object.entries(map)) {
-    const kl = k.trim().toLowerCase();
-    if (kl === lower || normalizeModelId(k) === normalized) return v;
+  if (!map || typeof map !== 'object') return undefined;
+  // Own entries only: `toString` or `constructor` as a model id must not find Object.prototype's.
+  const entries = Object.entries(map).filter(([, v]) => usablePricing(v) !== undefined);
+  const own = (key: string): ModelPricing | undefined => {
+    for (const [k, v] of entries) if (k === key) return usablePricing(v);
+    return undefined;
+  };
+  const exact = own(modelId) ?? own(modelId.trim());
+  if (exact) return exact;
+  const lower = modelId.trim().toLowerCase();
+  const normalized = normalizeModelId(modelId);
+  for (const [k, v] of entries) {
+    if (k.trim().toLowerCase() === lower || normalizeModelId(k) === normalized) return usablePricing(v);
   }
-  // Longest-prefix match so a configured rate for `gpt-4o` also matches versioned responses like `gpt-4o-2024-11-20`.
-  const byLongest = Object.entries(map)
+  // A configured rate for `gpt-4o` also covers its dated snapshots (`gpt-4o-2024-11-20`), and never
+  // a sibling model (`gpt-4o-mini`, `gpt-4o-audio-preview`). Longest key first, then by name.
+  const bySpecificity = entries
     .map(([k, v]) => [normalizeModelId(k), v] as const)
     .filter(([nk]) => nk.length > 0)
-    .sort((a, b) => b[0].length - a[0].length);
-  for (const [nk, v] of byLongest) {
-    if (matchesPrefix(normalized, nk)) return v;
+    .sort((a, b) => b[0].length - a[0].length || (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  for (const [nk, v] of bySpecificity) {
+    if (isSnapshotOf(normalized, nk)) return usablePricing(v);
   }
   return undefined;
 }
@@ -438,15 +593,14 @@ export function resolveModelPricing(
       source: 'configured',
     };
   }
-  const inRate = configured?.inputUsdPerMillion ?? 0;
-  const outRate = configured?.outputUsdPerMillion ?? 0;
+  const inRate = validRate(configured?.inputUsdPerMillion) ?? 0;
+  const outRate = validRate(configured?.outputUsdPerMillion) ?? 0;
   if (inRate > 0 || outRate > 0) {
+    const cachedRate = validRate(configured?.cachedInputUsdPerMillion);
     return {
       inputUsdPerMillion: inRate,
       outputUsdPerMillion: outRate,
-      ...(configured?.cachedInputUsdPerMillion !== undefined
-        ? { cachedInputUsdPerMillion: configured.cachedInputUsdPerMillion }
-        : {}),
+      ...(cachedRate !== undefined ? { cachedInputUsdPerMillion: cachedRate } : {}),
       source: 'configured',
     };
   }
@@ -460,9 +614,14 @@ export function resolveModelPricing(
 /** Converts per-million rates to per-token `ModelPrices` (for upfront budget reservation). */
 export function pricingToPerToken(pricing: ResolvedModelPricing): ModelPrices | undefined {
   if (pricing.source === 'unknown') return undefined;
+  const input = validRate(pricing.inputUsdPerMillion);
+  const output = validRate(pricing.outputUsdPerMillion);
+  if (input === undefined || output === undefined) return undefined;
+  const cached = validRate(pricing.cachedInputUsdPerMillion);
   return {
-    inputUsdPerToken: pricing.inputUsdPerMillion / 1_000_000,
-    outputUsdPerToken: pricing.outputUsdPerMillion / 1_000_000,
+    inputUsdPerToken: input / 1_000_000,
+    outputUsdPerToken: output / 1_000_000,
+    ...(cached !== undefined ? { cachedInputUsdPerToken: cached / 1_000_000 } : {}),
   };
 }
 
