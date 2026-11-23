@@ -35,6 +35,8 @@ export interface EvalCompletedPayload {
   readonly scoredPassRate?: number;
   readonly costSummary?: EvalCostComparison;
   readonly costRegressed?: boolean;
+  /** Attempts whose answer got no judge verdict (see `EvalRunReport.unscoredAttempts`); absent when 0. */
+  readonly unscoredAttempts?: number;
 }
 
 export type EvalScorerKind = 'exact' | 'token-overlap' | 'rule' | 'model-judge';
@@ -282,6 +284,12 @@ export interface EvalRunReport {
   judgeCalls?: number;
   judgeSkippedCooldown?: number;
   judgeCostUsd?: number;
+  /**
+   * Attempts whose answer got no model-judge verdict (the judge was skipped on its per-case
+   * cooldown for a different answer). They pass or fail on their deterministic checks alone, so a
+   * release gate must not accept a run that has any.
+   */
+  unscoredAttempts?: number;
 }
 
 export interface EvalSuiteSummary {
