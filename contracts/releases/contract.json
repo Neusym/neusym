@@ -1,0 +1,14 @@
+{
+  "port": "releases@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Safe rollout lifecycle for versioned agent definitions: held-out eval gating, compatibility guards, shadow-mode side-effect blocking, promotion, and rollback.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "release.changed",
+      "description": "Emitted when an agent release candidate is created, blocked, promoted, rolled back, superseded, or revoked."
+    }
+  ]
+}

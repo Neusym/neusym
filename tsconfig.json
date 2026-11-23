@@ -261,6 +261,12 @@
     },
     {
       "path": "./kits/model/skills"
+    },
+    {
+      "path": "./contracts/releases"
+    },
+    {
+      "path": "./kits/assurance/release-manager"
     }
   ]
 }

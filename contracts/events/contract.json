@@ -18,10 +18,6 @@
       "description": "Emitted when a memory claim is added, updated, or invalidated."
     },
     {
-      "type": "release.changed",
-      "description": "Emitted when an active release/rollout version changes."
-    },
-    {
       "type": "source.changed",
       "description": "Emitted when an ingested source document changes."
     }

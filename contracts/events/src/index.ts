@@ -18,7 +18,6 @@ export {
 /** Events whose publishing kit's port contract is not built yet. */
 export const EVENT_DERIVED_INVALIDATED = 'derived.invalidated' as const;
 export const EVENT_MEMORY_CHANGED = 'memory.changed' as const;
-export const EVENT_RELEASE_CHANGED = 'release.changed' as const;
 export const EVENT_SOURCE_CHANGED = 'source.changed' as const;
 
 export interface DerivedInvalidatedPayload {
@@ -29,11 +28,6 @@ export interface DerivedInvalidatedPayload {
 export interface MemoryChangedPayload {
   readonly claimId: string;
   readonly action: 'added' | 'updated' | 'invalidated';
-}
-
-export interface ReleaseChangedPayload {
-  readonly releaseId: string;
-  readonly status: string;
 }
 
 export interface SourceChangedPayload {
