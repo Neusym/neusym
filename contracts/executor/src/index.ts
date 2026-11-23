@@ -134,6 +134,8 @@ export interface RunManifestRecord {
   agentDefVersion?: number;
   agentDefHash?: string;
   releaseId?: string;
+  /** Deterministic hash of the active `model-router@1` policy when routing is enabled (Z1). */
+  routePolicyHash?: string;
   createdAt: string;
   /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
   resumedUnder?: readonly string[];
@@ -145,8 +147,11 @@ export interface ModelCalledPayload {
   readonly goalId?: string;
   readonly scopeId?: string;
   readonly modelId: string;
+  readonly provider?: string;
   readonly inputTokens: number;
   readonly outputTokens: number;
+  readonly cachedInputTokens?: number;
+  readonly reasoningTokens?: number;
   readonly costUsd: number;
   /**
    * Identifies this model call for usage accounting. A consumer that already counted the call
