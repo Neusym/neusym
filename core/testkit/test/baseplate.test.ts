@@ -5,7 +5,7 @@ import { TASKS_POINTS } from '@nsym/contract-tasks';
 import { TOOLS_POINTS } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import { CompositionError } from '@nsym/kernel';
+import { CompositionError, createSystemStoreView } from '@nsym/kernel';
 import { instantiateEnginesFromProfile } from '@nsym/loader';
 import {
   EMPTY_CONFIG_SCHEMA,
@@ -921,5 +921,14 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     assert.equal(exhausted.committed, false);
     assert.equal(evaluations, 3);
     await harness.stop();
+  });
+
+  it('review #9/#10: a stopped kernel never boots again, and the system store view cannot set recovery mode', async () => {
+    const harness = await createBaseplateHarness({ level: 'empty', engineDefinitions: baseEngineDefinitions() });
+    // The cross-tenant view a kit may be granted has no way to block every tenant's writes.
+    const view = createSystemStoreView(harness.store);
+    assert.equal('setRecoveryMode' in view, false);
+    await harness.stop();
+    await assert.rejects(harness.kernel.boot(), { code: 'KERNEL_STOPPED' });
   });
 });
