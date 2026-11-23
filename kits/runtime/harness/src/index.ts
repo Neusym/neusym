@@ -781,7 +781,7 @@ export const harnessKit: KitDefinition = {
             content: `[agent:${pinnedAgentDef.id}] ${pinnedAgentDef.instructions}`,
           });
         }
-        const buildInput: ContextBuildInput = { taskId: task.id, goalId: task.goalId };
+        const buildInput: ContextBuildInput = { taskId: task.id, goalId: task.goalId, query: task.prompt };
         const promptItemId = `${TASK_PROMPT_ITEM_ID_PREFIX}${task.id}`;
         const promptItem: ContextItem = {
           id: promptItemId,
