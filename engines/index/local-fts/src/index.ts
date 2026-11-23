@@ -244,31 +244,37 @@ export class SqliteLocalFtsIndexEngine implements IndexEngine {
     if (query.kinds && query.kinds.length === 0) return [];
     if (query.sourceIds && query.sourceIds.length === 0) return [];
 
-    const statsRow = this.db
+    // review #41: corpus statistics (document count, average length, document frequency) cover
+    // only the documents this caller may see, so a returned score never reflects, and so leaks,
+    // the terms of hidden ones. Visibility is decided per document, as for the hits.
+    const visibilityRows = this.db
       .prepare(
-        `SELECT COUNT(*) AS doc_count, COALESCE(AVG(doc_len), 1) AS avg_dl
+        `SELECT id, doc_len, allowed_scopes_json, required_scope_sets_json, allowed_actors_json
          FROM index_docs WHERE tenant_id = ?`
       )
-      .get(query.tenantId) as { doc_count: number; avg_dl: number } | undefined;
-    const docCount = Number(statsRow?.doc_count ?? 0);
+      .all(query.tenantId) as unknown as Pick<
+        DocRow,
+        'id' | 'doc_len' | 'allowed_scopes_json' | 'required_scope_sets_json' | 'allowed_actors_json'
+      >[];
+    const visibleIds = new Set<string>();
+    let totalLength = 0;
+    for (const row of visibilityRows) {
+      const doc = {
+        ...(row.allowed_scopes_json ? { allowedScopes: JSON.parse(row.allowed_scopes_json) as string[] } : {}),
+        ...(row.required_scope_sets_json
+          ? { requiredScopeSets: JSON.parse(row.required_scope_sets_json) as string[][] }
+          : {}),
+        ...(row.allowed_actors_json ? { allowedActors: JSON.parse(row.allowed_actors_json) as string[] } : {}),
+      };
+      if (!isDocumentVisibleToScope(doc, query.scope)) continue;
+      visibleIds.add(row.id);
+      totalLength += Number(row.doc_len);
+    }
+    const docCount = visibleIds.size;
     if (docCount === 0) return [];
-    const avgDocLength = Number(statsRow?.avg_dl ?? 1);
+    const avgDocLength = totalLength / docCount || 1;
 
     const termPh = placeholders(queryTerms.length);
-    const dfRows = this.db
-      .prepare(
-        `SELECT term, COUNT(*) AS df
-         FROM index_terms
-         WHERE tenant_id = ? AND term IN (${termPh})
-         GROUP BY term`
-      )
-      .all(query.tenantId, ...queryTerms) as { term: string; df: number }[];
-    if (dfRows.length === 0) return [];
-
-    const termDocFreqs = new Map<string, number>();
-    for (const r of dfRows) {
-      termDocFreqs.set(r.term, Number(r.df));
-    }
 
     const whereParts: string[] = [
       'd.tenant_id = ?',
@@ -298,7 +304,10 @@ export class SqliteLocalFtsIndexEngine implements IndexEngine {
       )
       .all(query.tenantId, ...queryTerms) as { doc_id: string; term: string; tf: number }[];
     const tfByDoc = new Map<string, Map<string, number>>();
+    const termDocFreqs = new Map<string, number>();
     for (const r of tfRows) {
+      if (!visibleIds.has(r.doc_id)) continue;
+      termDocFreqs.set(r.term, (termDocFreqs.get(r.term) ?? 0) + 1);
       let docMap = tfByDoc.get(r.doc_id);
       if (!docMap) {
         docMap = new Map();
@@ -309,8 +318,8 @@ export class SqliteLocalFtsIndexEngine implements IndexEngine {
 
     const hits: IndexSearchHit[] = [];
     for (const row of candidateRows) {
+      if (!visibleIds.has(row.id)) continue;
       const doc = docOfRow(row);
-      if (!isDocumentVisibleToScope(doc, query.scope)) continue;
       const docTermFreqs = tfByDoc.get(doc.id);
       if (!docTermFreqs) continue;
 
