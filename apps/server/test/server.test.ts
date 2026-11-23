@@ -179,6 +179,18 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       assert.equal(verified.verification.valid, true);
       assert.ok(verified.verification.count >= 2);
 
+      // review #95: the head is handed out as an anchor, and verification checks anchors given back.
+      const anchorRes = await fetch(`${url}/audit/anchor`, { headers: { authorization: 'Bearer tok-bob' } });
+      const { anchor } = (await anchorRes.json()) as { anchor: { tenantId: string; seq: number; hash: string } };
+      assert.deepEqual([anchorRes.status, anchor.tenantId, anchor.seq], [200, 'tenant-a', verified.verification.count]);
+      const verifyAt = (q: string) => fetch(`${url}/audit/verify?${q}`, { headers: { authorization: 'Bearer tok-bob' } });
+      const anchored = (await (await verifyAt(`anchor=${anchor.seq}:${anchor.hash}`)).json()) as { verification: { valid: boolean } };
+      assert.equal(anchored.verification.valid, true);
+      const forged = (await (await verifyAt(`anchor=${anchor.seq}:${'0'.repeat(64)}`)).json()) as { verification: { valid: boolean } };
+      assert.equal(forged.verification.valid, false);
+      const malformed = await verifyAt('anchor=nope');
+      assert.deepEqual([malformed.status, ((await malformed.json()) as { error: string }).error], [400, 'INVALID_ANCHOR']);
+
       // 6. HMAC-signed replay-checked webhook intake
       const rawWebhook = JSON.stringify({ prompt: 'Handle CRM lead #88', payload: { leadId: 88 } });
       const validSig = signWebhookPayload(webhookSecret, nowMs, rawWebhook, { source: 'crm', eventId: 'wh-88' });

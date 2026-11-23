@@ -17,6 +17,7 @@ export interface ServerRoutePolicy {
     | 'operations.reconcile'
     | 'audit.list'
     | 'audit.verify'
+    | 'audit.anchor'
     | 'waiting.list'
     | 'workspace.snapshot'
     | 'workspace.run';
@@ -108,6 +109,7 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     port: 'operations@1',
   },
   { id: 'audit.verify', method: 'GET', segments: ['audit', 'verify'], auth: 'bearer', access: 'read', port: 'audit@1' },
+  { id: 'audit.anchor', method: 'GET', segments: ['audit', 'anchor'], auth: 'bearer', access: 'read', port: 'audit@1' },
   { id: 'audit.list', method: 'GET', segments: ['audit'], auth: 'bearer', access: 'read', port: 'audit@1' },
   { id: 'waiting.list', method: 'GET', segments: ['waiting'], auth: 'bearer', access: 'read' },
   {
@@ -135,11 +137,13 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'APPROVAL_NOT_PENDING',
   'APPROVAL_STALE',
   'APPROVAL_TARGET_STATE_CHANGED',
+  'AUDIT_CHAIN_INVALID',
   'CAS_CONFLICT',
   'FORBIDDEN',
   'GOAL_NOT_FOUND',
   'INTAKE_REJECTED',
   'INTERNAL_ERROR',
+  'INVALID_ANCHOR',
   'INVALID_APPROVAL_REQUEST',
   'INVALID_CAPTURE',
   'INVALID_DECISION',

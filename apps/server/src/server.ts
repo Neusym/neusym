@@ -218,6 +218,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'CAS_CONFLICT':
     case 'OPERATION_ALREADY_TERMINAL':
     case 'RESTORE_MODE_BLOCKED':
+    case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
     case 'INVALID_DECISION':
     case 'INVALID_APPROVAL_REQUEST':
@@ -710,8 +711,22 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const audit = kernel.getPort<AuditPort>(AUDIT_PORT);
         if (!audit) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${AUDIT_PORT}" is not loaded.`);
         const ctx = makeContext(principal, req);
-        const verification = await audit.verifyChain(ctx);
+        // review #95: `?anchor=<seq>:<hash>` (repeatable) names heads the caller kept outside the store.
+        const anchors = parsedUrl.searchParams.getAll('anchor').map((raw) => {
+          const match = /^([1-9]\d{0,15}):([0-9a-f]{64})$/.exec(raw);
+          if (!match) throw new HttpError(400, 'INVALID_ANCHOR', 'An anchor is "<seq>:<64 hex digits>".');
+          return { tenantId: principal.tenantId, seq: Number(match[1]), hash: match[2]! };
+        });
+        const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
         sendJson(res, 200, { verification });
+        return;
+      }
+
+      case 'audit.anchor': {
+        const audit = kernel.getPort<AuditPort>(AUDIT_PORT);
+        if (!audit) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${AUDIT_PORT}" is not loaded.`);
+        const anchor = await audit.getAnchor(makeContext(principal, req));
+        sendJson(res, 200, { anchor: anchor ?? null });
         return;
       }
 
