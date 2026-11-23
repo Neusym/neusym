@@ -303,6 +303,9 @@
     },
     {
       "path": "./kits/knowledge/lineage"
+    },
+    {
+      "path": "./kits/knowledge/search-keyword"
     }
   ]
 }
