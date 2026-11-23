@@ -179,6 +179,8 @@ describe('Events start agents: trigger rules, the task queue and workers (M6)', 
 
     const first = await h.kernel.drainEvents('t1');
     assert.ok(first.failures?.some((f) => f.consumerId === 'kit:intake' && f.attempts === 0));
+    // The redelivery comes days later, and is still the same event (review #53)
+    h.clock.advance(3 * 86_400_000);
     const second = await h.kernel.drainEvents('t1');
     assert.equal(second.failed, 0);
     assert.equal(failIntakeSave, false);
