@@ -2,7 +2,7 @@ import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor
 import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerEngine } from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
+import type { ContextItem, KitDefinition, KitEnginePort, KitManifest, RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import { matchesSkillTriggers, parseSkillMarkdown, validateSkillPackage } from './skill-md.js';
 
@@ -44,7 +44,7 @@ export const skillsKit: KitDefinition = {
         throw new Error(errors.join(' '));
       }
     }
-    const runner = handles.getPort<RunnerEngine>(RUNNER_PORT);
+    const runner = handles.getPort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
 
     // Fail closed: skill scripts require an isolated runner unless explicitly allowed
     const hasScripts = packages.some((p) => p.script !== undefined);
@@ -93,7 +93,7 @@ export const skillsKit: KitDefinition = {
               },
             },
             async execute(args, env) {
-              const res = await runner.exec({
+              const res = await runner.exec(env.ctx, {
                 command: script.command,
                 args: [...(script.args ?? [])],
                 ...(script.files !== undefined ? { files: script.files } : {}),
