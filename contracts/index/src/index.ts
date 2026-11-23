@@ -9,6 +9,7 @@ export const INDEX_CONTRACT: PortContract = {
   kind: 'engine',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
+  readMembers: contractJson.readMembers,
   description: contractJson.description,
 };
 
