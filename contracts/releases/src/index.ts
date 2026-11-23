@@ -54,6 +54,8 @@ export interface ReleaseGateVerdict {
   readonly fixed: number;
   readonly deterministicPassRate?: number;
   readonly scoredPassRate?: number;
+  /** Attempts of the run with no judge verdict; a verdict with any never passes. */
+  readonly unscoredAttempts?: number;
   readonly costRegressed: boolean;
   readonly costSummary?: EvalCostComparison;
   readonly evaluatedAt: string;
