@@ -11,6 +11,12 @@ export const APPROVALS_CONTRACT: PortContract = {
   description: contractJson.description,
 };
 
+/**
+ * The `signal.resolved` kind an approvals@1 provider publishes when an approval is decided or goes
+ * stale; its `ref` is the approval id. A task parked on `{ kind: APPROVAL_SIGNAL_KIND, ref }` wakes then.
+ */
+export const APPROVAL_SIGNAL_KIND = 'approval' as const;
+
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'expired';
 
 export interface ApprovalRecord {
@@ -97,6 +103,13 @@ export function approvalBindingHash(input: {
 
 export interface ApprovalsPort {
   requestApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord>;
+  /**
+   * Returns the open approval for exactly this call, or requests one. Open means `pending` and not
+   * expired. Exactly this call means the same requester (`ctx.actorId`), task (`input.taskId`, else
+   * `ctx.taskId`), tool, arguments, goal and goal revision, target state and op key. A caller refused
+   * with `require_approval` again gets the same request back, never a second one for a person to decide.
+   */
+  ensureApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord>;
   decideApproval(ctx: RuntimeContext, approvalId: string, input: DecideApprovalInput): Promise<ApprovalRecord>;
   getApproval(ctx: RuntimeContext, approvalId: string): Promise<ApprovalRecord | undefined>;
   listApprovals(ctx: RuntimeContext, filter?: ListApprovalsFilter): Promise<readonly ApprovalRecord[]>;
@@ -186,6 +199,39 @@ export function buildApprovalsContractCases(
           });
           assert.equal(rejected.status, 'rejected');
           assert.equal(rejected.decisionReason, 'Amount exceeds vendor PO');
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'ensureApproval keeps one open request per call and opens a new one once it is decided',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const call = { toolName: 'bank.send_payment', args: { to: 'vendor-4', amount: 75 }, taskId: 'task-1' };
+          const first = await fixture.approvals.ensureApproval(fixture.requesterCtx, call);
+          assert.equal(first.status, 'pending');
+          assert.equal((await fixture.approvals.ensureApproval(fixture.requesterCtx, call)).id, first.id);
+
+          // Different arguments, or the same call for another task, is another request.
+          const otherArgs = await fixture.approvals.ensureApproval(fixture.requesterCtx, {
+            ...call,
+            args: { to: 'vendor-4', amount: 76 },
+          });
+          assert.notEqual(otherArgs.id, first.id);
+          const otherTask = await fixture.approvals.ensureApproval(fixture.requesterCtx, { ...call, taskId: 'task-2' });
+          assert.notEqual(otherTask.id, first.id);
+
+          // Another tenant never sees this tenant's request.
+          const foreign = await fixture.approvals.ensureApproval(fixture.otherTenantCtx, call);
+          assert.notEqual(foreign.id, first.id);
+
+          // Once decided, the next request for the same call is a new one.
+          await fixture.approvals.decideApproval(fixture.approverCtx, first.id, { decision: 'rejected' });
+          const next = await fixture.approvals.ensureApproval(fixture.requesterCtx, call);
+          assert.notEqual(next.id, first.id);
+          assert.equal(next.status, 'pending');
         } finally {
           await fixture.cleanup?.();
         }

@@ -432,6 +432,9 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
           async requestApproval() {
             throw new Error('stub');
           },
+          async ensureApproval() {
+            throw new Error('stub');
+          },
           async decideApproval() {
             throw new Error('stub');
           },

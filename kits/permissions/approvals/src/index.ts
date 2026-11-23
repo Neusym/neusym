@@ -1,4 +1,5 @@
 import {
+  APPROVAL_SIGNAL_KIND,
   APPROVALS_CONTRACT,
   APPROVALS_PORT,
   approvalBindingHash,
@@ -121,7 +122,7 @@ export const approvalsKit: KitDefinition = {
                       source: APPROVALS_KIT.id,
                       traceId: ctx.traceId,
                       payload: {
-                        kind: 'approval',
+                        kind: APPROVAL_SIGNAL_KIND,
                         ref: approvalId,
                         ...(existing.data.taskId !== undefined ? { taskId: existing.data.taskId } : {}),
                         outcome: 'stale',
@@ -156,8 +157,8 @@ export const approvalsKit: KitDefinition = {
       return undefined;
     };
 
-    const approvalsPort: ApprovalsPort = {
-      async requestApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord> {
+    /** Checks a request and builds the pending record it would store; writes nothing. */
+    const buildRequest = async (ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord> => {
         const toolName = input.toolName.trim();
         if (toolName.length === 0) {
           throw codedError('INVALID_APPROVAL_REQUEST', 'Approval toolName must be a non-empty string.');
@@ -168,7 +169,6 @@ export const approvalsKit: KitDefinition = {
 
         const goals = handles.getPort<GoalsPort>(GOALS_PORT);
         const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
-        const notifier = handles.getPort<NotifierEngine>(NOTIFIER_PORT);
 
         let goalRevision = input.goalRevision;
         if (input.goalId !== undefined && goals) {
@@ -232,13 +232,18 @@ export const approvalsKit: KitDefinition = {
           createdAt: now,
           updatedAt: now,
         };
+        return record;
+    };
 
+    /** Stores a pending request built by `buildRequest` and tells the inbox about it. */
+    const openRequest = async (ctx: RuntimeContext, record: ApprovalRecord): Promise<ApprovalRecord> => {
+        const notifier = handles.getPort<NotifierEngine>(NOTIFIER_PORT);
         await handles.storeFor(ctx).commit({
           writes: [
             {
               kind: 'put',
               collection: APPROVALS_COLLECTION,
-              id,
+              id: record.id,
               data: record as unknown as Record<string, unknown>,
               expectedVersion: 0,
             },
@@ -250,21 +255,49 @@ export const approvalsKit: KitDefinition = {
             .notify({
               tenantId: ctx.tenantId,
               kind: 'approval_requested',
-              ref: id,
-              title: `Approval requested for ${toolName}`,
-              summary: safeReason ?? `Commit action "${toolName}" awaits human review.`,
-              ...(taskId !== undefined ? { taskId } : {}),
-              ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
+              ref: record.id,
+              title: `Approval requested for ${record.toolName}`,
+              summary: record.reason ?? `Commit action "${record.toolName}" awaits human review.`,
+              ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+              ...(record.goalId !== undefined ? { goalId: record.goalId } : {}),
               metadata: {
-                toolName,
-                paramsHash,
-                ...(goalRevision !== undefined ? { goalRevision } : {}),
+                toolName: record.toolName,
+                paramsHash: record.paramsHash,
+                ...(record.goalRevision !== undefined ? { goalRevision: record.goalRevision } : {}),
               },
             })
             .catch(() => undefined);
         }
 
         return record;
+    };
+
+    const approvalsPort: ApprovalsPort = {
+      async requestApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord> {
+        return openRequest(ctx, await buildRequest(ctx, input));
+      },
+
+      async ensureApproval(ctx: RuntimeContext, input: RequestApprovalInput): Promise<ApprovalRecord> {
+        const wanted = await buildRequest(ctx, input);
+        const nowMs = ctx.nowMs();
+        // `bindingHash` covers the tool, the (redacted) arguments, the goal and its live revision, and
+        // the target state; the rest of "exactly this call" is the op key, the requester and the task.
+        const docs = await handles.storeFor(ctx).query<ApprovalRecord>(APPROVALS_COLLECTION, {
+          index: 'by_params',
+          values: [wanted.paramsHash],
+        });
+        const open = docs
+          .map((d) => d.data)
+          .find(
+            (a) =>
+              a.status === 'pending' &&
+              (a.expiresAtMs === undefined || nowMs < a.expiresAtMs) &&
+              a.bindingHash === wanted.bindingHash &&
+              a.opKey === wanted.opKey &&
+              a.requestedBy === wanted.requestedBy &&
+              a.taskId === wanted.taskId
+          );
+        return open ?? openRequest(ctx, wanted);
       },
 
       async decideApproval(
@@ -397,7 +430,7 @@ export const approvalsKit: KitDefinition = {
         };
 
         const signalPayload: SignalResolvedPayload = {
-          kind: 'approval',
+          kind: APPROVAL_SIGNAL_KIND,
           ref: approvalId,
           ...(existing.taskId !== undefined ? { taskId: existing.taskId } : {}),
           outcome: input.decision,
