@@ -12,6 +12,8 @@ import contractJson from '../contract.json' with { type: 'json' };
 export const MEMORY_PORT = 'memory@1' as const;
 export const POINT_MEMORY_ADMIT = 'memory.admit' as const;
 export const EVENT_MEMORY_CHANGED = 'memory.changed' as const;
+/** Error `code` of `verifyClaim` / `invalidateClaim` when no claim has the given id. */
+export const MEMORY_CLAIM_NOT_FOUND = 'MEMORY_CLAIM_NOT_FOUND' as const;
 
 /**
  * Z14 — Guard & policy isolation from learned/candidate memory:
