@@ -8,6 +8,7 @@ import {
   type CaptureLevel,
   type EngineDefinition,
   type KitDefinition,
+  type KitEnginePort,
   type KitManifest,
   type RuntimeContext,
   type RuntimeHandles,
@@ -165,6 +166,93 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     assert.throws(() => h.kernel.createContext({ tenantId: 't1', mode: 'bogus' as never }), /mode must be one of/);
     await h2.stop();
     await h.stop();
+  });
+
+  it('review #2: a tenant-bound engine port is context-first and never reaches another tenant', async () => {
+    class TenantProbe extends Probe {
+      readonly seen: unknown[] = [];
+      read(tenantId: string, id: string): string {
+        return `${tenantId}/${id}`;
+      }
+      list(filter?: { tenantId?: string; status?: string }): unknown {
+        return filter;
+      }
+      add(docs: readonly { tenantId?: string; id: string }[]): number {
+        this.seen.push(...docs);
+        return docs.length;
+      }
+      leaseAll(): string {
+        return 'every tenant';
+      }
+      version(): string {
+        return 'v1';
+      }
+    }
+    let engine!: TenantProbe;
+    const tenantProbe: EngineDefinition<TenantProbe> = {
+      ...(probeEngine as unknown as EngineDefinition<TenantProbe>),
+      contract: {
+        port: PROBE_PORT,
+        kind: 'engine',
+        members: ['ping', 'read', 'list', 'add', 'leaseAll', 'version'],
+        readMembers: ['ping', 'read', 'list', 'version'],
+        tenantBinding: {
+          read: { arg: 0 },
+          list: { arg: 0, field: 'tenantId' },
+          add: { arg: 0, field: 'tenantId', each: true },
+          leaseAll: 'platform',
+          version: 'none',
+        },
+      },
+      create: (env) => (engine = new TenantProbe(env.requireEngine<StoreSlot>('store@1'))),
+    };
+    type Bound = KitEnginePort<TenantProbe>;
+    let prober!: RuntimeHandles;
+    let issuer!: RuntimeHandles;
+    const issuerKit: KitDefinition = {
+      manifest: manifest({ id: 'issuer', optional: [PROBE_PORT], requests: { contextIssuer: true } }),
+      create(handles) {
+        issuer = handles;
+        return {};
+      },
+    };
+    const h = await boot([probeKit((x) => (prober = x)), issuerKit], {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['probe', tenantProbe],
+      ]),
+      grants: { contextIssuer: ['issuer'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const port = prober.requirePort<Bound>(PROBE_PORT);
+      const code = (c: string) => (err: unknown) => (err as { code?: unknown }).code === c;
+
+      // A positional tenant must be the context's.
+      assert.equal(port.read(ctx, 't1', 'a'), 't1/a');
+      assert.throws(() => port.read(ctx, 't2', 'a'), code('CONTEXT_TENANT_MISMATCH'));
+      // A filter gets the context's tenant, and may not name another.
+      assert.deepEqual(port.list(ctx), { tenantId: 't1' });
+      assert.deepEqual(port.list(ctx, { status: 'open' }), { status: 'open', tenantId: 't1' });
+      assert.throws(() => port.list(ctx, { tenantId: 't2' }), code('CONTEXT_TENANT_MISMATCH'));
+      // Every element of a batch is bound.
+      assert.equal(port.add(ctx, [{ id: 'x' }, { id: 'y', tenantId: 't1' }]), 2);
+      assert.deepEqual(engine.seen, [{ id: 'x', tenantId: 't1' }, { id: 'y', tenantId: 't1' }]);
+      assert.throws(() => port.add(ctx, [{ id: 'z', tenantId: 't2' }]), code('CONTEXT_TENANT_MISMATCH'));
+      assert.equal(engine.seen.length, 2);
+      // The context itself is checked like storeFor's.
+      assert.throws(() => port.read({ ...ctx, tenantId: 't2' }, 't2', 'a'), code('CONTEXT_TENANT_MISMATCH'));
+      assert.throws(() => port.read({ tenantId: 't1' } as unknown as RuntimeContext, 't1', 'a'), code('CONTEXT_NOT_ISSUED'));
+      // A tenant-free member is still context-first; an unbound member is not there at all.
+      assert.equal(port.version(ctx), 'v1');
+      assert.equal((port as unknown as Record<string, unknown>).ping, undefined);
+      // Cross-tenant members only for a kit that may act for every tenant.
+      assert.equal((port as unknown as Record<string, unknown>).leaseAll, undefined);
+      assert.equal(issuer.requirePort<Bound>(PROBE_PORT).leaseAll(ctx), 'every tenant');
+    } finally {
+      await h.stop();
+    }
   });
 
   it('review #5: a guard may call only the read members of an engine port', async () => {
