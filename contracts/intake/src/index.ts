@@ -31,7 +31,10 @@ export const TRIGGER_CONTEXT_SOURCE_PREFIX = 'trigger:' as const;
 export interface TriggerInput {
   /** Event producer identifier (verified against tenant scope / producer allow-list). */
   source: string;
-  /** Unique delivery identifier from `source`. */
+  /**
+   * The event's identifier, unique for `source` and never reused: a later delivery with the same
+   * pair is a repeat of the event, deduplicated however late it arrives.
+   */
   eventId: string;
   /** Declared tenant on the incoming envelope (must match `ctx.tenantId`). */
   declaredTenantId: string;
