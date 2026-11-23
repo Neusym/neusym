@@ -321,6 +321,9 @@
     },
     {
       "path": "./kits/collaboration/workspace-ui"
+    },
+    {
+      "path": "./kits/knowledge/memory-consolidation"
     }
   ]
 }
