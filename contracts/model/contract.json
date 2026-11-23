@@ -13,5 +13,10 @@
     "id",
     "propose"
   ],
-  "readMembers": ["id", "propose"]
+  "readMembers": ["id", "propose"],
+  "tenantBinding": {
+    "propose": {
+      "ctx": 1
+    }
+  }
 }
