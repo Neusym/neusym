@@ -77,6 +77,53 @@ export const e = f(Date);
     expect: ['1: "Date.now"', '2: "Math.random"', '3: "new Date()"', '4: "Date.now"'],
   },
   {
+    // A "(" or "/" after a member named like a keyword (o.if, o.default) follows an operand: the
+    // "/" divides. Misreading it as a regex hid the fetch() that follows.
+    name: 'members named like keywords are operands (review #20 follow-up)',
+    layer: kit,
+    code: `export function k(o: any, y: string, u: string) {
+  const r = o.if(0) / 2; fetch(u); /x/.test(y);
+  const s = o.default / 2; fetch(u); /x/.test(y);
+  const t = o.#for(1) / 2; fetch(u); /x/.test(y);
+  return [r, s, t];
+}
+`,
+    expect: ['2: network usage (fetch)', '3: network usage (fetch)', '4: network usage (fetch)'],
+  },
+  {
+    // After a control-flow ")" a "[" opens an array, not a member access: its string stays a string.
+    name: 'an array after a control-flow head keeps its strings (review #20 follow-up)',
+    layer: kit,
+    code: `export function m(x: boolean, p: any, f: (s: string) => void) {
+  if (x) ['getBuiltinModule'].forEach((n) => f(p[n]));
+}
+`,
+    expect: ['2: runtime module loading ("getBuiltinModule")'],
+  },
+  {
+    name: 'nondeterminism behind assertions, comma groups and a Reflect.get receiver (review #25 follow-up)',
+    layer: kit,
+    code: `export const a = Reflect.get(Date, 'now', Date)();
+export const b = (Date as DateConstructor).now();
+export const c = (0, Date).now();
+export const d = (Date!).now();
+export const e = (0, Math).random();
+export const f = (Math satisfies object).random();
+export const g = (1, (Date as any)).now();
+`,
+    expect: ['1: "Date.now"', '2: "Date.now"', '3: "Date.now"', '4: "Date.now"', '5: "Math.random"', '6: "Math.random"', '7: "Date.now"'],
+  },
+  {
+    name: 'groups that only look like indirection stay clean',
+    layer: kit,
+    code: `export const add = (a: number, b: number) => a + b;
+export const n = (x as number) + call(0, y);
+export const pick = (o: { now: number }) => (0, o).now;
+export const typed = (a: string, b: string): string => a + b;
+`,
+    expect: [],
+  },
+  {
     name: 'module loading in the kernel (review #24)',
     layer: kernel,
     code: `export const load = (name: string) => import(name);

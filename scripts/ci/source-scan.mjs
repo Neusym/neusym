@@ -38,7 +38,7 @@ export function tokenize(src) {
   /** Whether a token ends an operand (a value), so a following "/" divides and "++" is postfix. */
   const endsOperand = (t) =>
     t !== undefined &&
-    ((t.type === 'id' && !EXPR_KEYWORDS.has(t.value)) ||
+    ((t.type === 'id' && (t.member === true || !EXPR_KEYWORDS.has(t.value))) ||
       t.type === 'number' ||
       t.type === 'string' ||
       t.type === 'template' ||
@@ -53,11 +53,12 @@ export function tokenize(src) {
   const opensBlock = (prev) =>
     prev === undefined ||
     (prev.type === 'punct' && (prev.value === ';' || prev.value === '{' || prev.value === '}' || (prev.value === ')' && prev.closesControl === true))) ||
-    (prev.type === 'id' && BLOCK_AFTER_KEYWORDS.has(prev.value));
+    (prev.type === 'id' && prev.member !== true && BLOCK_AFTER_KEYWORDS.has(prev.value));
   const addPunct = (value, ln) => {
     const prev = toks[toks.length - 1];
     if (value === '(') {
-      parens.push(prev?.type === 'id' && CONTROL_KEYWORDS.has(prev.value));
+      // A member named like a keyword (`o.if(0)`) is a call, not a control-flow head.
+      parens.push(prev?.type === 'id' && prev.member !== true && CONTROL_KEYWORDS.has(prev.value));
       add('punct', value, ln);
     } else if (value === ')') {
       add('punct', value, ln, parens.pop() === true ? { closesControl: true } : undefined);
@@ -169,7 +170,10 @@ export function tokenize(src) {
       val += ch;
       i += ch.length;
     }
-    add('id', val, ln);
+    // A name after ".", "?." or "#" is a member, never a keyword: `o.default / 2` divides.
+    const prev = toks[toks.length - 1];
+    const member = prev?.type === 'punct' && (prev.value === '.' || prev.value === '?.' || prev.value === '#');
+    add('id', val, ln, member ? { member: true } : undefined);
   }
 
   // A '/' starts a regex unless the previous token ends an operand.
@@ -182,7 +186,7 @@ export function tokenize(src) {
       if (prev.value === '++' || prev.value === '--') return prev.postfix !== true; // `a++ / b` divides
       return prev.value !== ']';
     }
-    if (prev.type === 'id') return EXPR_KEYWORDS.has(prev.value);
+    if (prev.type === 'id') return prev.member !== true && EXPR_KEYWORDS.has(prev.value);
     if (prev.type === 'template-part') return prev.opensExpr;
     return false;
   }
@@ -293,15 +297,19 @@ const isId = (t, v) => t?.type === 'id' && (v === undefined || t.value === v);
 const isStaticString = (t) => t?.type === 'string' || t?.type === 'template';
 const isDot = (t) => isPunct(t, '.') || isPunct(t, '?.');
 const isMemberName = (prev) => isDot(prev) || isPunct(prev, '#');
+// A ")" closing a control-flow head (`if (x) [...]`) ends no operand: what follows starts a statement.
 const endsOperand = (t) =>
-  (t?.type === 'id' && !EXPR_KEYWORDS.has(t.value)) || isPunct(t, ')') || isPunct(t, ']') || isStaticString(t);
+  (t?.type === 'id' && (t.member === true || !EXPR_KEYWORDS.has(t.value))) ||
+  (isPunct(t, ')') && t.closesControl !== true) ||
+  isPunct(t, ']') ||
+  isStaticString(t);
 
 function normalize(raw) {
   const out = [];
   // The string in obj['x'] becomes the member name x (and is marked, so it is not also read as a string).
   const nameFrom = (str) => {
     str.memberName = true;
-    return { type: 'id', value: str.value, line: str.line };
+    return { type: 'id', value: str.value, line: str.line, member: true };
   };
   const computedAt = (j) => isPunct(raw[j], '[') && isStaticString(raw[j + 1]) && isPunct(raw[j + 2], ']');
   for (let k = 0; k < raw.length; k++) {
@@ -332,10 +340,44 @@ function normalize(raw) {
   return unwrapIndirectMembers(out);
 }
 
+// Index of the ")" closing the "(" at T[open], or -1.
+function closeParen(T, open) {
+  for (let j = open, depth = 0; j < T.length; j++) {
+    if (isPunct(T[j], '(')) depth++;
+    else if (isPunct(T[j], ')') && --depth === 0) return j;
+  }
+  return -1;
+}
+
 /**
- * review #25: spellings that reach the same member with other syntax. A grouping `(X)` (its "(" does
- * not follow an operand, so it is no call) reads as `X`, repeatedly, so `(Date).now`, `((Math)).random`
- * and `new (Date)()` are seen; `Reflect.get(X, 'm')` with a static name reads as `X.m`. Indirection
+ * The name a grouping `( … )` opened at T[open] evaluates to, and the index of its ")", or null. Its
+ * last comma-separated element must be a bare name, `X!`, or `X as T` / `X satisfies T`; a group
+ * with commas that is an arrow's parameter list (`(a, b) =>`, `(a, b): T =>`) is none.
+ */
+function groupedName(T, open) {
+  const close = closeParen(T, open);
+  if (close < 0) return null;
+  let start = open + 1;
+  for (let j = open + 1, depth = 0; j < close; j++) {
+    if (isPunct(T[j], '(') || isPunct(T[j], '[') || isPunct(T[j], '{')) depth++;
+    else if (isPunct(T[j], ')') || isPunct(T[j], ']') || isPunct(T[j], '}')) depth--;
+    else if (depth === 0 && isPunct(T[j], ',')) start = j + 1;
+  }
+  if (start > open + 1 && (isPunct(T[close + 1], '=>') || isPunct(T[close + 1], ':'))) return null;
+  const name = T[start];
+  if (!isId(name) || EXPR_KEYWORDS.has(name.value)) return null;
+  const rest = start + 1;
+  const plain = rest === close;
+  const nonNull = isPunct(T[rest], '!') && rest + 1 === close;
+  const asserted = (isId(T[rest], 'as') || isId(T[rest], 'satisfies')) && rest + 1 < close;
+  return plain || nonNull || asserted ? { name, close } : null;
+}
+
+/**
+ * review #25: spellings that reach the same member with other syntax. A grouping (its "(" does not
+ * follow an operand, so it is no call) reads as the name it evaluates to, repeatedly: `(X)`, `(X!)`,
+ * `(X as T)` and `(0, X)`, so `(Date).now`, `((Math)).random`, `(0, Date).now` and `new (Date)()` are
+ * seen. `Reflect.get(X, 'm')` with a static name (and any receiver) reads as `X.m`. Indirection
  * beyond this (aliases, computed names) stays outside what a token scan can see.
  */
 function unwrapIndirectMembers(tokens) {
@@ -346,13 +388,14 @@ function unwrapIndirectMembers(tokens) {
     for (let k = 0; k < out.length; k++) {
       const t = out[k];
       const prev = next[next.length - 1];
-      if (isPunct(t, '(') && isId(out[k + 1]) && isPunct(out[k + 2], ')') && !endsOperand(prev) && !isId(prev, 'function')) {
-        next.push(out[k + 1]);
-        k += 2;
+      const group = isPunct(t, '(') && !endsOperand(prev) && !isId(prev, 'function') ? groupedName(out, k) : null;
+      if (group) {
+        next.push(group.name);
+        k = group.close;
         changed = true;
         continue;
       }
-      if (
+      const reflectClose =
         isId(t, 'Reflect') &&
         !isMemberName(prev) &&
         isDot(out[k + 1]) &&
@@ -360,12 +403,17 @@ function unwrapIndirectMembers(tokens) {
         isPunct(out[k + 3], '(') &&
         isId(out[k + 4]) &&
         isPunct(out[k + 5], ',') &&
-        isStaticString(out[k + 6]) &&
-        isPunct(out[k + 7], ')')
-      ) {
+        isStaticString(out[k + 6])
+          ? isPunct(out[k + 7], ')')
+            ? k + 7
+            : isPunct(out[k + 7], ',')
+              ? closeParen(out, k + 3)
+              : -1
+          : -1;
+      if (reflectClose > 0) {
         out[k + 6].memberName = true;
-        next.push(out[k + 4], { type: 'punct', value: '.', line: t.line }, { type: 'id', value: out[k + 6].value, line: t.line });
-        k += 7;
+        next.push(out[k + 4], { type: 'punct', value: '.', line: t.line }, { type: 'id', value: out[k + 6].value, line: t.line, member: true });
+        k = reflectClose;
         changed = true;
         continue;
       }
