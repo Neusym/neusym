@@ -419,11 +419,16 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           stderrTruncated: boolean;
           timedOut: boolean;
         }>((resolvePromise, reject) => {
+          // review #38: the command runs as the leader of its own process group, so a timeout kills
+          // everything it started; killing the direct child alone left grandchildren holding the
+          // output pipes open, and the result waited for them.
+          const groupKill = process.platform !== 'win32';
           const child = spawn(request.command, [...(request.args ?? [])], {
             cwd: execCwd,
             env: cleanEnv,
             shell: false,
             stdio: ['ignore', 'pipe', 'pipe'],
+            detached: groupKill,
           });
 
           const outChunks: Buffer[] = [];
@@ -467,6 +472,14 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
 
           const timer = setTimeout(() => {
             timedOut = true;
+            if (groupKill && child.pid !== undefined) {
+              try {
+                process.kill(-child.pid, 'SIGKILL');
+                return;
+              } catch {
+                // The group is already gone; fall back to the child itself.
+              }
+            }
             child.kill('SIGKILL');
           }, timeoutMs);
 

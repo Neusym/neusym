@@ -189,4 +189,21 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
     assert.equal(res.stdoutTruncated, true);
     assert.ok(res.stdout.length < 300000);
   });
+
+  it('review #38: a timeout kills the whole process tree, so the result does not wait for grandchildren', async () => {
+    const runner = createProcessRunnerEngine({ testOnly: true });
+    const started = Date.now();
+    const res = await runner.exec({
+      command: process.execPath,
+      args: [
+        '-e',
+        // A grandchild that inherits stdout and outlives the timeout by far.
+        "require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 8000)'], { stdio: 'inherit' }); setTimeout(() => {}, 8000);",
+      ],
+      timeoutMs: 300,
+    });
+    const elapsed = Date.now() - started;
+    assert.equal(res.timedOut, true);
+    assert.ok(elapsed < 4000, `exec returned after ${elapsed}ms`);
+  });
 });
