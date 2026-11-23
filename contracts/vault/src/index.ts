@@ -74,7 +74,11 @@ export function buildVaultContractCases(
       name: 'rejects requests for missing secret keys',
       run: () =>
         withFixture(async ({ vault, missingKey }) => {
-          await assert.rejects(() => vault.lease(missingKey, 60), /not found|missing/i);
+          // The code is what callers match on (an optional `vault?:` secret tolerates only it).
+          await assert.rejects(
+            () => vault.lease(missingKey, 60),
+            (err: unknown) => (err as { code?: unknown }).code === 'VAULT_KEY_NOT_FOUND'
+          );
         }),
     },
   ];
