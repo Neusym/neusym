@@ -71,6 +71,7 @@ function createStubs(
         contextItems: input.contextItems ?? [],
         ...(input.goalId ? { goalId: input.goalId } : {}),
         ...(input.scopeId ? { scopeId: input.scopeId } : {}),
+        ...(input.agentDefId ? { agentDefId: input.agentDefId } : {}),
         ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
         createdAt: ctx.nowIso(),
         updatedAt: ctx.nowIso(),
@@ -1027,6 +1028,124 @@ describe('@nsym/kit-harness (standalone)', () => {
     assert.deepEqual(modelEvents.map((e) => e.scopeId), ['parent-scope', 'parent-scope']);
     assert.equal(stubs.completions[0]!.finalCheckpoint?.tainted, false);
     assert.deepEqual(stubs.completions[0]!.evidenceIds, ['c1']);
+    await h.stop();
+  });
+
+  it('versions agent_defs, enforces toolAllowlist, pins in-flight runs across promotions, and accumulates usage in checkpoints', async () => {
+    const stubs = createStubs();
+    let invokedTools: string[] = [];
+    const multiTools: ToolsPort = {
+      registerTool() {},
+      listTools: () => [
+        { name: 'ping', description: 'Ping', effect: 'read', inputSchema: { type: 'object', properties: {} } },
+        { name: 'admin', description: 'Admin', effect: 'read', inputSchema: { type: 'object', properties: {} } },
+        {
+          name: 'wait_tool',
+          description: 'Wait',
+          effect: 'read',
+          inputSchema: { type: 'object', properties: {} },
+        },
+      ],
+      getTool: (name) => multiTools.listTools().find((t) => t.name === name),
+      async invoke(_ctx, req) {
+        invokedTools.push(req.toolName);
+        if (req.toolName === 'wait_tool' && invokedTools.filter((n) => n === 'wait_tool').length === 1) {
+          return { status: 'ok', data: { waiting: true }, untrusted: false, wait: { kind: 'timer', ref: 't-1' } };
+        }
+        return { status: 'ok', data: { ok: true }, untrusted: false };
+      },
+    };
+    const { h, ctx, model } = await bootHarness(stubs, [], { stubPorts: { [TOOLS_PORT]: multiTools } });
+    const exec = h.kernel.requirePort<Executor>(EXECUTOR_PORT);
+
+    const v1 = await exec.registerAgentDef!(ctx, {
+      name: 'assistant',
+      instructions: 'Use ping and wait_tool only.',
+      model: 'model-v1',
+      toolAllowlist: ['wait_tool', 'ping'],
+      maxSteps: 4,
+      temperature: 0.1,
+    });
+    const v2 = await exec.registerAgentDef!(ctx, {
+      name: 'assistant',
+      instructions: 'V2 instructions with admin.',
+      model: 'model-v2',
+      toolAllowlist: ['ping', 'admin'],
+      maxSteps: 6,
+      temperature: 0.2,
+    });
+    assert.equal(v1.id, 'assistant@v1');
+    assert.equal(v2.id, 'assistant@v2');
+    assert.equal((await exec.listAgentDefs!(ctx)).length, 2);
+    assert.deepEqual((await exec.listAgentDefs!(ctx, 'assistant')).map((d) => d.version), [1, 2]);
+    assert.equal((await exec.getAgentDef!(ctx, '__head__:assistant')), undefined);
+
+    await exec.setActiveAgentDef!(ctx, { agentDefId: v1.id, releaseId: 'rel-1' });
+    assert.deepEqual((await exec.getActiveAgentDef!(ctx))?.agentDefId, v1.id);
+
+    // Task A starts on v1, tries disallowed `admin` (denied without invoke), then parks on `wait_tool`.
+    model.enqueue(
+      { toolCalls: [{ id: 'c-bad', toolName: 'admin', args: {} }, { id: 'c-wait', toolName: 'wait_tool', args: {} }], usage: { inputTokens: 20, outputTokens: 10, costUsd: 0.002 } },
+      { toolCalls: [{ id: 'c-ping', toolName: 'ping', args: {} }], usage: { inputTokens: 30, outputTokens: 15, costUsd: 0.003 } },
+      { text: 'B done on v2', usage: { inputTokens: 40, outputTokens: 20, costUsd: 0.004 } },
+      { text: 'A finished on v1', usage: { inputTokens: 25, outputTokens: 12, costUsd: 0.0025 } }
+    );
+
+    const taskA = await stubs.tasksPort.createTask(ctx, { prompt: 'Run A' });
+    const parkedA = await stubs.tasksPort.runTask(ctx, taskA.id);
+    assert.equal(parkedA.status, 'waiting');
+    const manifestA = await exec.getRunManifest!(ctx, 'run-' + taskA.id);
+    assert.equal(manifestA?.agentDefId, 'assistant@v1');
+    assert.equal(manifestA?.releaseId, 'rel-1');
+    assert.ok(!invokedTools.includes('admin'));
+
+    // Promote v2 while Task A is parked.
+    await exec.setActiveAgentDef!(ctx, { agentDefId: v2.id, releaseId: 'rel-2' });
+
+    // Task B starts fresh on v2.
+    const taskB = await stubs.tasksPort.createTask(ctx, { prompt: 'Run B' });
+    const doneB = await stubs.tasksPort.runTask(ctx, taskB.id);
+    assert.equal(doneB.status, 'completed');
+    const manifestB = await exec.getRunManifest!(ctx, 'run-' + taskB.id);
+    assert.equal(manifestB?.agentDefId, 'assistant@v2');
+    assert.equal(manifestB?.releaseId, 'rel-2');
+    assert.notEqual(manifestB?.manifestId, manifestA?.manifestId);
+
+    // Resume Task A: stays pinned to v1 (model-v1, instructions, rel-1) and finishes.
+    const storedA = (await stubs.tasksPort.getTask(ctx, taskA.id))!;
+    (storedA as { signal?: unknown }).signal = { kind: 'timer', ref: 't-1', outcome: 'fired', resolutionId: 'sig-1' };
+    const doneA = await stubs.resumeTask(ctx, taskA.id);
+    assert.equal(doneA.status, 'completed');
+
+    const calls = model.getCalls();
+    // Call 0: A step 0 on v1, Call 1: B step 0 on v2, Call 2: B step 1 on v2, Call 3: A resumed step 1 on v1.
+    assert.equal(calls[0]!.request.model, 'model-v1');
+    assert.equal(calls[0]!.request.temperature, 0.1);
+    assert.deepEqual(calls[0]!.request.tools?.map((t) => t.name), ['ping', 'wait_tool']);
+    assert.equal(calls[0]!.request.messages[0]!.content, '[agent:assistant@v1] Use ping and wait_tool only.');
+    assert.equal(calls[1]!.request.model, 'model-v2');
+    assert.equal(calls[1]!.request.messages[0]!.content, '[agent:assistant@v2] V2 instructions with admin.');
+    assert.equal(calls[3]!.request.model, 'model-v1');
+
+    const cpA = stubs.completions.at(-1)?.finalCheckpoint;
+    assert.equal(cpA?.manifestId, manifestA?.manifestId);
+    assert.equal(cpA?.agentDefId, 'assistant@v1');
+    assert.equal(cpA?.releaseId, 'rel-1');
+    assert.deepEqual(cpA?.usage, {
+      inputTokens: 45,
+      outputTokens: 22,
+      costUsd: 0.0045,
+      modelCalls: 2,
+      modelIds: ['model-v1'],
+    });
+    assert.ok(cpA?.observations?.some((o) => o.id === 'c-bad' && o.code === 'TOOL_NOT_IN_ALLOWLIST'));
+
+    // Explicit missing agentDefId fails cleanly.
+    const missingTask = await stubs.tasksPort.createTask(ctx, { prompt: 'Bad def', agentDefId: 'missing@v9' });
+    const missingRes = await stubs.tasksPort.runTask(ctx, missingTask.id);
+    assert.equal(missingRes.status, 'failed');
+    assert.equal(missingRes.haltCode, 'AGENT_DEF_NOT_FOUND');
+
     await h.stop();
   });
 });

@@ -19,10 +19,15 @@ import {
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
   toolContextSource,
+  type ActivateAgentDefInput,
+  type ActiveAgentDefPointer,
+  type AgentDefRecord,
   type ContextBuildInput,
   type ExecutorPort,
   type HarnessStepInput,
   type ModelCalledPayload,
+  type RegisterAgentDefInput,
+  type RunManifestRecord,
 } from '@nsym/contract-executor';
 import {
   MODEL_CONTRACT,
@@ -41,6 +46,7 @@ import {
   TERMINAL_TASK_STATUSES,
   type RunCheckpoint,
   type RunRecord,
+  type RunUsageSummary,
   type TaskRecord,
   type TasksPort,
   type ToolObservation,
@@ -77,6 +83,14 @@ const STEP_SPAN = 'agent.step';
 const MODEL_CALL_SPAN = 'model.call';
 /** This kit's collection of run manifests (one document per run, keyed by run id). */
 const RUN_MANIFESTS = 'run_manifests';
+/** This kit's collection of versioned agent definitions and active pointers. */
+const AGENT_DEFS = 'agent_defs';
+const AGENT_DEF_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_CAS_ATTEMPTS = 5;
+const DEFAULT_AGENT_DEF_NAME = 'default';
+const ACTIVE_DEFAULT_DOC_ID = '__active__';
+const activeDocIdFor = (name: string): string => `__active__:${name}`;
+const headDocIdFor = (name: string): string => `__head__:${name}`;
 /** Longest model failure message kept on the `model.called` event. */
 const MAX_ERROR_MESSAGE_CHARS = 300;
 
@@ -95,24 +109,41 @@ const posesAsPrompt = (item: ContextItem): boolean =>
  * What a run is pinned to: everything the harness controls that changes how a run behaves.
  * Runs with the same `manifestId` ran the same setup, so outcomes can be compared and grouped by it.
  */
-export interface RunManifest {
-  runId: string;
-  taskId: string;
-  /**
-   * Same id = same deployment (level, kit and engine versions), harness version, model engine, tool
-   * set (with descriptions and schemas), output schema and loop limits.
-   */
-  manifestId: string;
-  /** The workspace's level and every loaded kit and bound engine, by version. */
-  deployment: DeploymentInfo;
-  harnessVersion: string;
-  modelEngine: string;
-  config: { maxSteps: number; loopRepeatThreshold: number };
-  tools: readonly { name: string; effect: string; specHash: string }[];
-  outputSchemaHash?: string;
-  createdAt: string;
-  /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
-  resumedUnder?: readonly string[];
+export type RunManifest = RunManifestRecord;
+
+interface StoredAgentDefHead {
+  readonly kind: 'head';
+  readonly latestVersion: number;
+}
+
+interface StoredAgentDefDoc extends AgentDefRecord {
+  readonly kind: 'def';
+}
+
+interface StoredActiveAgentDefPointer {
+  readonly kind: 'active';
+  readonly pointerName: string;
+  readonly agentDefId: string;
+  readonly version: number;
+  readonly releaseId?: string;
+  readonly activatedAt: string;
+  readonly activatedBy?: string;
+}
+
+function toAgentDefRecord(doc: StoredAgentDefDoc): AgentDefRecord {
+  const { kind: _kind, ...record } = doc;
+  return record;
+}
+
+function toActivePointer(doc: StoredActiveAgentDefPointer): ActiveAgentDefPointer {
+  return {
+    name: doc.pointerName,
+    agentDefId: doc.agentDefId,
+    version: doc.version,
+    ...(doc.releaseId !== undefined ? { releaseId: doc.releaseId } : {}),
+    activatedAt: doc.activatedAt,
+    ...(doc.activatedBy !== undefined ? { activatedBy: doc.activatedBy } : {}),
+  };
 }
 
 /** Marks the resume state this kit keeps in `RunCheckpoint.executorState`. */
@@ -244,22 +275,196 @@ export const harnessKit: KitDefinition = {
     const maxSeenToolChars = config.maxSeenToolChars as number;
     const synthesizeOnMaxSteps = config.synthesizeOnMaxSteps as boolean;
 
+    const getAgentDef = async (ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined> => {
+      const doc = await handles.storeFor(ctx).get<StoredAgentDefDoc | StoredAgentDefHead | StoredActiveAgentDefPointer>(AGENT_DEFS, agentDefId);
+      if (!doc || doc.data.kind !== 'def') return undefined;
+      return toAgentDefRecord(doc.data);
+    };
+
+    const listAgentDefs = async (ctx: RuntimeContext, name?: string): Promise<readonly AgentDefRecord[]> => {
+      const store = handles.storeFor(ctx);
+      const docs =
+        name !== undefined
+          ? await store.query<StoredAgentDefDoc>(AGENT_DEFS, { index: 'by_name', values: [name] })
+          : await store.query<StoredAgentDefDoc>(AGENT_DEFS, { index: 'by_kind', values: ['def'] });
+      return docs
+        .filter((d) => d.data.kind === 'def')
+        .map((d) => toAgentDefRecord(d.data))
+        .sort((a, b) => a.name.localeCompare(b.name) || a.version - b.version);
+    };
+
+    const registerAgentDef = async (ctx: RuntimeContext, input: RegisterAgentDefInput): Promise<AgentDefRecord> => {
+      const name = input.name ?? DEFAULT_AGENT_DEF_NAME;
+      if (!AGENT_DEF_NAME.test(name)) {
+        throw new Error(`Agent definition name "${name}" must match ${AGENT_DEF_NAME}.`);
+      }
+      if (typeof input.instructions !== 'string') {
+        throw new Error('Agent definition instructions must be a string.');
+      }
+      if (input.model !== undefined && (typeof input.model !== 'string' || input.model.trim().length === 0)) {
+        throw new Error('Agent definition model must be a non-empty string when provided.');
+      }
+      if (
+        input.maxSteps !== undefined &&
+        (typeof input.maxSteps !== 'number' || !Number.isInteger(input.maxSteps) || input.maxSteps < 1)
+      ) {
+        throw new Error(`Agent definition maxSteps must be a positive integer, got ${input.maxSteps}.`);
+      }
+      if (
+        input.temperature !== undefined &&
+        (typeof input.temperature !== 'number' || !Number.isFinite(input.temperature) || input.temperature < 0 || input.temperature > 2)
+      ) {
+        throw new Error(`Agent definition temperature must be a finite number in [0, 2], got ${input.temperature}.`);
+      }
+      let toolAllowlist: string[] | undefined;
+      if (input.toolAllowlist !== undefined) {
+        if (!Array.isArray(input.toolAllowlist)) {
+          throw new Error('Agent definition toolAllowlist must be an array of tool names.');
+        }
+        const cleaned = input.toolAllowlist.map((t) => {
+          if (typeof t !== 'string' || t.trim().length === 0) {
+            throw new Error('Agent definition toolAllowlist entries must be non-empty strings.');
+          }
+          return t.trim();
+        });
+        toolAllowlist = [...new Set(cleaned)].sort();
+      }
+      const modelName = input.model?.trim();
+      const specHash = stableHash({
+        name,
+        instructions: input.instructions,
+        ...(modelName !== undefined ? { model: modelName } : {}),
+        ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
+        ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
+        ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+      });
+      const store = handles.storeFor(ctx);
+      const headId = headDocIdFor(name);
+      for (let attempt = 1; ; attempt++) {
+        const headDoc = await store.get<StoredAgentDefHead>(AGENT_DEFS, headId);
+        const version = (headDoc?.data.latestVersion ?? 0) + 1;
+        const id = `${name}@v${version}`;
+        const record: AgentDefRecord = {
+          id,
+          name,
+          version,
+          instructions: input.instructions,
+          ...(modelName !== undefined ? { model: modelName } : {}),
+          ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
+          ...(input.maxSteps !== undefined ? { maxSteps: input.maxSteps } : {}),
+          ...(input.temperature !== undefined ? { temperature: input.temperature } : {}),
+          specHash,
+          createdAt: ctx.nowIso(),
+          ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+        };
+        const nextHead: StoredAgentDefHead = { kind: 'head', latestVersion: version };
+        const storedDef: StoredAgentDefDoc = { kind: 'def', ...record };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: AGENT_DEFS,
+                id: headId,
+                data: nextHead as unknown as Record<string, unknown>,
+                expectedVersion: headDoc?.version ?? 0,
+              },
+              {
+                kind: 'put',
+                collection: AGENT_DEFS,
+                id,
+                data: storedDef as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+            ],
+          });
+          return record;
+        } catch (err) {
+          if (!(err instanceof StoreError && err.code === 'CAS_CONFLICT') || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const getActiveAgentDef = async (ctx: RuntimeContext, name?: string): Promise<ActiveAgentDefPointer | undefined> => {
+      const docId = name === undefined ? ACTIVE_DEFAULT_DOC_ID : activeDocIdFor(name);
+      const doc = await handles.storeFor(ctx).get<StoredActiveAgentDefPointer>(AGENT_DEFS, docId);
+      if (!doc || doc.data.kind !== 'active') return undefined;
+      return toActivePointer(doc.data);
+    };
+
+    const setActiveAgentDef = async (ctx: RuntimeContext, input: ActivateAgentDefInput): Promise<ActiveAgentDefPointer> => {
+      const def = await getAgentDef(ctx, input.agentDefId);
+      if (!def) {
+        throw new Error(`Agent definition "${input.agentDefId}" was not found.`);
+      }
+      const store = handles.storeFor(ctx);
+      const namedId = activeDocIdFor(def.name);
+      const setDefault = input.setAsDefault !== false;
+      for (let attempt = 1; ; attempt++) {
+        const namedDoc = await store.get<StoredActiveAgentDefPointer>(AGENT_DEFS, namedId);
+        const defaultDoc = setDefault ? await store.get<StoredActiveAgentDefPointer>(AGENT_DEFS, ACTIVE_DEFAULT_DOC_ID) : undefined;
+        const storedPtr: StoredActiveAgentDefPointer = {
+          kind: 'active',
+          pointerName: def.name,
+          agentDefId: def.id,
+          version: def.version,
+          ...(input.releaseId !== undefined ? { releaseId: input.releaseId } : {}),
+          activatedAt: ctx.nowIso(),
+          ...(ctx.actorId !== undefined ? { activatedBy: ctx.actorId } : {}),
+        };
+        const writes = [
+          {
+            kind: 'put' as const,
+            collection: AGENT_DEFS,
+            id: namedId,
+            data: storedPtr as unknown as Record<string, unknown>,
+            expectedVersion: namedDoc?.version ?? 0,
+          },
+          ...(setDefault
+            ? [
+                {
+                  kind: 'put' as const,
+                  collection: AGENT_DEFS,
+                  id: ACTIVE_DEFAULT_DOC_ID,
+                  data: storedPtr as unknown as Record<string, unknown>,
+                  expectedVersion: defaultDoc?.version ?? 0,
+                },
+              ]
+            : []),
+        ];
+        try {
+          await store.commit({ writes });
+          return toActivePointer(storedPtr);
+        } catch (err) {
+          if (!(err instanceof StoreError && err.code === 'CAS_CONFLICT') || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const getRunManifest = async (ctx: RuntimeContext, runId: string): Promise<RunManifestRecord | undefined> => {
+      return (await handles.storeFor(ctx).get<RunManifestRecord>(RUN_MANIFESTS, runId))?.data;
+    };
+
     /**
      * Records the manifest the run starts (or resumes) under and returns its id. The first manifest
-     * stays the run's own; a resume under a different setup is added to `resumedUnder`.
+     * stays the run's own (including pinned agentDef/release on resume); a resume under a different
+     * setup is added to `resumedUnder`.
      */
     const pinRunManifest = async (
       ctx: RuntimeContext,
       model: ModelEngine,
       task: TaskRecord,
       run: RunRecord,
-      tools: readonly ToolDescriptor[]
+      tools: readonly ToolDescriptor[],
+      effectiveMaxSteps: number,
+      agentDef?: AgentDefRecord,
+      releaseId?: string
     ): Promise<string> => {
       const setup = {
         deployment: handles.deployment,
         harnessVersion: HARNESS_KIT.version,
         modelEngine: model.id,
-        config: { maxSteps, loopRepeatThreshold },
+        config: { maxSteps: effectiveMaxSteps, loopRepeatThreshold },
         tools: tools
           .map((t) => ({
             name: t.name,
@@ -272,19 +477,34 @@ export const harnessKit: KitDefinition = {
           }))
           .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
         ...(task.outputSchema !== undefined ? { outputSchemaHash: stableHash(task.outputSchema) } : {}),
+        ...(agentDef !== undefined
+          ? {
+              agentDefId: agentDef.id,
+              agentDefName: agentDef.name,
+              agentDefVersion: agentDef.version,
+              agentDefHash: agentDef.specHash,
+            }
+          : {}),
       };
-      const manifestId = `rm_${stableHash(setup)}`;
+      const computedManifestId = `rm_${stableHash(setup)}`;
 
       const store = handles.storeFor(ctx);
       const existing = await store.get<RunManifest>(RUN_MANIFESTS, run.id);
       let next: RunManifest | undefined;
       if (!existing) {
-        next = { runId: run.id, taskId: task.id, manifestId, ...setup, createdAt: ctx.nowIso() };
+        next = {
+          runId: run.id,
+          taskId: task.id,
+          manifestId: computedManifestId,
+          ...setup,
+          ...(releaseId !== undefined ? { releaseId } : {}),
+          createdAt: ctx.nowIso(),
+        };
       } else if (
-        existing.data.manifestId !== manifestId &&
-        !(existing.data.resumedUnder ?? []).includes(manifestId)
+        existing.data.manifestId !== computedManifestId &&
+        !(existing.data.resumedUnder ?? []).includes(computedManifestId)
       ) {
-        next = { ...existing.data, resumedUnder: [...(existing.data.resumedUnder ?? []), manifestId] };
+        next = { ...existing.data, resumedUnder: [...(existing.data.resumedUnder ?? []), computedManifestId] };
       }
       if (next) {
         try {
@@ -304,7 +524,7 @@ export const harnessKit: KitDefinition = {
           if (!(err instanceof StoreError && err.code === 'CAS_CONFLICT')) throw err;
         }
       }
-      return manifestId;
+      return existing ? existing.data.manifestId : computedManifestId;
     };
 
     const executeTask = async (
@@ -328,6 +548,53 @@ export const harnessKit: KitDefinition = {
         });
       }
 
+      // Pin the run to its existing manifest (v5-09: an in-flight run keeps its starting agentDef
+      // and release across later release promotions), else resolve from task.agentDefId or active.
+      const existingManifest = await getRunManifest(ctx, run.id);
+      let pinnedAgentDef: AgentDefRecord | undefined;
+      let pinnedReleaseId: string | undefined;
+      if (existingManifest) {
+        pinnedReleaseId = existingManifest.releaseId;
+        if (existingManifest.agentDefId !== undefined) {
+          pinnedAgentDef = await getAgentDef(ctx, existingManifest.agentDefId);
+          if (!pinnedAgentDef) {
+            return tasks.transitionTask(ctx, task.id, 'failed', {
+              haltCode: 'AGENT_DEF_NOT_FOUND',
+              haltReason: `Agent definition "${existingManifest.agentDefId}" pinned on run "${run.id}" was not found.`,
+            });
+          }
+        }
+      } else if (task.agentDefId !== undefined) {
+        pinnedAgentDef = await getAgentDef(ctx, task.agentDefId);
+        if (!pinnedAgentDef) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: 'AGENT_DEF_NOT_FOUND',
+            haltReason: `Agent definition "${task.agentDefId}" requested by task "${task.id}" was not found.`,
+          });
+        }
+        if ((ctx.mode ?? 'live') === 'live') {
+          const activeNamed = await getActiveAgentDef(ctx, pinnedAgentDef.name);
+          if (activeNamed?.agentDefId === pinnedAgentDef.id) {
+            pinnedReleaseId = activeNamed.releaseId;
+          }
+        }
+      } else {
+        const defaultActive = await getActiveAgentDef(ctx);
+        if (defaultActive) {
+          pinnedAgentDef = await getAgentDef(ctx, defaultActive.agentDefId);
+          if (!pinnedAgentDef) {
+            return tasks.transitionTask(ctx, task.id, 'failed', {
+              haltCode: 'AGENT_DEF_NOT_FOUND',
+              haltReason: `Active agent definition "${defaultActive.agentDefId}" was not found.`,
+            });
+          }
+          if ((ctx.mode ?? 'live') === 'live') {
+            pinnedReleaseId = defaultActive.releaseId;
+          }
+        }
+      }
+
+      const effectiveMaxSteps = pinnedAgentDef?.maxSteps ?? maxSteps;
       let step = run.checkpoint.step;
       const messages: ModelMessage[] = [...resumed.messages];
       const toolCallSignatures: string[] = [...resumed.toolCallSignatures];
@@ -336,6 +603,20 @@ export const harnessKit: KitDefinition = {
       let pendingTurn: PendingTurn | undefined = resumed.pendingTurn;
       let tainted = run.checkpoint.tainted;
       const observations: ToolObservation[] = [...(run.checkpoint.observations ?? [])];
+      let totalInputTokens = run.checkpoint.usage?.inputTokens ?? 0;
+      let totalOutputTokens = run.checkpoint.usage?.outputTokens ?? 0;
+      let totalCostUsd = run.checkpoint.usage?.costUsd ?? 0;
+      let totalModelCalls = run.checkpoint.usage?.modelCalls ?? 0;
+      const usedModelIds: string[] = [...(run.checkpoint.usage?.modelIds ?? [])];
+      let manifestId: string | undefined = existingManifest?.manifestId ?? run.checkpoint.manifestId;
+
+      const addUsage = (modelId: string, usage: { inputTokens: number; outputTokens: number; costUsd: number }) => {
+        totalInputTokens += usage.inputTokens;
+        totalOutputTokens += usage.outputTokens;
+        totalCostUsd += usage.costUsd;
+        totalModelCalls += 1;
+        if (!usedModelIds.includes(modelId)) usedModelIds.push(modelId);
+      };
 
       const snapshot = (finalAnswer?: string): RunCheckpoint => {
         const state: HarnessState = {
@@ -346,10 +627,23 @@ export const harnessKit: KitDefinition = {
           ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
           ...(pendingTurn !== undefined ? { pendingTurn } : {}),
         };
+        const usage: RunUsageSummary | undefined = totalModelCalls > 0
+          ? {
+              inputTokens: totalInputTokens,
+              outputTokens: totalOutputTokens,
+              costUsd: Math.round(totalCostUsd * 1e9) / 1e9,
+              modelCalls: totalModelCalls,
+              modelIds: [...usedModelIds],
+            }
+          : undefined;
         return {
           step,
           tainted,
           observations: [...observations],
+          ...(usage !== undefined ? { usage } : {}),
+          ...(manifestId !== undefined ? { manifestId } : {}),
+          ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
+          ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
           executorState: state as unknown as Readonly<Record<string, unknown>>,
         };
       };
@@ -424,6 +718,8 @@ export const harnessKit: KitDefinition = {
        * kept in the checkpoint and the task waits for that signal. Resuming invokes that call again and
        * goes on with the calls after it. Returns the task when the run parked, else nothing.
        */
+      const allowedToolSet =
+        pinnedAgentDef?.toolAllowlist !== undefined ? new Set(pinnedAgentDef.toolAllowlist) : undefined;
       const answerCalls = async (
         span: ActiveSpan,
         calls: readonly TurnCall[],
@@ -435,14 +731,20 @@ export const harnessKit: KitDefinition = {
           // Arguments the model engine could not parse are answered as invalid, never executed.
           const result: ToolInvocationResult = tc.argsParseError !== undefined
             ? { status: 'invalid_args', code: 'INVALID_TOOL_ARGS', reason: tc.argsParseError }
-            : await tools.invoke(stepCtx, {
-                toolName: tc.toolName,
-                args: tc.args,
-                goalId: task.goalId,
-                ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-                tainted,
-                callId: tc.id,
-              });
+            : allowedToolSet !== undefined && !allowedToolSet.has(tc.toolName)
+              ? {
+                  status: 'denied',
+                  code: 'TOOL_NOT_IN_ALLOWLIST',
+                  reason: `Tool "${tc.toolName}" is not in agent definition "${pinnedAgentDef!.id}" toolAllowlist.`,
+                }
+              : await tools.invoke(stepCtx, {
+                  toolName: tc.toolName,
+                  args: tc.args,
+                  goalId: task.goalId,
+                  ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+                  tainted,
+                  callId: tc.id,
+                });
           if ((result.status === 'require_approval' || result.status === 'ok') && result.wait !== undefined) {
             const wait = { kind: result.wait.kind, ref: result.wait.ref };
             pendingTurn = { calls, next: i, wait };
@@ -456,11 +758,29 @@ export const harnessKit: KitDefinition = {
         return undefined;
       };
 
-      const toolDescriptors = tools.listTools();
-      const manifestId = await pinRunManifest(ctx, model, task, run, toolDescriptors);
+      const allToolDescriptors = tools.listTools();
+      const toolDescriptors = allowedToolSet
+        ? allToolDescriptors.filter((t) => allowedToolSet.has(t.name))
+        : allToolDescriptors;
+      manifestId = await pinRunManifest(
+        ctx,
+        model,
+        task,
+        run,
+        toolDescriptors,
+        effectiveMaxSteps,
+        pinnedAgentDef,
+        pinnedReleaseId
+      );
 
       // Build initial filtered context on step 0 (skips cleanly when resuming from checkpoint!)
       if (step === 0 && messages.length === 0) {
+        if (pinnedAgentDef && pinnedAgentDef.instructions.length > 0) {
+          messages.push({
+            role: 'system',
+            content: `[agent:${pinnedAgentDef.id}] ${pinnedAgentDef.instructions}`,
+          });
+        }
         const buildInput: ContextBuildInput = { taskId: task.id, goalId: task.goalId };
         const promptItemId = `${TASK_PROMPT_ITEM_ID_PREFIX}${task.id}`;
         const promptItem: ContextItem = {
@@ -615,9 +935,16 @@ export const harnessKit: KitDefinition = {
           MODEL_CALL_SPAN,
           async (span) => {
             const startedMs = span.ctx.nowMs();
+            const fullRequest: ModelRequest = {
+              ...request,
+              ...(pinnedAgentDef?.model !== undefined && request.model === undefined ? { model: pinnedAgentDef.model } : {}),
+              ...(pinnedAgentDef?.temperature !== undefined && request.temperature === undefined
+                ? { temperature: pinnedAgentDef.temperature }
+                : {}),
+            };
             let response: ModelResponse;
             try {
-              response = await model.propose(request, span.ctx);
+              response = await model.propose(fullRequest, span.ctx);
             } catch (err) {
               const errorCode = modelErrorCode(err);
               const raw = err instanceof Error ? err.message : String(err);
@@ -628,6 +955,7 @@ export const harnessKit: KitDefinition = {
               // A failure can still have spent tokens (a reply the provider's content filter blocked):
               // an engine reports them as `usage` on the error, and they are charged like any call.
               const spent = spentUsageOf(err);
+              if (spent) addUsage(model.id, spent);
               const usageKey = spent ? `${run.id}:${span.ctx.nextId('model-call')}` : undefined;
               try {
                 await publishModelCall(span.ctx, {
@@ -644,6 +972,8 @@ export const harnessKit: KitDefinition = {
                   step,
                   durationMs,
                   manifestId,
+                  ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
+                  ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
                   errorCode,
                   errorMessage,
                 });
@@ -664,6 +994,7 @@ export const harnessKit: KitDefinition = {
               throw err;
             }
             const durationMs = Math.max(0, span.ctx.nowMs() - startedMs);
+            addUsage(response.modelId, response.usage);
 
             // The event is the durable record (observability, diagnostics, replay); the synchronous
             // charge makes the next step's budget check see it. Both carry one usage key, so the
@@ -691,6 +1022,8 @@ export const harnessKit: KitDefinition = {
                 toolNames: response.toolCalls.map((tc) => tc.toolName),
                 argsParseErrors,
                 manifestId,
+                ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
+                ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
               });
             } finally {
               await budget?.recordModelUsage(span.ctx, budgetScopeId, response.usage, usageKey);
@@ -709,27 +1042,41 @@ export const harnessKit: KitDefinition = {
           { step }
         );
 
+      const persistUsageCheckpointBestEffort = async (saveCtx: RuntimeContext): Promise<void> => {
+        if (totalModelCalls === 0) return;
+        try {
+          await tasks.saveCheckpoint(saveCtx, run.id, snapshot());
+        } catch (err) {
+          if (err instanceof StoreError && err.code === 'FENCE_STALE') throw err;
+        }
+      };
+
+      const stepGuardInput = (currentStep: number): HarnessStepInput => ({
+        taskId: task.id,
+        goalId: task.goalId,
+        ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+        step: currentStep,
+        ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
+        ...(manifestId !== undefined ? { manifestId } : {}),
+        ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version } : {}),
+        ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
+      });
+
       /**
        * Runs one step inside `span`. Returns the task when the run ended in this step, or nothing
        * when the loop should take another step.
        */
       const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
-        const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => {
+        const fail = async (haltCode: string, haltReason: string): Promise<TaskRecord> => {
+          await persistUsageCheckpointBestEffort(stepCtx);
           span.setAttributes({ outcome: 'failed' });
           span.setError(haltCode);
           return tasks.transitionTask(stepCtx, task.id, 'failed', { haltCode, haltReason });
         };
 
         // 1. Run `harness.step` guards (step budget, kill switch, release compat, plan progress)
-        const stepInput: HarnessStepInput = {
-          taskId: task.id,
-          goalId: task.goalId,
-          ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-          step,
-          ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
-        };
-        const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepInput);
+        const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step));
         if (stepGuard.decision !== 'allow') {
           const haltCode = stepGuard.code ?? 'STEP_DENIED';
           if (haltCode === HALT_LEASE_LOST) {
@@ -852,10 +1199,10 @@ export const harnessKit: KitDefinition = {
               ? ['$: the reply carried no JSON output.']
               : validateJsonValue(task.outputSchema, structuredOutput);
           if (errors.length > 0) {
-            if (step + 1 >= maxSteps) {
+            if (step + 1 >= effectiveMaxSteps) {
               return fail(
                 'OUTPUT_SCHEMA_INVALID',
-                `Model "${response.modelId}" did not match the required output schema within ${maxSteps} step(s): ${errors.join(' ')}`
+                `Model "${response.modelId}" did not match the required output schema within ${effectiveMaxSteps} step(s): ${errors.join(' ')}`
               );
             }
             messages.push({ role: 'assistant', content: text });
@@ -893,7 +1240,7 @@ export const harnessKit: KitDefinition = {
         return fail(completion.code ?? 'COMPLETION_DENIED', completion.reason ?? 'Completion was refused.');
       };
 
-      while (step < maxSteps) {
+      while (step < effectiveMaxSteps) {
         const finished = await handles.withSpan(ctx, STEP_SPAN, runStep, { step });
         if (finished) return finished;
       }
@@ -904,13 +1251,7 @@ export const harnessKit: KitDefinition = {
           STEP_SPAN,
           async (span): Promise<TaskRecord | undefined> => {
             const stepCtx = span.ctx;
-            const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, {
-              taskId: task.id,
-              goalId: task.goalId,
-              ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-              step,
-              ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
-            });
+            const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step));
             if (stepGuard.decision !== 'allow') {
               const haltCode = stepGuard.code ?? 'STEP_DENIED';
               if (haltCode === HALT_LEASE_LOST) {
@@ -981,13 +1322,22 @@ export const harnessKit: KitDefinition = {
         if (synthesized) return synthesized;
       }
 
+      await persistUsageCheckpointBestEffort(ctx);
       return tasks.transitionTask(ctx, task.id, 'halted', {
         haltCode: HALT_MAX_STEPS_EXCEEDED,
-        haltReason: `Task reached harness maxSteps (${maxSteps}).`,
+        haltReason: `Task reached harness maxSteps (${effectiveMaxSteps}).`,
       });
     };
 
-    const executorPort: ExecutorPort = { executeTask };
+    const executorPort: ExecutorPort = {
+      executeTask,
+      registerAgentDef,
+      getAgentDef,
+      listAgentDefs,
+      setActiveAgentDef,
+      getActiveAgentDef,
+      getRunManifest,
+    };
 
     return {
       ports: { [EXECUTOR_PORT]: executorPort },
