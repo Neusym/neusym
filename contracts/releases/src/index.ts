@@ -24,6 +24,8 @@ export const CODE_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as c
 export const CODE_RELEASE_GATE_BLOCKED = 'RELEASE_GATE_BLOCKED' as const;
 export const CODE_EVAL_GATE_REQUIRED = 'EVAL_GATE_REQUIRED' as const;
 export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
+/** Error code thrown when `rollback` names a release that was never active (a candidate or a blocked release). */
+export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 
 export type ReleaseState = 'candidate' | 'active' | 'blocked' | 'superseded' | 'rolled_back' | 'revoked';
 
@@ -66,6 +68,12 @@ export interface ReleaseRecord {
   readonly minCompatibleVersion: number;
   readonly description?: string;
   readonly gate?: ReleaseGateVerdict;
+  /**
+   * The suite and criteria this release is judged by, recorded when it is first evaluated. Later
+   * evaluations of other suites never overwrite its verdict, and re-judging uses these criteria
+   * rather than the workspace defaults.
+   */
+  readonly gateCriteria?: ReleaseGateCriteria;
   readonly previousReleaseId?: string;
   readonly revokeReason?: string;
   readonly createdAt: string;
