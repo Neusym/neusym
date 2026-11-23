@@ -31,6 +31,11 @@ export interface SourceDocRecord {
   readonly title?: string;
   readonly content: string;
   readonly contentHash: string;
+  /**
+   * The `contentHash` whose chunks are in `index@1`. Behind `contentHash` when indexing failed after
+   * the source was saved; ingesting the same content again indexes it then (review #80).
+   */
+  readonly indexedContentHash?: string;
   readonly version: number;
   readonly status: 'active' | 'deleted';
   readonly chunkCount: number;
