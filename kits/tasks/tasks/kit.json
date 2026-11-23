@@ -9,7 +9,8 @@
   ],
   "requires": [],
   "optional": [
-    "executor@1"
+    "executor@1",
+    "operations@1"
   ],
   "owns": [
     "task",
@@ -62,7 +63,8 @@
     "listens": [
       "signal.resolved",
       "kill_switch.changed",
-      "budget.exceeded"
+      "budget.exceeded",
+      "operation.changed"
     ],
     "delivery": {
       "startAt": "latest"

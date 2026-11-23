@@ -10,6 +10,14 @@ import {
 } from '@nsym/contract-budget';
 import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
+  EVENT_OPERATION_CHANGED,
+  OPERATIONS_CONTRACT,
+  OPERATIONS_EVENTS,
+  OPERATIONS_PORT,
+  type OperationChangedPayload,
+  type OperationsPort,
+} from '@nsym/contract-operations';
+import {
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -148,9 +156,9 @@ const TASK_RUN_SPAN = 'task.run';
 export const tasksKit: KitDefinition = {
   manifest: TASKS_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT],
+    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT, OPERATIONS_CONTRACT],
     points: TASKS_POINTS,
-    events: [...TASKS_EVENTS, ...BUDGET_EVENTS],
+    events: [...TASKS_EVENTS, ...BUDGET_EVENTS, ...OPERATIONS_EVENTS],
   },
   create(handles) {
     let registeredExecutor: TaskExecutorFn | undefined;
@@ -905,6 +913,28 @@ export const tasksKit: KitDefinition = {
          * wakes as its consumers; a repeated delivery wakes only those (if one was not woken yet),
          * never a task that parked on the same kind and ref afterwards.
          */
+        // review #46: a task waits in `reconciling` while an operation it started has an unknown
+        // outcome. When the last such operation is settled (an operator reconciled it), the task is
+        // queued again, so its run resumes and finishes (and its reservation is released then) instead
+        // of staying parked with a running run until someone moves it by hand.
+        [EVENT_OPERATION_CHANGED]: async (ev, ctx) => {
+          const changed = (ev.payload ?? {}) as Partial<OperationChangedPayload>;
+          if (typeof changed.taskId !== 'string') return;
+          if (changed.status !== 'CONFIRMED' && changed.status !== 'REJECTED') return;
+          const operations = handles.getPort<OperationsPort>(OPERATIONS_PORT);
+          if (!operations) return;
+          const task = (await handles.storeFor(ctx).get<TaskRecord>('tasks', changed.taskId))?.data;
+          if (task?.status !== 'reconciling') return;
+          const ops = await operations.listOperations(ctx, { taskId: changed.taskId });
+          if (ops.some((op) => op.status === 'UNKNOWN' || op.status === 'PREPARED')) return;
+          try {
+            await applyTransition(ctx, changed.taskId, 'queued', {}, undefined, ['reconciling']);
+          } catch (err) {
+            // Moved on meanwhile (resumed or halted by hand, or by a concurrent delivery): leave it.
+            if ((err as { code?: unknown }).code !== TASK_STATUS_CHANGED) throw err;
+          }
+        },
+
         [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
           const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
           if (typeof signal.kind !== 'string' || typeof signal.ref !== 'string') return;
