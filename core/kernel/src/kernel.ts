@@ -421,6 +421,8 @@ export class Kernel {
   private deliveryStarted = false;
   private stopping = false;
   private booted = false;
+  /** Set once stop() ran: engines are closed and registrations stay behind, so this kernel never boots again (review #10). */
+  private stopped = false;
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.engines.get('store');
@@ -618,6 +620,12 @@ export class Kernel {
 
   async boot(): Promise<this> {
     if (this.booted) return this;
+    if (this.stopped) {
+      throw Object.assign(
+        new Error('This kernel was stopped and cannot boot again: its engines are closed. Boot a new kernel.'),
+        { code: 'KERNEL_STOPPED' }
+      );
+    }
     this.stopping = false;
 
     // 1. Register declared collections on store
@@ -856,6 +864,7 @@ export class Kernel {
       await attempt(() => inst?.close?.());
     }
     this.booted = false;
+    this.stopped = true;
     this.deliveryStarted = false;
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or engines failed to stop.`);

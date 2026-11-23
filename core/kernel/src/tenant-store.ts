@@ -343,9 +343,7 @@ export function createSystemStoreView(store: StoreSlot, scope?: KitDataScope): S
     getRecoveryMode(): Promise<RecoveryMode> {
       return store.getRecoveryMode();
     },
-    async setRecoveryMode(mode: RecoveryMode): Promise<void> {
-      assertNotInGuardPhase('setRecoveryMode');
-      return store.setRecoveryMode(mode);
-    },
+    // review #9: no setRecoveryMode here. Recovery mode blocks every tenant's writes: it is the
+    // host's to set (after a restore), never a kit's, even one granted cross-tenant state.
   });
 }
