@@ -1,5 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -251,5 +260,95 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  const ok = (timedOut = false) => ({
+    exitCode: timedOut ? null : 0,
+    stdout: '',
+    stderr: '',
+    stdoutTruncated: false,
+    stderrTruncated: false,
+    timedOut,
+  });
+
+  it('review #35: never extracts patches from a timed-out run', async () => {
+    const runner = createDockerRunnerEngine({
+      execFn: async (_args, { workDir }) => {
+        writeFileSync(join(workDir, 'half-written.txt'), 'partial', 'utf8');
+        return ok(true);
+      },
+    });
+    const res = await runner.exec({ command: 'node', extractPatch: true });
+    assert.equal(res.timedOut, true);
+    assert.equal(res.patches, undefined);
+  });
+
+  it('review #35: a timed-out run returns only after its container is removed', async () => {
+    const binDir = mkdtempSync(join(tmpdir(), 'nsym-fake-docker-'));
+    const marker = join(binDir, 'removed');
+    const savedPath = process.env.PATH;
+    // `run` hangs until killed; `rm -f` takes a moment, then records that the container is gone.
+    writeFileSync(
+      join(binDir, 'docker'),
+      `#!/bin/sh\nif [ "$1" = "rm" ]; then sleep 0.4; touch "${marker}"; exit 0; fi\nexec sleep 30\n`,
+      { mode: 0o755 }
+    );
+    try {
+      process.env.PATH = `${binDir}:${savedPath ?? ''}`;
+      const runner = createDockerRunnerEngine();
+      const res = await runner.exec({ command: 'node', timeoutMs: 100, extractPatch: true });
+      assert.equal(res.timedOut, true);
+      assert.equal(existsSync(marker), true, 'exec returned before the container was removed');
+      assert.equal(res.patches, undefined);
+    } finally {
+      process.env.PATH = savedPath;
+      rmSync(binDir, { recursive: true, force: true });
+    }
+  });
+
+  it('review #36: an oversized file is reported as truncated without being read', async () => {
+    const runner = createDockerRunnerEngine({
+      maxPatchFileBytes: 16,
+      execFn: async (_args, { workDir }) => {
+        // Past what readFileSync can load at all; sparse, so it costs no disk.
+        const big = join(workDir, 'huge.bin');
+        writeFileSync(big, '');
+        truncateSync(big, 2 ** 31 + 1);
+        // A changed oversized baseline file is hashed in chunks and reported as truncated;
+        // kept.txt (oversized, unchanged) must not be.
+        writeFileSync(join(workDir, 'edited.txt'), 'z'.repeat(64), 'utf8');
+        writeFileSync(join(workDir, 'small.txt'), 'ok', 'utf8');
+        return ok();
+      },
+    });
+    const res = await runner.exec({
+      command: 'node',
+      files: { 'kept.txt': 'x'.repeat(64), 'edited.txt': 'y'.repeat(64) },
+      extractPatch: true,
+    });
+    assert.deepEqual(
+      res.patches?.map((p) => `${p.kind}:${p.path}`),
+      ['added:small.txt']
+    );
+    assert.equal(res.patchesTruncated, true);
+
+    const unchanged = await createDockerRunnerEngine({
+      maxPatchFileBytes: 16,
+      execFn: async () => ok(),
+    }).exec({ command: 'node', files: { 'kept.txt': 'x'.repeat(64) }, extractPatch: true });
+    assert.deepEqual(unchanged.patches, []);
+    assert.equal(unchanged.patchesTruncated, undefined);
+  });
+
+  it('review #43: a non-finite output limit falls back to the default instead of disabling it', async () => {
+    const seen: number[] = [];
+    const runner = createDockerRunnerEngine({
+      execFn: async (_args, { maxOutputBytes, timeoutMs }) => {
+        seen.push(maxOutputBytes, timeoutMs);
+        return ok();
+      },
+    });
+    await runner.exec({ command: 'node', maxOutputBytes: Number.NaN, timeoutMs: Number.NaN });
+    assert.ok(seen.every((n) => Number.isFinite(n) && n > 0), `limits passed: ${seen.join(', ')}`);
   });
 });

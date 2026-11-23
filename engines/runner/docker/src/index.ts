@@ -1,16 +1,22 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -46,6 +52,8 @@ const DEFAULT_MEMORY = '256m';
 const DEFAULT_CPUS = 1;
 const DEFAULT_PIDS_LIMIT = 128;
 const DEFAULT_TMPFS_SIZE = '64m';
+/** How long a timed-out run waits for `docker rm -f` before it returns anyway. */
+const CONTAINER_REMOVAL_WAIT_MS = 30_000;
 const SIZE_SPEC_RE = /^[1-9][0-9]*[bBkKmMgG]?$/;
 let containerSeq = 0;
 
@@ -80,6 +88,10 @@ export interface DockerRunnerOptions {
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
   /** Optional test injection replacing the `docker` CLI subprocess call. */
   execFn?: DockerExecFn;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
 function sha256(buf: Buffer): string {
@@ -283,6 +295,47 @@ function hasIgnoredSegment(
   return false;
 }
 
+/** Files larger than this are never hashed for patch extraction; a change to one is reported as truncated. */
+const MAX_PATCH_HASH_SCAN_BYTES = 268_435_456;
+const PATCH_HASH_CHUNK_BYTES = 1_048_576;
+
+/**
+ * Reads a workspace file that `lstat` reported as `st`, for patch extraction. It never follows a
+ * symlink swapped in after the `lstat` (O_NOFOLLOW, then the same device and inode), and never
+ * loads more than `maxBytes`: a larger file is hashed in chunks (up to MAX_PATCH_HASH_SCAN_BYTES)
+ * so an unchanged one is still recognised. Returns `undefined` when the path no longer names that
+ * file; `hash` is absent when the file is too large to hash.
+ */
+function readPatchFile(
+  full: string,
+  st: Stats,
+  maxBytes: number
+): { readonly hash?: string; readonly content?: Buffer } | undefined {
+  let fd: number;
+  try {
+    fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return undefined;
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.ino !== st.ino || fst.dev !== st.dev) return undefined;
+    if (fst.size <= maxBytes) {
+      const content = readFileSync(fd);
+      return content.byteLength <= maxBytes ? { hash: sha256(content), content } : { hash: sha256(content) };
+    }
+    if (fst.size > MAX_PATCH_HASH_SCAN_BYTES) return {};
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(PATCH_HASH_CHUNK_BYTES);
+    for (let n = readSync(fd, chunk, 0, chunk.length, null); n > 0; n = readSync(fd, chunk, 0, chunk.length, null)) {
+      hash.update(chunk.subarray(0, n));
+    }
+    return { hash: hash.digest('hex') };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function collectPatchDiff(options: {
   workDir: string;
   baselineHashes: ReadonlyMap<string, string>;
@@ -312,12 +365,17 @@ function collectPatchDiff(options: {
       } else if (st.isFile()) {
         seenFiles.add(rel);
         const prevHash = baselineHashes.get(rel);
-        const buf = readFileSync(full);
-        const currHash = sha256(buf);
-        if (prevHash !== undefined && currHash === prevHash) {
+        // A new file over the per-file limit is never read (review #36).
+        if (prevHash === undefined && st.size > maxPatchFileBytes) {
+          budget.truncated = true;
           continue;
         }
-        if (buf.byteLength > maxPatchFileBytes || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
+        const read = readPatchFile(full, st, maxPatchFileBytes);
+        if (read?.hash !== undefined && prevHash !== undefined && read.hash === prevHash) {
+          continue;
+        }
+        const buf = read?.content;
+        if (buf === undefined || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
           budget.truncated = true;
           continue;
         }
@@ -391,18 +449,30 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     const nameIdx = dockerArgs.indexOf('--name');
     const containerName = nameIdx >= 0 ? dockerArgs[nameIdx + 1] : undefined;
 
+    // Killing the CLI child does not stop the container: until `docker rm -f` has finished, the
+    // container can still write into the bind-mounted workspace. The result (and with it workspace
+    // cleanup) waits for the removal, bounded so a hung daemon cannot hold the run forever (review #35).
+    let containerGone: Promise<void> = Promise.resolve();
     const timer = setTimeout(() => {
       timedOut = true;
       if (containerName) {
-        try {
-          const killer = spawn('docker', ['rm', '-f', containerName], {
-            shell: false,
-            stdio: 'ignore',
-          });
-          killer.on('error', () => undefined);
-        } catch {
-          // Best-effort daemon container cleanup before killing CLI child.
-        }
+        containerGone = new Promise<void>((done) => {
+          const bound = setTimeout(done, CONTAINER_REMOVAL_WAIT_MS);
+          const finish = (): void => {
+            clearTimeout(bound);
+            done();
+          };
+          try {
+            const killer = spawn('docker', ['rm', '-f', containerName], {
+              shell: false,
+              stdio: 'ignore',
+            });
+            killer.once('error', finish);
+            killer.once('close', finish);
+          } catch {
+            finish();
+          }
+        });
       }
       child.kill('SIGKILL');
     }, timeoutMs);
@@ -413,14 +483,16 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     });
     child.once('close', (code) => {
       clearTimeout(timer);
-      resolvePromise({
-        exitCode: code,
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-        stdoutTruncated,
-        stderrTruncated,
-        timedOut,
-      });
+      void containerGone.then(() =>
+        resolvePromise({
+          exitCode: code,
+          stdout: Buffer.concat(outChunks).toString('utf8'),
+          stderr: Buffer.concat(errChunks).toString('utf8'),
+          stdoutTruncated,
+          stderrTruncated,
+          timedOut,
+        })
+      );
     });
   });
 
@@ -505,8 +577,12 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
       registerMounts(wsSpec?.mounts, false);
       registerMounts(request.mounts, true);
 
-      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTimeoutMs));
-      const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+      // A non-finite limit (NaN, Infinity) falls back to the default instead of disabling it (review #43).
+      const timeoutMs = Math.max(
+        1,
+        Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+      );
+      const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
       const workDir = mkdtempSync(join(tmpdir(), 'nsym-docker-run-'));
       const startedMs = Date.now();
 
@@ -571,7 +647,10 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         });
 
         const outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
-        const patchResult = request.extractPatch
+        // A timed-out run's workspace is not trusted for patches: the container may have been
+        // stopped mid-write, or not at all if its removal failed (review #35).
+        const patchResult =
+          request.extractPatch && !outcome.timedOut
           ? collectPatchDiff({
               workDir,
               baselineHashes,
