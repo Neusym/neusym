@@ -292,6 +292,18 @@
     },
     {
       "path": "../kits/collaboration/workspace-ui"
+    },
+    {
+      "path": "../kits/knowledge/memory-consolidation"
+    },
+    {
+      "path": "../kits/knowledge/knowledge-graph"
+    },
+    {
+      "path": "../kits/knowledge/search-graph"
+    },
+    {
+      "path": "../kits/tools/simulation"
     }
   ],
   "include": [
