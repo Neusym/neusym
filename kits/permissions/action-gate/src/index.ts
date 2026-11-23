@@ -7,8 +7,10 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import {
+  CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
   EVENT_GRANT_ISSUED,
   EVENT_GRANT_REVOKED,
+  EVENT_STANDING_SEAL_CHANGED,
   GRANTS_CONTRACT,
   GRANTS_EVENTS,
   GRANTS_PORT,
@@ -19,6 +21,7 @@ import {
   type GrantsPort,
   type IssueGrantInput,
   type IssueStandingSealInput,
+  type StandingSealChangedPayload,
   type StandingSealRecord,
 } from '@nsym/contract-grants';
 import { DELEGATION_POINTS, type DelegationSpawnInput } from '@nsym/contract-delegation';
@@ -47,6 +50,19 @@ function isCasConflict(err: unknown): boolean {
 
 function matchesTool(tools: readonly string[], toolName: string): boolean {
   return tools.includes('*') || tools.includes(toolName);
+}
+
+/** The `standing_seal.changed` event for `seal`: ids, label, policy and coverage, nothing else. */
+function sealChangedEvent(ctx: RuntimeContext, seal: StandingSealRecord, action: 'issued' | 'revoked') {
+  const payload: StandingSealChangedPayload = {
+    sealId: seal.id,
+    action,
+    workKind: seal.workKind,
+    policyVersion: seal.policyVersion,
+    tools: seal.tools,
+    effects: seal.effects,
+  };
+  return { type: EVENT_STANDING_SEAL_CHANGED, source: ACTION_GATE_KIT.id, traceId: ctx.traceId, payload };
 }
 
 export const actionGateKit: KitDefinition = {
@@ -223,17 +239,32 @@ export const actionGateKit: KitDefinition = {
       },
 
       async issueStandingSeal(ctx: RuntimeContext, input: IssueStandingSealInput): Promise<StandingSealRecord> {
+        const workKind = typeof input.workKind === 'string' ? input.workKind.trim() : '';
+        if (workKind.length === 0) throw new Error('A standing seal needs a non-empty workKind label.');
+        if (!Array.isArray(input.tools) || input.tools.length === 0 || input.tools.some((t) => typeof t !== 'string' || t.length === 0)) {
+          throw new Error('A standing seal needs at least one tool name.');
+        }
+        const effects: ActionEffectKind[] = input.effects && input.effects.length > 0 ? [...new Set(input.effects)] : ['execute'];
+        // contract review #5: a commit is authorized by a person, through the single-use grant an
+        // approval issues; a standing policy never stands in for that.
+        if (effects.includes('commit')) {
+          throw Object.assign(
+            new Error('A standing seal cannot cover "commit": commits are authorized by a person through an approval.'),
+            { code: CODE_STANDING_SEAL_COMMIT_FORBIDDEN }
+          );
+        }
         const store = handles.storeFor(ctx);
         const id = input.id?.trim() || handles.ids.next('seal');
         const now = ctx.nowIso();
         const record: StandingSealRecord = {
           id,
           tenantId: ctx.tenantId,
-          workKind: input.workKind,
+          workKind,
           policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
           tools: [...input.tools],
-          effects: input.effects && input.effects.length > 0 ? [...input.effects] : ['execute'],
+          effects,
           active: true,
+          ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -247,6 +278,7 @@ export const actionGateKit: KitDefinition = {
               expectedVersion: 0,
             },
           ],
+          events: [sealChangedEvent(ctx, record, 'issued')],
         });
         return record;
       },
@@ -255,6 +287,7 @@ export const actionGateKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const existing = await store.get<StandingSealRecord>(SEALS_COLLECTION, sealId);
         if (!existing) throw new Error(`Standing seal "${sealId}" not found.`);
+        if (!existing.data.active) return existing.data;
         const updated: StandingSealRecord = { ...existing.data, active: false, updatedAt: ctx.nowIso() };
         await store.commit({
           writes: [
@@ -266,6 +299,7 @@ export const actionGateKit: KitDefinition = {
               expectedVersion: existing.version,
             },
           ],
+          events: [sealChangedEvent(ctx, updated, 'revoked')],
         });
         return updated;
       },
@@ -390,9 +424,13 @@ export const actionGateKit: KitDefinition = {
               index: 'by_tenant',
               values: [ctx.tenantId],
             });
-            const matchedSeal = seals.find(
-              (s) => s.data.active && matchesTool(s.data.tools, proposal.toolName) && s.data.effects.includes(proposal.effect)
-            );
+            // contract review #5: never for a commit, whatever an older seal record lists.
+            const matchedSeal =
+              proposal.effect === 'commit'
+                ? undefined
+                : seals.find(
+                    (s) => s.data.active && matchesTool(s.data.tools, proposal.toolName) && s.data.effects.includes(proposal.effect)
+                  );
             if (matchedSeal) {
               return { decision: 'allow' };
             }

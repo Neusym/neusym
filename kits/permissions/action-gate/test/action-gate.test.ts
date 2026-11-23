@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildGrantsContractCases,
+  CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
+  EVENT_STANDING_SEAL_CHANGED,
   GRANTS_PORT,
   type GrantsPort,
 } from '@nsym/contract-grants';
@@ -127,6 +129,53 @@ describe('@nsym/kit-action-gate (standalone isolation & grants@1 contract)', () 
       assert.equal(revoked.decision, 'deny');
       assert.equal(revoked.code, 'GRANT_REVOKED');
       assert.ok(grant.id !== refundGrant.id);
+    } finally {
+      await h.stop();
+    }
+  });
+  it('contract review #5: a standing seal never authorizes a commit, and its issue and revoke are on the log', async () => {
+    const h = await bootKitInIsolation(actionGateKit, {
+      level: 'execute',
+      engineDefinitions: engines(),
+      kitConfig: { standingSealMode: 'enforce' },
+    });
+    try {
+      const op = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'operator' });
+      const agent = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-7' });
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const authorize = (toolName: string, effect: 'execute' | 'commit') =>
+        h.kernel.runGuards(POINT_ACTION_AUTHORIZE, agent, { toolName, effect, args: {} });
+
+      await assert.rejects(
+        grants.issueStandingSeal(op, { workKind: 'nightly-report', tools: ['bank.pay'], effects: ['execute', 'commit'] }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_STANDING_SEAL_COMMIT_FORBIDDEN
+      );
+      const seal = await grants.issueStandingSeal(op, { workKind: 'nightly-report', tools: ['crm.update', 'bank.pay'] });
+      assert.equal((await authorize('crm.update', 'execute')).decision, 'allow');
+
+      // A seal record written before this rule (listing commit) still never authorizes a commit.
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'standing_seals',
+            id: 'legacy-seal',
+            data: { ...seal, id: 'legacy-seal', effects: ['execute', 'commit'] },
+            expectedVersion: 0,
+          },
+        ],
+      });
+      assert.notEqual((await authorize('bank.pay', 'commit')).decision, 'allow');
+
+      await grants.revokeStandingSeal(op, seal.id);
+      const changes = (await h.store.readEvents({ tenantId: 'tenant-a' }))
+        .filter((e) => e.type === EVENT_STANDING_SEAL_CHANGED)
+        .map((e) => [(e.payload as { sealId: string }).sealId, (e.payload as { action: string }).action]);
+      assert.deepEqual(changes, [
+        [seal.id, 'issued'],
+        [seal.id, 'revoked'],
+      ]);
     } finally {
       await h.stop();
     }

@@ -71,7 +71,8 @@
   "events": {
     "publishes": [
       "grant.issued",
-      "grant.revoked"
+      "grant.revoked",
+      "standing_seal.changed"
     ],
     "listens": [
       "goal.revised"
