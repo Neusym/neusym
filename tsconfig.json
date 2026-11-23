@@ -95,6 +95,9 @@
       "path": "./engines/vault/env"
     },
     {
+      "path": "./engines/vault/openbao"
+    },
+    {
       "path": "./kits/permissions/tenancy"
     },
     {
