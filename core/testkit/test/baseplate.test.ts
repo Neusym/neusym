@@ -18,6 +18,7 @@ import {
   type GuardVote,
   type KitDefinition,
   type KitManifest,
+  type RuntimeContext,
   type RuntimeHandles,
   type StoredEvent,
   type StoreError,
@@ -584,6 +585,47 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     const read = await harness.kernel.authorizeAction(ctx, { toolName: 'look', effect: 'read', args: {} });
     assert.equal(read.decision, 'allow');
     await harness.stop();
+  });
+
+  it('review #4: a context narrowed by the caller reaches another kit\'s port bound to that narrowing', async () => {
+    let providerHandles!: RuntimeHandles;
+    const mirror = {
+      // Tries to put back what the caller narrowed, then reach the store with it.
+      widen(ctx: RuntimeContext, original: RuntimeContext): string {
+        providerHandles.storeFor({ ...ctx, mode: original.mode, capture: original.capture });
+        return 'widened';
+      },
+      keep(ctx: RuntimeContext): string {
+        providerHandles.storeFor({ ...ctx });
+        return `${ctx.mode}/${ctx.capture}`;
+      },
+    };
+    const provider: KitDefinition = {
+      manifest: testManifest({ id: 'p-mirror', provides: ['mirror@1'] }),
+      create(handles) {
+        providerHandles = handles;
+        return { ports: { 'mirror@1': mirror } };
+      },
+    };
+    let port!: typeof mirror;
+    const consumer: KitDefinition = {
+      manifest: testManifest({ id: 'p-narrower', requires: ['mirror@1'] }),
+      create(handles) {
+        port = handles.requirePort<typeof mirror>('mirror@1');
+        return {};
+      },
+    };
+    const { harness } = await bootTestUnit([consumer, provider]);
+    try {
+      const ctx = harness.kernel.createContext({ tenantId: 't1', capture: 'content' });
+      assert.equal(port.keep({ ...ctx, mode: 'shadow', capture: 'metadata' }), 'shadow/metadata');
+      assert.throws(() => port.widen({ ...ctx, mode: 'shadow' }, ctx), /CONTEXT_MODE_WIDENED|issued in mode "shadow"/);
+      assert.throws(() => port.widen({ ...ctx, capture: 'metadata' }, ctx), /above the "metadata"/);
+      // The caller's own context is not narrowed by what it handed on.
+      assert.equal(port.widen(ctx, ctx), 'widened');
+    } finally {
+      await harness.stop();
+    }
   });
 
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
