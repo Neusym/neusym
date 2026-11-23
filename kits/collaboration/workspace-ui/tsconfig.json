@@ -1,0 +1,50 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/approvals"
+    },
+    {
+      "path": "../../../contracts/diagnostics"
+    },
+    {
+      "path": "../../../contracts/goals"
+    },
+    {
+      "path": "../../../contracts/operations"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../contracts/telemetry"
+    },
+    {
+      "path": "../../../contracts/workspace-ui"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    },
+    {
+      "path": "../../../engines/telemetry/memory"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

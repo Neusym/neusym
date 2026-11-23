@@ -17,8 +17,28 @@
     "diagnostics@1",
     "telemetry@1"
   ],
-  "owns": [],
-  "collections": [],
+  "owns": [
+    "ui_task_activity"
+  ],
+  "collections": [
+    {
+      "name": "ui_task_activity",
+      "indexes": [
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        }
+      ]
+    }
+  ],
   "runs": [],
   "contributes": [],
   "events": {
@@ -30,6 +50,12 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "maxActivityPerTask": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 20
+      }
+    }
   }
 }

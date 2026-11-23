@@ -312,6 +312,9 @@
     },
     {
       "path": "./kits/knowledge/retrieval"
+    },
+    {
+      "path": "./kits/collaboration/workspace-ui"
     }
   ]
 }
