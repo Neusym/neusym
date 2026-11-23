@@ -1,21 +1,17 @@
-import { dirname, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { selectSpans, type SpanQuery, type TelemetryEngine } from '@nsym/contract-telemetry';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { bootKernel, type DeliveryIssue, type Kernel } from '@nsym/kernel';
 import {
-  loadConnectorDefinition,
   loadEnginesFromProfile,
   loadKitDefinition,
-  loadPackManifest,
   loadProfileBySpec,
   loadWorkspaceConfig,
+  loadWorkspacePackConnectors,
 } from '@nsym/loader';
 import {
-  compareWorkspaceLevel,
-  validateConfig,
-  validateConfigSchemaDefaults,
   type BusDeliveryFailure,
   type BusDeliveryReport,
   type CaptureLevel,
@@ -169,40 +165,16 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       intake.registerTrustedProducer('cli', cliProducerToken);
     }
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
-    for (const packRel of ws.packs ?? []) {
-      const packPath = resolve(wsDir, packRel);
-      const pack = loadPackManifest(packPath);
-      if (pack.minLevel && compareWorkspaceLevel(kernel.plan.level, pack.minLevel) < 0) {
-        throw new Error(
-          `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${kernel.plan.level}".`
-        );
-      }
-      for (const reqPort of pack.needsPorts ?? []) {
-        if (!kernel.plan.portProviders.has(reqPort)) {
-          throw new Error(
-            `Pack "${pack.id}" requires port "${reqPort}", which has no provider in this workspace.`
-          );
-        }
-      }
-      for (const spec of Object.values(pack.connectors ?? {})) {
-        const connector = await loadConnectorDefinition<ToolDefinition>(spec, dirname(packPath), fallbackDirs);
-        const defaultErrors = validateConfigSchemaDefaults(
-          connector.manifest.configSchema,
-          `${connector.manifest.id}.configSchema`
-        );
-        if (defaultErrors.length > 0) {
-          throw new Error(
-            `Invalid connector configSchema for "${connector.manifest.id}": ${defaultErrors.join('; ')}`
-          );
-        }
-        const cfgRes = validateConfig(connector.manifest.configSchema, {}, `${connector.manifest.id}.config`);
-        if (!cfgRes.ok) {
-          throw new Error(
-            `Invalid config for connector "${connector.manifest.id}": ${cfgRes.errors.join('; ')}`
-          );
-        }
-        for (const tool of await connector.create(cfgRes.value)) tools?.registerTool(tool);
-      }
+    const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
+      workspaceDir: wsDir,
+      level: kernel.plan.level,
+      portProviders: kernel.plan.portProviders,
+      packs: ws.packs,
+      connectorConfigs: ws.connectorConfigs,
+      fallbackDirs,
+    });
+    for (const tool of packTools) {
+      tools?.registerTool(tool);
     }
   } catch (err) {
     await kernel.stop();

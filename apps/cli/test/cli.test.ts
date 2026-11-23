@@ -5,6 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import type { StoredEvent } from '@nsym/sdk';
 import { executeCommand, openWorkspace, planWorkspaceDir, runCli, type WorkspaceSession } from '../src/index.js';
@@ -475,6 +476,113 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
 
       // Unknown CLI flags fail loudly instead of silently returning unfiltered data
       await assert.rejects(() => runCli(['runs', dir, '--categry', 'loop'], repoRoot), /Unknown option "--categry"/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates and passes connectorConfigs at plan and openWorkspace, and resolves relative runner workspaces', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-conn-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const baseWs = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+
+      // 1. Valid connectorConfigs: simulateStaleData=true flows into connector-demo so demo_inspect is quarantined
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'connector-demo': { simulateStaleData: true } } }, null, 2)
+      );
+      const planned = await planWorkspaceDir(dir, repoRoot);
+      assert.equal(planned.level, 'review');
+
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot });
+      try {
+        const tools = session.port<ToolsPort>(TOOLS_PORT)!;
+        const res = await tools.invoke(session.newContext(), {
+          toolName: 'demo_inspect',
+          args: { itemId: 'item-1' },
+        });
+        assert.equal(res.status, 'quarantined');
+        assert.equal(res.code, 'STALE_CONNECTOR_PAYLOAD');
+      } finally {
+        await session.close();
+      }
+
+      // 2. Unknown connector id in connectorConfigs fails both plan and boot
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'unknown-connector': { foo: 1 } } }, null, 2)
+      );
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /Config supplied for connector "unknown-connector"/);
+      await assert.rejects(() => openWorkspace(dir, { fallbackRoot: repoRoot }), /Config supplied for connector "unknown-connector"/);
+
+      // 3. Invalid key/type in connectorConfigs["connector-demo"] fails both plan and boot
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'connector-demo': { bogusFlag: true } } }, null, 2)
+      );
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /unknown config key/i);
+      await assert.rejects(() => openWorkspace(dir, { fallbackRoot: repoRoot }), /unknown config key/i);
+
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'connector-demo': { simulateStaleData: 'yes' } } }, null, 2)
+      );
+      await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /expected boolean/i);
+      await assert.rejects(() => openWorkspace(dir, { fallbackRoot: repoRoot }), /expected boolean/i);
+
+      // 4. Relative runner workspace baseDir and allowedMountRoots resolve against the workspace directory
+      const repoTree = join(dir, 'repo-src');
+      mkdirSync(repoTree, { recursive: true });
+      writeFileSync(join(repoTree, 'marker.txt'), 'relative-ws-ok', 'utf8');
+      const draftKits = [
+        ...(baseWs.kits as string[]),
+        '@nsym/kit-goals@0.1.0',
+        '@nsym/kit-artifacts@0.1.0',
+        '@nsym/kit-validators@0.1.0',
+        '@nsym/kit-completion-gate@0.1.0',
+        '@nsym/kit-sandbox@0.1.0',
+      ];
+      writeFileSync(
+        wsPath,
+        JSON.stringify(
+          {
+            ...baseWs,
+            level: 'draft',
+            kits: draftKits,
+            bindingOverrides: {
+              runner: {
+                config: {
+                  testOnly: true,
+                  allowedMountRoots: ['.'],
+                  workspaces: {
+                    project: { baseDir: './repo-src' },
+                  },
+                },
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+      const draftSession = await openWorkspace(dir, { fallbackRoot: repoRoot });
+      try {
+        const tools = draftSession.port<ToolsPort>(TOOLS_PORT)!;
+        const execRes = await tools.invoke(draftSession.newContext(), {
+          toolName: 'sandbox.exec',
+          args: {
+            workspace: 'project',
+            command: process.execPath,
+            args: ['-e', "console.log(require('node:fs').readFileSync('marker.txt','utf8'))"],
+          },
+        });
+        assert.equal(execRes.status, 'ok');
+        assert.equal((execRes.data?.stdout as string).trim(), 'relative-ws-ok');
+      } finally {
+        await draftSession.close();
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

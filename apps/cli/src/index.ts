@@ -9,18 +9,17 @@ import { planWorkspace } from '@nsym/kernel';
 import {
   loadEngineManifestByPackage,
   loadKitManifestByPackage,
-  loadPackManifest,
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspaceContracts,
   mergeProfileBinding,
+  planWorkspacePacks,
   resolvePackageEntry,
   selectNeededEnginePorts,
 } from '@nsym/loader';
 import {
   CAPTURE_LEVELS,
   SPAN_DETAILS,
-  compareWorkspaceLevel,
   isCaptureLevel,
   isSpanDetail,
   validateConfig,
@@ -129,22 +128,15 @@ export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: stri
     levelRules: PLATFORM_LEVEL_RULES,
   });
 
-  // Verify product packs against ports and level (Rule 4: packs never name kit ids)
-  for (const packRel of ws.packs ?? []) {
-    const pack = loadPackManifest(resolve(wsDir, packRel));
-    if (pack.minLevel && compareWorkspaceLevel(plan.level, pack.minLevel) < 0) {
-      throw new Error(
-        `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${plan.level}".`
-      );
-    }
-    for (const reqPort of pack.needsPorts) {
-      if (!plan.portProviders.has(reqPort)) {
-        throw new Error(
-          `Pack "${pack.id}" requires port "${reqPort}", which has no provider in this workspace.`
-        );
-      }
-    }
-  }
+  // Verify product packs and connector configs against ports and level (Rule 4: packs never name kit ids)
+  planWorkspacePacks({
+    workspaceDir: wsDir,
+    level: plan.level,
+    portProviders: plan.portProviders,
+    packs: ws.packs,
+    connectorConfigs: ws.connectorConfigs,
+    fallbackDirs,
+  });
 
   return {
     profile: plan.profile.id,
