@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, PortContract } from '@nsym/sdk';
+import type { EngineInstance, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INDEX_PORT = 'index@1' as const;
@@ -33,6 +33,38 @@ export interface IndexScopeFilter {
   readonly actorId?: string;
   readonly activeScopeIds?: readonly string[];
   readonly revoked?: boolean;
+}
+
+/** What `resolveIndexScopeFilter` reads from `scopes@1` (structural, so this contract needs no dependency on it). */
+export interface ActorScopeSource {
+  listActorScopes(
+    ctx: RuntimeContext,
+    actorId: string
+  ): Promise<readonly { readonly id: string; readonly revoked: boolean }[]>;
+}
+
+/**
+ * The scope filter for a read made by `ctx`, derived only from the scopes recorded for its actor.
+ * `narrowTo` (a caller-supplied list, such as a tool argument) can only drop scopes from that set,
+ * never add one: an actor with no recorded scopes, or a context with no actor, cannot claim scopes
+ * by naming them. With no actor the result is `undefined`, which reads only unrestricted documents.
+ */
+export async function resolveIndexScopeFilter(
+  scopes: ActorScopeSource,
+  ctx: RuntimeContext,
+  narrowTo?: readonly string[]
+): Promise<IndexScopeFilter | undefined> {
+  if (!ctx.actorId) return undefined;
+  const actorScopes = await scopes.listActorScopes(ctx, ctx.actorId);
+  const active = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
+  if (actorScopes.length > 0 && active.length === 0) {
+    return { actorId: ctx.actorId, activeScopeIds: [], revoked: true };
+  }
+  const activeScopeIds =
+    narrowTo !== undefined && narrowTo.length > 0
+      ? active.filter((id) => narrowTo.includes(id))
+      : active;
+  return { actorId: ctx.actorId, activeScopeIds, revoked: false };
 }
 
 export interface IndexSearchQuery {
