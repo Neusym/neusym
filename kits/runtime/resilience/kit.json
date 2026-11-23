@@ -5,7 +5,6 @@
     "minLevel": "review",
     "capabilities": {
       "store@1": [
-        "durable",
         "fencing"
       ]
     }
@@ -13,10 +12,11 @@
   "provides": [],
   "requires": [
     "tasks@1",
-    "queue@1",
+    "queue@1"
+  ],
+  "optional": [
     "identity@1"
   ],
-  "optional": [],
   "owns": [
     "quarantine_record"
   ],
@@ -40,6 +40,13 @@
       "kind": "intercept",
       "stage": "retry-and-breaker",
       "phase": "resilience"
+    },
+    {
+      "point": "harness.step",
+      "kind": "guard",
+      "stage": "run-lease",
+      "phase": "compat",
+      "optional": true
     }
   ],
   "events": {
@@ -59,6 +66,21 @@
         "type": "integer",
         "minimum": 0,
         "default": 250
+      },
+      "failureThreshold": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 3
+      },
+      "quarantineMs": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 30000
+      },
+      "taskQueue": {
+        "type": "string",
+        "minLength": 1,
+        "default": "tasks"
       }
     }
   }

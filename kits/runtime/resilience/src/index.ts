@@ -1,0 +1,240 @@
+import {
+  EXECUTOR_POINTS,
+  HALT_LEASE_LOST,
+  type HarnessStepInput,
+} from '@nsym/contract-executor';
+import { IDENTITY_CONTRACT } from '@nsym/contract-identity';
+import { QUEUE_CONTRACT, QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_POINTS, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const RESILIENCE_KIT: KitManifest = kitJson as KitManifest;
+
+export const CIRCUIT_OPEN_CODE = 'CIRCUIT_OPEN' as const;
+const QUARANTINE_COLLECTION = 'quarantine_records' as const;
+const MAX_CAS_RETRIES = 6;
+const FENCE_STALE_CODE = 'FENCE_STALE';
+
+export interface QuarantineRecord {
+  readonly id: string;
+  readonly toolName: string;
+  readonly state: 'closed' | 'open';
+  readonly consecutiveFailures: number;
+  readonly openUntilMs: number;
+  readonly lastBackoffMs: number;
+  readonly lastErrorCode?: string;
+  readonly lastErrorMessage?: string;
+  readonly updatedAt: string;
+}
+
+function quarantineDocId(toolName: string): string {
+  return `tool:${toolName}`;
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+function errorCodeOf(err: unknown): string | undefined {
+  if (!err || typeof err !== 'object') return undefined;
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && code.length > 0 ? code : undefined;
+}
+
+function isRetryableError(err: unknown): boolean {
+  if (err && typeof err === 'object' && (err as { retryable?: unknown }).retryable === false) {
+    return false;
+  }
+  const code = errorCodeOf(err);
+  if (code === FENCE_STALE_CODE || code === HALT_LEASE_LOST || code === CIRCUIT_OPEN_CODE) {
+    return false;
+  }
+  return true;
+}
+
+function isIdempotentCall(input: ActionExecuteInput): boolean {
+  return input.effect === 'read' || (typeof input.opKey === 'string' && input.opKey.trim().length > 0);
+}
+
+export const resilienceKit: KitDefinition = {
+  manifest: RESILIENCE_KIT,
+  contracts: {
+    ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT],
+    points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
+  },
+  create(handles, config) {
+    const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+    const queue = handles.requirePort<QueueEngine>(QUEUE_PORT);
+    const maxRetries = typeof config.maxRetries === 'number' ? config.maxRetries : 3;
+    const baseBackoffMs = typeof config.baseBackoffMs === 'number' ? config.baseBackoffMs : 250;
+    const failureThreshold = typeof config.failureThreshold === 'number' ? config.failureThreshold : 3;
+    const quarantineMs = typeof config.quarantineMs === 'number' ? config.quarantineMs : 30_000;
+    const taskQueue = typeof config.taskQueue === 'string' ? config.taskQueue : 'tasks';
+
+    const updateQuarantine = async (
+      ctx: RuntimeContext,
+      toolName: string,
+      mutate: (existing: QuarantineRecord | undefined) => QuarantineRecord | undefined
+    ): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      const docId = quarantineDocId(toolName);
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        const doc = await store.get<QuarantineRecord>(QUARANTINE_COLLECTION, docId);
+        const next = mutate(doc?.data);
+        if (!next) return;
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: QUARANTINE_COLLECTION,
+                id: docId,
+                data: next as unknown as Record<string, unknown>,
+                expectedVersion: doc?.version ?? 0,
+              },
+            ],
+          });
+          return;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+        }
+      }
+    };
+
+    return {
+      intercepts: {
+        'retry-and-breaker': async (
+          ctx: RuntimeContext,
+          input: ActionExecuteInput,
+          next
+        ): Promise<ActionExecuteOutput> => {
+          const store = handles.storeFor(ctx);
+          const docId = quarantineDocId(input.toolName);
+          const existing = await store.get<QuarantineRecord>(QUARANTINE_COLLECTION, docId);
+          if (existing?.data.state === 'open' && existing.data.openUntilMs > ctx.nowMs()) {
+            throw Object.assign(
+              new Error(
+                `Circuit breaker for tool "${input.toolName}" is open until ${existing.data.openUntilMs}.`
+              ),
+              { code: CIRCUIT_OPEN_CODE, retryable: false }
+            );
+          }
+
+          const attemptsAllowed = isIdempotentCall(input) ? 1 + maxRetries : 1;
+          let lastError: unknown;
+          let lastBackoffMs = 0;
+
+          for (let attempt = 1; attempt <= attemptsAllowed; attempt++) {
+            try {
+              const result = await next(ctx, input);
+              if (
+                existing !== undefined &&
+                (existing.data.consecutiveFailures > 0 || existing.data.state !== 'closed')
+              ) {
+                await updateQuarantine(ctx, input.toolName, (curr) =>
+                  curr
+                    ? {
+                        ...curr,
+                        state: 'closed',
+                        consecutiveFailures: 0,
+                        openUntilMs: 0,
+                        lastBackoffMs: 0,
+                        updatedAt: ctx.nowIso(),
+                      }
+                    : undefined
+                );
+              }
+              return result;
+            } catch (err) {
+              lastError = err;
+              if (attempt < attemptsAllowed && isRetryableError(err)) {
+                lastBackoffMs = baseBackoffMs * 2 ** (attempt - 1);
+                continue;
+              }
+              break;
+            }
+          }
+
+          const errCode = errorCodeOf(lastError);
+          const errMessage = lastError instanceof Error ? lastError.message : String(lastError);
+          await updateQuarantine(ctx, input.toolName, (curr) => {
+            const failures = (curr?.consecutiveFailures ?? 0) + 1;
+            const opened = failures >= failureThreshold;
+            return {
+              id: docId,
+              toolName: input.toolName,
+              state: opened ? 'open' : 'closed',
+              consecutiveFailures: failures,
+              openUntilMs: opened ? ctx.nowMs() + quarantineMs : 0,
+              lastBackoffMs,
+              ...(errCode !== undefined ? { lastErrorCode: errCode } : {}),
+              lastErrorMessage: errMessage,
+              updatedAt: ctx.nowIso(),
+            };
+          });
+
+          throw lastError;
+        },
+      },
+
+      guards: {
+        'run-lease': async ({ ctx }, input: HarnessStepInput) => {
+          const taskId = input?.taskId ?? ctx.taskId;
+          const runId = ctx.runId;
+          if (!taskId || !runId) return { decision: 'abstain' };
+
+          const run = await tasks.getRun(ctx, runId);
+          if (!run) return { decision: 'abstain' };
+
+          if (run.status !== 'running') {
+            return {
+              decision: 'deny',
+              code: HALT_LEASE_LOST,
+              reason: `Run "${runId}" is no longer running (status "${run.status}").`,
+            };
+          }
+          if (input.claimEpoch !== undefined && run.claimEpoch !== undefined && run.claimEpoch !== input.claimEpoch) {
+            return {
+              decision: 'deny',
+              code: HALT_LEASE_LOST,
+              reason: `Run "${runId}" claim epoch ${input.claimEpoch} was superseded by epoch ${run.claimEpoch}.`,
+            };
+          }
+
+          const task = await tasks.getTask(ctx, taskId);
+          if (task && task.activeRunId !== undefined && task.activeRunId !== runId) {
+            return {
+              decision: 'deny',
+              code: HALT_LEASE_LOST,
+              reason: `Task "${taskId}" active run switched from "${runId}" to "${task.activeRunId}".`,
+            };
+          }
+
+          const leasedJobs = await queue.listJobs(taskQueue, { tenantId: ctx.tenantId, status: 'leased' });
+          const currentJob = leasedJobs.find((j) => j.key === taskId);
+          if (
+            currentJob &&
+            currentJob.leaseExpiresAtMs !== undefined &&
+            ctx.nowMs() >= currentJob.leaseExpiresAtMs
+          ) {
+            return {
+              decision: 'deny',
+              code: HALT_LEASE_LOST,
+              reason: `Queue lease on task "${taskId}" expired at ${currentJob.leaseExpiresAtMs} (now ${ctx.nowMs()}).`,
+            };
+          }
+
+          return { decision: 'abstain' };
+        },
+      },
+    };
+  },
+};
+
+export function createResilienceKit(): KitDefinition {
+  return resilienceKit;
+}
+
+export default resilienceKit;

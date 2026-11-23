@@ -251,6 +251,9 @@
       "path": "./kits/collaboration/delegation"
     },
     {
+      "path": "./kits/runtime/resilience"
+    },
+    {
       "path": "./kits/model/skills"
     }
   ]
