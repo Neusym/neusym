@@ -14,7 +14,8 @@
   ],
   "optional": [
     "budget@1",
-    "secrets@1"
+    "secrets@1",
+    "model-router@1"
   ],
   "owns": [
     "agent_def",

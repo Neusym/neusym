@@ -18,6 +18,9 @@
       "path": "../../../contracts/model"
     },
     {
+      "path": "../../../contracts/model-router"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {

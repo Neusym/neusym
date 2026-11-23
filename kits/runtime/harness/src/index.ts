@@ -32,11 +32,21 @@ import {
 import {
   MODEL_CONTRACT,
   MODEL_PORT,
+  modelErrorCodeOf,
+  spentModelUsageOf,
+  stripJsonCodeFence,
   type ModelEngine,
   type ModelMessage,
+  type ModelPrices,
   type ModelRequest,
   type ModelResponse,
 } from '@nsym/contract-model';
+import {
+  MODEL_ROUTER_CONTRACT,
+  MODEL_ROUTER_PORT,
+  type ModelRouteDecision,
+  type ModelRouterPort,
+} from '@nsym/contract-model-router';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   TASKS_CONTRACT,
@@ -250,30 +260,21 @@ function countTrailing(signatures: readonly string[], signature: string): number
   return count;
 }
 
-/** The usage a failed model call still spent, when its engine reports one (finite, non-negative, not all zero). */
-function spentUsageOf(err: unknown): { inputTokens: number; outputTokens: number; costUsd: number } | undefined {
-  const usage = (err as { usage?: unknown } | null)?.usage as Record<string, unknown> | undefined;
-  if (usage === null || typeof usage !== 'object') return undefined;
-  const read = (key: string): number | undefined => {
-    const v = usage[key];
-    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
-  };
-  const inputTokens = read('inputTokens') ?? 0;
-  const outputTokens = read('outputTokens') ?? 0;
-  const costUsd = read('costUsd') ?? 0;
-  return inputTokens + outputTokens + costUsd > 0 ? { inputTokens, outputTokens, costUsd } : undefined;
+/** Preserves engine-provided `MODEL_*` codes while recognizing timeout/abort errors. */
+function modelErrorCode(err: unknown): string {
+  return modelErrorCodeOf(err);
 }
 
-/** A timeout reads differently from a refused or failed request when sorting out what went wrong. */
-function modelErrorCode(err: unknown): string {
-  const name = err !== null && typeof err === 'object' ? (err as { name?: unknown }).name : undefined;
-  return name === 'TimeoutError' || name === 'AbortError' ? 'MODEL_TIMEOUT' : 'MODEL_CALL_FAILED';
+function errorField(err: unknown, key: 'modelId' | 'provider'): string | undefined {
+  if (err === null || typeof err !== 'object') return undefined;
+  const v = (err as Record<string, unknown>)[key];
+  return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
 export const harnessKit: KitDefinition = {
   manifest: HARNESS_KIT,
   contracts: {
-    ports: [MODEL_CONTRACT, TOOLS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, EXECUTOR_CONTRACT, SECRETS_CONTRACT],
+    ports: [MODEL_CONTRACT, MODEL_ROUTER_CONTRACT, TOOLS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, EXECUTOR_CONTRACT, SECRETS_CONTRACT],
     points: EXECUTOR_POINTS,
     events: EXECUTOR_EVENTS,
   },
@@ -467,7 +468,8 @@ export const harnessKit: KitDefinition = {
       tools: readonly ToolDescriptor[],
       effectiveMaxSteps: number,
       agentDef?: AgentDefRecord,
-      releaseId?: string
+      releaseId?: string,
+      routePolicyHash?: string
     ): Promise<string> => {
       const setup = {
         deployment: handles.deployment,
@@ -494,6 +496,7 @@ export const harnessKit: KitDefinition = {
               agentDefHash: agentDef.specHash,
             }
           : {}),
+        ...(routePolicyHash !== undefined ? { routePolicyHash } : {}),
       };
       const computedManifestId = `rm_${stableHash(setup)}`;
 
@@ -542,6 +545,7 @@ export const harnessKit: KitDefinition = {
       run: RunRecord
     ): Promise<TaskRecord> => {
       const model = handles.requirePort<ModelEngine>(MODEL_PORT);
+      const modelRouter = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
       const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
       const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
@@ -771,6 +775,13 @@ export const harnessKit: KitDefinition = {
       const toolDescriptors = allowedToolSet
         ? allToolDescriptors.filter((t) => allowedToolSet.has(t.name))
         : allToolDescriptors;
+      const initialRoute = modelRouter
+        ? await modelRouter.selectRoute(ctx, {
+            ...(pinnedAgentDef?.model !== undefined ? { requestedModel: pinnedAgentDef.model } : {}),
+            requireTools: toolDescriptors.length > 0,
+            requireJsonSchema: task.outputSchema !== undefined,
+          })
+        : undefined;
       manifestId = await pinRunManifest(
         ctx,
         model,
@@ -779,7 +790,8 @@ export const harnessKit: KitDefinition = {
         toolDescriptors,
         effectiveMaxSteps,
         pinnedAgentDef,
-        pinnedReleaseId
+        pinnedReleaseId,
+        initialRoute?.policyHash
       );
 
       // Build initial filtered context on step 0 (skips cleanly when resuming from checkpoint!)
@@ -919,9 +931,40 @@ export const harnessKit: KitDefinition = {
         inputSchema: t.inputSchema as unknown as Record<string, unknown>,
       }));
 
-      // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. Every
-      // call of the run uses the pinned agent definition's model, else the engine's default.
-      const modelPrices = model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
+      // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. When
+      // `model-router@1` is bound with multiple fallback candidates, reserve at the worst-case rate
+      // across the candidate chain so failover to a pricier fallback never overshoots `maxCostUsd`.
+      const defaultModelPrices = !modelRouter && model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
+      const pricingForStep = async (stepCtx: RuntimeContext, route?: ModelRouteDecision): Promise<ModelPrices | undefined> => {
+        if (!model.pricing) return undefined;
+        if (!modelRouter) return defaultModelPrices;
+        const candidates = route && route.candidates.length > 0 ? route.candidates : [pinnedAgentDef?.model];
+        let maxInput: number | undefined;
+        let maxOutput: number | undefined;
+        for (const candidate of candidates) {
+          const p = await model.pricing(stepCtx, candidate);
+          if (!p) continue;
+          maxInput = maxInput === undefined ? p.inputUsdPerToken : Math.max(maxInput, p.inputUsdPerToken);
+          maxOutput = maxOutput === undefined ? p.outputUsdPerToken : Math.max(maxOutput, p.outputUsdPerToken);
+        }
+        return maxInput !== undefined && maxOutput !== undefined
+          ? { inputUsdPerToken: maxInput, outputUsdPerToken: maxOutput }
+          : undefined;
+      };
+      const selectStepRoute = async (
+        stepCtx: RuntimeContext,
+        opts: { synthesis?: boolean; requireTools: boolean; requireJsonSchema: boolean; estimatedInputTokens?: number }
+      ): Promise<ModelRouteDecision | undefined> => {
+        if (!modelRouter) return undefined;
+        return modelRouter.selectRoute(stepCtx, {
+          ...(pinnedAgentDef?.model !== undefined ? { requestedModel: pinnedAgentDef.model } : {}),
+          step,
+          ...(opts.synthesis ? { synthesis: true } : {}),
+          requireTools: opts.requireTools,
+          requireJsonSchema: opts.requireJsonSchema,
+          ...(opts.estimatedInputTokens !== undefined ? { estimatedInputTokens: opts.estimatedInputTokens } : {}),
+        });
+      };
       /**
        * How many input tokens the last call read beyond its estimate. The next estimate adds them, so
        * content the character count undercounts (ids, hashes) is reserved in full after one call.
@@ -946,38 +989,59 @@ export const harnessKit: KitDefinition = {
           events: [{ type: EVENT_MODEL_CALLED, source: HARNESS_KIT.id, traceId: callCtx.traceId, payload }],
         });
 
-      /**
-       * One model call inside its own span. A call that throws (rate limit, server error, timeout) is
-       * recorded as a failed `model.called` and rethrown: the run stays resumable from its last
-       * checkpoint, and the failure is on the record instead of vanishing with the exception.
-       */
-      const callModel = (stepCtx: RuntimeContext, request: ModelRequest): Promise<ModelResponse> =>
+      const invokeSingleModelCall = (
+        stepCtx: RuntimeContext,
+        request: ModelRequest,
+        hasFallback: boolean
+      ): Promise<ModelResponse> =>
         handles.withSpan(
           stepCtx,
           MODEL_CALL_SPAN,
           async (span) => {
             const startedMs = span.ctx.nowMs();
-            const fullRequest: ModelRequest = {
+            let effectiveRequest: ModelRequest = {
               ...request,
               ...(pinnedAgentDef?.model !== undefined && request.model === undefined ? { model: pinnedAgentDef.model } : {}),
               ...(pinnedAgentDef?.temperature !== undefined && request.temperature === undefined
                 ? { temperature: pinnedAgentDef.temperature }
                 : {}),
             };
+            // Some providers/models cannot combine `tools` and `responseSchema` in one request.
+            if (
+              effectiveRequest.tools?.length &&
+              effectiveRequest.responseSchema !== undefined &&
+              model.describeModel
+            ) {
+              const desc = await model.describeModel(span.ctx, effectiveRequest.model);
+              if (desc?.capabilities?.supportsToolsWithJsonSchema === false) {
+                const { responseSchema: _omit, ...withoutSchema } = effectiveRequest;
+                effectiveRequest = withoutSchema;
+              }
+            }
+            const fullRequest = effectiveRequest;
             let response: ModelResponse;
             try {
               response = await model.propose(fullRequest, span.ctx);
             } catch (err) {
               const errorCode = modelErrorCode(err);
+              const retryable = (err as { retryable?: unknown } | null)?.retryable !== false;
+              const willFallback = hasFallback && retryable;
               const raw = err instanceof Error ? err.message : String(err);
               const errorMessage = (secrets ? secrets.redactText(span.ctx, raw) : raw).slice(0, MAX_ERROR_MESSAGE_CHARS);
               const durationMs = Math.max(0, span.ctx.nowMs() - startedMs);
-              span.setAttributes({ modelEngine: model.id, durationMs });
+              const failedModelId = errorField(err, 'modelId') ?? fullRequest.model ?? model.id;
+              const failedProvider = errorField(err, 'provider');
+              span.setAttributes({
+                modelEngine: model.id,
+                ...(failedModelId !== model.id ? { modelId: failedModelId } : {}),
+                ...(failedProvider !== undefined ? { provider: failedProvider } : {}),
+                durationMs,
+              });
               span.setError(errorCode);
               // A failure can still have spent tokens (a reply the provider's content filter blocked):
               // an engine reports them as `usage` on the error, and they are charged like any call.
-              const spent = spentUsageOf(err);
-              if (spent) addUsage(model.id, spent);
+              const spent = spentModelUsageOf(err);
+              if (spent) addUsage(failedModelId, spent);
               const usageKey = spent ? `${run.id}:${span.ctx.nextId('model-call')}` : undefined;
               try {
                 await publishModelCall(span.ctx, {
@@ -985,9 +1049,12 @@ export const harnessKit: KitDefinition = {
                   runId: run.id,
                   goalId: task.goalId,
                   ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-                  modelId: model.id,
+                  modelId: failedModelId,
+                  ...(failedProvider !== undefined ? { provider: failedProvider } : {}),
                   inputTokens: spent?.inputTokens ?? 0,
                   outputTokens: spent?.outputTokens ?? 0,
+                  ...(spent?.cachedInputTokens !== undefined ? { cachedInputTokens: spent.cachedInputTokens } : {}),
+                  ...(spent?.reasoningTokens !== undefined ? { reasoningTokens: spent.reasoningTokens } : {}),
                   costUsd: spent?.costUsd ?? 0,
                   ...(usageKey !== undefined ? { usageKey } : {}),
                   status: 'error',
@@ -1002,16 +1069,21 @@ export const harnessKit: KitDefinition = {
               } catch {
                 // Recording the failure must never replace the failure itself.
               }
-              try {
-                if (spent && usageKey !== undefined) {
-                  // Settles the step's reservation with what the call actually used.
-                  await budget?.recordModelUsage(span.ctx, budgetScopeId, spent, usageKey);
-                } else {
-                  // The call used none of the tokens reserved for it.
-                  await budget?.releaseTokenReservation(span.ctx, budgetScopeId);
+              // Settle or release the reservation with the exact same `usageKey` published above
+              // whenever this attempt ends the step (last candidate OR non-retryable refusal), so
+              // the call is never double-charged when the `model.called` event is delivered.
+              if (!willFallback) {
+                try {
+                  if (spent && usageKey !== undefined) {
+                    // Settles the step's reservation with what the call actually used.
+                    await budget?.recordModelUsage(span.ctx, budgetScopeId, spent, usageKey);
+                  } else {
+                    // The call used none of the tokens reserved for it.
+                    await budget?.releaseTokenReservation(span.ctx, budgetScopeId);
+                  }
+                } catch {
+                  // An unreleased reservation lapses; it must not replace the failure either.
                 }
-              } catch {
-                // An unreleased reservation lapses; it must not replace the failure either.
               }
               throw err;
             }
@@ -1032,8 +1104,15 @@ export const harnessKit: KitDefinition = {
                 goalId: task.goalId,
                 ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                 modelId: response.modelId,
+                ...(response.provider !== undefined ? { provider: response.provider } : {}),
                 inputTokens: response.usage.inputTokens,
                 outputTokens: response.usage.outputTokens,
+                ...(response.usage.cachedInputTokens !== undefined
+                  ? { cachedInputTokens: response.usage.cachedInputTokens }
+                  : {}),
+                ...(response.usage.reasoningTokens !== undefined
+                  ? { reasoningTokens: response.usage.reasoningTokens }
+                  : {}),
                 costUsd: response.usage.costUsd,
                 usageKey,
                 status: 'ok',
@@ -1052,8 +1131,15 @@ export const harnessKit: KitDefinition = {
             }
             span.setAttributes({
               modelId: response.modelId,
+              ...(response.provider !== undefined ? { provider: response.provider } : {}),
               inputTokens: response.usage.inputTokens,
               outputTokens: response.usage.outputTokens,
+              ...(response.usage.cachedInputTokens !== undefined
+                ? { cachedInputTokens: response.usage.cachedInputTokens }
+                : {}),
+              ...(response.usage.reasoningTokens !== undefined
+                ? { reasoningTokens: response.usage.reasoningTokens }
+                : {}),
               costUsd: response.usage.costUsd,
               finishReason: response.finishReason,
               toolCalls: response.toolCalls.length,
@@ -1064,6 +1150,72 @@ export const harnessKit: KitDefinition = {
           { step }
         );
 
+      /**
+       * Executes a model call, failing over across `route.candidates` on retryable errors when
+       * `model-router@1` is loaded, and recording model health/failover outcomes deterministically.
+       */
+      const callModel = async (
+        stepCtx: RuntimeContext,
+        request: ModelRequest,
+        route?: ModelRouteDecision
+      ): Promise<ModelResponse> => {
+        const candidates: readonly (string | undefined)[] =
+          modelRouter && route && route.candidates.length > 0 ? route.candidates : [request.model];
+
+        for (let i = 0; i < candidates.length; i++) {
+          const candidate = candidates[i];
+          const isLast = i === candidates.length - 1;
+          const nextCandidate = !isLast ? candidates[i + 1] : undefined;
+          const hasFallback = !isLast && nextCandidate !== undefined;
+          const attemptRequest: ModelRequest =
+            candidate !== undefined ? { ...request, model: candidate } : request;
+          try {
+            const response = await invokeSingleModelCall(stepCtx, attemptRequest, hasFallback);
+            if (modelRouter && route) {
+              try {
+                await modelRouter.recordOutcome(stepCtx, {
+                  routeId: route.routeId,
+                  modelId: candidate ?? response.modelId,
+                  ok: true,
+                  policyHash: route.policyHash,
+                });
+              } catch {
+                // Health bookkeeping must never fail a completed model call.
+              }
+            }
+            return response;
+          } catch (err) {
+            const retryable = (err as { retryable?: unknown } | null)?.retryable !== false;
+            const retryAfterRaw = (err as { retryAfterMs?: unknown } | null)?.retryAfterMs;
+            const retryAfterMs =
+              typeof retryAfterRaw === 'number' && Number.isFinite(retryAfterRaw) && retryAfterRaw >= 0
+                ? retryAfterRaw
+                : undefined;
+            const canFallback = hasFallback && retryable;
+            if (modelRouter && route) {
+              try {
+                await modelRouter.recordOutcome(stepCtx, {
+                  routeId: route.routeId,
+                  modelId: candidate ?? errorField(err, 'modelId') ?? model.id,
+                  ok: false,
+                  errorCode: modelErrorCode(err),
+                  retryable,
+                  ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+                  ...(canFallback ? { fallbackToModelId: nextCandidate } : {}),
+                  policyHash: route.policyHash,
+                });
+              } catch {
+                // Health bookkeeping must never mask the model error.
+              }
+            }
+            if (!canFallback) {
+              throw err;
+            }
+          }
+        }
+        throw new Error('Model router returned no candidates to execute.');
+      };
+
       const persistUsageCheckpointBestEffort = async (saveCtx: RuntimeContext): Promise<void> => {
         if (totalModelCalls === 0) return;
         try {
@@ -1073,7 +1225,11 @@ export const harnessKit: KitDefinition = {
         }
       };
 
-      const stepGuardInput = (currentStep: number, estimatedInputTokens: number): HarnessStepInput => ({
+      const stepGuardInput = (
+        currentStep: number,
+        estimatedInputTokens: number,
+        stepModelPrices?: ModelPrices
+      ): HarnessStepInput => ({
         taskId: task.id,
         goalId: task.goalId,
         ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
@@ -1083,7 +1239,7 @@ export const harnessKit: KitDefinition = {
         ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version } : {}),
         ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
         estimatedInputTokens,
-        ...(modelPrices !== undefined ? { modelPrices } : {}),
+        ...(stepModelPrices !== undefined ? { modelPrices: stepModelPrices } : {}),
       });
 
       /**
@@ -1104,9 +1260,17 @@ export const harnessKit: KitDefinition = {
        * otherwise what the task became: requeued on transient token contention, halted otherwise.
        * `estimatedInputTokens` is what the step's model call is expected to read (§7 #13).
        */
-      const checkStep = async (span: ActiveSpan, estimatedInputTokens: number): Promise<TaskRecord | undefined> => {
+      const checkStep = async (
+        span: ActiveSpan,
+        estimatedInputTokens: number,
+        stepModelPrices?: ModelPrices
+      ): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
-        const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step, estimatedInputTokens));
+        const stepGuard = await handles.runGuards(
+          POINT_HARNESS_STEP,
+          stepCtx,
+          stepGuardInput(step, estimatedInputTokens, stepModelPrices)
+        );
         if (stepGuard.decision === 'allow') {
           // The step went ahead: contention before it no longer counts toward the requeue limit.
           // review #51: saved now, so a model call that throws does not leave the old count behind.
@@ -1163,12 +1327,23 @@ export const harnessKit: KitDefinition = {
           ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
         };
         const rawEstimate = estimateInputTokens(request);
-        const refused = await checkStep(span, rawEstimate + inputUnderestimate);
+        const estimatedInputTokens = rawEstimate + inputUnderestimate;
+        const stepRoute = await selectStepRoute(stepCtx, {
+          requireTools: toolSpecs.length > 0,
+          requireJsonSchema: task.outputSchema !== undefined,
+          estimatedInputTokens,
+        });
+        const stepPrices = await pricingForStep(stepCtx, stepRoute);
+        const refused = await checkStep(span, estimatedInputTokens, stepPrices);
         if (refused) return refused;
 
         // 2. Ask the proposal-only model engine for the next proposal (recorded in `callModel`)
         const maxTokens = await remainingTokenAllowance(stepCtx);
-        const response = await callModel(stepCtx, { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) });
+        const response = await callModel(
+          stepCtx,
+          { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) },
+          stepRoute
+        );
         calibrateInputEstimate(rawEstimate, response);
 
         // 3. A turn cut off by the token limit is incomplete: neither its tool calls nor its text are used.
@@ -1234,7 +1409,7 @@ export const harnessKit: KitDefinition = {
         if (task.outputSchema) {
           if (structuredOutput === undefined && text.trim().length > 0) {
             try {
-              structuredOutput = JSON.parse(text);
+              structuredOutput = JSON.parse(stripJsonCodeFence(text));
             } catch {
               // Plain text; handled below as missing JSON output.
             }
@@ -1300,11 +1475,23 @@ export const harnessKit: KitDefinition = {
               messages: buildSynthesisMessages(messages, maxSeenToolChars),
               ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
             };
+            const synthEstimate = estimateInputTokens(request) + inputUnderestimate;
+            const synthRoute = await selectStepRoute(stepCtx, {
+              synthesis: true,
+              requireTools: false,
+              requireJsonSchema: task.outputSchema !== undefined,
+              estimatedInputTokens: synthEstimate,
+            });
+            const synthPrices = await pricingForStep(stepCtx, synthRoute);
             // review #48: the synthesis step is a step: token contention requeues it like any other.
-            const refused = await checkStep(span, estimateInputTokens(request) + inputUnderestimate);
+            const refused = await checkStep(span, synthEstimate, synthPrices);
             if (refused) return refused;
             const maxTokens = await remainingTokenAllowance(stepCtx);
-            const response = await callModel(stepCtx, { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) });
+            const response = await callModel(
+              stepCtx,
+              { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) },
+              synthRoute
+            );
             // review #48: a summary cut off at the token limit is a truncated answer, as in any step.
             if (response.finishReason === 'length') {
               return failStep(
@@ -1326,7 +1513,7 @@ export const harnessKit: KitDefinition = {
             if (task.outputSchema) {
               if (structuredOutput === undefined && text.trim().length > 0) {
                 try {
-                  structuredOutput = JSON.parse(text);
+                  structuredOutput = JSON.parse(stripJsonCodeFence(text));
                 } catch {
                   // Invalid JSON falls back to HALT_MAX_STEPS_EXCEEDED below.
                 }
