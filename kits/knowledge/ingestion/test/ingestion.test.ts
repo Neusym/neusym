@@ -55,6 +55,84 @@ describe('@nsym/kit-ingestion (standalone isolation)', () => {
     });
   }
 
+  it('review #80: reads show a source only to actors and scopes it allows', async () => {
+    const scopesOf: Record<string, string[]> = { alice: ['sc:eng'], bob: ['sc:hr'] };
+    const scopes: ScopesPort = {
+      ...permissiveScopesStub(),
+      async listActorScopes(ctx, actorId) {
+        return (scopesOf[actorId] ?? []).map((id) => ({ id, tenantId: ctx.tenantId, actorId, revoked: false }));
+      },
+    };
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const host = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const alice = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const bob = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+      const hr = await ingestion.ingestSource(host, { externalId: 'doc:pay', content: 'Salary bands.', allowedScopes: ['sc:hr'] });
+      const mine = await ingestion.ingestSource(host, { externalId: 'doc:mine', content: 'Alice notes.', allowedActors: ['alice'] });
+
+      assert.equal(await ingestion.getSource(alice, hr.doc.id), undefined);
+      assert.equal(await ingestion.getSourceByExternalId(alice, 'doc:pay'), undefined);
+      assert.deepEqual(await ingestion.listChunks(alice, hr.doc.id), []);
+      assert.deepEqual((await ingestion.listSources(alice)).map((d) => d.externalId), ['doc:mine']);
+
+      assert.equal((await ingestion.getSource(bob, hr.doc.id))?.externalId, 'doc:pay');
+      assert.equal((await ingestion.listChunks(bob, hr.doc.id)).length, 1);
+      assert.equal(await ingestion.getSource(bob, mine.doc.id), undefined);
+      // The host reads everything.
+      assert.equal((await ingestion.listSources(host)).length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #80: ingesting the same content again indexes a source whose indexing failed', async () => {
+    let failUpserts = 1;
+    const flakyIndex: EngineDefinition = {
+      ...memoryIndexEngine,
+      async create(env, config) {
+        const inner = (await memoryIndexEngine.create(env, config)) as IndexEngine;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop !== 'upsert') return bound;
+            return async (...args: unknown[]) => {
+              if (failUpserts-- > 0) throw new Error('index unavailable');
+              return bound(...args);
+            };
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['index', flakyIndex]]),
+      stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const input = { externalId: 'doc:runbook', content: 'Rollback runbook steps.' };
+      await assert.rejects(ingestion.ingestSource(ctx, input), /index unavailable/);
+      assert.equal((await index.search({ tenantId: 'tenant-a', query: 'rollback runbook', limit: 5 })).length, 0);
+
+      const again = await ingestion.ingestSource(ctx, input);
+      assert.equal(again.changed, false);
+      assert.equal(again.doc.indexedContentHash, again.doc.contentHash);
+      assert.equal((await index.search({ tenantId: 'tenant-a', query: 'rollback runbook', limit: 5 })).length, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('chunks large documents, replaces stale index entries on update, clears on delete, and emits source.changed', async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',

@@ -62,6 +62,75 @@ export const ingestionKit: KitDefinition = {
       }
     };
 
+    /**
+     * review #80: what the caller may read of a source or chunk, as `index@1` filters search: an
+     * `allowedActors` list must name the caller, and an `allowedScopes` list must name one of its
+     * active scopes. A context with no actor (the host's) reads everything; a revoked actor nothing.
+     */
+    const readerFor = async (
+      ctx: RuntimeContext
+    ): Promise<(rec: { readonly allowedScopes?: readonly string[]; readonly allowedActors?: readonly string[] }) => boolean> => {
+      await assertActorNotRevoked(ctx);
+      const actorId = ctx.actorId;
+      if (!actorId) return () => true;
+      const actorScopes = await handles.requirePort<ScopesPort>(SCOPES_PORT).listActorScopes(ctx, actorId);
+      const active = new Set(actorScopes.filter((s) => !s.revoked).map((s) => s.id));
+      return (rec) =>
+        (rec.allowedActors === undefined || rec.allowedActors.length === 0 || rec.allowedActors.includes(actorId)) &&
+        (rec.allowedScopes === undefined || rec.allowedScopes.length === 0 || rec.allowedScopes.some((s) => active.has(s)));
+    };
+
+    /** Replaces a source's chunks in `index@1`, then records which content the index holds. */
+    const indexChunks = async (
+      ctx: RuntimeContext,
+      doc: SourceDocRecord,
+      chunks: readonly SourceChunkRecord[]
+    ): Promise<SourceDocRecord> => {
+      const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+      await index.deleteBySource(ctx.tenantId, doc.id);
+      if (chunks.length > 0) {
+        const indexDocs: IndexDocument[] = chunks.map((ch) => ({
+          id: ch.id,
+          tenantId: ctx.tenantId,
+          kind: 'chunk',
+          sourceId: doc.id,
+          ...(doc.title !== undefined ? { title: doc.title } : {}),
+          text: ch.text,
+          ...(ch.allowedScopes !== undefined ? { allowedScopes: ch.allowedScopes } : {}),
+          ...(ch.allowedActors !== undefined ? { allowedActors: ch.allowedActors } : {}),
+          metadata: {
+            externalId: doc.externalId,
+            version: doc.version,
+            chunkIndex: ch.chunkIndex,
+            ...(ch.metadata ?? {}),
+          },
+          updatedAt: doc.updatedAt,
+        }));
+        await index.upsert(indexDocs);
+      }
+      const store = handles.storeFor(ctx);
+      const stored = await store.get<SourceDocRecord>(DOCS_COLLECTION, doc.id);
+      if (!stored || stored.data.contentHash !== doc.contentHash || stored.data.status !== 'active') return doc;
+      const marked: SourceDocRecord = { ...stored.data, indexedContentHash: doc.contentHash };
+      try {
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: DOCS_COLLECTION,
+              id: doc.id,
+              data: marked as unknown as Record<string, unknown>,
+              expectedVersion: stored.version,
+            },
+          ],
+        });
+      } catch {
+        // Unmarked, the next ingest of this content indexes it again: harmless, the upsert is idempotent.
+        return doc;
+      }
+      return marked;
+    };
+
     const loadChunks = async (ctx: RuntimeContext, sourceId: string): Promise<SourceChunkRecord[]> => {
       const store = handles.storeFor(ctx);
       const docs = await store.query<SourceChunkRecord>(CHUNKS_COLLECTION, {
@@ -111,7 +180,10 @@ export const ingestionKit: KitDefinition = {
 
         if (existingDoc && existingDoc.status === 'active' && existingDoc.contentHash === contentHash) {
           const existingChunks = await loadChunks(ctx, existingDoc.id);
-          return { doc: existingDoc, chunks: existingChunks, changed: false };
+          // review #80: saved but never indexed (indexing failed last time): index it now.
+          const doc =
+            existingDoc.indexedContentHash === contentHash ? existingDoc : await indexChunks(ctx, existingDoc, existingChunks);
+          return { doc, chunks: existingChunks, changed: false };
         }
 
         const now = ctx.nowIso();
@@ -205,29 +277,8 @@ export const ingestionKit: KitDefinition = {
           ],
         });
 
-        await index.deleteBySource(ctx.tenantId, sourceId);
-        if (chunks.length > 0) {
-          const indexDocs: IndexDocument[] = chunks.map((ch) => ({
-            id: ch.id,
-            tenantId: ctx.tenantId,
-            kind: 'chunk',
-            sourceId,
-            ...(input.title !== undefined ? { title: input.title } : {}),
-            text: ch.text,
-            ...(ch.allowedScopes !== undefined ? { allowedScopes: ch.allowedScopes } : {}),
-            ...(ch.allowedActors !== undefined ? { allowedActors: ch.allowedActors } : {}),
-            metadata: {
-              externalId,
-              version,
-              chunkIndex: ch.chunkIndex,
-              ...(ch.metadata ?? {}),
-            },
-            updatedAt: now,
-          }));
-          await index.upsert(indexDocs);
-        }
-
-        return { doc, chunks, changed: true };
+        const indexed = await indexChunks(ctx, doc, chunks);
+        return { doc: indexed, chunks, changed: true };
       },
 
       async deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult> {
@@ -296,28 +347,29 @@ export const ingestionKit: KitDefinition = {
       },
 
       async getSource(ctx: RuntimeContext, sourceId: string): Promise<SourceDocRecord | undefined> {
-        await assertActorNotRevoked(ctx);
+        const canRead = await readerFor(ctx);
         const doc = await handles.storeFor(ctx).get<SourceDocRecord>(DOCS_COLLECTION, sourceId);
-        return doc?.data;
+        return doc && canRead(doc.data) ? doc.data : undefined;
       },
 
       async getSourceByExternalId(
         ctx: RuntimeContext,
         externalId: string
       ): Promise<SourceDocRecord | undefined> {
-        await assertActorNotRevoked(ctx);
+        const canRead = await readerFor(ctx);
         const docs = await handles.storeFor(ctx).query<SourceDocRecord>(DOCS_COLLECTION, {
           index: 'by_external_id',
           values: [externalId],
         });
-        return docs[0]?.data;
+        const doc = docs[0]?.data;
+        return doc && canRead(doc) ? doc : undefined;
       },
 
       async listSources(
         ctx: RuntimeContext,
         options?: { readonly includeDeleted?: boolean }
       ): Promise<readonly SourceDocRecord[]> {
-        await assertActorNotRevoked(ctx);
+        const canRead = await readerFor(ctx);
         const all = await handles.storeFor(ctx).query<SourceDocRecord>(
           DOCS_COLLECTION,
           options?.includeDeleted === true
@@ -326,12 +378,13 @@ export const ingestionKit: KitDefinition = {
         );
         return all
           .map((d) => d.data)
+          .filter(canRead)
           .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
       },
 
       async listChunks(ctx: RuntimeContext, sourceId: string): Promise<readonly SourceChunkRecord[]> {
-        await assertActorNotRevoked(ctx);
-        return loadChunks(ctx, sourceId);
+        const canRead = await readerFor(ctx);
+        return (await loadChunks(ctx, sourceId)).filter(canRead);
       },
     };
 
