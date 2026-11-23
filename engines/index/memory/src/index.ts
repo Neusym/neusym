@@ -86,12 +86,16 @@ export function createMemoryIndexEngine(): IndexEngine {
       const map = byTenant.get(query.tenantId);
       if (!map || map.size === 0) return [];
 
-      const docCount = map.size;
+      // review #41: corpus statistics cover only what this caller may see, so a score never
+      // reflects (and leaks) the terms of documents hidden from it.
+      const visible = [...map.values()].filter((entry) => isDocumentVisibleToScope(entry.doc, query.scope));
+      if (visible.length === 0) return [];
+      const docCount = visible.length;
       let totalLength = 0;
       const termDocFreqs = new Map<string, number>();
       for (const term of queryTerms) termDocFreqs.set(term, 0);
 
-      for (const entry of map.values()) {
+      for (const entry of visible) {
         totalLength += entry.docLength;
         for (const term of queryTerms) {
           if (entry.termFreqs.has(term)) {
@@ -105,11 +109,10 @@ export function createMemoryIndexEngine(): IndexEngine {
       const sourcesFilter = query.sourceIds ? new Set(query.sourceIds) : undefined;
       const hits: IndexSearchHit[] = [];
 
-      for (const entry of map.values()) {
+      for (const entry of visible) {
         const { doc } = entry;
         if (kindsFilter && !kindsFilter.has(doc.kind)) continue;
         if (sourcesFilter && (!doc.sourceId || !sourcesFilter.has(doc.sourceId))) continue;
-        if (!isDocumentVisibleToScope(doc, query.scope)) continue;
 
         const score = computeBm25Score({
           queryTerms,
