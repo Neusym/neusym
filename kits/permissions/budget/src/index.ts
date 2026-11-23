@@ -53,6 +53,26 @@ export const budgetKit: KitDefinition = {
     const killSwitchDefault = config.killSwitchDefault as boolean;
     const reservationTtlMs = (config.tokenReservationTtlSeconds as number) * 1000;
     const maxTokensPerCall = (config.maxTokensPerCall as number) ?? 0;
+    const defaultLimits = config.defaultLimits as BudgetLimits | undefined;
+
+    /**
+     * A scope's ledger. review #13: with `defaultLimits` configured, a scope nobody set a budget
+     * for (a timer-resumed or delegated task, say) gets a fresh ledger with those limits, version 0,
+     * which the first live step or action that writes it creates; without it, no ledger means no
+     * limit.
+     */
+    const ledgerFor = async (
+      store: { get<T>(collection: string, id: string): Promise<{ data: T; version: number } | undefined> },
+      scopeId: string
+    ): Promise<{ data: BudgetLedger; version: number } | undefined> => {
+      const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+      if (doc) return doc;
+      if (!defaultLimits) return undefined;
+      return {
+        data: { scopeId, limits: { ...defaultLimits }, usedSteps: 0, usedActions: 0, usedTokens: 0, usedCostUsd: 0 },
+        version: 0,
+      };
+    };
 
     const validateLimits = (limits: BudgetLimits): void => {
       for (const [name, value] of Object.entries(limits)) {
@@ -289,7 +309,7 @@ export const budgetKit: KitDefinition = {
           const scopeId = budgetScopeFor({ goalId: input?.goalId, scopeId: input?.scopeId, taskId: input?.taskId ?? ctx.taskId });
           if (!scopeId) return { decision: 'abstain' };
 
-          const ledgerDoc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+          const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'abstain' };
           const l = ledgerDoc.data;
 
@@ -403,7 +423,7 @@ export const budgetKit: KitDefinition = {
           const scopeId = budgetScopeFor({ goalId: proposal.goalId, scopeId: proposal.scopeId, taskId: ctx.taskId });
           if (!scopeId) return { decision: 'abstain' };
 
-          const ledgerDoc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+          const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'abstain' };
           const l = ledgerDoc.data;
 
@@ -464,7 +484,7 @@ export const budgetKit: KitDefinition = {
           }
           const scopeId = budgetScopeFor({ goalId: input?.goalId, scopeId: input?.scopeId, taskId: input?.taskId ?? ctx.taskId });
           if (!scopeId) return { decision: 'allow' };
-          const ledgerDoc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+          const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'allow' };
           const l = ledgerDoc.data;
           if (

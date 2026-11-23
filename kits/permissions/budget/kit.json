@@ -80,6 +80,29 @@
         "type": "integer",
         "minimum": 0,
         "default": 0
+      },
+      "defaultLimits": {
+        "description": "Limits for a scope nobody set a budget for: its first live step or action creates its ledger with these. Without it, a scope with no ledger is not limited (Z10 then only proves a budget provider is bound).",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "maxSteps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxActions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxTokens": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "maxCostUsd": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
       }
     }
   }

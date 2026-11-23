@@ -187,6 +187,41 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     await h.stop();
   });
 
+  it('review #13: defaultLimits cap a scope nobody set a budget for, such as timer-resumed work', async () => {
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { defaultLimits: { maxSteps: 2, maxActions: 1 } },
+    });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      // A task a timer resumed: no actor, and no setScopeBudget call for its scope.
+      const timerRun = { ...h.kernel.createContext({ tenantId: 't1' }), taskId: 't-timer', runId: 'r-timer' };
+      const step = (n: number) => h.kernel.runGuards(POINT_HARNESS_STEP, timerRun, { taskId: 't-timer', step: n });
+      const act = () => h.kernel.runGuards(POINT_ACTION_AUTHORIZE, timerRun, { toolName: 'w', effect: 'read', args: {} });
+
+      assert.equal(await budget.getScopeBudget(timerRun, 't-timer'), undefined);
+      assert.equal((await step(0)).decision, 'allow');
+      assert.deepEqual((await budget.getScopeBudget(timerRun, 't-timer'))?.limits, { maxSteps: 2, maxActions: 1 });
+      assert.equal((await step(1)).decision, 'allow');
+      assert.equal((await step(2)).code, 'BUDGET_STEPS_EXCEEDED');
+      assert.equal((await act()).decision, 'allow');
+      assert.equal((await act()).code, 'BUDGET_ACTIONS_EXCEEDED');
+    } finally {
+      await h.stop();
+    }
+
+    // Without defaultLimits a scope with no ledger is still not limited.
+    const open = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const run = { ...open.kernel.createContext({ tenantId: 't1' }), taskId: 't-open', runId: 'r-open' };
+      for (let n = 0; n < 5; n++) {
+        assert.equal((await open.kernel.runGuards(POINT_HARNESS_STEP, run, { taskId: 't-open', step: n })).decision, 'allow');
+      }
+    } finally {
+      await open.stop();
+    }
+  });
+
   it('review #63: maxTokensPerCall caps each call on a budgeted scope that has no maxTokens', async () => {
     const h = await bootKitInIsolation(budgetKit, {
       engineDefinitions: engines(),
