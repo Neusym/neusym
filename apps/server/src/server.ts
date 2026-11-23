@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import {
   APPROVALS_PORT,
@@ -72,6 +72,8 @@ export interface OperatorServerOptions {
   readonly webhookReplayWindowMs?: number;
   /** Maximum request body size in bytes (default: 1 MiB). */
   readonly maxBodyBytes?: number;
+  /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
+  readonly maxTrackedSessionsPerTenant?: number;
 }
 
 /** Runs one server worker pass: fires due scheduler timers first, then runs queued worker jobs. */
@@ -256,9 +258,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }));
   const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
 
-  // Authenticated session ownership map: `${tenantId}\0${sessionId}` -> `actorId` (§7 #17)
-  const MAX_TRACKED_SESSIONS = 10_000;
-  const sessionOwners = new Map<string, string>();
+  // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
+  // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
+  // another tenant's bindings.
+  const MAX_TRACKED_SESSIONS_PER_TENANT = Math.max(1, options.maxTrackedSessionsPerTenant ?? 10_000);
+  const sessionOwners = new Map<string, Map<string, string>>();
   // Webhook replay cache: `${source}\0${eventId}` -> seenAtMs
   const webhookSeen = new Map<string, number>();
 
@@ -300,18 +304,30 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
   };
 
-  const bindSessionId = (principal: ServerPrincipal, requested?: string): string => {
+  /**
+   * Binds the request to a session the caller owns and returns it with `release`, which undoes a
+   * binding this request made if the request then fails (review #21: a failed request leaves no
+   * owner behind). Minted ids are 128 random bits, never a guessable sequence.
+   */
+  const bindSessionId = (
+    principal: ServerPrincipal,
+    requested?: string
+  ): { readonly sessionId: string; release(): void } => {
     let sessionId: string;
     if (requested === undefined || requested.trim().length === 0) {
-      sessionId = ids.next('sess');
+      sessionId = `sess_${randomBytes(16).toString('hex')}`;
     } else {
       sessionId = requested.trim();
       if (!isValidSessionId(sessionId)) {
         throw new HttpError(400, 'INVALID_SESSION_ID', `Session id "${sessionId}" is invalid.`);
       }
     }
-    const key = `${principal.tenantId}\u0000${sessionId}`;
-    const owner = sessionOwners.get(key);
+    let owners = sessionOwners.get(principal.tenantId);
+    if (!owners) {
+      owners = new Map();
+      sessionOwners.set(principal.tenantId, owners);
+    }
+    const owner = owners.get(sessionId);
     if (owner !== undefined && owner !== principal.actorId) {
       throw new HttpError(
         403,
@@ -319,14 +335,20 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         `Session "${sessionId}" belongs to another authenticated caller.`
       );
     }
-    if (owner === undefined) {
-      if (sessionOwners.size >= MAX_TRACKED_SESSIONS) {
-        const oldest = sessionOwners.keys().next().value;
-        if (oldest !== undefined) sessionOwners.delete(oldest);
-      }
-      sessionOwners.set(key, principal.actorId);
+    // Re-inserting marks the binding most recently used; only this tenant's oldest is evicted.
+    owners.delete(sessionId);
+    if (owners.size >= MAX_TRACKED_SESSIONS_PER_TENANT) {
+      const oldest = owners.keys().next().value;
+      if (oldest !== undefined) owners.delete(oldest);
     }
-    return sessionId;
+    owners.set(sessionId, principal.actorId);
+    const tenantOwners = owners;
+    return {
+      sessionId,
+      release: () => {
+        if (owner === undefined && tenantOwners.get(sessionId) === principal.actorId) tenantOwners.delete(sessionId);
+      },
+    };
   };
 
   const parseCapture = (req: IncomingMessage): CaptureLevel | undefined => {
@@ -409,7 +431,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const prompt = cfg.promptTemplate ?? `Webhook event ${eventId} from ${source}`;
     const goalId = typeof body.goalId === 'string' ? body.goalId : undefined;
     const webhookActorId = cfg.actorId ?? `webhook:${source}`;
-    const sessionId = bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
+    const { sessionId } = bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
 
     const ctx = kernel.createContext({
       tenantId: cfg.tenantId,
@@ -496,13 +518,20 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         const requestedSession =
           (typeof body.sessionId === 'string' ? body.sessionId : undefined) ?? headerValue(req, 'x-session-id');
-        const sessionId = bindSessionId(principal, requestedSession);
+        const session = bindSessionId(principal, requestedSession);
+        const sessionId = session.sessionId;
         const ctx = makeContext(principal, req, { sessionId });
 
-        const created = await tasks.createTask(ctx, {
-          prompt: body.prompt,
-          ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
-        });
+        let created: Awaited<ReturnType<TasksPort['createTask']>>;
+        try {
+          created = await tasks.createTask(ctx, {
+            prompt: body.prompt,
+            ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+          });
+        } catch (err) {
+          session.release();
+          throw err;
+        }
         let task = created;
         if (body.run === true) {
           task = await tasks.runTask(ctx, created.id);

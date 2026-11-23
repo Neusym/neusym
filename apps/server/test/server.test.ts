@@ -567,4 +567,43 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsWithUi, { recursive: true, force: true });
     }
   });
+
+  it('review #21: sessions are unguessable, and one tenant cannot evict another tenant\'s session owners', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [] }, vault: { env: {} } },
+    });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      maxTrackedSessionsPerTenant: 2,
+      tokens: {
+        'tok-bob': { tenantId: 'tenant-b', actorId: 'bob', roles: ['client'] },
+        'tok-eve': { tenantId: 'tenant-b', actorId: 'eve', roles: ['client'] },
+        'tok-noisy': { tenantId: 'tenant-a', actorId: 'noisy', roles: ['client'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const create = (token: string, sessionId?: string) =>
+        fetch(`${url}/tasks`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'p', ...(sessionId !== undefined ? { sessionId } : {}) }),
+        });
+
+      const bobs = (await (await create('tok-bob')).json()) as { sessionId: string };
+      assert.match(bobs.sessionId, /^sess_[0-9a-f]{32}$/);
+      // Another tenant mints more sessions than its cap.
+      for (let n = 0; n < 5; n++) assert.equal((await create('tok-noisy')).status, 201);
+      // Bob's binding survived: Eve, in Bob's tenant, still cannot take the session over.
+      const hijack = await create('tok-eve', bobs.sessionId);
+      assert.equal(hijack.status, 403);
+      assert.equal(((await hijack.json()) as { error: string }).error, 'SESSION_OWNER_MISMATCH');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });
