@@ -1,0 +1,275 @@
+import assert from 'node:assert/strict';
+import type { GoalKind, GoalsPort } from '@nsym/contract-goals';
+import type { TasksPort } from '@nsym/contract-tasks';
+import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const PLANNER_PORT = 'planner@1' as const;
+
+export const PLANNER_CONTRACT: PortContract = {
+  port: PLANNER_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+export const PLAN_STALE_GOAL_REVISION = 'PLAN_STALE_GOAL_REVISION' as const;
+export const PLAN_INACTIVE = 'PLAN_INACTIVE' as const;
+export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
+
+export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
+export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
+
+export interface PlanStep {
+  readonly id: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly status: PlanStepStatus;
+  readonly taskId?: string;
+  readonly completedAt?: string;
+}
+
+export interface PlanRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly goalId: string;
+  readonly goalKind: GoalKind;
+  readonly goalRevision: number;
+  readonly stale: boolean;
+  readonly status: PlanStatus;
+  readonly steps: readonly PlanStep[];
+  readonly checkIntervalMs?: number;
+  readonly checkPrompt?: string;
+  readonly checksCompleted: number;
+  readonly subtasksCreated: number;
+  readonly lastCheckOutcome?: 'action_taken' | 'no_action';
+  readonly lastCheckAt?: string;
+  readonly activeTaskId?: string;
+  readonly nextTimerId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreatePlanInput {
+  readonly goalId: string;
+  readonly steps?: readonly {
+    readonly id?: string;
+    readonly title: string;
+    readonly prompt: string;
+  }[];
+  readonly checkIntervalMs?: number;
+  readonly checkPrompt?: string;
+  /** Default true: kicks off step 1 (finite) or check 1 (continuous) immediately on active goals. */
+  readonly startImmediately?: boolean;
+}
+
+export interface RevisePlanInput {
+  readonly steps?: readonly {
+    readonly id?: string;
+    readonly title: string;
+    readonly prompt: string;
+  }[];
+  readonly checkIntervalMs?: number;
+  readonly checkPrompt?: string;
+}
+
+export interface PlannerPort {
+  createPlan(ctx: RuntimeContext, input: CreatePlanInput): Promise<PlanRecord>;
+  getPlan(ctx: RuntimeContext, planId: string): Promise<PlanRecord | undefined>;
+  getPlanForGoal(ctx: RuntimeContext, goalId: string): Promise<PlanRecord | undefined>;
+  listPlans(ctx: RuntimeContext, filter?: { readonly status?: PlanStatus }): Promise<readonly PlanRecord[]>;
+  revisePlan(ctx: RuntimeContext, planId: string, patch: RevisePlanInput): Promise<PlanRecord>;
+  setPlanStatus(ctx: RuntimeContext, planId: string, status: PlanStatus): Promise<PlanRecord>;
+}
+
+export interface PlannerContractFixture {
+  planner: PlannerPort;
+  goals: GoalsPort;
+  tasks: TasksPort;
+  ctx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  advanceMs: (ms: number) => void;
+  fireDueTimers: () => Promise<unknown>;
+  drainEvents: (tenantId: string) => Promise<unknown>;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type PlannerContractFixtureBuilder = () =>
+  | Promise<PlannerContractFixture>
+  | PlannerContractFixture;
+
+export interface PlannerContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildPlannerContractCases(
+  createFixture: PlannerContractFixtureBuilder
+): readonly PlannerContractCase[] {
+  const withFixture = async (body: (f: PlannerContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'advances finite multi-step plans step by step and enforces tenant isolation',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, otherTenantCtx, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, {
+            title: 'Deliver multi-step report',
+            kind: 'finite',
+            requireEvidence: false,
+          });
+          const plan = await planner.createPlan(ctx, {
+            goalId: goal.id,
+            steps: [
+              { id: 'step-1', title: 'Collect baseline', prompt: 'Gather metrics' },
+              { id: 'step-2', title: 'Summarize findings', prompt: 'Write summary' },
+            ],
+          });
+          assert.equal(plan.status, 'active');
+          assert.equal(plan.goalKind, 'finite');
+          assert.equal(plan.goalRevision, 1);
+          assert.equal(plan.stale, false);
+          assert.equal(plan.steps[0]!.status, 'running');
+          assert.equal(plan.steps[1]!.status, 'pending');
+          assert.ok(plan.activeTaskId);
+          assert.equal(plan.subtasksCreated, 1);
+
+          // Tenant isolation
+          assert.equal(await planner.getPlan(otherTenantCtx, plan.id), undefined);
+          assert.equal(await planner.getPlanForGoal(otherTenantCtx, goal.id), undefined);
+          assert.deepEqual(await planner.listPlans(otherTenantCtx), []);
+
+          tasks.registerExecutor(async (runCtx, task) => {
+            const done = await tasks.completeTask(runCtx, task.id, { output: `done:${task.id}` });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          // Finish step 1 -> step 2 becomes running
+          await tasks.runTask(ctx, plan.activeTaskId!);
+          await drainEvents(ctx.tenantId);
+
+          const mid = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(mid.status, 'active');
+          assert.equal(mid.steps[0]!.status, 'completed');
+          assert.equal(mid.steps[1]!.status, 'running');
+          assert.ok(mid.activeTaskId);
+          assert.notEqual(mid.activeTaskId, plan.activeTaskId);
+          assert.equal(mid.subtasksCreated, 2);
+
+          // Finish step 2 -> plan reaches completed
+          await tasks.runTask(ctx, mid.activeTaskId!);
+          await drainEvents(ctx.tenantId);
+
+          const end = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(end.status, 'completed');
+          assert.equal(end.activeTaskId, undefined);
+          assert.equal(end.steps[1]!.status, 'completed');
+        }),
+    },
+    {
+      name: 'keeps continuous goals active after silent checks and schedules subsequent checks via timer',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, advanceMs, fireDueTimers, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, {
+            title: 'Monitor service posture',
+            kind: 'continuous',
+            requireEvidence: false,
+          });
+          const plan = await planner.createPlan(ctx, {
+            goalId: goal.id,
+            checkIntervalMs: 30_000,
+            checkPrompt: 'Run periodic posture check',
+          });
+          assert.equal(plan.goalKind, 'continuous');
+          assert.equal(plan.status, 'active');
+          assert.ok(plan.activeTaskId);
+
+          tasks.registerExecutor(async (runCtx, task) => {
+            const done = await tasks.completeTask(runCtx, task.id, {
+              output: 'Posture healthy (no action needed)',
+              structuredOutput: { noAction: true, status: 'healthy' },
+            });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          const firstTaskId = plan.activeTaskId!;
+          await tasks.runTask(ctx, firstTaskId);
+          await drainEvents(ctx.tenantId);
+
+          const afterFirst = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(afterFirst.status, 'active');
+          assert.equal(afterFirst.checksCompleted, 1);
+          assert.equal(afterFirst.lastCheckOutcome, 'no_action');
+          assert.equal(afterFirst.activeTaskId, undefined);
+          assert.ok(afterFirst.nextTimerId, 'must schedule next continuous monitoring timer');
+          assert.equal((await goals.getGoal(ctx, goal.id))?.status, 'active');
+
+          // Advance past interval, fire timer, drain events -> next check task spawned
+          advanceMs(30_000);
+          await fireDueTimers();
+          await drainEvents(ctx.tenantId);
+
+          const afterTimer = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(afterTimer.status, 'active');
+          assert.equal(afterTimer.subtasksCreated, 2);
+          assert.ok(afterTimer.activeTaskId);
+          assert.notEqual(afterTimer.activeTaskId, firstTaskId);
+          assert.equal(afterTimer.nextTimerId, undefined);
+        }),
+    },
+    {
+      name: 'marks plans stale and cancels pending timer on goal.revised until revisePlan refreshes them',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, advanceMs, fireDueTimers, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, {
+            title: 'Continuous watcher',
+            kind: 'continuous',
+            requireEvidence: false,
+          });
+          const plan = await planner.createPlan(ctx, {
+            goalId: goal.id,
+            checkIntervalMs: 10_000,
+          });
+          tasks.registerExecutor(async (runCtx, task) => {
+            const done = await tasks.completeTask(runCtx, task.id, {
+              output: 'Silent check ok',
+              structuredOutput: { silent: true },
+            });
+            return done.task;
+          });
+          await tasks.runTask(ctx, plan.activeTaskId!);
+          await drainEvents(ctx.tenantId);
+
+          const scheduled = (await planner.getPlan(ctx, plan.id))!;
+          assert.ok(scheduled.nextTimerId);
+
+          await goals.reviseGoal(ctx, goal.id, { title: 'Updated watcher threshold' });
+          await drainEvents(ctx.tenantId);
+
+          const stalePlan = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(stalePlan.stale, true);
+          assert.equal(stalePlan.nextTimerId, undefined);
+
+          // Timer was cancelled, so advancing & firing spawns no new check
+          advanceMs(10_000);
+          await fireDueTimers();
+          await drainEvents(ctx.tenantId);
+          assert.equal((await planner.getPlan(ctx, plan.id))?.subtasksCreated, 1);
+
+          const refreshed = await planner.revisePlan(ctx, plan.id, { checkIntervalMs: 15_000 });
+          assert.equal(refreshed.stale, false);
+          assert.equal(refreshed.goalRevision, 2);
+          assert.equal(refreshed.checkIntervalMs, 15_000);
+        }),
+    },
+  ];
+}

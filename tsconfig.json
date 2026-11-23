@@ -245,6 +245,9 @@
       "path": "./contracts/identity"
     },
     {
+      "path": "./contracts/planner"
+    },
+    {
       "path": "./engines/identity/local-token"
     },
     {
