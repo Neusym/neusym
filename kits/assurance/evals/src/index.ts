@@ -55,6 +55,7 @@ import {
   type ToolInvocationResult,
 } from '@nsym/contract-tools';
 import {
+  compareText,
   captureAllows,
   captureOf,
   narrowestCapture,
@@ -761,7 +762,7 @@ export const evalsKit: KitDefinition = {
           await Promise.all(session.runIds.map((id) => diagnostics.getRun(ctx, id)))
         )
           .filter((s): s is NonNullable<typeof s> => s !== undefined)
-          .sort((a, b) => a.firstEventAt.localeCompare(b.firstEventAt));
+          .sort((a, b) => compareText(a.firstEventAt, b.firstEventAt));
 
         const seenPrompts = new Map<string, string>();
         const detectedMap = new Map<string, { runId: string; reasons: string[]; labels: Set<string> }>();
