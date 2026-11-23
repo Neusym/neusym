@@ -299,6 +299,9 @@
       "path": "./contracts/proposals"
     },
     {
+      "path": "./kits/assurance/proposals"
+    },
+    {
       "path": "./contracts/index"
     },
     {
