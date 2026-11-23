@@ -306,6 +306,9 @@
     },
     {
       "path": "./kits/knowledge/search-keyword"
+    },
+    {
+      "path": "./kits/knowledge/memory"
     }
   ]
 }

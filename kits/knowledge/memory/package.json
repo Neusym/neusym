@@ -2,6 +2,15 @@
   "name": "@nsym/kit-memory",
   "version": "0.1.0",
   "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./kit.json": "./kit.json"
+  },
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-executor": "^0.1.0",
@@ -10,7 +19,10 @@
     "@nsym/contract-memory": "^0.1.0",
     "@nsym/contract-scopes": "^0.1.0"
   },
-  "exports": {
-    "./kit.json": "./kit.json"
+  "devDependencies": {
+    "@nsym/engine-bus-inproc": "^0.1.0",
+    "@nsym/engine-index-memory": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/testkit": "^0.1.0"
   }
 }
