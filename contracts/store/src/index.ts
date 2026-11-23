@@ -29,6 +29,8 @@ export type {
   FenceCheck,
   IndexScalar,
   ListDeliveryFailuresOptions,
+  PruneEventsOptions,
+  PruneEventsResult,
   PutWriteOp,
   QueryByIndex,
   ReadEventsOptions,
@@ -790,6 +792,101 @@ export function buildStoreContractCases(createFixture: StoreContractFixtureBuild
             writes: [{ kind: 'put', collection: 'items', id: 'r2', data: { status: 'open' } }],
           });
           assert.equal((await store.get('t1', 'items', 'r2'))?.version, 1);
+        }),
+    },
+    {
+      name: 'pruneEvents deletes old tenant events safely while respecting cursors, failures, and monotonic seqs',
+      run: () =>
+        withFixture(async ({ store, clock }) => {
+          if (!store.pruneEvents) return;
+          const e1 = (
+            await store.commit({
+              tenantId: 't1',
+              events: [
+                { type: 'a.happened', source: 'p', traceId: 'tr-1', payload: { n: 1 } },
+                { type: 'a.happened', source: 'p', traceId: 'tr-1', payload: { n: 2 } },
+              ],
+            })
+          ).events;
+          const otherTenant = (
+            await store.commit({
+              tenantId: 't2',
+              events: [{ type: 'a.happened', source: 'p', traceId: 'tr-t2', payload: { n: 99 } }],
+            })
+          ).events;
+          assert.equal(e1.length, 2);
+          assert.equal(otherTenant.length, 1);
+
+          clock.advance(60_000);
+          const cutoffIso = clock.nowIso();
+          clock.advance(60_000);
+
+          const e2 = (
+            await store.commit({
+              tenantId: 't1',
+              events: [{ type: 'a.happened', source: 'p', traceId: 'tr-2', payload: { n: 3 } }],
+            })
+          ).events;
+          assert.equal(e2.length, 1);
+
+          // Register a consumer that has only processed the first event; second event must be retained
+          await store.registerConsumer('c-lagging', 'beginning');
+          await store.advanceCursor('t1', 'c-lagging', e1[0]!.seq);
+
+          // Record an unresolved failure on the first event; it must also be retained until resolved
+          await store.recordDeliveryFailure({
+            tenantId: 't1',
+            consumerId: 'c-lagging',
+            seq: e1[0]!.seq,
+            eventId: e1[0]!.id,
+            eventType: e1[0]!.type,
+            message: 'still failing',
+          });
+
+          const blocked = await store.pruneEvents('t1', { beforeIso: cutoffIso });
+          assert.equal(blocked.tenantId, 't1');
+          assert.equal(blocked.removed, 0);
+          assert.equal(blocked.kept, 3);
+          assert.equal(blocked.upToSeq, e1[0]!.seq);
+
+          // Resolve the failure and advance cursor past e1[1]; now both old events can be pruned
+          await store.resolveDeliveryFailure('t1', 'c-lagging', e1[0]!.seq);
+          await store.advanceCursor('t1', 'c-lagging', e1[1]!.seq);
+
+          const pruned = await store.pruneEvents('t1', { beforeIso: cutoffIso });
+          assert.equal(pruned.removed, 2);
+          assert.equal(pruned.kept, 1);
+          assert.deepStrictEqual(
+            (await store.readEvents({ tenantId: 't1' })).map((e) => e.seq),
+            [e2[0]!.seq]
+          );
+          // Other tenant's old event is completely untouched
+          assert.equal((await store.readEvents({ tenantId: 't2' })).length, 1);
+
+          // Even if all events in the store are pruned, headSeq and next seq stay strictly monotonic
+          await store.advanceCursor('t1', 'c-lagging', e2[0]!.seq);
+          await store.advanceCursor('t2', 'c-lagging', otherTenant[0]!.seq);
+          clock.advance(60_000);
+          const futureCutoff = clock.nowIso();
+          const allT1 = await store.pruneEvents('t1', { beforeIso: futureCutoff });
+          const allT2 = await store.pruneEvents('t2', { beforeIso: futureCutoff });
+          assert.equal(allT1.removed, 1);
+          assert.equal(allT1.kept, 0);
+          assert.equal(allT2.removed, 1);
+          assert.equal(allT2.kept, 0);
+
+          const headAfterEmpty = (await store.scanEventTenants(0)).headSeq;
+          assert.ok(
+            headAfterEmpty >= e2[0]!.seq,
+            `expected headSeq (${headAfterEmpty}) to stay >= ${e2[0]!.seq} after pruning all events`
+          );
+          const next = (
+            await store.commit({
+              tenantId: 't1',
+              events: [{ type: 'a.happened', source: 'p', traceId: 'tr-3', payload: { n: 4 } }],
+            })
+          ).events[0]!;
+          assert.ok(next.seq > e2[0]!.seq, `expected next seq (${next.seq}) > ${e2[0]!.seq}`);
         }),
     },
   ];
