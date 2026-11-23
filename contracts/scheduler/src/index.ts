@@ -9,6 +9,13 @@ export const TIMER_SIGNAL_KIND = 'timer' as const;
 /** The `signal.resolved` outcome of a timer that fired. */
 export const TIMER_FIRED = 'fired' as const;
 
+/**
+ * The tool a scheduler provider may register (opt-in) so an agent can pause its own run until a time
+ * passes: the call parks the run on a timer, and when the timer fires the task wakes and the same
+ * call answers `{ status: "elapsed" }`.
+ */
+export const SCHEDULER_WAIT_TOOL = 'scheduler.wait' as const;
+
 /** The port whose provider Z10 requires next to a scheduler (named here, so this contract imports no other). */
 const BUDGET_PORT = 'budget@1';
 
