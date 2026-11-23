@@ -3,7 +3,7 @@ import {
   INDEX_CONTRACT,
   INDEX_PORT,
   type IndexDocument,
-  type IndexEngine,
+  type IndexKitPort,
   type IndexScopeFilter,
 } from '@nsym/contract-index';
 import {
@@ -162,10 +162,10 @@ export const memoryKit: KitDefinition = {
       return { actorId: ctx.actorId, activeScopeIds, revoked: false };
     };
 
-    const upsertInIndex = async (claim: MemoryClaimRecord): Promise<void> => {
-      const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+    const upsertInIndex = async (ctx: RuntimeContext, claim: MemoryClaimRecord): Promise<void> => {
+      const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
       if (claim.status === 'invalidated') {
-        await index.delete(claim.tenantId, [indexDocId(claim.id)]);
+        await index.delete(ctx, claim.tenantId, [indexDocId(claim.id)]);
         return;
       }
       const doc: IndexDocument = {
@@ -188,7 +188,7 @@ export const memoryKit: KitDefinition = {
         },
         updatedAt: claim.updatedAt,
       };
-      await index.upsert([doc]);
+      await index.upsert(ctx, [doc]);
     };
 
     const invalidateDocs = async (
@@ -230,8 +230,9 @@ export const memoryKit: KitDefinition = {
       }));
 
       await handles.storeFor(ctx).commit({ writes, events });
-      const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+      const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
       await index.delete(
+        ctx,
         ctx.tenantId,
         active.map((d) => indexDocId(d.id))
       );
@@ -368,7 +369,7 @@ export const memoryKit: KitDefinition = {
           ],
         });
 
-        await upsertInIndex(claim);
+        await upsertInIndex(ctx, claim);
         return { admitted: true, claim };
       },
 
@@ -418,7 +419,7 @@ export const memoryKit: KitDefinition = {
             },
           ],
         });
-        await upsertInIndex(updated);
+        await upsertInIndex(ctx, updated);
         return updated;
       },
 
@@ -465,8 +466,8 @@ export const memoryKit: KitDefinition = {
 
         let candidates: MemoryClaimRecord[];
         if (input?.query && input.query.trim().length > 0) {
-          const index = handles.requirePort<IndexEngine>(INDEX_PORT);
-          const hits = await index.search({
+          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+          const hits = await index.search(ctx, {
             tenantId: ctx.tenantId,
             query: input.query,
             kinds: [INDEX_KIND_MEMORY_CLAIM],
@@ -536,8 +537,8 @@ export const memoryKit: KitDefinition = {
           const ranked: { claim: MemoryClaimRecord; score: number }[] = [];
 
           if (input?.query && input.query.trim().length > 0) {
-            const index = handles.requirePort<IndexEngine>(INDEX_PORT);
-            const hits = await index.search({
+            const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+            const hits = await index.search(ctx, {
               tenantId: ctx.tenantId,
               query: input.query,
               kinds: [INDEX_KIND_MEMORY_CLAIM],
