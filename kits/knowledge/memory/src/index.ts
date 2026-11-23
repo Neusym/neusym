@@ -18,6 +18,7 @@ import {
   MEMORY_EVENTS,
   MEMORY_POINTS,
   MEMORY_PORT,
+  memoryIndexDocId,
   POINT_MEMORY_ADMIT,
   type AdmitClaimInput,
   type AdmitClaimResult,
@@ -53,9 +54,7 @@ export const MEMORY_KIT: KitManifest = kitJson as KitManifest;
 const CLAIMS_COLLECTION = 'memory_claims' as const;
 const INDEX_KIND_MEMORY_CLAIM = 'memory_claim' as const;
 
-function indexDocId(claimId: string): string {
-  return `mem:${claimId}`;
-}
+const indexDocId = memoryIndexDocId;
 
 function renderClaimText(claim: Pick<MemoryClaimRecord, 'title' | 'content' | 'kind'>): string {
   const parts: string[] = [];
