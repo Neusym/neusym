@@ -213,10 +213,9 @@ export const workerPoolKit: KitDefinition = {
       const { taskId } = lease.job.payload;
       const origin = takeOrigin(lease.job.tenantId, taskId, lease.job.payload.origin);
       const base = { tenantId: lease.job.tenantId, taskId, jobId: lease.job.id, attempt: lease.job.attempts };
+      // review #47: a requeue gives the job back without counting an attempt, so the last attempt is
+      // the last real try whatever came before it.
       const lastAttempt = lease.job.attempts >= lease.job.maxAttempts;
-      // The attempt before this one gave the job back for a requeue, not a failure: a run that throws
-      // now has not used up its tries, so on the job's last attempt it gets a fresh job, not a give-up.
-      const afterRequeue = lease.job.lastError?.startsWith(REQUEUE_MARKER) === true;
       let held = lease;
       let ctx: RuntimeContext | undefined;
       let activeRunId: string | undefined;
@@ -285,11 +284,6 @@ export const workerPoolKit: KitDefinition = {
             if (settled(latest)) return { ...base, outcome: 'skipped', error };
             await giveUp(ctx, taskId, error, latest?.activeRunId ?? activeRunId, codeOf(err) ?? 'NON_RETRYABLE_ERROR');
             return { ...base, outcome: 'gave_up', error };
-          }
-          if (lastAttempt && afterRequeue) {
-            // Dies with the requeue marker: `failAbandoned` gives the task a fresh job.
-            await queue.fail(held, { error: `${REQUEUE_MARKER}${error}` });
-            return { ...base, outcome: 'retry', error };
           }
           if (lastAttempt) {
             await queue.fail(held, { error });

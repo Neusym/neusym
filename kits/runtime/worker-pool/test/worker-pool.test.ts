@@ -512,6 +512,28 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await h.stop();
   });
 
+  it('review #47: a requeue just before the last attempt does not buy a run that throws a fresh job', async () => {
+    const { h, tasks, workers } = await boot([], { maxAttempts: 2, retryAfterMs: 10, maxRetryAfterMs: 10 });
+    let runs = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      runs++;
+      if (runs === 2) return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'TOKENS_RESERVED', haltReason: 'busy', requeues: 1 });
+      throw new Error(`crash ${runs}`);
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+    // Crash (attempt 1), requeue (not an attempt), crash (attempt 2, the last): the task fails.
+    for (let n = 0; n < 8 && (await tasks.getTask(ctx, task.id))?.status !== 'failed'; n++) {
+      await workers.runPending();
+      await h.kernel.drainEvents('t1');
+      h.clock.advance(1_000);
+    }
+    assert.equal((await tasks.getTask(ctx, task.id))?.status, 'failed');
+    assert.equal(runs, 3, 'two real attempts and one requeue, never more');
+    await h.stop();
+  });
+
   it('a task requeued on a transient refusal keeps a job, backs off longer each time up to the ceiling, and is never failed for it', async () => {
     const { h, tasks, workers, queue } = await boot([], { maxAttempts: 2, retryAfterMs: 1_000, maxRetryAfterMs: 3_000 });
     let requeues = 0;
