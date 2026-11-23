@@ -41,6 +41,55 @@ export interface ReleaseGateCriteria {
   readonly blockOnCostRegression?: boolean;
 }
 
+/** A finite number, or `undefined`. */
+function finite(v: unknown): number | undefined {
+  return typeof v === 'number' && Number.isFinite(v) ? v : undefined;
+}
+
+/**
+ * `floor` adjusted by `adjust`, never looser than `floor` (contract review #3): a minimum rate is the
+ * higher of the two, a maximum (regressions, cost and token ratios) the lower, a requirement
+ * (held-out suite, blocking on cost regression) holds if either sets it, and `floor`'s suite wins
+ * over `adjust`'s. A value that is not a finite number is ignored. Providers judge every release
+ * with their workspace defaults as the floor, so neither `evaluateRelease` nor `promote` criteria
+ * can lower the bar a workspace set; they can only raise it.
+ */
+export function tightenGateCriteria(
+  floor: ReleaseGateCriteria | undefined,
+  adjust: ReleaseGateCriteria | undefined
+): ReleaseGateCriteria {
+  const higher = (a: unknown, b: unknown): number | undefined => {
+    const x = finite(a);
+    const y = finite(b);
+    return x === undefined ? y : y === undefined ? x : Math.max(x, y);
+  };
+  const lower = (a: unknown, b: unknown): number | undefined => {
+    const x = finite(a);
+    const y = finite(b);
+    return x === undefined ? y : y === undefined ? x : Math.min(x, y);
+  };
+  const either = (a: unknown, b: unknown): boolean | undefined =>
+    a === true || b === true ? true : a === false || b === false ? false : undefined;
+  const suite =
+    typeof floor?.suite === 'string' && floor.suite.length > 0
+      ? floor.suite
+      : typeof adjust?.suite === 'string' && adjust.suite.length > 0
+        ? adjust.suite
+        : undefined;
+  const out: Record<string, unknown> = {
+    suite,
+    requireHeldOutSuite: either(floor?.requireHeldOutSuite, adjust?.requireHeldOutSuite),
+    minDeterministicPassRate: higher(floor?.minDeterministicPassRate, adjust?.minDeterministicPassRate),
+    minScoredPassRate: higher(floor?.minScoredPassRate, adjust?.minScoredPassRate),
+    minPassAllRate: higher(floor?.minPassAllRate, adjust?.minPassAllRate),
+    maxRegressed: lower(floor?.maxRegressed, adjust?.maxRegressed),
+    maxCostRatio: lower(floor?.maxCostRatio, adjust?.maxCostRatio),
+    maxTokenRatio: lower(floor?.maxTokenRatio, adjust?.maxTokenRatio),
+    blockOnCostRegression: either(floor?.blockOnCostRegression, adjust?.blockOnCostRegression),
+  };
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as ReleaseGateCriteria;
+}
+
 export interface ReleaseGateVerdict {
   readonly evalRunId: string;
   readonly suite: string;
@@ -72,9 +121,10 @@ export interface ReleaseRecord {
   readonly gate?: ReleaseGateVerdict;
   /**
    * The suite and criteria this release is judged by, pinned by `evaluateRelease`. Runs of other
-   * suites never overwrite its verdict, re-judging uses these criteria rather than the workspace
-   * defaults, and `promote` criteria only adjust them. Until they are pinned, an `eval.completed`
-   * run of the release's definition may block it but never unblock it.
+   * suites never overwrite its verdict, and re-judging uses these criteria with the workspace
+   * defaults as their floor (`tightenGateCriteria`). `promote` criteria can only tighten them. Until
+   * they are pinned, an `eval.completed` run of the release's definition may block it but never
+   * unblock it.
    */
   readonly gateCriteria?: ReleaseGateCriteria;
   readonly previousReleaseId?: string;
@@ -113,8 +163,15 @@ export interface EvaluateReleaseInput {
 export interface PromoteReleaseInput {
   readonly releaseId: string;
   readonly evalRunId?: string;
+  /** Tightens the release's pinned criteria (`tightenGateCriteria`); it can never loosen them. */
   readonly criteria?: ReleaseGateCriteria;
   readonly allowCostIncrease?: boolean;
+  /**
+   * Activates without an eval, only for the first activation of both the release name and its
+   * agent definition's name (contract review #3): no release of either was ever active. A
+   * bootstrapped release becomes the executor's default definition only when no release of the
+   * tenant was ever active, so an unevaluated definition never replaces a gated default.
+   */
   readonly bootstrap?: boolean;
 }
 
@@ -273,7 +330,151 @@ export function buildReleasesContractCases(
           assert.equal(await releases.getRelease(otherTenantCtx, r1.id), undefined);
           assert.equal(await releases.getActiveRelease(otherTenantCtx, 'assistant'), undefined);
           assert.equal((await releases.listReleases(otherTenantCtx)).length, 0);
+
+          // Another tenant can neither promote, revoke nor roll back this tenant's releases.
+          const r2 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v2' });
+          await assert.rejects(releases.promote(otherTenantCtx, { releaseId: r2.id, bootstrap: true }));
+          await assert.rejects(releases.revokeRelease(otherTenantCtx, { releaseId: r1.id, reason: 'not yours' }));
+          await assert.rejects(releases.rollback(otherTenantCtx, { name: 'assistant', toReleaseId: r1.id }));
+          assert.equal((await releases.getRelease(ctx, r2.id))?.state, 'candidate');
+          assert.equal((await releases.getActiveRelease(ctx, 'assistant'))?.id, r1.id);
         }),
+    },
+    {
+      name: 'contract review #3: promote criteria can only tighten the gate, never loosen it',
+      run: () =>
+        withFixture(async ({ releases, ctx, recordEvalRun }) => {
+          const r1 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v1' });
+          await releases.promote(ctx, { releaseId: r1.id, bootstrap: true });
+          const r2 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v2' });
+          const poor = await recordEvalRun(ctx, {
+            agentDefId: 'assistant@v2',
+            suite: 'ad-hoc',
+            heldOut: false,
+            passRate: 0.1,
+            passAllRate: 0.1,
+            regressed: 7,
+            fixed: 0,
+            deterministicPassRate: 0.1,
+            scoredPassRate: 0.1,
+            costRegressed: true,
+          });
+          const loose: ReleaseGateCriteria = {
+            suite: 'ad-hoc',
+            requireHeldOutSuite: false,
+            minDeterministicPassRate: 0,
+            minScoredPassRate: 0,
+            minPassAllRate: 0,
+            maxRegressed: 1e9,
+            blockOnCostRegression: false,
+          };
+          await assert.rejects(
+            releases.promote(ctx, { releaseId: r2.id, evalRunId: poor, criteria: loose }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_RELEASE_GATE_BLOCKED
+          );
+          assert.equal((await releases.getActiveRelease(ctx, 'assistant'))?.id, r1.id);
+          assert.notEqual((await releases.getRelease(ctx, r2.id))?.state, 'active');
+        }),
+    },
+    {
+      name: 'contract review #3: bootstrap is only for the first activation of a release name and of its definition',
+      run: () =>
+        withFixture(async ({ releases, ctx }) => {
+          const r1 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v1' });
+          await releases.promote(ctx, { releaseId: r1.id, bootstrap: true });
+
+          // The same release name again.
+          const r2 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v2' });
+          await assert.rejects(
+            releases.promote(ctx, { releaseId: r2.id, bootstrap: true }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_EVAL_GATE_REQUIRED
+          );
+          // A fresh release name for a new version of the same, already active definition.
+          const side = await releases.createCandidate(ctx, { name: 'assistant-b', agentDefId: 'assistant@v2' });
+          await assert.rejects(
+            releases.promote(ctx, { releaseId: side.id, bootstrap: true }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_EVAL_GATE_REQUIRED
+          );
+          assert.equal(await releases.getActiveRelease(ctx, 'assistant-b'), undefined);
+          assert.equal((await releases.getActiveRelease(ctx, 'assistant'))?.id, r1.id);
+        }),
+    },
+    {
+      name: 'refuses an eval run of another definition, an ineligible rollback target, and a revoked release',
+      run: () =>
+        withFixture(async ({ releases, ctx, recordEvalRun }) => {
+          const r1 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v1' });
+          await releases.promote(ctx, { releaseId: r1.id, bootstrap: true });
+          const r2 = await releases.createCandidate(ctx, { name: 'assistant', agentDefId: 'assistant@v2' });
+          const otherDefRun = await recordEvalRun(ctx, {
+            agentDefId: 'assistant@v3',
+            suite: 'held-gate',
+            heldOut: true,
+            passRate: 1,
+            passAllRate: 1,
+            regressed: 0,
+            fixed: 0,
+            deterministicPassRate: 1,
+            scoredPassRate: 1,
+          });
+          await assert.rejects(
+            releases.promote(ctx, { releaseId: r2.id, evalRunId: otherDefRun }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_EVAL_AGENT_DEF_MISMATCH
+          );
+          // A candidate was never active, so it is no rollback target.
+          await assert.rejects(
+            releases.rollback(ctx, { name: 'assistant', toReleaseId: r2.id }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_ROLLBACK_TARGET_INELIGIBLE
+          );
+          const revoked = await releases.revokeRelease(ctx, { releaseId: r2.id, reason: 'withdrawn' });
+          assert.equal(revoked.state, 'revoked');
+          const passRun = await recordEvalRun(ctx, {
+            agentDefId: 'assistant@v2',
+            suite: 'held-gate',
+            heldOut: true,
+            passRate: 1,
+            passAllRate: 1,
+            regressed: 0,
+            fixed: 0,
+            deterministicPassRate: 1,
+            scoredPassRate: 1,
+          });
+          await assert.rejects(releases.promote(ctx, { releaseId: r2.id, evalRunId: passRun }));
+          assert.equal((await releases.getRelease(ctx, r2.id))?.state, 'revoked');
+          assert.equal((await releases.getActiveRelease(ctx, 'assistant'))?.id, r1.id);
+        }),
+    },
+    {
+      name: 'contract review #3: tightenGateCriteria never loosens its floor',
+      run: async () => {
+        const floor: ReleaseGateCriteria = {
+          suite: 'held-gate',
+          requireHeldOutSuite: true,
+          minDeterministicPassRate: 0.9,
+          minPassAllRate: 0.8,
+          maxRegressed: 0,
+          maxCostRatio: 1.5,
+          blockOnCostRegression: true,
+        };
+        assert.deepEqual(
+          tightenGateCriteria(floor, {
+            suite: 'ad-hoc',
+            requireHeldOutSuite: false,
+            minDeterministicPassRate: 0,
+            minPassAllRate: 0.95,
+            maxRegressed: 3,
+            maxCostRatio: 1.2,
+            maxTokenRatio: Number.NaN,
+            blockOnCostRegression: false,
+          }),
+          { ...floor, minPassAllRate: 0.95, maxCostRatio: 1.2 }
+        );
+        assert.deepEqual(tightenGateCriteria(undefined, { suite: 's', minScoredPassRate: 0.7 }), {
+          suite: 's',
+          minScoredPassRate: 0.7,
+        });
+        assert.deepEqual(tightenGateCriteria(floor, undefined), floor);
+      },
     },
   ];
 }
