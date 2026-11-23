@@ -284,6 +284,59 @@ describe('@nsym/kit-memory (standalone isolation)', () => {
     }
   });
 
+  it('review #68: requiredScopeSets need an active scope from every group, in reads, search and revocation', async () => {
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(memoryKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const aliceCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const carolCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'carol' });
+      await scopes.grantScope(aliceCtx, { id: 'sc:eng', tenantId: 'tenant-a', actorId: 'alice' });
+      await scopes.grantScope(aliceCtx, { id: 'sc:hr', tenantId: 'tenant-a', actorId: 'alice' });
+      await scopes.grantScope(aliceCtx, { id: 'sc:eng-carol', tenantId: 'tenant-a', actorId: 'carol' });
+      const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
+
+      const admitted = await memory.admitClaim(aliceCtx, {
+        id: 'derived',
+        kind: 'fact',
+        content: { text: 'eng and hr reorg summary' },
+        source: 'consolidation:cons-1',
+        requiredScopeSets: [['sc:eng', 'sc:eng-carol'], [], ['sc:hr']],
+      });
+      assert.equal(admitted.admitted, true);
+      assert.deepEqual(admitted.claim?.requiredScopeSets, [['sc:eng', 'sc:eng-carol'], ['sc:hr']]);
+
+      assert.equal((await memory.getClaim(aliceCtx, 'derived'))?.id, 'derived');
+      assert.equal(await memory.getClaim(carolCtx, 'derived'), undefined);
+      assert.deepEqual(await memory.queryClaims(carolCtx, { query: 'reorg summary' }), []);
+      assert.equal((await memory.queryClaims(aliceCtx, { query: 'reorg summary' }))[0]?.id, 'derived');
+
+      // Revoking a scope that is the only member of a required group invalidates the claim.
+      scopes.revoke('tenant-a', 'sc:hr');
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_SCOPE_REVOKED,
+            source: 'test',
+            traceId: aliceCtx.traceId,
+            payload: { scopeId: 'sc:hr', actorId: 'alice' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(
+        (await h.store.get('tenant-a', 'memory_claims', 'derived'))?.data.status,
+        'invalidated'
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #71: admitting an existing id cannot take over, revive or replace a verified claim', async () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(memoryKit, {

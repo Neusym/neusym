@@ -82,11 +82,22 @@ function isClaimVisible(
   if (claim.scope === 'actor' && (!claim.actorId || claim.actorId !== ctx.actorId)) {
     return false;
   }
+  const active = scopeFilter?.activeScopeIds ?? [];
   if (claim.allowedScopes && claim.allowedScopes.length > 0) {
-    const active = scopeFilter?.activeScopeIds ?? [];
     if (!claim.allowedScopes.some((s) => active.includes(s))) return false;
   }
+  for (const group of claim.requiredScopeSets ?? []) {
+    if (group.length > 0 && !group.some((s) => active.includes(s))) return false;
+  }
   return true;
+}
+
+/** Copies scope groups, dropping empty ones (an empty group restricts nothing). */
+function normalizeScopeSets(
+  sets: readonly (readonly string[])[] | undefined
+): string[][] | undefined {
+  const groups = (sets ?? []).filter((g) => g.length > 0).map((g) => [...g]);
+  return groups.length > 0 ? groups : undefined;
 }
 
 /**
@@ -158,6 +169,7 @@ export const memoryKit: KitDefinition = {
         title: claim.title ?? `${claim.kind}:${claim.id}`,
         text: renderClaimText(claim),
         ...(claim.allowedScopes !== undefined ? { allowedScopes: claim.allowedScopes } : {}),
+        ...(claim.requiredScopeSets !== undefined ? { requiredScopeSets: claim.requiredScopeSets } : {}),
         ...(claim.scope === 'actor' && claim.actorId ? { allowedActors: [claim.actorId] } : {}),
         metadata: {
           claimId: claim.id,
@@ -244,6 +256,7 @@ export const memoryKit: KitDefinition = {
         }
         const recalled = [...new Set(input.recalledClaimIds ?? [])];
         const derivedFrom = [...new Set(input.derivedFromClaimIds ?? [])];
+        const requiredScopeSets = normalizeScopeSets(input.requiredScopeSets);
 
         if (recalled.includes(claimId) || derivedFrom.includes(claimId)) {
           return {
@@ -278,6 +291,7 @@ export const memoryKit: KitDefinition = {
           kind: input.kind,
           ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
           ...(input.allowedScopes !== undefined ? { allowedScopes: input.allowedScopes } : {}),
+          ...(requiredScopeSets !== undefined ? { requiredScopeSets } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(recalled.length > 0 ? { recalledClaimIds: recalled } : {}),
         };
@@ -311,6 +325,7 @@ export const memoryKit: KitDefinition = {
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           scope: resolvedScope,
           ...(input.allowedScopes !== undefined ? { allowedScopes: [...input.allowedScopes] } : {}),
+          ...(requiredScopeSets !== undefined ? { requiredScopeSets } : {}),
           ...(recalled.length > 0 ? { recalledClaimIds: recalled } : {}),
           ...(derivedFrom.length > 0 ? { derivedFromClaimIds: derivedFrom } : {}),
           createdAt: existing?.data.createdAt ?? now,
@@ -604,11 +619,15 @@ export const memoryKit: KitDefinition = {
             values: [ctx.tenantId],
           });
 
-          const matching = allDocs.filter((doc) => {
-            const scopes = doc.data.allowedScopes;
-            if (!scopes || scopes.length === 0) return false;
-            return scopes.every((s) => s === payload.scopeId);
-          });
+          // A claim no one can read any more once this scope is gone: its only allowed scope, or
+          // a required group made up of this scope alone.
+          const onlyThisScope = (scopes: readonly string[] | undefined): boolean =>
+            scopes !== undefined && scopes.length > 0 && scopes.every((s) => s === payload.scopeId);
+          const matching = allDocs.filter(
+            (doc) =>
+              onlyThisScope(doc.data.allowedScopes) ||
+              (doc.data.requiredScopeSets ?? []).some((group) => onlyThisScope(group))
+          );
           await invalidateDocs(ctx, matching, `scope_revoked:${payload.scopeId}`);
         },
       },
