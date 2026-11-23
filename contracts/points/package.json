@@ -11,7 +11,7 @@
     },
     "./contract.json": "./contract.json"
   },
-  "description": "Extension points that no port contract owns yet (delegation, memory admission, package provenance), with their input types.",
+  "description": "Extension points that no port contract owns yet (memory admission, package provenance), with their input types.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
   }

@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import { EVENT_MODEL_CALLED, POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetPort } from '@nsym/contract-budget';
-import { POINT_DELEGATION_SPAWN } from '@nsym/contract-points';
+import { POINT_DELEGATION_SPAWN } from '@nsym/contract-delegation';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import { EVENT_TASK_CHANGED } from '@nsym/contract-tasks';

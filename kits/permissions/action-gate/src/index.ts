@@ -21,7 +21,7 @@ import {
   type IssueStandingSealInput,
   type StandingSealRecord,
 } from '@nsym/contract-grants';
-import { PLATFORM_POINTS, type DelegationSpawnInput } from '@nsym/contract-points';
+import { DELEGATION_POINTS, type DelegationSpawnInput } from '@nsym/contract-delegation';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
 import {
   StoreError,
@@ -53,7 +53,7 @@ export const actionGateKit: KitDefinition = {
   manifest: ACTION_GATE_KIT,
   contracts: {
     ports: [GRANTS_CONTRACT, GOALS_CONTRACT],
-    points: [...PLATFORM_POINTS, ...TOOLS_POINTS],
+    points: [...DELEGATION_POINTS, ...TOOLS_POINTS],
     events: [...GRANTS_EVENTS, ...GOALS_EVENTS],
   },
   create(handles, config) {

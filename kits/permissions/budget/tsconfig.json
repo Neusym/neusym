@@ -12,10 +12,10 @@
       "path": "../../../contracts/budget"
     },
     {
-      "path": "../../../contracts/executor"
+      "path": "../../../contracts/delegation"
     },
     {
-      "path": "../../../contracts/points"
+      "path": "../../../contracts/executor"
     },
     {
       "path": "../../../contracts/tasks"

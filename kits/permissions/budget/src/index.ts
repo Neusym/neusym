@@ -22,7 +22,7 @@ import {
   type HarnessStepInput,
   type ModelCalledPayload,
 } from '@nsym/contract-executor';
-import { PLATFORM_POINTS, type DelegationSpawnInput } from '@nsym/contract-points';
+import { DELEGATION_POINTS, type DelegationSpawnInput } from '@nsym/contract-delegation';
 import { EVENT_TASK_CHANGED, isTerminalTaskStatus, TASKS_EVENTS, type TaskChangedPayload } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
 import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
@@ -46,7 +46,7 @@ export const budgetKit: KitDefinition = {
   manifest: BUDGET_KIT,
   contracts: {
     ports: [BUDGET_CONTRACT],
-    points: [...EXECUTOR_POINTS, ...TOOLS_POINTS, ...PLATFORM_POINTS],
+    points: [...EXECUTOR_POINTS, ...TOOLS_POINTS, ...DELEGATION_POINTS],
     events: [...BUDGET_EVENTS, ...EXECUTOR_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, config) {

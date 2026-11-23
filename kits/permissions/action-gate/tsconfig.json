@@ -9,13 +9,13 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/delegation"
+    },
+    {
       "path": "../../../contracts/goals"
     },
     {
       "path": "../../../contracts/grants"
-    },
-    {
-      "path": "../../../contracts/points"
     },
     {
       "path": "../../../contracts/tools"

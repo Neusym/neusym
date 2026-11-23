@@ -1,0 +1,396 @@
+import assert from 'node:assert/strict';
+import type { TaskRecord, TasksPort } from '@nsym/contract-tasks';
+import type { ContextItem, ExtensionPointContract, JsonSchema, PortContract, RuntimeContext } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const DELEGATION_PORT = 'delegation@1' as const;
+
+export const DELEGATION_CONTRACT: PortContract = {
+  port: DELEGATION_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+/** Guards checked before spawning a delegated sub-task; run by the `delegation@1` provider. */
+export const POINT_DELEGATION_SPAWN = 'delegation.spawn' as const;
+
+/** The extension points this contract owns. */
+export const DELEGATION_POINTS: readonly ExtensionPointContract[] =
+  contractJson.points as readonly ExtensionPointContract[];
+
+/** Signal kind emitted when a delegated child task finishes (`ref` is `DelegationRecord.id`). */
+export const DELEGATION_SIGNAL_KIND = 'delegation' as const;
+/** Signal kind emitted when a named arbiter resolves a dispute (`ref` is `DisputeRecord.id`). */
+export const DISPUTE_SIGNAL_KIND = 'dispute' as const;
+/** Optional tool name registered by `delegation@1` when `tools@1` is bound. */
+export const DELEGATION_DELEGATE_TOOL = 'delegation.delegate' as const;
+
+export interface DelegationSpawnInput {
+  readonly taskId?: string;
+  readonly goalId?: string;
+  readonly scopeId?: string;
+  readonly parentTaskId?: string;
+  readonly depth?: number;
+  readonly assignee?: string;
+}
+
+export type DelegationStatus = 'active' | 'completed' | 'failed';
+
+export interface DelegationRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly parentTaskId: string;
+  readonly childTaskId: string;
+  readonly scopeId: string;
+  readonly goalId?: string;
+  readonly depth: number;
+  readonly assignee?: string;
+  readonly arbiterId?: string;
+  readonly parentRunId?: string;
+  readonly callId?: string;
+  readonly status: DelegationStatus;
+  readonly output?: string;
+  readonly structuredOutput?: unknown;
+  readonly haltCode?: string;
+  readonly haltReason?: string;
+  readonly childTainted?: boolean;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly completedAt?: string;
+}
+
+export interface SpawnDelegationInput {
+  readonly parentTaskId: string;
+  readonly prompt: string;
+  readonly contextItems?: readonly ContextItem[];
+  readonly assignee?: string;
+  readonly arbiterId?: string;
+  readonly outputSchema?: JsonSchema;
+  readonly parentRunId?: string;
+  readonly callId?: string;
+}
+
+export type SpawnDelegationResult =
+  | {
+      readonly admitted: true;
+      readonly delegation: DelegationRecord;
+      readonly childTask: TaskRecord;
+    }
+  | {
+      readonly admitted: false;
+      readonly code: string;
+      readonly reason?: string;
+      readonly decidedBy?: string;
+    };
+
+export interface DelegationPosition {
+  readonly agentId: string;
+  readonly proposal: string;
+  readonly rationale?: string;
+  readonly evidenceIds?: readonly string[];
+}
+
+export type DisputeStatus = 'open' | 'resolved';
+
+export interface DisputeRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly taskId: string;
+  readonly topic: string;
+  readonly positions: readonly DelegationPosition[];
+  readonly arbiterId: string;
+  readonly status: DisputeStatus;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly resolvedAt?: string;
+  readonly resolvedBy?: string;
+  readonly chosenAgentId?: string;
+  readonly decision?: string;
+  readonly rationale?: string;
+}
+
+export interface RaiseDisputeInput {
+  readonly taskId: string;
+  readonly topic: string;
+  readonly positions: readonly DelegationPosition[];
+  readonly arbiterId?: string;
+  /** When true, parks the running task waiting on `{ kind: 'dispute', ref: dispute.id }`. */
+  readonly parkTask?: boolean;
+}
+
+export interface ResolveDisputeInput {
+  readonly disputeId: string;
+  readonly decision: string;
+  readonly chosenAgentId?: string;
+  readonly rationale?: string;
+}
+
+export interface DelegationPort {
+  spawn(ctx: RuntimeContext, input: SpawnDelegationInput): Promise<SpawnDelegationResult>;
+  getDelegation(ctx: RuntimeContext, delegationId: string): Promise<DelegationRecord | undefined>;
+  listForParent(ctx: RuntimeContext, parentTaskId: string): Promise<readonly DelegationRecord[]>;
+  getByChildTask(ctx: RuntimeContext, childTaskId: string): Promise<DelegationRecord | undefined>;
+  raiseDispute(ctx: RuntimeContext, input: RaiseDisputeInput): Promise<DisputeRecord>;
+  getDispute(ctx: RuntimeContext, disputeId: string): Promise<DisputeRecord | undefined>;
+  listDisputes(
+    ctx: RuntimeContext,
+    filter?: { readonly taskId?: string; readonly status?: DisputeStatus }
+  ): Promise<readonly DisputeRecord[]>;
+  resolveDispute(ctx: RuntimeContext, input: ResolveDisputeInput): Promise<DisputeRecord>;
+}
+
+export interface DelegationContractFixture {
+  delegation: DelegationPort;
+  tasks: TasksPort;
+  ctx: RuntimeContext;
+  arbiterCtx: RuntimeContext;
+  otherActorCtx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  drainEvents: (tenantId: string) => Promise<void>;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type DelegationContractFixtureBuilder = () =>
+  | Promise<DelegationContractFixture>
+  | DelegationContractFixture;
+
+export interface DelegationContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildDelegationContractCases(
+  createFixture: DelegationContractFixtureBuilder
+): readonly DelegationContractCase[] {
+  const withFixture = async (body: (f: DelegationContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'spawns child tasks inheriting parent scopeId without goalId, enforces maxDepth, and isolates tenants',
+      run: () =>
+        withFixture(async ({ delegation, tasks, ctx, arbiterCtx, otherTenantCtx }) => {
+          const parent = await tasks.createTask(ctx, { prompt: 'Parent objective' });
+          const s1 = await delegation.spawn(ctx, {
+            parentTaskId: parent.id,
+            prompt: 'Sub-task depth 1',
+            assignee: 'agent-a',
+            arbiterId: arbiterCtx.actorId,
+          });
+          assert.equal(s1.admitted, true);
+          assert.equal(s1.childTask.goalId, undefined);
+          assert.equal(s1.childTask.scopeId, parent.id);
+          assert.equal(s1.delegation.scopeId, parent.id);
+          assert.equal(s1.delegation.depth, 1);
+          assert.equal(s1.delegation.status, 'active');
+
+          assert.equal((await delegation.getDelegation(ctx, s1.delegation.id))?.childTaskId, s1.childTask.id);
+          assert.equal((await delegation.getByChildTask(ctx, s1.childTask.id))?.id, s1.delegation.id);
+          assert.equal((await delegation.listForParent(ctx, parent.id)).length, 1);
+
+          // Second level (depth 2) succeeds and preserves root parent scopeId
+          const s2 = await delegation.spawn(ctx, {
+            parentTaskId: s1.childTask.id,
+            prompt: 'Sub-task depth 2',
+            assignee: 'agent-b',
+          });
+          assert.equal(s2.admitted, true);
+          assert.equal(s2.childTask.scopeId, parent.id);
+          assert.equal(s2.delegation.scopeId, parent.id);
+          assert.equal(s2.delegation.depth, 2);
+
+          // Third level (depth 3) exceeds default maxDepth (2)
+          const s3 = await delegation.spawn(ctx, {
+            parentTaskId: s2.childTask.id,
+            prompt: 'Sub-task depth 3',
+          });
+          assert.equal(s3.admitted, false);
+          assert.equal(s3.code, 'MAX_DELEGATION_DEPTH_EXCEEDED');
+
+          const dispute = await delegation.raiseDispute(ctx, {
+            taskId: parent.id,
+            topic: 'Implementation choice',
+            positions: [
+              { agentId: 'agent-a', proposal: 'Option 1' },
+              { agentId: 'agent-b', proposal: 'Option 2' },
+            ],
+            arbiterId: arbiterCtx.actorId,
+          });
+
+          // Cross-tenant reads cannot see the first tenant's delegation or dispute
+          assert.equal(await delegation.getDelegation(otherTenantCtx, s1.delegation.id), undefined);
+          assert.equal(await delegation.getByChildTask(otherTenantCtx, s1.childTask.id), undefined);
+          assert.deepEqual(await delegation.listForParent(otherTenantCtx, parent.id), []);
+          assert.equal(await delegation.getDispute(otherTenantCtx, dispute.id), undefined);
+          assert.deepEqual(await delegation.listDisputes(otherTenantCtx, { taskId: parent.id }), []);
+        }),
+    },
+    {
+      name: 'completes delegation record on terminal child task and emits signal.resolved to wake waiting parent',
+      run: () =>
+        withFixture(async ({ delegation, tasks, ctx, drainEvents }) => {
+          const parent = await tasks.createTask(ctx, { prompt: 'Parent waiting for child' });
+          const spawned = await delegation.spawn(ctx, {
+            parentTaskId: parent.id,
+            prompt: 'Child deliverable',
+            assignee: 'agent-a',
+          });
+          assert.equal(spawned.admitted, true);
+
+          let parentResumed = false;
+          tasks.registerExecutor(async (runCtx, task) => {
+            if (task.id === parent.id) {
+              if (!parentResumed) {
+                parentResumed = true;
+                return tasks.transitionTask(runCtx, task.id, 'waiting', {
+                  waitingFor: { kind: DELEGATION_SIGNAL_KIND, ref: spawned.delegation.id },
+                });
+              }
+              const done = await tasks.completeTask(runCtx, task.id, { output: 'parent done' });
+              assert.equal(done.completed, true);
+              return done.task;
+            }
+            const done = await tasks.completeTask(runCtx, task.id, { output: 'child deliverable output' });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          const parked = await tasks.runTask(ctx, parent.id);
+          assert.equal(parked.status, 'waiting');
+          assert.deepEqual(parked.waitingFor, { kind: DELEGATION_SIGNAL_KIND, ref: spawned.delegation.id });
+
+          const childDone = await tasks.runTask(ctx, spawned.childTask.id);
+          assert.equal(childDone.status, 'completed');
+          await drainEvents(ctx.tenantId);
+
+          const rec = await delegation.getDelegation(ctx, spawned.delegation.id);
+          assert.equal(rec?.status, 'completed');
+          assert.equal(rec?.output, 'child deliverable output');
+
+          const woken = await tasks.getTask(ctx, parent.id);
+          assert.equal(woken?.status, 'queued');
+          assert.equal(woken?.signal?.kind, DELEGATION_SIGNAL_KIND);
+          assert.equal(woken?.signal?.ref, spawned.delegation.id);
+        }),
+    },
+    {
+      name: 'enforces named arbiter authority on disputes, prevents double resolution, and wakes parked tasks',
+      run: () =>
+        withFixture(async ({ delegation, tasks, ctx, arbiterCtx, otherActorCtx, drainEvents }) => {
+          assert.ok(arbiterCtx.actorId, 'fixture arbiterCtx must carry actorId');
+          const task = await tasks.createTask(ctx, { prompt: 'Conflicting proposals' });
+
+          // Rejects fewer than 2 distinct competing agents or missing arbiter (when no default configured)
+          await assert.rejects(
+            () =>
+              delegation.raiseDispute(ctx, {
+                taskId: task.id,
+                topic: 'Solo position',
+                positions: [
+                  { agentId: 'agent-a', proposal: 'A1' },
+                  { agentId: 'agent-a', proposal: 'A2' },
+                ],
+                arbiterId: arbiterCtx.actorId,
+              }),
+            /distinct/i
+          );
+          await assert.rejects(
+            () =>
+              delegation.raiseDispute(ctx, {
+                taskId: task.id,
+                topic: 'Missing arbiter',
+                positions: [
+                  { agentId: 'agent-a', proposal: 'A' },
+                  { agentId: 'agent-b', proposal: 'B' },
+                ],
+              }),
+            /arbiter/i
+          );
+
+          let disputeId = '';
+          let resumed = false;
+          tasks.registerExecutor(async (runCtx, current) => {
+            if (!resumed) {
+              resumed = true;
+              const raised = await delegation.raiseDispute(runCtx, {
+                taskId: current.id,
+                topic: 'Which plan to follow',
+                positions: [
+                  { agentId: 'agent-a', proposal: 'Plan A' },
+                  { agentId: 'agent-b', proposal: 'Plan B' },
+                ],
+                arbiterId: arbiterCtx.actorId,
+                parkTask: true,
+              });
+              disputeId = raised.id;
+              return (await tasks.getTask(runCtx, current.id))!;
+            }
+            const done = await tasks.completeTask(runCtx, current.id, { output: 'executed decision' });
+            assert.equal(done.completed, true);
+            return done.task;
+          });
+
+          const parked = await tasks.runTask(ctx, task.id);
+          assert.equal(parked.status, 'waiting');
+          assert.deepEqual(parked.waitingFor, { kind: DISPUTE_SIGNAL_KIND, ref: disputeId });
+
+          // Non-arbiter cannot resolve
+          await assert.rejects(
+            () =>
+              delegation.resolveDispute(otherActorCtx, {
+                disputeId,
+                chosenAgentId: 'agent-a',
+                decision: 'Pick Plan A',
+              }),
+            (err: { code?: string }) => err.code === 'ARBITER_MISMATCH'
+          );
+
+          // Invalid chosenAgentId is refused
+          await assert.rejects(
+            () =>
+              delegation.resolveDispute(arbiterCtx, {
+                disputeId,
+                chosenAgentId: 'unknown-agent',
+                decision: 'Invalid choice',
+              }),
+            /chosenAgentId|position/i
+          );
+
+          // Named arbiter resolves once
+          const resolved = await delegation.resolveDispute(arbiterCtx, {
+            disputeId,
+            chosenAgentId: 'agent-a',
+            decision: 'Use Plan A',
+            rationale: 'Lower risk',
+          });
+          assert.equal(resolved.status, 'resolved');
+          assert.equal(resolved.resolvedBy, arbiterCtx.actorId);
+          assert.equal(resolved.chosenAgentId, 'agent-a');
+
+          // Second resolution fails
+          await assert.rejects(
+            () =>
+              delegation.resolveDispute(arbiterCtx, {
+                disputeId,
+                decision: 'Change mind to Plan B',
+              }),
+            (err: { code?: string }) => err.code === 'DISPUTE_ALREADY_RESOLVED'
+          );
+
+          await drainEvents(ctx.tenantId);
+          const woken = await tasks.getTask(ctx, task.id);
+          assert.equal(woken?.status, 'queued');
+          assert.equal(woken?.signal?.kind, DISPUTE_SIGNAL_KIND);
+          assert.equal(woken?.signal?.ref, disputeId);
+          assert.equal(woken?.signal?.resolvedBy, arbiterCtx.actorId);
+        }),
+    },
+  ];
+}

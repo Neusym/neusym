@@ -1,0 +1,21 @@
+{
+  "port": "delegation@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Guarded child-task delegation, shared budget scope inheritance, wait/resume wakeups, and named-arbiter dispute resolution.",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "delegation.spawn",
+      "phases": {
+        "guard": [
+          "budget",
+          "policy"
+        ]
+      },
+      "requiresAuthority": true,
+      "description": "Guards checked before spawning a delegated sub-task."
+    }
+  ]
+}

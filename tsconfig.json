@@ -239,6 +239,9 @@
       "path": "./kits/knowledge/ontology"
     },
     {
+      "path": "./contracts/delegation"
+    },
+    {
       "path": "./kits/model/skills"
     }
   ]

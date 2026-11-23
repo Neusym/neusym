@@ -5,17 +5,6 @@
   "description": "Extension points that no port contract owns yet. A point moves into the contract of the port whose kit runs it once that contract is built.",
   "points": [
     {
-      "point": "delegation.spawn",
-      "phases": {
-        "guard": [
-          "budget",
-          "policy"
-        ]
-      },
-      "requiresAuthority": true,
-      "description": "Guards checked before spawning a delegated sub-task."
-    },
-    {
       "point": "memory.admit",
       "phases": {
         "guard": [
