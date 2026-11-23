@@ -216,6 +216,9 @@
       "path": "../contracts/identity"
     },
     {
+      "path": "../contracts/planner"
+    },
+    {
       "path": "../engines/identity/local-token"
     },
     {
@@ -226,6 +229,9 @@
     },
     {
       "path": "../kits/runtime/resilience"
+    },
+    {
+      "path": "../kits/tasks/planner"
     }
   ],
   "include": [
