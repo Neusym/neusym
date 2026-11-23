@@ -285,6 +285,51 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     await h.stop();
   });
 
+  it('review #6: a handler committing through an older, shallower context still extends its chain', async () => {
+    let loop!: RuntimeHandles;
+    let rootCtx!: RuntimeContext;
+    // Like loopKit, but every hop commits through the root context it cached, not the delivery's.
+    const cachingLoop: KitDefinition = {
+      manifest: manifest({
+        id: 'loop',
+        events: {
+          publishes: ['ping.loop'],
+          listens: ['ping.loop'],
+          delivery: { onFailure: 'dead-letter', maxAttempts: 1 },
+        },
+      }),
+      create(handles) {
+        loop = handles;
+        return {
+          events: {
+            'ping.loop': async () => {
+              // Detached work started by the handler is still part of its delivery.
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              await handles.storeFor(rootCtx).commit({
+                events: [{ type: 'ping.loop', source: 'loop', traceId: rootCtx.traceId, payload: {} }],
+              });
+            },
+          },
+        };
+      },
+    };
+    const h = await boot([cachingLoop], { maxEventDepth: 3 });
+    rootCtx = h.kernel.createContext({ tenantId: 't1' });
+    await startLoop(loop, rootCtx);
+    const report = await h.kernel.drainEvents('t1');
+    const loops = await h.kernel.readEvents('t1', { types: ['ping.loop'] });
+    assert.deepEqual(
+      loops.map((e) => e.depth),
+      [0, 1, 2, 3]
+    );
+    assert.equal(report.failed, 1);
+    assert.match(report.failures?.[0]?.message ?? '', /limit is 3/);
+    // Outside any delivery the root context commits at its own depth again.
+    await startLoop(loop, rootCtx);
+    assert.equal((await h.kernel.readEvents('t1', { types: ['ping.loop'] })).at(-1)?.depth, 0);
+    await h.stop();
+  });
+
   it('redelivers dead-lettered events once the cause is fixed, through the same kernel-issued context', async () => {
     let origin!: RuntimeHandles;
     let broken = true;
