@@ -83,4 +83,23 @@ describe('@nsym/engine-model-openai-compat pricing and HTTP classification modul
       }
     );
   });
+
+  it('review #39: a 200 reply with an error body and no choices is a retryable model error, not an empty answer', async () => {
+    const model = createOpenAiCompatModel({
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      defaultModel: 'gpt-4o-mini',
+      fetchFn: async () =>
+        new Response(JSON.stringify({ error: { message: 'upstream overloaded', type: 'server_error' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+    });
+    await assert.rejects(
+      () => model.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) => {
+        const e = err as { code?: string; retryable?: boolean; message?: string };
+        return e.code === 'MODEL_HTTP_SERVER_ERROR' && e.retryable === true && /upstream overloaded/.test(e.message ?? '');
+      }
+    );
+  });
 });

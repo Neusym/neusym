@@ -197,8 +197,23 @@ export class OpenAiCompatModel implements ModelEngine {
       });
     }
 
-    const json = (await resp.json()) as OpenAiChatResponse;
+    const json = (await resp.json()) as OpenAiChatResponse & { error?: unknown };
     const choice = json.choices?.[0];
+    // review #39: some gateways answer 200 with an error body and no choices. That is a failed model
+    // call (retryable, like a server error), never an empty "stop" answer that ends the task.
+    if (!choice) {
+      const detail =
+        json.error && typeof json.error === 'object' && typeof (json.error as { message?: unknown }).message === 'string'
+          ? (json.error as { message: string }).message
+          : typeof json.error === 'string'
+            ? json.error
+            : 'response had no choices';
+      throw Object.assign(new Error(`OpenAI-compat response (200) carried no completion: ${detail}`), {
+        code: 'MODEL_HTTP_SERVER_ERROR',
+        statusCode: resp.status,
+        retryable: true,
+      });
+    }
     const resolvedModelId = json.model ?? model;
     const pricing = resolveModelPricing(resolvedModelId, this.options);
     if (choice?.finish_reason === 'content_filter') {
