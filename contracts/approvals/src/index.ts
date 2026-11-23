@@ -12,8 +12,9 @@ export const APPROVALS_CONTRACT: PortContract = {
 };
 
 /**
- * The `signal.resolved` kind an approvals@1 provider publishes when an approval is decided or goes
- * stale; its `ref` is the approval id. A task parked on `{ kind: APPROVAL_SIGNAL_KIND, ref }` wakes then.
+ * The `signal.resolved` kind an approvals@1 provider publishes when an approval is decided, goes stale
+ * or expires (outcome `approved`, `rejected`, `stale` or `expired`); its `ref` is the approval id. A
+ * task parked on `{ kind: APPROVAL_SIGNAL_KIND, ref }` wakes then.
  */
 export const APPROVAL_SIGNAL_KIND = 'approval' as const;
 
