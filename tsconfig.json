@@ -309,6 +309,9 @@
     },
     {
       "path": "./kits/knowledge/memory"
+    },
+    {
+      "path": "./kits/knowledge/retrieval"
     }
   ]
 }

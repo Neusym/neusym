@@ -20,9 +20,27 @@
       "name": "retrieval_cache",
       "indexes": [
         {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
           "name": "by_source",
           "fields": [
             "sourceId"
+          ]
+        },
+        {
+          "name": "by_actor",
+          "fields": [
+            "actorId"
+          ]
+        },
+        {
+          "name": "by_scope",
+          "fields": [
+            "scopeId"
           ]
         }
       ]
@@ -54,6 +72,11 @@
       "cacheEnabled": {
         "type": "boolean",
         "default": true
+      },
+      "maxContextHits": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 5
       }
     }
   }

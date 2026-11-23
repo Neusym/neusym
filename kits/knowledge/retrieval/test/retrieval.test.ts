@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
+import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
+import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
+import {
+  POINT_RETRIEVAL_SEARCH,
+  RETRIEVAL_POINTS,
+  RETRIEVAL_PORT,
+  buildRetrievalContractCases,
+  type RetrievalPort,
+  type RetrievalSearchInput,
+} from '@nsym/contract-retrieval';
+import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryIndexEngine from '@nsym/engine-index-memory';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import retrievalKit from '../src/index.js';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['index', memoryIndexEngine],
+  ]);
+
+function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
+  const scopes = new Map<string, ScopeRecord>();
+  return {
+    async grantScope(ctx, scope) {
+      const rec: ScopeRecord = { ...scope, tenantId: ctx.tenantId, revoked: false };
+      scopes.set(`${ctx.tenantId}:${rec.id}`, rec);
+      return rec;
+    },
+    async revokeScope(ctx, scopeId) {
+      this.revoke(ctx.tenantId, scopeId);
+    },
+    revoke(tenantId, scopeId) {
+      const key = `${tenantId}:${scopeId}`;
+      const existing = scopes.get(key);
+      if (existing) scopes.set(key, { ...existing, revoked: true });
+    },
+    async listActorScopes(ctx, actorId) {
+      return [...scopes.values()].filter((s) => s.tenantId === ctx.tenantId && s.actorId === actorId);
+    },
+    async getActorScope(ctx, actorId) {
+      const all = await this.listActorScopes(ctx, actorId);
+      return all.find((s) => !s.revoked) ?? all[0];
+    },
+    async isProducerAllowed() {
+      return true;
+    },
+  };
+}
+
+function collectorKit(): KitDefinition {
+  return {
+    manifest: {
+      id: 'stub-keyword-retriever',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: ['scopes@1', 'index@1'],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [
+        { point: POINT_RETRIEVAL_SEARCH, kind: 'collect', stage: 'kw', phase: 'retrieve' },
+      ],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { points: [...RETRIEVAL_POINTS] },
+    create: (handles) => ({
+      collectors: {
+        kw: async (ctx, input: RetrievalSearchInput) => {
+          const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+          const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
+          const actorScopes = ctx.actorId ? await scopes.listActorScopes(ctx, ctx.actorId) : [];
+          const activeScopeIds = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
+          const hits = await index.search({
+            tenantId: ctx.tenantId,
+            query: input.query,
+            limit: input.limit,
+            scope: ctx.actorId
+              ? {
+                  actorId: ctx.actorId,
+                  activeScopeIds,
+                  revoked: actorScopes.length > 0 && activeScopeIds.length === 0,
+                }
+              : undefined,
+          });
+          return hits.map((h) => ({
+            id: h.id,
+            source: 'kw',
+            tenantId: h.tenantId,
+            kind: h.kind,
+            content: h.text,
+            tainted: true,
+            meta: {
+              score: h.score,
+              ...(h.sourceId ? { sourceId: h.sourceId } : {}),
+              ...(h.allowedScopes ? { allowedScopes: h.allowedScopes } : {}),
+            },
+          }));
+        },
+      },
+    }),
+  };
+}
+
+describe('@nsym/kit-retrieval (standalone isolation)', () => {
+  for (const tc of buildRetrievalContractCases(async () => {
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+    const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+    await index.upsert([
+      { id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'canary deployment guide' },
+    ]);
+    const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+    return { retrieval, ctx, cleanup: () => h.stop() };
+  })) {
+    it(tc.name, async () => {
+      await tc.run();
+    });
+  }
+
+  it('fails closed on revoked actor before drain, purges cache on events, and supplies retrieved-facts context', async () => {
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const adminCtx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const aliceCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      await scopes.grantScope(aliceCtx, { id: 'sc:ops', tenantId: 'tenant-a', actorId: 'alice' });
+
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      await index.upsert([
+        {
+          id: 'c-ops',
+          tenantId: 'tenant-a',
+          kind: 'chunk',
+          sourceId: 'src-ops',
+          text: 'runbook failover drill',
+          allowedScopes: ['sc:ops'],
+        },
+      ]);
+
+      const miss = await retrieval.search(aliceCtx, { query: 'failover drill' });
+      assert.equal(miss.fromCache, false);
+      assert.equal(miss.hits.length, 1);
+
+      const hit = await retrieval.search(aliceCtx, { query: 'failover drill' });
+      assert.equal(hit.fromCache, true);
+      assert.equal(hit.hits.length, 1);
+
+      // Context collector retrieves facts on step 0
+      const ctxItems = await h.kernel.runContextPipeline(
+        POINT_CONTEXT_BUILD,
+        aliceCtx,
+        { query: 'failover drill' },
+        []
+      );
+      assert.equal(ctxItems.length, 1);
+      assert.equal(ctxItems[0]!.tainted, true);
+
+      // Revoking Alice's scope blocks cached search immediately AND event delivery keeps cache stats purged
+      scopes.revoke('tenant-a', 'sc:ops');
+      const blocked = await retrieval.search(aliceCtx, { query: 'failover drill' });
+      assert.equal(blocked.revoked, true);
+      assert.equal(blocked.hits.length, 0);
+
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_SCOPE_REVOKED,
+            source: 'test',
+            traceId: adminCtx.traceId,
+            payload: { scopeId: 'sc:ops', actorId: 'alice' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal((await retrieval.getCacheStats(aliceCtx)).entries, 0);
+
+      // Unscoped tenant search populates cache, then source.changed / derived.invalidated purges it
+      await index.upsert([
+        {
+          id: 'c-pub',
+          tenantId: 'tenant-a',
+          kind: 'chunk',
+          sourceId: 'src-ops',
+          text: 'runbook overview note',
+        },
+      ]);
+      const pubHit = await retrieval.search(adminCtx, { query: 'runbook' });
+      assert.equal(pubHit.hits.length, 1);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_SOURCE_CHANGED,
+            source: 'test',
+            traceId: adminCtx.traceId,
+            payload: { sourceId: 'src-ops', action: 'updated', version: '2' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal((await retrieval.getCacheStats(adminCtx)).entries, 0);
+
+      await retrieval.search(adminCtx, { query: 'runbook' });
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_DERIVED_INVALIDATED,
+            source: 'test',
+            traceId: adminCtx.traceId,
+            payload: { sourceId: 'other', derivedIds: ['c-pub'] },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal((await retrieval.getCacheStats(adminCtx)).entries, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+});
