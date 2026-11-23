@@ -554,6 +554,12 @@ export const tasksKit: KitDefinition = {
             `Task context items cannot use the kind "${TASK_PROMPT_CONTEXT_KIND}" or an id starting "${TASK_PROMPT_ITEM_ID_PREFIX}" (reserved for the task prompt): ${posing.map((item) => `"${item.id}"`).join(', ')}.`
           );
         }
+        if (input.agentDefId !== undefined) {
+          if (typeof input.agentDefId !== 'string' || input.agentDefId.trim().length === 0 || input.agentDefId.length > 128) {
+            throw new Error(`Task agentDefId must be a non-empty string up to 128 characters, got ${JSON.stringify(input.agentDefId)}.`);
+          }
+        }
+        const agentDefId = input.agentDefId?.trim();
         const nowIso = ctx.nowIso();
         const id = input.id ?? ctx.nextId('task');
         const task: TaskRecord = {
@@ -564,6 +570,7 @@ export const tasksKit: KitDefinition = {
           contextItems: input.contextItems ? [...input.contextItems] : [],
           goalId: input.goalId,
           ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
+          ...(agentDefId !== undefined ? { agentDefId } : {}),
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
