@@ -244,6 +244,58 @@ export class SqliteStore implements StoreEngine {
   registerCollections(specs: readonly CollectionSpec[]): void {
     for (const spec of specs) {
       this.collections.set(spec.name, spec);
+      this.reindexIfChanged(spec);
+    }
+  }
+
+  /**
+   * Index entries are written when a document is put, so a collection whose index definitions
+   * changed since its documents were written (an index added, or its fields changed) would miss old
+   * documents and still return them under obsolete keys (review #29). Each collection's definitions
+   * are fingerprinted in `meta`; on a mismatch (or none yet) its entries are rebuilt from the
+   * documents in one IMMEDIATE transaction that re-reads the fingerprint, so concurrent openers
+   * rebuild once.
+   */
+  private reindexIfChanged(spec: CollectionSpec): void {
+    const metaKey = `collection_indexes:${spec.name}`;
+    const fingerprint = JSON.stringify(
+      [...spec.indexes]
+        .map((i) => [i.name, [...i.fields]] as const)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    );
+    const readFingerprint = (): string | undefined =>
+      (this.db.prepare(`SELECT value FROM meta WHERE key = ?`).get(metaKey) as { value: string } | undefined)?.value;
+    if (readFingerprint() === fingerprint) return;
+
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      if (readFingerprint() !== fingerprint) {
+        this.db.prepare(`DELETE FROM doc_indexes WHERE collection = ?`).run(spec.name);
+        const insertIdx = this.db.prepare(
+          `INSERT OR REPLACE INTO doc_indexes (tenant_id, collection, index_name, index_key, doc_id)
+           VALUES (?, ?, ?, ?, ?)`
+        );
+        const docs = this.db
+          .prepare(`SELECT tenant_id, id, data_json FROM documents WHERE collection = ?`)
+          .all(spec.name) as Array<{ tenant_id: string; id: string; data_json: string }>;
+        for (const doc of docs) {
+          const data = JSON.parse(doc.data_json) as Record<string, unknown>;
+          for (const idx of spec.indexes) {
+            const key = encodeIndexKey(idx.fields.map((f) => readFieldPath(data, f)));
+            insertIdx.run(doc.tenant_id, spec.name, idx.name, key, doc.id);
+          }
+        }
+        this.db
+          .prepare(
+            `INSERT INTO meta (key, value) VALUES (?, ?)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value`
+          )
+          .run(metaKey, fingerprint);
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.safeRollback();
+      throw err;
     }
   }
 

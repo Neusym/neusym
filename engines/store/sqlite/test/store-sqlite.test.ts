@@ -87,6 +87,52 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
     }
   });
 
+  it('review #29: reopening with changed or added indexes re-indexes existing documents (no misses, no stale keys)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-reindex-'));
+    const dbPath = join(dir, 'reindex.db');
+    try {
+      const clock = createClock();
+      const ids = createIds();
+      const s1 = createSqliteStore({ path: dbPath, clock, ids });
+      s1.registerCollections([{ name: 'claims', indexes: [{ name: 'by_owner', fields: ['owner'] }] }]);
+      await s1.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'claims', id: 'c-1', data: { owner: 'alice', status: 'open', team: 'eng' } }],
+      });
+      await s1.close();
+
+      // A new kit version redefines by_owner (now keyed by team) and adds by_status.
+      const changed = [
+        {
+          name: 'claims',
+          indexes: [
+            { name: 'by_owner', fields: ['team'] },
+            { name: 'by_status', fields: ['status'] },
+          ],
+        },
+      ];
+      const s2 = createSqliteStore({ path: dbPath, clock, ids });
+      s2.registerCollections(changed);
+      const ids2 = async (index: string, value: string) =>
+        (await s2.query('t1', 'claims', { index, values: [value] })).map((d) => d.id);
+      assert.deepEqual(await ids2('by_status', 'open'), ['c-1'], 'new index misses the old row');
+      assert.deepEqual(await ids2('by_owner', 'eng'), ['c-1'], 'redefined index misses the old row');
+      assert.deepEqual(await ids2('by_owner', 'alice'), [], 'obsolete key still returns the row');
+      await s2.close();
+
+      // An unchanged definition does not rebuild again, and the entries stay right.
+      const s3 = createSqliteStore({ path: dbPath, clock, ids });
+      s3.registerCollections(changed);
+      assert.deepEqual(
+        (await s3.query('t1', 'claims', { index: 'by_status', values: ['open'] })).map((d) => d.id),
+        ['c-1']
+      );
+      await s3.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('sets busy_timeout before the WAL switch, so opening a new database waits out another connection switching it', async () => {
     const { pragmas } = JSON.parse(readFileSync(join(PKG_ROOT, 'connection-pragmas.json'), 'utf8')) as { pragmas: string[] };
     assert.match(pragmas[0] ?? '', /^PRAGMA busy_timeout\s*=\s*\d+$/i, 'busy_timeout must be the first connection PRAGMA');
