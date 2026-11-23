@@ -218,6 +218,9 @@
       "path": "./engines/notifier/cli"
     },
     {
+      "path": "./engines/notifier/webhook"
+    },
+    {
       "path": "./kits/permissions/approvals"
     },
     {
