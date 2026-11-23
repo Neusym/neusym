@@ -124,6 +124,7 @@ export interface TaskRecord {
   prompt: string;
   contextItems: readonly ContextItem[];
   goalId?: string;
+  scopeId?: string;
   activeRunId?: string;
   output?: string;
   structuredOutput?: unknown;
@@ -203,6 +204,7 @@ export interface CreateTaskInput {
   prompt: string;
   contextItems?: readonly ContextItem[];
   goalId?: string;
+  scopeId?: string;
   /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
   outputSchema?: JsonSchema;
 }
@@ -249,8 +251,9 @@ export interface TaskChangedPayload {
   readonly status: TaskStatus;
   readonly runId?: string;
   readonly haltCode?: string;
-  /** The task's goal, if it has one (with `taskId`, what `budgetScopeFor` charges the task to). */
+  /** The task's goal, if it has one (with `scopeId` and `taskId`, what `budgetScopeFor` charges the task to). */
   readonly goalId?: string;
+  readonly scopeId?: string;
 }
 
 export interface SignalResolvedPayload {
