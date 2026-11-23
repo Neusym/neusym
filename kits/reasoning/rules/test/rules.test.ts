@@ -172,6 +172,21 @@ describe('@nsym/kit-rules (standalone isolation)', () => {
           .code,
         'RULE_SECRET_IN_OUTPUT'
       );
+      // Key names are not answer text: a "password" field left empty leaks nothing, and a tag that
+      // is only a key does not satisfy the rule.
+      assert.equal(
+        (await complete({ structuredOutput: { status: '[VERIFIED]', password: '' }, evidenceIds: ['o1', 'o2'] })).decision,
+        'allow'
+      );
+      assert.equal(
+        (await complete({ structuredOutput: { '[VERIFIED]': true }, evidenceIds: ['o1', 'o2'] })).code,
+        'RULE_TAG_MISSING'
+      );
+      assert.equal(
+        (await complete({ structuredOutput: { items: [{ status: 'done' }, { status: '[VERIFIED]' }] }, evidenceIds: ['o1', 'o2'] }))
+          .decision,
+        'allow'
+      );
       // #50: the same observation twice is one source.
       assert.equal(
         (await complete({ output: '[VERIFIED]', evidenceIds: ['o1', 'o1'] })).code,

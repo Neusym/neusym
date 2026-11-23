@@ -19,7 +19,7 @@ import {
   TOOLS_POINTS,
   type ActionAuthorizeInput,
 } from '@nsym/contract-tools';
-import { stableJson, type GuardVote, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { compareText, type GuardVote, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RULES_KIT: KitManifest = kitJson as KitManifest;
@@ -89,11 +89,24 @@ function matchesActionRule(when: DeclarativeRuleCondition | undefined, proposal:
   return true;
 }
 
+/** The string, number and boolean values in a structured output, depth first, in key order. */
+function textValuesOf(value: unknown, out: string[] = [], depth = 0): string[] {
+  if (depth > 64) return out;
+  if (typeof value === 'string') out.push(value);
+  else if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') out.push(String(value));
+  else if (Array.isArray(value)) for (const item of value) textValuesOf(item, out, depth + 1);
+  else if (value !== null && typeof value === 'object') {
+    for (const key of Object.keys(value).sort(compareText)) textValuesOf((value as Record<string, unknown>)[key], out, depth + 1);
+  }
+  return out;
+}
+
 function matchesCompletionRule(when: DeclarativeRuleCondition | undefined, input: TaskCompleteInput): boolean {
   if (!when) return true;
   if (when.goalId !== undefined && input.goalId !== when.goalId) return false;
-  // review #62: a completion's answer is its text and its structured output alike.
-  const text = [input.output ?? '', input.structuredOutput !== undefined ? stableJson(input.structuredOutput) : '']
+  // review #62: a completion's answer is its text and the text values of its structured output, never
+  // the output's key names or JSON escaping (`{ disclaimer: "" }` contains no disclaimer).
+  const text = [input.output ?? '', ...textValuesOf(input.structuredOutput)]
     .filter((part) => part.length > 0)
     .join('\n');
   if (when.outputIncludes !== undefined && !text.toLowerCase().includes(when.outputIncludes.toLowerCase())) {
