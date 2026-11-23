@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -46,6 +46,40 @@ describe('@nsym/engine-telemetry-jsonl (contract suite)', () => {
       assert.deepEqual(
         lines.map((l) => l.kind),
         ['event', 'cost']
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('review #42: reads spans back in chunks, keeping lines and multi-byte characters across chunk edges', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-tel-chunks-'));
+    const file = join(dir, 'traces.jsonl');
+    try {
+      const writer = createJsonlTelemetry({ file });
+      const names = ['adım ğüşçö', 'шаг 🚀', 'plain step', '步骤 ✓'];
+      names.forEach((name, i) =>
+        writer.recordSpan({
+          spanId: `sp-${i}`,
+          traceId: 'tr-1',
+          tenantId: 't1',
+          kitId: 'harness',
+          name,
+          startedAt: '2026-01-01T00:00:00.000Z',
+          endedAt: '2026-01-01T00:00:00.100Z',
+          durationMs: 100,
+          status: 'ok',
+          attributes: {},
+        })
+      );
+      // A torn last line (a writer crashed mid-append) is skipped.
+      appendFileSync(file, '{"kind":"span","spanId":"torn"', 'utf8');
+      // 7-byte chunks split nearly every line and multi-byte character.
+      const reader = createJsonlTelemetry({ file, readChunkBytes: 7 });
+      const spans = reader.readSpans({ tenantId: 't1' });
+      assert.deepEqual(
+        spans.map((sp) => sp.name),
+        names
       );
     } finally {
       rmSync(dir, { recursive: true, force: true });

@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readSync } from 'node:fs';
 import { dirname } from 'node:path';
 import {
   selectSpans,
@@ -16,7 +16,11 @@ export const JSONL_TELEMETRY_MANIFEST: EngineManifest = engineJson as EngineMani
 
 export interface JsonlTelemetryOptions {
   file: string;
+  /** Bytes read at a time when reading spans back (default 1 MiB). */
+  readChunkBytes?: number;
 }
+
+const DEFAULT_READ_CHUNK_BYTES = 1_048_576;
 
 export class JsonlTelemetry implements TelemetryEngine {
   constructor(private readonly options: JsonlTelemetryOptions) {
@@ -39,18 +43,35 @@ export class JsonlTelemetry implements TelemetryEngine {
   readSpans(query: SpanQuery): readonly TelemetrySpan[] {
     if (!existsSync(this.options.file)) return [];
     const spans: TelemetrySpan[] = [];
-    for (const line of readFileSync(this.options.file, 'utf8').split('\n')) {
-      if (line.trim() === '') continue;
+    const take = (line: string): void => {
+      if (line.trim() === '') return;
       let record: unknown;
       try {
         record = JSON.parse(line);
       } catch {
-        continue;
+        return;
       }
-      if (record === null || typeof record !== 'object' || (record as { kind?: unknown }).kind !== 'span') continue;
+      if (record === null || typeof record !== 'object' || (record as { kind?: unknown }).kind !== 'span') return;
       const { kind: _kind, ...span } = record as { kind: string } & TelemetrySpan;
-      if (typeof span.spanId !== 'string' || typeof span.tenantId !== 'string') continue;
+      if (typeof span.spanId !== 'string' || typeof span.tenantId !== 'string') return;
       spans.push(span);
+    };
+    // review #42: read line by line in chunks, never the whole file as one string (V8 caps a string
+    // near 512 MiB, which a long-lived local log reaches). The decoder keeps a UTF-8 character split
+    // across two chunks whole.
+    const fd = openSync(this.options.file, 'r');
+    try {
+      const decoder = new TextDecoder('utf-8');
+      const chunk = Buffer.allocUnsafe(Math.max(1, this.options.readChunkBytes ?? DEFAULT_READ_CHUNK_BYTES));
+      let carry = '';
+      for (let n = readSync(fd, chunk, 0, chunk.length, null); n > 0; n = readSync(fd, chunk, 0, chunk.length, null)) {
+        const lines = (carry + decoder.decode(chunk.subarray(0, n), { stream: true })).split('\n');
+        carry = lines.pop() ?? '';
+        for (const line of lines) take(line);
+      }
+      take(carry + decoder.decode());
+    } finally {
+      closeSync(fd);
     }
     return selectSpans(spans, query);
   }
