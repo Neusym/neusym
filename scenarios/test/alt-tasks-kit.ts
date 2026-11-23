@@ -274,7 +274,7 @@ export const altTasksKit: KitDefinition = {
         }
 
         const run = task.activeRunId ? (await store.get<RunRecord>('runs', task.activeRunId))?.data : undefined;
-        const evidenceIds = payload.evidenceIds ?? [];
+        const evidenceIds = [...new Set(payload.evidenceIds ?? [])];
         if (evidenceIds.length) {
           const seen = run?.checkpoint.observations ?? [];
           if (!evidenceIds.every((id) => seen.some((o) => o.id === id && o.status === 'ok'))) {
