@@ -473,7 +473,8 @@ export function buildTasksContractCases(
 
             const done = await tasks.completeTask(runCtx, t.id, {
               output: 'verified answer',
-              evidenceIds: ['tc-ok'],
+              // Citing an observation twice records it once (review #50).
+              evidenceIds: ['tc-ok', 'tc-ok'],
               finalCheckpoint: {
                 ...run.checkpoint,
                 step: 2,
