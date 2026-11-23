@@ -30,6 +30,12 @@ export interface ArtifactRecord {
   readonly goalId?: string;
   readonly evidenceIds?: readonly string[];
   readonly metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * Set when the saver vouched for the content (review #76). Anything else, which is everything an
+   * agent saves through the `artifacts.save` tool and every artifact saved before the flag existed,
+   * is untrusted: `artifacts.read` hands it to the model as untrusted data, which taints the run.
+   */
+  readonly trusted?: true;
   readonly previousVersionId?: string;
   readonly createdAt: string;
 }
@@ -44,6 +50,11 @@ export interface SaveArtifactInput {
   goalId?: string;
   evidenceIds?: readonly string[];
   metadata?: Readonly<Record<string, unknown>>;
+  /**
+   * The caller vouches for the content (a host saving an operator's document, say). Never set from
+   * model output: what a run writes may carry what the run read. Default untrusted.
+   */
+  trusted?: boolean;
 }
 
 export interface SaveArtifactResult {
