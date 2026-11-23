@@ -157,6 +157,49 @@ describe('@nsym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', 
     }
   });
 
+  it('review #14: a revoked scope stays revoked, and a scope id never moves to another actor', async () => {
+    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    try {
+      const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
+      const actor = h.kernel.createContext({ tenantId: 't1', actorId: 'actor-1' });
+      const action = () =>
+        h.kernel.runGuards(POINT_ACTION_AUTHORIZE, actor, { toolName: 'w', effect: 'read', args: {} });
+      await scopes.grantScope(actor, { id: 'sc-only', tenantId: 't1', actorId: 'actor-1' });
+      await scopes.revokeScope(actor, 'sc-only');
+      assert.equal((await action()).code, 'SCOPE_REVOKED');
+
+      // Granting the revoked id again does not un-revoke it ...
+      await assert.rejects(
+        scopes.grantScope(actor, { id: 'sc-only', tenantId: 't1', actorId: 'actor-1' }),
+        { code: 'SCOPE_REVOKED' }
+      );
+      // ... and granting it to someone else does not strip actor-1 of its only (revoked) scope,
+      // which would leave actor-1 unscoped, that is unrestricted.
+      await assert.rejects(
+        scopes.grantScope(actor, { id: 'sc-only', tenantId: 't1', actorId: 'actor-2' }),
+        { code: 'SCOPE_REVOKED' }
+      );
+      assert.equal((await action()).code, 'SCOPE_REVOKED');
+      assert.equal((await scopes.listActorScopes(actor, 'actor-1')).length, 1);
+
+      // An active id cannot be moved either; re-granting it to its own actor updates it.
+      await scopes.grantScope(actor, { id: 'sc-ops', tenantId: 't1', actorId: 'actor-3' });
+      await assert.rejects(
+        scopes.grantScope(actor, { id: 'sc-ops', tenantId: 't1', actorId: 'actor-4' }),
+        { code: 'SCOPE_ID_IN_USE' }
+      );
+      const updated = await scopes.grantScope(actor, {
+        id: 'sc-ops',
+        tenantId: 't1',
+        actorId: 'actor-3',
+        allowedProducers: ['cli'],
+      });
+      assert.deepEqual(updated.allowedProducers, ['cli']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('registers DLP markers one registration at a time, so racing registrations of one marker cannot both succeed', async () => {
     // Every commit waits a turn of the event loop, so both registrations finish their checks before
     // either one writes: the second must notice the first when it commits.

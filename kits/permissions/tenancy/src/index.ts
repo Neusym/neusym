@@ -236,13 +236,31 @@ export const tenancyKit: KitDefinition = {
           throw new Error(`Cannot grant actor scopes for reserved tenant "${ctx.tenantId}".`);
         }
         const record: ScopeRecord = { ...scope, tenantId: ctx.tenantId, revoked: false };
-        await handles.storeFor(ctx).commit({
+        const store = handles.storeFor(ctx);
+        // review #14: a scope id names one grant to one actor for good. Re-granting a revoked id
+        // would silently un-revoke it, and moving an id to another actor would leave its first
+        // actor with no scopes at all, which reads as unscoped (unrestricted).
+        const existing = await store.get<ScopeRecord>('scopes', record.id);
+        if (existing?.data.revoked === true) {
+          throw Object.assign(
+            new Error(`Scope "${record.id}" was revoked and cannot be granted again; grant a new scope id.`),
+            { code: 'SCOPE_REVOKED' }
+          );
+        }
+        if (existing && existing.data.actorId !== record.actorId) {
+          throw Object.assign(
+            new Error(`Scope id "${record.id}" already belongs to another actor.`),
+            { code: 'SCOPE_ID_IN_USE' }
+          );
+        }
+        await store.commit({
           writes: [
             {
               kind: 'put',
               collection: 'scopes',
               id: record.id,
               data: record as unknown as Record<string, unknown>,
+              expectedVersion: existing?.version ?? 0,
             },
           ],
         });
