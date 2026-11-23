@@ -345,6 +345,8 @@ export interface EvalsPort {
 
 export interface PruneRecordingsOptions {
   olderThanDays?: number;
+  /** Delete tool recordings last updated strictly before this ISO-8601 timestamp (`updatedAt < beforeIso`). */
+  beforeIso?: string;
 }
 
 export interface PruneRecordingsResult {
