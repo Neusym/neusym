@@ -93,7 +93,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 |---|---:|---|---|---|
 | `runtime` (Runtime) | 8 | `harness`, `operation-journal`, `resilience`, `sandbox`, `scheduler`, `worker-pool` | — | `outbox` *(shelved)*, `saga` |
 | `tasks` (Tasks) | 5 | `completion-gate`, `goals`, `intake`, `planner`, `tasks` | — | — |
-| `knowledge` (Knowledge) | 11 | `ingestion`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-keyword` | — | `digital-twin`, `knowledge-graph`, `search-graph`, `search-vector` |
+| `knowledge` (Knowledge) | 11 | `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-keyword` | — | `digital-twin`, `search-graph`, `search-vector` |
 | `model` (Model) | 3 | `skills` | — | `model-registry`, `model-router` |
 | `reasoning` (Reasoning) | 4 | `rules`, `validators` | — | `reasoner`, `solver` |
 | `permissions` (Permissions) | 7 | `action-gate`, `approvals`, `budget`, `injection-guard`, `policy-engine`, `supply-chain`, `tenancy` | — | — |
@@ -101,7 +101,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@nsy
 | `collaboration` (Collaboration) | 5 | `artifacts`, `delegation`, `workspace-ui` | — | `a2a-bridge`, `blackboard` |
 | `assurance` (Assurance) | 5 | `audit-ledger`, `diagnostics`, `evals`, `observability`, `release-manager` | — | — |
 
-**Catalog accounting (auto-checked):** **38** kits built + **0** designed + **15** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **39** kits built + **0** designed + **14** optional or shelved = **53** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **56** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---
@@ -113,7 +113,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 <!-- BEGIN:AUTO:LEVELS -->
 | Level | Required sockets (cumulative, kernel-checked) | Kits available from this level (`"needs.minLevel"`) | Target scenarios (catalog) | Proven by an acceptance test |
 |---|---|---|---|---|
-| `review` | ports: `store@1`, `bus@1`, `tasks@1`, `tools@1`, `scopes@1`, `budget@1`, `secrets@1` · phases: `action.authorize[guard]:{budget,taint,tenant}`, when run: `context.build[filter]:{redact,isolate,taint}`, `output.release[guard]:{secret-leak,tenant-dlp}`, `harness.step[guard]:budget`, `trigger.admit[guard]:identity` | `harness`, `resilience`, `scheduler`, `worker-pool`, `intake`, `tasks`, `ingestion`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-keyword`, `skills`, `rules`, `budget`, `injection-guard`, `policy-engine`, `supply-chain`, `tenancy`, `secrets`, `tool-gateway`, `delegation`, `workspace-ui`, `diagnostics`, `evals`, `observability`, `release-manager` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-11`, `v5-12`, `v5-13`, `v5-18`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-12`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` |
+| `review` | ports: `store@1`, `bus@1`, `tasks@1`, `tools@1`, `scopes@1`, `budget@1`, `secrets@1` · phases: `action.authorize[guard]:{budget,taint,tenant}`, when run: `context.build[filter]:{redact,isolate,taint}`, `output.release[guard]:{secret-leak,tenant-dlp}`, `harness.step[guard]:budget`, `trigger.admit[guard]:identity` | `harness`, `resilience`, `scheduler`, `worker-pool`, `intake`, `tasks`, `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-keyword`, `skills`, `rules`, `budget`, `injection-guard`, `policy-engine`, `supply-chain`, `tenancy`, `secrets`, `tool-gateway`, `delegation`, `workspace-ui`, `diagnostics`, `evals`, `observability`, `release-manager` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-11`, `v5-12`, `v5-13`, `v5-18`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-12`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` |
 | `draft` | ports: `goals@1`, `artifacts@1` · authority: `task.complete` · phases: `task.complete[guard]:{authority,validate}`, `action.authorize[guard]:validate` | `sandbox`, `completion-gate`, `goals`, `planner`, `validators`, `artifacts` | `v5-20`, `v5-22`, `v5-26`, `v5-31` | `v5-20`, `v5-22`, `v5-26`, `v5-31` |
 | `execute` | ports: `grants@1`, `operations@1`, `audit@1` · authority: `action.authorize` · phases: `action.authorize[guard]:{precheck,authority}`, `action.execute[intercept]:journal`, `task.complete[guard]:precheck` | `operation-journal`, `action-gate`, `audit-ledger` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` |
 | `commit` | ports: `approvals@1`, `notifier@1` | `approvals` | `v5-03`, `v5-05`, `v5-19` | `v5-03`, `v5-05` |
