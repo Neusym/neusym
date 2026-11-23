@@ -231,7 +231,7 @@ export function classifyRun(
       if (haltCode === 'MODEL_OUTPUT_TRUNCATED') return 'model_truncated';
       if (haltCode === 'EMPTY_MODEL_OUTPUT') return 'empty_output';
       if (haltCode === 'OUTPUT_SCHEMA_INVALID') return 'output_schema';
-      if (haltCode === 'MODEL_CALL_FAILED' || haltCode === 'MODEL_TIMEOUT') return 'model_error';
+      if (haltCode !== undefined && haltCode.startsWith('MODEL_')) return 'model_error';
       if (haltCode === 'RETRIES_EXHAUSTED') return modelFailed ? 'model_error' : 'other';
       if (haltCode !== undefined && COMPLETION_REFUSALS.has(haltCode)) return 'completion_refused';
       return 'other';
