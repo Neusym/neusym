@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { Clock, PortContract } from '@nsym/sdk';
+import type { Clock, PortContract, RuntimeContext, TenantBinding } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const QUEUE_PORT = 'queue@1' as const;
@@ -10,8 +10,26 @@ export const QUEUE_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
+  /**
+   * review #2: kits call `queue@1` context-first, and the kernel binds the context's tenant:
+   * - `enqueue` binds `input.tenantId` and `getJob` its tenant id: a kit enqueues and reads only its
+   *   own tenant's jobs.
+   * - `listJobs` binds `filter.tenantId` (filled when absent). Its kit caller, resilience's run-lease
+   *   guard, holds no `contextIssuer` and lists only its own tenant's leased jobs.
+   * - `lease`, `heartbeat`, `complete`, `fail` and `listAllJobs` are `"platform"`: a worker leases,
+   *   answers and sweeps the jobs of every tenant. Only kits granted `contextIssuer` (worker-pool,
+   *   scheduler) get them, and the context they pass is checked but binds no tenant.
+   */
+  tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
   description: contractJson.description,
 };
+
+/**
+ * The tenant a worker issues the context of a cross-tenant call for (`lease` and `listAllJobs`, before
+ * any job's tenant is known): such a call acts for no tenant. It is the platform's reserved tenant id,
+ * which no real tenant may use (review #2).
+ */
+export const PLATFORM_CONTEXT_TENANT = '__platform__';
 
 /** Failed attempts a job gets when `enqueue` names no `maxAttempts`. */
 export const DEFAULT_MAX_JOB_ATTEMPTS = 3;
@@ -94,6 +112,10 @@ export interface ListJobsFilter {
   readonly status?: QueueJobStatus;
 }
 
+export interface ListAllJobsFilter {
+  readonly status?: QueueJobStatus;
+}
+
 export type QueueErrorCode = 'LEASE_LOST' | 'JOB_NOT_FOUND';
 
 export class QueueError extends Error {
@@ -135,9 +157,40 @@ export interface QueueEngine {
    */
   fail<T>(lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>>;
   getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined>;
-  /** A queue's jobs in enqueue order. */
+  /** A queue's jobs in enqueue order: every tenant's unless `filter.tenantId` names one. */
   listJobs<T>(queue: string, filter?: ListJobsFilter): Promise<readonly QueueJob<T>[]>;
+  /**
+   * A queue's jobs of every tenant, in enqueue order: a worker's sweep (review #2). Kits reach it only
+   * with `contextIssuer`; their `listJobs` is bound to one tenant.
+   */
+  listAllJobs<T>(queue: string, filter?: ListAllJobsFilter): Promise<readonly QueueJob<T>[]>;
   close?(): Promise<void>;
+}
+
+/**
+ * `queue@1` as every kit gets it (review #2): context-first, and bound to the context's tenant.
+ * `enqueue`'s `input.tenantId` and `getJob`'s tenant id must be the context's; `listJobs` lists the
+ * context's tenant only (`filter.tenantId` is filled in, and may not name another). The kernel refuses
+ * a mismatch with `CONTEXT_TENANT_MISMATCH`. Written out rather than `KitEnginePort<QueueEngine>`, so
+ * the payload type parameters survive.
+ */
+export interface QueueKitPort {
+  enqueue<T>(ctx: RuntimeContext, input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }>;
+  getJob<T>(ctx: RuntimeContext, tenantId: string, jobId: string): Promise<QueueJob<T> | undefined>;
+  listJobs<T>(ctx: RuntimeContext, queue: string, filter?: ListJobsFilter): Promise<readonly QueueJob<T>[]>;
+}
+
+/**
+ * `queue@1` as a kit granted `contextIssuer` gets it: `QueueKitPort` plus the members that cross
+ * tenants (`"platform"`). Their context is checked (issued by this kernel) but binds no tenant: a
+ * worker passes the context it issued for the job's tenant, or one it issued for the platform.
+ */
+export interface QueuePlatformKitPort extends QueueKitPort {
+  lease<T>(ctx: RuntimeContext, queue: string, options: LeaseOptions): Promise<readonly JobLease<T>[]>;
+  heartbeat<T>(ctx: RuntimeContext, lease: JobLease<T>, leaseMs?: number): Promise<JobLease<T>>;
+  complete<T>(ctx: RuntimeContext, lease: JobLease<T>): Promise<QueueJob<T>>;
+  fail<T>(ctx: RuntimeContext, lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>>;
+  listAllJobs<T>(ctx: RuntimeContext, queue: string, filter?: ListAllJobsFilter): Promise<readonly QueueJob<T>[]>;
 }
 
 export interface QueueContractFixture {
@@ -386,6 +439,25 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           assert.deepEqual((await queue.listJobs('work', { tenantId: 't2' })).map((j) => j.id), [b.id]);
           assert.deepEqual((await queue.listJobs('work', { status: 'leased' })).map((j) => j.id), [a.id]);
           assert.deepEqual(await queue.listJobs('nothing-here'), []);
+        }),
+    },
+    {
+      name: 'listAllJobs sweeps every tenant of a queue, by status; listJobs for a tenant stays within it (review #2)',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const a = (await queue.enqueue(job('t1', 'a'))).job;
+          const b = (await queue.enqueue(job('t2', 'b'))).job;
+          const c = (await queue.enqueue(job('t3', 'c'))).job;
+          await queue.enqueue({ ...job('t1', 'elsewhere'), queue: 'other' });
+          assert.deepEqual((await queue.listAllJobs('work')).map((j) => j.id), [a.id, b.id, c.id]);
+          await queue.lease('work', { workerId: 'w1', limit: 2 });
+          assert.deepEqual((await queue.listAllJobs('work', { status: 'leased' })).map((j) => j.id), [a.id, b.id]);
+          assert.deepEqual((await queue.listAllJobs('work', { status: 'ready' })).map((j) => j.id), [c.id]);
+          assert.deepEqual(await queue.listAllJobs('work', { status: 'dead' }), []);
+          assert.deepEqual(await queue.listAllJobs('nothing-here'), []);
+          // One tenant's listing never shows another's jobs
+          assert.deepEqual((await queue.listJobs('work', { tenantId: 't2' })).map((j) => j.id), [b.id]);
+          assert.deepEqual(await queue.listJobs('work', { tenantId: 't9' }), []);
         }),
     },
     {

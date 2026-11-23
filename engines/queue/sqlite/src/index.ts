@@ -6,6 +6,7 @@ import {
   type FailOptions,
   type JobLease,
   type LeaseOptions,
+  type ListAllJobsFilter,
   type ListJobsFilter,
   type QueueEngine,
   type QueueJob,
@@ -234,6 +235,10 @@ export class SqliteQueue implements QueueEngine {
   async getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined> {
     const doc = await this.load(jobId);
     return doc && doc.data.tenantId === tenantId ? (doc.data as QueueJob<T>) : undefined;
+  }
+
+  async listAllJobs<T>(queue: string, filter: ListAllJobsFilter = {}): Promise<readonly QueueJob<T>[]> {
+    return this.listJobs<T>(queue, filter.status !== undefined ? { status: filter.status } : {});
   }
 
   async listJobs<T>(queue: string, filter: ListJobsFilter = {}): Promise<readonly QueueJob<T>[]> {

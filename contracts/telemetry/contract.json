@@ -17,5 +17,11 @@
     "recordCost",
     "readSpans"
   ],
-  "readMembers": ["readSpans"]
+  "readMembers": ["readSpans"],
+  "tenantBinding": {
+    "recordSpan": { "arg": 0, "field": "tenantId" },
+    "recordEvent": { "arg": 0, "field": "tenantId" },
+    "recordCost": { "arg": 0, "field": "tenantId" },
+    "readSpans": { "arg": 0, "field": "tenantId" }
+  }
 }

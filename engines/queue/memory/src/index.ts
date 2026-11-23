@@ -6,6 +6,7 @@ import {
   type FailOptions,
   type JobLease,
   type LeaseOptions,
+  type ListAllJobsFilter,
   type ListJobsFilter,
   type QueueEngine,
   type QueueJob,
@@ -136,6 +137,10 @@ export class MemoryQueue implements QueueEngine {
   async getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined> {
     const job = this.jobs.find((j) => j.id === jobId && j.tenantId === tenantId);
     return job ? (structuredClone(job) as QueueJob<T>) : undefined;
+  }
+
+  async listAllJobs<T>(queue: string, filter: ListAllJobsFilter = {}): Promise<readonly QueueJob<T>[]> {
+    return this.listJobs<T>(queue, filter.status !== undefined ? { status: filter.status } : {});
   }
 
   async listJobs<T>(queue: string, filter: ListJobsFilter = {}): Promise<readonly QueueJob<T>[]> {

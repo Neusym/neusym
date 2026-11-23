@@ -17,7 +17,18 @@
     "complete",
     "fail",
     "getJob",
-    "listJobs"
+    "listJobs",
+    "listAllJobs"
   ],
-  "readMembers": ["getJob", "listJobs"]
+  "readMembers": ["getJob", "listJobs", "listAllJobs"],
+  "tenantBinding": {
+    "enqueue": { "arg": 0, "field": "tenantId" },
+    "getJob": { "arg": 0 },
+    "listJobs": { "arg": 1, "field": "tenantId" },
+    "listAllJobs": "platform",
+    "lease": "platform",
+    "heartbeat": "platform",
+    "complete": "platform",
+    "fail": "platform"
+  }
 }

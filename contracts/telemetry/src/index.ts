@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { PortContract, SpanRecord } from '@nsym/sdk';
+import type { PortContract, RuntimeContext, SpanRecord, TenantBinding } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const TELEMETRY_PORT = 'telemetry@1' as const;
@@ -10,6 +10,13 @@ export const TELEMETRY_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
+  /**
+   * review #2: kits call `telemetry@1` context-first. Every member binds the `tenantId` of its one
+   * argument (the span, event or cost record, or the span query) to the context's tenant, so a kit
+   * records and reads only its own tenant's telemetry. No kit reads across tenants: an operator view
+   * of every tenant (the CLI's) reads through the host's raw engine.
+   */
+  tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
   description: contractJson.description,
 };
 
@@ -69,6 +76,21 @@ export interface TelemetryEngine {
   readSpans?(query: SpanQuery): Promise<readonly TelemetrySpan[]> | readonly TelemetrySpan[];
   flush?(): Promise<void>;
   close?(): Promise<void>;
+}
+
+/**
+ * `telemetry@1` as kits get it (review #2): context-first, and bound to the context's tenant. A
+ * span, event or cost record naming another tenant, or a span query for another tenant, is refused
+ * with `CONTEXT_TENANT_MISMATCH`; a record or query naming none gets the context's. Written out
+ * rather than `KitEnginePort<TelemetryEngine>`, which would leave the optional `readSpans` without
+ * its context and keep the host's `flush` and `close`.
+ */
+export interface TelemetryKitPort {
+  recordSpan(ctx: RuntimeContext, span: TelemetrySpan): Promise<void> | void;
+  recordEvent(ctx: RuntimeContext, event: TelemetryEvent): Promise<void> | void;
+  recordCost(ctx: RuntimeContext, cost: CostRecord): Promise<void> | void;
+  /** Only on engines with the `read` capability. */
+  readSpans?(ctx: RuntimeContext, query: SpanQuery): Promise<readonly TelemetrySpan[]> | readonly TelemetrySpan[];
 }
 
 /** Whether a span matches every filter of `query`. */
