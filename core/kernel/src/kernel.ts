@@ -970,6 +970,7 @@ export class Kernel {
       nowMs: () => this.options.clock.nowMs(),
       nowIso: () => this.options.clock.nowIso(),
       nextId: (prefix?: string) => this.options.ids.next(prefix),
+      sleep: (ms: number) => this.sleep(ms),
     });
   }
 
@@ -1076,6 +1077,17 @@ export class Kernel {
       [CONTEXT_BINDING]: activeBinding,
     };
     return snapshot;
+  }
+
+  /** Waits `ms` on the kernel's clock: its own `sleep`, or a real timer. */
+  private sleep(ms: number): Promise<void> {
+    const wait = Number.isFinite(ms) && ms > 0 ? ms : 0;
+    const clock = this.options.clock;
+    if (clock.sleep) return clock.sleep(wait);
+    return new Promise((resolve) => {
+      const timer = setTimeout(resolve, wait);
+      (timer as { unref?: () => void }).unref?.();
+    });
   }
 
   /**
