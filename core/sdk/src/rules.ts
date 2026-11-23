@@ -219,3 +219,67 @@ export function levelContractRules(policy: LevelPolicy): readonly CompositionRul
     check: (plan: CompositionPlan) => checkLevelSockets(LEVEL_RULE_IDS[level], level, policy[level], plan),
   }));
 }
+
+/** Ports through which learned or candidate memory can be read (review #12). */
+const CANDIDATE_MEMORY_PORTS = ['memory@1', 'retrieval@1', 'index@1'] as const;
+
+/**
+ * Z14, shared by every contract that declares it (memory@1, policy@1): no guard stage may be fed by
+ * learned or candidate memory. A guard-contributing kit may not provide memory@1, enable candidate
+ * claims, or depend on memory@1, retrieval@1 or index@1, directly or through the providers of the
+ * ports it depends on (review #12: a guard could otherwise read candidate claims through
+ * retrieval@1 or index@1, or through a kit in between).
+ */
+export function checkNoMemoryInGuards(plan: CompositionPlan): CompositionDiagnostic[] {
+  const diags: CompositionDiagnostic[] = [];
+  const byId = new Map(plan.kits.map((k) => [k.id, k] as const));
+  const reachablePorts = (start: readonly string[]): Map<string, string> => {
+    // port -> how it was reached ("direct" or "via <kit>")
+    const seen = new Map<string, string>();
+    const queue: [string, string][] = start.map((p) => [p, 'directly']);
+    while (queue.length > 0) {
+      const [port, via] = queue.shift()!;
+      if (seen.has(port)) continue;
+      seen.set(port, via);
+      // Providers are recorded as "kit:<id>" or "engine:<id>"; engines read no memory of their own.
+      const providerRef = plan.portProviders.get(port) ?? '';
+      const provider = providerRef.startsWith('kit:') ? byId.get(providerRef.slice('kit:'.length)) : undefined;
+      if (!provider) continue;
+      for (const next of [...provider.requires, ...provider.optional]) {
+        queue.push([next, `through ${provider.id} (${port})`]);
+      }
+    }
+    return seen;
+  };
+  for (const kit of plan.kits) {
+    if (!kit.contributes.some((c) => c.kind === 'guard')) continue;
+    if (kit.provides.includes('memory@1')) {
+      diags.push({
+        rule: 'Z14',
+        severity: 'error',
+        subject: kit.id,
+        message: `Kit "${kit.id}" provides memory@1 and also contributes a guard stage, violating Z14 guard isolation.`,
+      });
+    }
+    const reached = reachablePorts([...kit.requires, ...kit.optional]);
+    for (const port of CANDIDATE_MEMORY_PORTS) {
+      const via = reached.get(port);
+      if (via === undefined) continue;
+      diags.push({
+        rule: 'Z14',
+        severity: 'error',
+        subject: kit.id,
+        message: `Guard-contributing kit "${kit.id}" depends on "${port}" ${via}; learned or candidate memory cannot feed guard decisions (Z14).`,
+      });
+    }
+    if (plan.resolvedKitConfigs.get(kit.id)?.allowCandidateClaims === true) {
+      diags.push({
+        rule: 'Z14',
+        severity: 'error',
+        subject: kit.id,
+        message: `Guard-contributing kit "${kit.id}" sets allowCandidateClaims=true, which Z14 forbids.`,
+      });
+    }
+  }
+  return diags;
+}
