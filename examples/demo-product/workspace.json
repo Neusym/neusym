@@ -16,14 +16,16 @@
     "@nsym/kit-observability@0.1.0",
     "@nsym/kit-diagnostics@0.1.0",
     "@nsym/kit-evals@0.1.0",
-    "@nsym/kit-worker-pool@0.1.0"
+    "@nsym/kit-worker-pool@0.1.0",
+    "@nsym/kit-scheduler@0.1.0"
   ],
   "grants": {
     "systemStore": [
       "tenancy"
     ],
     "contextIssuer": [
-      "worker-pool"
+      "worker-pool",
+      "scheduler"
     ]
   },
   "kitConfigs": {
