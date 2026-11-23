@@ -147,9 +147,14 @@ function bindTenant(port: string, member: string, binding: TenantBinding, args: 
   const bound = (value: unknown): Record<string, unknown> => {
     if (value === undefined || value === null) return { [field]: tenantId };
     if (typeof value !== 'object' || Array.isArray(value)) throw refuse(undefined);
-    const named = (value as Record<string, unknown>)[field];
+    // contract review #6: the engine always gets a copy, read once (a getter or proxy answers once,
+    // into a plain data property), with the tenant set on the copy. Handing on the caller's own
+    // object let a getter show the check one tenant and the engine another.
+    const copy: Record<string, unknown> = { ...(value as Record<string, unknown>) };
+    const named = copy[field];
     if (named !== undefined && named !== tenantId) throw refuse(named);
-    return named === tenantId ? (value as Record<string, unknown>) : { ...(value as Record<string, unknown>), [field]: tenantId };
+    copy[field] = tenantId;
+    return copy;
   };
   if (binding.each === true) {
     const list = args[binding.arg];
