@@ -347,6 +347,54 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
     }
   });
 
+  it('holds a commit action with no approval for approval, not denial, and asks again once its grant is spent', async () => {
+    const h = await bootCommitWorkspace();
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+
+      let payments = 0;
+      tools.registerTool({
+        name: 'bank.send_payment',
+        description: 'Send a payment',
+        effect: 'commit',
+        inputSchema: {
+          type: 'object',
+          required: ['to', 'amount'],
+          additionalProperties: false,
+          properties: { to: { type: 'string', minLength: 1 }, amount: { type: 'number', minimum: 1 } },
+        },
+        execute(args) {
+          payments++;
+          return { untrusted: false, data: { paymentId: `pay-${payments}`, to: args.to, amount: args.amount } };
+        },
+      });
+      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 } };
+
+      // With approvals and action-gate both loaded, a commit with no grant waits for a person instead
+      // of being denied for the grant only an approval can issue.
+      const first = await tools.invoke(agentCtx, call);
+      assert.equal(first.status, 'require_approval');
+      assert.equal(first.code, 'APPROVAL_REQUIRED');
+      assert.equal(first.decidedBy, 'approvals:commit-approval');
+      assert.equal(payments, 0);
+
+      const approval = await approvals.requestApproval(agentCtx, call);
+      await approvals.decideApproval(approverCtx, approval.id, { decision: 'approved' });
+      assert.equal((await tools.invoke(agentCtx, call)).status, 'ok');
+      assert.equal(payments, 1);
+
+      // The approval and its single-use grant are spent: the same payment again needs a new approval.
+      const again = await tools.invoke(agentCtx, call);
+      assert.equal(again.status, 'require_approval');
+      assert.equal(payments, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('Rule 8: kernel refuses level commit when approvals kit or notifier@1 engine is omitted', async () => {
     const withoutApprovals = createCommitKits().filter((k) => k.manifest.id !== 'approvals');
     await assert.rejects(
