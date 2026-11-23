@@ -180,6 +180,8 @@ export interface WorkspaceConfig {
   grants?: WorkspaceGrants;
   /** Per-kit config overrides keyed by kit id. Unknown kit ids or unknown keys stop boot. */
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  /** Per-connector config overrides keyed by connector id. Unknown connector ids or unknown keys stop plan and boot. */
+  connectorConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   bindingOverrides?: Record<string, Partial<ProfileBinding>>;
   /** What the observing kits may keep (capture ceilings per workspace and tenant), span detail, and sessions. */
   observe?: ObserveSettings;
