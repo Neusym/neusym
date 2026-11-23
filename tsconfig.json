@@ -314,6 +314,9 @@
       "path": "./kits/knowledge/retrieval"
     },
     {
+      "path": "./kits/permissions/policy-engine"
+    },
+    {
       "path": "./kits/collaboration/workspace-ui"
     }
   ]
