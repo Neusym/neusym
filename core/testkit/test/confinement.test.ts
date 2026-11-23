@@ -167,6 +167,66 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     await h.stop();
   });
 
+  it('review #5: a guard may call only the read members of an engine port', async () => {
+    class WritingProbe extends Probe {
+      writes = 0;
+      poke(): number {
+        return ++this.writes;
+      }
+    }
+    let engine!: WritingProbe;
+    const writingProbe: EngineDefinition<WritingProbe> = {
+      ...(probeEngine as unknown as EngineDefinition<WritingProbe>),
+      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping', 'poke'], readMembers: ['ping'] },
+      create: (env) => (engine = new WritingProbe(env.requireEngine<StoreSlot>('store@1'))),
+    };
+    let pinged = '';
+    let guardError: unknown;
+    let prober!: RuntimeHandles;
+    const guarder: KitDefinition = {
+      manifest: manifest({
+        id: 'guarder',
+        optional: [PROBE_PORT],
+        contributes: [{ point: 'probe.check', kind: 'guard', stage: 'only', phase: 'only' }],
+      }),
+      create(handles) {
+        return {
+          guards: {
+            only: async () => {
+              const probe = handles.requirePort<WritingProbe>(PROBE_PORT);
+              pinged = probe.ping();
+              await Promise.resolve();
+              try {
+                probe.poke();
+              } catch (err) {
+                guardError = err;
+              }
+              return { decision: 'abstain' };
+            },
+          },
+        };
+      },
+    };
+    const h = await boot([probeKit((x) => (prober = x)), guarder], {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['probe', writingProbe],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await h.kernel.runGuards('probe.check', ctx, {});
+      assert.equal(pinged, 'pong');
+      assert.equal((guardError as { code?: unknown } | undefined)?.code, 'PHASE1_WRITE_FORBIDDEN');
+      assert.equal(engine.writes, 0);
+      // Outside a guard the same method works.
+      assert.equal(prober.requirePort<WritingProbe>(PROBE_PORT).poke(), 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('drains in-flight asynchronous SpanSink writes during Kernel.stop() before closing engines', async () => {
     let flushed = false;
     let closedAfterFlush = false;
