@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   MODEL_CONTRACT,
   type ModelEngine,
+  type ModelPrices,
   type ModelRequest,
   type ModelResponse,
   type ModelToolCallProposal,
@@ -115,6 +116,19 @@ export class OpenAiCompatModel implements ModelEngine {
 
   constructor(private readonly options: OpenAiCompatModelOptions) {
     this.fetchFn = options.fetchFn ?? fetch;
+  }
+
+  /**
+   * Per-token prices from the binding's configured rates, else the catalog, the same rates
+   * `propose` charges. A model in neither has no known price (`undefined`), not a free one.
+   */
+  async pricing(_ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined> {
+    const pricing = resolveModelPricing(modelId ?? this.options.defaultModel, this.options);
+    if (pricing.source === 'unknown') return undefined;
+    return {
+      inputUsdPerToken: pricing.inputUsdPerMillion / 1_000_000,
+      outputUsdPerToken: pricing.outputUsdPerMillion / 1_000_000,
+    };
   }
 
   async propose(request: ModelRequest, ctx: RuntimeContext): Promise<ModelResponse> {

@@ -55,6 +55,22 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
     it(c.name, () => c.run());
   }
 
+  it('prices tokens at the rates it charges: configured, else the catalog, else unknown', async () => {
+    const ctx = makeCtx();
+    const configured = createOpenAiCompatModel({
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      defaultModel: 'local-llm',
+      inputUsdPerMillion: 1.0,
+      outputUsdPerMillion: 2.0,
+      fetchFn: stubFetch,
+    });
+    assert.deepEqual(await configured.pricing(ctx), { inputUsdPerToken: 0.000001, outputUsdPerToken: 0.000002 });
+    const listed = createOpenAiCompatModel({ baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-llm', fetchFn: stubFetch });
+    assert.deepEqual(await listed.pricing(ctx, 'openai/gpt-4o-2024-11-20'), { inputUsdPerToken: 2.5 / 1_000_000, outputUsdPerToken: 10 / 1_000_000 });
+    // A model in neither has no known price, which is not the same as a free one.
+    assert.equal(await listed.pricing(ctx), undefined);
+  });
+
   it('parses tool calls and estimates USD cost accurately', async () => {
     const model = createOpenAiCompatModel({
       baseUrl: 'http://127.0.0.1:11434/v1',
