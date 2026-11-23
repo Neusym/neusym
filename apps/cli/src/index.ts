@@ -186,6 +186,7 @@ export const USAGE = [
   '  nsym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]',
   '  nsym memory export <dir> [--as actorId] [--json]',
   '  nsym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
+  '  nsym retention prune <dir> (--days <n> | --before <iso>) [--target tasks|feedback|evals|events]... [--json]',
   '  nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',

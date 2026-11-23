@@ -451,4 +451,100 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('prunes old tasks, feedback, eval recordings, and events per tenant via nsym retention prune while keeping summaries and audit intact', async () => {
+    const dir = createWorkspace({
+      level: 'commit',
+      profile: 'test',
+      kits: [
+        '@nsym/kit-tenancy@0.1.0',
+        '@nsym/kit-secrets@0.1.0',
+        '@nsym/kit-injection-guard@0.1.0',
+        '@nsym/kit-budget@0.1.0',
+        '@nsym/kit-tasks@0.1.0',
+        '@nsym/kit-intake@0.1.0',
+        '@nsym/kit-tool-gateway@0.1.0',
+        '@nsym/kit-harness@0.1.0',
+        '@nsym/kit-observability@0.1.0',
+        '@nsym/kit-diagnostics@0.1.0',
+        '@nsym/kit-evals@0.1.0',
+        '@nsym/kit-goals@0.1.0',
+        '@nsym/kit-artifacts@0.1.0',
+        '@nsym/kit-validators@0.1.0',
+        '@nsym/kit-completion-gate@0.1.0',
+        '@nsym/kit-action-gate@0.1.0',
+        '@nsym/kit-operation-journal@0.1.0',
+        '@nsym/kit-audit-ledger@0.1.0',
+        '@nsym/kit-approvals@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'] },
+    });
+    let nowMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const session = await openWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      clock,
+      runtimeOverrides: {
+        model: {
+          turns: [{ text: 'First answer.' }, { text: 'Recent answer.' }],
+        },
+      },
+    });
+    try {
+      const first = JSON.parse((await executeCommand(session, 'run', ['Old task prompt', '--json'])).stdout) as {
+        taskId: string;
+        runId: string;
+      };
+      await executeCommand(session, 'feedback', [first.runId, 'down', '--comment', 'old note']);
+      await session.flushEvents();
+
+      const auditBefore = JSON.parse((await executeCommand(session, 'audit', ['--json'], 'verify')).stdout) as {
+        verification: { valid: boolean; count: number };
+      };
+      assert.equal(auditBefore.verification.valid, true);
+      assert.ok(auditBefore.verification.count > 0);
+
+      // Advance 20 days and run a recent task
+      nowMs += 20 * 24 * 60 * 60 * 1000;
+      const recent = JSON.parse((await executeCommand(session, 'run', ['Recent task prompt', '--json'])).stdout) as {
+        taskId: string;
+        runId: string;
+      };
+      await executeCommand(session, 'feedback', [recent.runId, 'up', '--comment', 'fresh note']);
+      await session.flushEvents();
+
+      const pruned = JSON.parse(
+        (await executeCommand(session, 'retention', ['--days', '10', '--json'], 'prune')).stdout
+      ) as {
+        tenantId: string;
+        tasks: { removedTasks: number; removedRuns: number; keptTasks: number };
+        feedback: { removed: number; kept: number };
+        evals: { removed: number; kept: number };
+        events: { removed: number; kept: number };
+      };
+      assert.equal(pruned.tasks.removedTasks, 1);
+      assert.equal(pruned.tasks.removedRuns, 1);
+      assert.equal(pruned.tasks.keptTasks, 1);
+      assert.equal(pruned.feedback.removed, 1);
+      assert.equal(pruned.feedback.kept, 1);
+      assert.ok(pruned.events.removed > 0, 'expected old events to be pruned');
+      assert.ok(pruned.events.kept > 0, 'expected recent events to remain');
+
+      // Run summaries and audit-ledger chain remain intact after pruning
+      const runsAfter = JSON.parse((await executeCommand(session, 'runs', ['--json'])).stdout) as { runId: string }[];
+      assert.ok(
+        runsAfter.some((r) => r.runId === first.runId),
+        'diagnostics summary for pruned task must stay intact'
+      );
+      const auditAfter = JSON.parse((await executeCommand(session, 'audit', ['--json'], 'verify')).stdout) as {
+        verification: { valid: boolean; count: number };
+      };
+      assert.equal(auditAfter.verification.valid, true);
+      assert.ok(auditAfter.verification.count >= auditBefore.verification.count);
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

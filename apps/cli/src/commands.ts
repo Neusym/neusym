@@ -7,13 +7,14 @@ import {
   RUN_CATEGORIES,
   type DiagnosticsPort,
   type FeedbackSource,
+  type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
 } from '@nsym/contract-diagnostics';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
+import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import {
   MEMORY_PORT,
@@ -36,12 +37,12 @@ import {
   type ReleaseState,
   type ReleasesPort,
 } from '@nsym/contract-releases';
-import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
-import type { BusDeliveryFailure, RuntimeContext } from '@nsym/sdk';
+import type { BusDeliveryFailure, PruneEventsResult, RuntimeContext } from '@nsym/sdk';
 import {
   renderCases,
   renderDeliveryFailures,
@@ -140,6 +141,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'kill-switch:status': { values: [], switches: ['json'] },
   'kill-switch:on': { values: ['as', 'reason'], switches: ['json'] },
   'kill-switch:off': { values: ['as', 'reason'], switches: ['json'] },
+  'retention:prune': { values: ['days', 'before', 'target'], switches: ['json'] },
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
@@ -1180,6 +1182,123 @@ async function simulateCommand(session: WorkspaceSession, args: ParsedArgs): Pro
   return { exitCode: 0, stdout: lines.join('\n') };
 }
 
+type RetentionTarget = 'tasks' | 'feedback' | 'evals' | 'events';
+const RETENTION_TARGETS: readonly RetentionTarget[] = ['tasks', 'feedback', 'evals', 'events'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+async function retentionCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  if (sub !== 'prune') {
+    throw new Error(`Unknown retention subcommand "${sub ?? ''}". Expected: prune.`);
+  }
+  const daysRaw = one(args, 'days');
+  const beforeRaw = one(args, 'before');
+  if (daysRaw !== undefined && beforeRaw !== undefined) {
+    throw new Error('Pass either --days or --before, not both.');
+  }
+  if (daysRaw === undefined && beforeRaw === undefined) {
+    throw new Error('retention prune requires --days <n> or --before <iso>.');
+  }
+  const ctx = session.newContext();
+  let beforeIso: string;
+  if (beforeRaw !== undefined) {
+    const parsed = Date.parse(beforeRaw);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid --before timestamp "${beforeRaw}".`);
+    }
+    beforeIso = new Date(parsed).toISOString();
+  } else {
+    const days = Number(daysRaw);
+    if (!Number.isFinite(days) || days < 0) {
+      throw new Error(`--days must be a non-negative finite number, got "${daysRaw}".`);
+    }
+    beforeIso = new Date(ctx.nowMs() - days * DAY_MS).toISOString();
+  }
+
+  const rawTargets = all(args, 'target')
+    .flatMap((t) => t.split(','))
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0);
+  for (const t of rawTargets) {
+    if (!RETENTION_TARGETS.includes(t as RetentionTarget)) {
+      throw new Error(`--target must be one of ${RETENTION_TARGETS.join(', ')}, got "${t}".`);
+    }
+  }
+  const explicit = rawTargets.length > 0;
+  const selected = new Set<RetentionTarget>(
+    explicit ? (rawTargets as RetentionTarget[]) : RETENTION_TARGETS
+  );
+
+  let tasksResult: PruneTasksResult | undefined;
+  let feedbackResult: PruneFeedbackResult | undefined;
+  let evalsResult: PruneRecordingsResult | undefined;
+  let eventsResult: PruneEventsResult | undefined;
+
+  if (selected.has('tasks')) {
+    const tasks = session.port<TasksPort>(TASKS_PORT);
+    if (tasks?.pruneTasks) {
+      tasksResult = await tasks.pruneTasks(ctx, { beforeIso });
+    } else if (explicit) {
+      throw new Error(`This workspace loads no kit supporting ${TASKS_PORT} pruneTasks.`);
+    }
+  }
+
+  if (selected.has('feedback')) {
+    const diagnostics = session.port<DiagnosticsPort>(DIAGNOSTICS_PORT);
+    if (diagnostics?.pruneFeedback) {
+      feedbackResult = await diagnostics.pruneFeedback(ctx, { beforeIso });
+    } else if (explicit) {
+      throw new Error(`This workspace loads no kit supporting ${DIAGNOSTICS_PORT} pruneFeedback.`);
+    }
+  }
+
+  if (selected.has('evals')) {
+    const evals = session.port<EvalsPort>(EVALS_PORT);
+    if (evals) {
+      evalsResult = await evals.pruneRecordings(ctx, { beforeIso });
+    } else if (explicit) {
+      throw new Error(`This workspace loads no kit providing ${EVALS_PORT}.`);
+    }
+  }
+
+  if (selected.has('events')) {
+    // Settle any pending deliveries first so active consumers advance their cursors before pruning.
+    await session.flushEvents();
+    eventsResult = await session.kernel.pruneEvents(session.tenantId, { beforeIso });
+  }
+
+  const summary = {
+    tenantId: session.tenantId,
+    before: beforeIso,
+    ...(tasksResult ? { tasks: tasksResult } : {}),
+    ...(feedbackResult ? { feedback: feedbackResult } : {}),
+    ...(evalsResult ? { evals: evalsResult } : {}),
+    ...(eventsResult ? { events: eventsResult } : {}),
+  };
+  if (args.switches.has('json')) return json(summary);
+  const lines = [`retention prune (${session.tenantId}) before ${beforeIso}:`];
+  if (tasksResult) {
+    lines.push(
+      `  tasks: removed=${tasksResult.removedTasks} runs=${tasksResult.removedRuns} kept=${tasksResult.keptTasks}`
+    );
+  }
+  if (feedbackResult) {
+    lines.push(`  feedback: removed=${feedbackResult.removed} kept=${feedbackResult.kept}`);
+  }
+  if (evalsResult) {
+    lines.push(`  evals: removed=${evalsResult.removed} kept=${evalsResult.kept}`);
+  }
+  if (eventsResult) {
+    lines.push(
+      `  events: removed=${eventsResult.removed} kept=${eventsResult.kept}${eventsResult.upToSeq !== undefined ? ` upToSeq=${eventsResult.upToSeq}` : ''}`
+    );
+  }
+  return { exitCode: 0, stdout: lines.join('\n') };
+}
+
 /** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
@@ -1188,6 +1307,7 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'releases',
   'memory',
   'kill-switch',
+  'retention',
 ]);
 
 /** Commands that open a workspace session. */
@@ -1208,6 +1328,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'releases',
   'memory',
   'kill-switch',
+  'retention',
   'simulate',
   'session',
   'sessions',
@@ -1259,6 +1380,8 @@ export async function executeCommand(
       return memoryCommand(session, sub, args);
     case 'kill-switch':
       return killSwitchCommand(session, sub, args);
+    case 'retention':
+      return retentionCommand(session, sub, args);
     case 'simulate':
       return simulateCommand(session, args);
     case 'session':
