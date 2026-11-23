@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   DIAGNOSTICS_PORT,
   FEEDBACK_SOURCES,
@@ -10,11 +12,33 @@ import {
 } from '@nsym/contract-diagnostics';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import {
+  MEMORY_PORT,
+  type MemoryClaimKind,
+  type MemoryClaimRecord,
+  type MemoryClaimStatus,
+  type MemoryPort,
+} from '@nsym/contract-memory';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
+import {
+  PROPOSALS_PORT,
+  PROPOSAL_STATES,
+  type ProposalRecord,
+  type ProposalState,
+  type ProposalsPort,
+} from '@nsym/contract-proposals';
+import {
+  RELEASES_PORT,
+  type ReleaseRecord,
+  type ReleaseState,
+  type ReleasesPort,
+} from '@nsym/contract-releases';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
 import type { BusDeliveryFailure, RuntimeContext } from '@nsym/sdk';
@@ -49,7 +73,17 @@ export interface ParsedArgs {
 }
 
 /** Flags that never take a value. */
-const SWITCHES = new Set(['json', 'full', 'shadow', 'failures', 'redeliver', 'watch', 'held-out']);
+const SWITCHES = new Set([
+  'json',
+  'full',
+  'shadow',
+  'failures',
+  'redeliver',
+  'watch',
+  'held-out',
+  'allow-cost-increase',
+  'bootstrap',
+]);
 
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
 const MAX_WORK_ROUNDS = 50;
@@ -89,6 +123,24 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
   'audit:anchor': { values: [], switches: ['json'] },
   'audit:verify': { values: ['anchor'], switches: ['json'] },
+  'proposals:list': { values: ['agent-def', 'state'], switches: ['json'] },
+  'proposals:get': { values: [], switches: ['json'] },
+  'proposals:draft': { values: ['max-runs', 'as'], switches: ['json'] },
+  'proposals:reject': { values: ['as', 'reason'], switches: ['json'] },
+  'releases:list': { values: ['name', 'state'], switches: ['json'] },
+  'releases:get': { values: [], switches: ['json'] },
+  'releases:evaluate': { values: ['suite', 'repeats', 'max-judge-cost'], switches: ['json'] },
+  'releases:promote': { values: ['as', 'eval-run'], switches: ['allow-cost-increase', 'bootstrap', 'json'] },
+  'releases:rollback': { values: ['as', 'name', 'to', 'reason'], switches: ['json'] },
+  'releases:revoke': { values: ['as', 'reason'], switches: ['json'] },
+  'memory:claims': { values: ['query', 'kind', 'status', 'source', 'limit', 'as'], switches: ['json'] },
+  'memory:verify': { values: ['as'], switches: ['json'] },
+  'memory:invalidate': { values: ['as', 'reason'], switches: ['json'] },
+  'memory:export': { values: ['as'], switches: ['json'] },
+  'kill-switch:status': { values: [], switches: ['json'] },
+  'kill-switch:on': { values: ['as', 'reason'], switches: ['json'] },
+  'kill-switch:off': { values: ['as', 'reason'], switches: ['json'] },
+  simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
 };
@@ -716,7 +768,429 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
   throw new Error('Usage: nsym audit anchor <dir> [--json] | nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]');
 }
 
-/** Commands that open a workspace session. `eval` takes a subcommand before the directory. */
+const RELEASE_STATES: readonly ReleaseState[] = [
+  'candidate',
+  'active',
+  'blocked',
+  'superseded',
+  'rolled_back',
+  'revoked',
+];
+
+const MEMORY_KINDS: readonly MemoryClaimKind[] = ['fact', 'episode', 'preference'];
+const MEMORY_STATUSES: readonly MemoryClaimStatus[] = ['candidate', 'verified', 'invalidated'];
+
+function renderProposalLine(p: ProposalRecord): string {
+  const verdict = p.verdict ? ` · gate=${p.verdict.passed ? 'PASS' : 'FAIL'} (${p.verdict.suite})` : '';
+  const rel = p.releaseId ? ` · release=${p.releaseId}` : '';
+  const taint = p.tainted ? ' · tainted' : '';
+  return `${p.id}  ${p.state.padEnd(10)}  def=${p.agentDefName}@v${p.baseVersion}${rel}${verdict}${taint}`;
+}
+
+function renderReleaseLine(r: ReleaseRecord): string {
+  const gate = r.gate ? ` · gate=${r.gate.passed ? 'PASS' : 'FAIL'} (${r.gate.suite})` : '';
+  return `${r.id}  ${r.state.padEnd(11)}  ${r.name}@v${r.version}  def=${r.agentDefId}${gate}`;
+}
+
+function renderMemoryClaimLine(c: MemoryClaimRecord): string {
+  const title = c.title ? ` "${c.title}"` : '';
+  return `${c.id}  [${c.status}]  ${c.kind}/${c.scope}${title}  source=${c.source}`;
+}
+
+/** `nsym proposals list|get|draft|reject <dir> ...` */
+async function proposalsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const proposals = requirePort<ProposalsPort>(session, PROPOSALS_PORT);
+  if (sub === 'list') {
+    const agentDefName = one(args, 'agent-def');
+    const state = one(args, 'state');
+    if (state !== undefined && !PROPOSAL_STATES.includes(state as ProposalState)) {
+      throw new Error(`--state must be one of ${PROPOSAL_STATES.join(', ')}, got "${state}".`);
+    }
+    const list = await proposals.listProposals(session.newContext(), {
+      ...(agentDefName !== undefined ? { agentDefName } : {}),
+      ...(state !== undefined ? { state: state as ProposalState } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout: list.length === 0 ? 'No proposals recorded.' : list.map(renderProposalLine).join('\n'),
+    };
+  }
+  if (sub === 'get') {
+    const [proposalId, ...extra] = args.positionals;
+    if (proposalId === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym proposals get <dir> <proposalId> [--json]');
+    }
+    const proposal = await proposals.getProposal(session.newContext(), proposalId);
+    if (!proposal) return { exitCode: 1, stdout: `No proposal "${proposalId}".` };
+    if (args.switches.has('json')) return json(proposal);
+    const lines = [renderProposalLine(proposal)];
+    if (proposal.reason) lines.push(`reason: ${proposal.reason}`);
+    if (proposal.diff) {
+      lines.push(`diff (${proposal.diff.lines.length} line(s)):`);
+      for (const l of proposal.diff.lines) {
+        const prefix = l.op === 'added' ? '+' : l.op === 'removed' ? '-' : ' ';
+        lines.push(`  ${prefix} ${l.text}`);
+      }
+    }
+    return { exitCode: 0, stdout: lines.join('\n') };
+  }
+  if (sub === 'draft') {
+    const [agentDefName, ...extra] = args.positionals;
+    if (agentDefName === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym proposals draft <dir> <agentDefName> [--max-runs n] [--as actorId] [--json]');
+    }
+    const maxRuns = positiveInt(args, 'max-runs');
+    const actorId = one(args, 'as')?.trim();
+    const ctx = session.newContext(actorId ? { actorId } : {});
+    const proposal = await proposals.draftProposal(ctx, {
+      agentDefName,
+      ...(maxRuns !== undefined ? { maxRuns } : {}),
+    });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ proposal, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderProposalLine(proposal), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'reject') {
+    const usage = 'Usage: nsym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]';
+    const [proposalId, ...extra] = args.positionals;
+    const reason = one(args, 'reason')?.trim();
+    if (proposalId === undefined || extra.length > 0 || !reason) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const proposal = await proposals.rejectProposal(ctx, { proposalId, reason });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ proposal, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderProposalLine(proposal), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  throw new Error('Usage: nsym proposals list|get|draft|reject <dir> ...');
+}
+
+/** `nsym releases list|get|evaluate|promote|rollback|revoke <dir> ...` */
+async function releasesCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const releases = requirePort<ReleasesPort>(session, RELEASES_PORT);
+  if (sub === 'list') {
+    const name = one(args, 'name');
+    const state = one(args, 'state');
+    if (state !== undefined && !RELEASE_STATES.includes(state as ReleaseState)) {
+      throw new Error(`--state must be one of ${RELEASE_STATES.join(', ')}, got "${state}".`);
+    }
+    const list = await releases.listReleases(session.newContext(), {
+      ...(name !== undefined ? { name } : {}),
+      ...(state !== undefined ? { state: state as ReleaseState } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout: list.length === 0 ? 'No releases recorded.' : list.map(renderReleaseLine).join('\n'),
+    };
+  }
+  if (sub === 'get') {
+    const [releaseId, ...extra] = args.positionals;
+    if (releaseId === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym releases get <dir> <releaseId> [--json]');
+    }
+    const release = await releases.getRelease(session.newContext(), releaseId);
+    if (!release) return { exitCode: 1, stdout: `No release "${releaseId}".` };
+    if (args.switches.has('json')) return json(release);
+    return { exitCode: 0, stdout: renderReleaseLine(release) };
+  }
+  if (sub === 'evaluate') {
+    const usage =
+      'Usage: nsym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]';
+    const [releaseId, ...extra] = args.positionals;
+    const suite = one(args, 'suite')?.trim();
+    if (releaseId === undefined || extra.length > 0 || !suite) throw new Error(usage);
+    const repeats = positiveInt(args, 'repeats');
+    const costRaw = one(args, 'max-judge-cost');
+    const maxJudgeCostUsd = costRaw === undefined ? undefined : Number(costRaw);
+    if (maxJudgeCostUsd !== undefined && (!Number.isFinite(maxJudgeCostUsd) || maxJudgeCostUsd < 0)) {
+      throw new Error(`--max-judge-cost must be a non-negative number, got "${costRaw}".`);
+    }
+    const release = await releases.evaluateRelease(session.newContext(), {
+      releaseId,
+      suite,
+      ...(repeats !== undefined ? { repeats } : {}),
+      ...(maxJudgeCostUsd !== undefined ? { maxJudgeCostUsd } : {}),
+    });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    const exitCode = release.gate?.passed === false ? 1 : 0;
+    if (args.switches.has('json')) return { exitCode, stdout: JSON.stringify({ release, deliveryFailures }, null, 2) };
+    const reasons = release.gate && release.gate.reasons.length > 0 ? [`reasons: ${release.gate.reasons.join('; ')}`] : [];
+    return {
+      exitCode,
+      stdout: [renderReleaseLine(release), ...reasons, ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'promote') {
+    const usage =
+      'Usage: nsym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]';
+    const [releaseId, ...extra] = args.positionals;
+    if (releaseId === undefined || extra.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const evalRunId = one(args, 'eval-run');
+    const release = await releases.promote(ctx, {
+      releaseId,
+      ...(evalRunId !== undefined ? { evalRunId } : {}),
+      ...(args.switches.has('allow-cost-increase') ? { allowCostIncrease: true } : {}),
+      ...(args.switches.has('bootstrap') ? { bootstrap: true } : {}),
+    });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ release, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'rollback') {
+    const usage = 'Usage: nsym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]';
+    if (args.positionals.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const name = one(args, 'name');
+    const toReleaseId = one(args, 'to');
+    const reason = one(args, 'reason');
+    const release = await releases.rollback(ctx, {
+      ...(name !== undefined ? { name } : {}),
+      ...(toReleaseId !== undefined ? { toReleaseId } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+    });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ release, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'revoke') {
+    const usage = 'Usage: nsym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]';
+    const [releaseId, ...extra] = args.positionals;
+    const reason = one(args, 'reason')?.trim();
+    if (releaseId === undefined || extra.length > 0 || !reason) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const release = await releases.revokeRelease(ctx, { releaseId, reason });
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ release, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  throw new Error('Usage: nsym releases list|get|evaluate|promote|rollback|revoke <dir> ...');
+}
+
+/** `nsym memory claims|verify|invalidate|export <dir> ...` */
+async function memoryCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const memory = requirePort<MemoryPort>(session, MEMORY_PORT);
+  if (sub === 'claims') {
+    const query = one(args, 'query');
+    const sourceId = one(args, 'source');
+    const limit = positiveInt(args, 'limit');
+    const kinds = all(args, 'kind');
+    for (const k of kinds) {
+      if (!MEMORY_KINDS.includes(k as MemoryClaimKind)) {
+        throw new Error(`--kind must be one of ${MEMORY_KINDS.join(', ')}, got "${k}".`);
+      }
+    }
+    const statuses = all(args, 'status');
+    for (const s of statuses) {
+      if (!MEMORY_STATUSES.includes(s as MemoryClaimStatus)) {
+        throw new Error(`--status must be one of ${MEMORY_STATUSES.join(', ')}, got "${s}".`);
+      }
+    }
+    const actorId = one(args, 'as')?.trim();
+    const ctx = session.newContext(actorId ? { actorId } : {});
+    const claims = await memory.queryClaims(ctx, {
+      ...(query !== undefined ? { query } : {}),
+      ...(kinds.length > 0 ? { kinds: kinds as MemoryClaimKind[] } : {}),
+      ...(statuses.length > 0 ? { statuses: statuses as MemoryClaimStatus[] } : {}),
+      ...(sourceId !== undefined ? { sourceId } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    if (args.switches.has('json')) return json(claims);
+    return {
+      exitCode: 0,
+      stdout: claims.length === 0 ? 'No memory claims found.' : claims.map(renderMemoryClaimLine).join('\n'),
+    };
+  }
+  if (sub === 'verify') {
+    const usage = 'Usage: nsym memory verify <dir> <claimId> --as <actorId> [--json]';
+    const [claimId, ...extra] = args.positionals;
+    if (claimId === undefined || extra.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const claim = await memory.verifyClaim(ctx, claimId);
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ claim, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderMemoryClaimLine(claim), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'invalidate') {
+    const usage = 'Usage: nsym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]';
+    const [claimId, ...extra] = args.positionals;
+    if (claimId === undefined || extra.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const reason = one(args, 'reason');
+    const claim = await memory.invalidateClaim(ctx, claimId, reason);
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ claim, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [renderMemoryClaimLine(claim), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    };
+  }
+  if (sub === 'export') {
+    const actorId = one(args, 'as')?.trim();
+    const ctx = session.newContext(actorId ? { actorId } : {});
+    const markdown = await memory.exportAuditMarkdown(ctx);
+    return args.switches.has('json') ? json({ markdown }) : { exitCode: 0, stdout: markdown };
+  }
+  throw new Error('Usage: nsym memory claims|verify|invalidate|export <dir> ...');
+}
+
+/** `nsym kill-switch status|on|off <dir> ...` */
+async function killSwitchCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const budget = requirePort<BudgetPort>(session, BUDGET_PORT);
+  if (sub === 'status') {
+    const enabled = await budget.isKillSwitchEnabled(session.newContext());
+    if (args.switches.has('json')) return json({ tenantId: session.tenantId, enabled });
+    return {
+      exitCode: 0,
+      stdout: `kill-switch (${session.tenantId}): ${enabled ? 'ENABLED' : 'disabled'}`,
+    };
+  }
+  if (sub === 'on' || sub === 'off') {
+    const usage = `Usage: nsym kill-switch ${sub} <dir> --as <actorId> [--reason text] [--json]`;
+    if (args.positionals.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const enabled = sub === 'on';
+    const reason = one(args, 'reason');
+    await budget.setKillSwitch(ctx, enabled, reason);
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ tenantId: session.tenantId, enabled, ...(reason ? { reason } : {}), deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [
+        `kill-switch (${session.tenantId}): ${enabled ? 'ENABLED' : 'disabled'}${reason ? ` · reason=${reason}` : ''}`,
+        ...renderDeliveryFailures(deliveryFailures),
+      ].join('\n'),
+    };
+  }
+  throw new Error('Usage: nsym kill-switch status|on|off <dir> ...');
+}
+
+/** `nsym simulate <dir> --file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] [--as actorId] [--json]` */
+async function simulateCommand(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const usage =
+    'Usage: nsym simulate <dir> (--file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] | --get <simId>) [--as actorId] [--json]';
+  const tools = requirePort<ToolsPort>(session, TOOLS_PORT);
+  const getId = one(args, 'get');
+  const file = one(args, 'file');
+  if ((getId === undefined && file === undefined) || (getId !== undefined && file !== undefined)) {
+    throw new Error(usage);
+  }
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+
+  if (getId !== undefined) {
+    if (!tools.getTool('simulation.get_run')) {
+      throw new Error('This workspace loads no simulation kit providing tool "simulation.get_run".');
+    }
+    const res = await tools.invoke(ctx, { toolName: 'simulation.get_run', args: { id: getId } });
+    if (res.status !== 'ok') {
+      throw new Error(`simulation.get_run failed (${res.status}): ${res.reason ?? 'unknown error'}`);
+    }
+    const data = res.data as { found?: boolean; simulation?: Record<string, unknown> } | undefined;
+    if (!data?.found || !data.simulation) return { exitCode: 1, stdout: `No simulation "${getId}".` };
+    return args.switches.has('json')
+      ? json(data.simulation)
+      : { exitCode: 0, stdout: JSON.stringify(data.simulation, null, 2) };
+  }
+
+  if (!tools.getTool('simulation.search_candidates')) {
+    throw new Error('This workspace loads no simulation kit providing tool "simulation.search_candidates".');
+  }
+  const parsed = JSON.parse(readFileSync(resolve(file!), 'utf8')) as unknown;
+  let simArgs: Record<string, unknown>;
+  if (Array.isArray(parsed)) {
+    simArgs = { candidates: parsed };
+  } else if (parsed && typeof parsed === 'object' && Array.isArray((parsed as { candidates?: unknown }).candidates)) {
+    simArgs = { ...(parsed as Record<string, unknown>) };
+  } else {
+    throw new Error('--file must contain a JSON array of candidates or an object with a "candidates" array.');
+  }
+  const id = one(args, 'id');
+  const goalId = one(args, 'goal');
+  const goalRevision = positiveInt(args, 'goal-revision');
+  if (id !== undefined) simArgs.id = id;
+  if (goalId !== undefined) simArgs.goalId = goalId;
+  if (goalRevision !== undefined) simArgs.goalRevision = goalRevision;
+
+  const res = await tools.invoke(ctx, { toolName: 'simulation.search_candidates', args: simArgs });
+  const deliveryFailures = (await session.flushEvents()).failures ?? [];
+  if (res.status !== 'ok') {
+    throw new Error(`simulation.search_candidates did not complete (${res.status}): ${res.reason ?? 'refused'}`);
+  }
+  const simulation = (res.data as { simulation?: Record<string, unknown> } | undefined)?.simulation;
+  if (args.switches.has('json')) return json({ simulation, deliveryFailures });
+  const sim = simulation as
+    | {
+        id: string;
+        recommendedCandidateId?: string;
+        reportBlobDigest: string;
+        candidates: readonly {
+          candidateId: string;
+          feasible: boolean;
+          score: number;
+          deniedCount: number;
+          requiresApprovalCount: number;
+          dryRunSideEffectCount: number;
+        }[];
+      }
+    | undefined;
+  const lines = [
+    `simulation ${sim?.id ?? '?'}: recommended=${sim?.recommendedCandidateId ?? 'none'} · digest=${sim?.reportBlobDigest ?? '?'}`,
+    ...(sim?.candidates ?? []).map(
+      (c) =>
+        `  ${c.candidateId}  ${c.feasible ? 'feasible  ' : 'infeasible'}  score=${c.score}  sideEffects=${c.dryRunSideEffectCount}  approvals=${c.requiresApprovalCount}  denied=${c.deniedCount}`
+    ),
+    ...renderDeliveryFailures(deliveryFailures),
+  ];
+  return { exitCode: 0, stdout: lines.join('\n') };
+}
+
+/** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
+export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
+  'eval',
+  'audit',
+  'proposals',
+  'releases',
+  'memory',
+  'kill-switch',
+]);
+
+/** Commands that open a workspace session. */
 export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'run',
   'runs',
@@ -730,13 +1204,18 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'reject',
   'reconcile',
   'audit',
+  'proposals',
+  'releases',
+  'memory',
+  'kill-switch',
+  'simulate',
   'session',
   'sessions',
 ]);
 
 /**
  * Runs one command against an open session. `args` excludes the workspace directory (and, for
- * `eval`, the subcommand, passed as `sub`).
+ * subcommand commands, the subcommand, passed as `sub`).
  */
 export async function executeCommand(
   session: WorkspaceSession,
@@ -745,7 +1224,7 @@ export async function executeCommand(
   sub?: string
 ): Promise<CommandResult> {
   const args = parseArgs(argv);
-  const flagKey = (command === 'eval' || command === 'audit') && sub !== undefined ? `${command}:${sub}` : command;
+  const flagKey = SUBCOMMAND_COMMANDS.has(command) && sub !== undefined ? `${command}:${sub}` : command;
   assertAllowedFlags(flagKey, args);
   switch (command) {
     case 'run':
@@ -772,6 +1251,16 @@ export async function executeCommand(
       return reconcileOperation(session, args);
     case 'audit':
       return auditCommand(session, sub, args);
+    case 'proposals':
+      return proposalsCommand(session, sub, args);
+    case 'releases':
+      return releasesCommand(session, sub, args);
+    case 'memory':
+      return memoryCommand(session, sub, args);
+    case 'kill-switch':
+      return killSwitchCommand(session, sub, args);
+    case 'simulate':
+      return simulateCommand(session, args);
     case 'session':
       return showSession(session, args);
     case 'sessions':

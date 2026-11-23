@@ -36,10 +36,22 @@
       "path": "../../contracts/audit"
     },
     {
+      "path": "../../contracts/budget"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {
       "path": "../../contracts/evals"
+    },
+    {
+      "path": "../../contracts/memory"
+    },
+    {
+      "path": "../../contracts/proposals"
+    },
+    {
+      "path": "../../contracts/releases"
     },
     {
       "path": "../../contracts/scheduler"

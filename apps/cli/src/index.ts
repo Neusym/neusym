@@ -2,7 +2,7 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { executeCommand, SESSION_COMMANDS } from './commands.js';
+import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { planWorkspace } from '@nsym/kernel';
@@ -171,6 +171,22 @@ export const USAGE = [
   '  nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
   '  nsym audit anchor <dir> [--json]',
   '  nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]',
+  '  nsym proposals list <dir> [--agent-def name] [--state s] [--json]',
+  '  nsym proposals get <dir> <proposalId> [--json]',
+  '  nsym proposals draft <dir> <agentDefName> [--max-runs n] [--as actorId] [--json]',
+  '  nsym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]',
+  '  nsym releases list <dir> [--name name] [--state s] [--json]',
+  '  nsym releases get <dir> <releaseId> [--json]',
+  '  nsym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]',
+  '  nsym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]',
+  '  nsym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]',
+  '  nsym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]',
+  '  nsym memory claims <dir> [--query q] [--kind k]... [--status s]... [--source id] [--limit n] [--as actorId] [--json]',
+  '  nsym memory verify <dir> <claimId> --as <actorId> [--json]',
+  '  nsym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]',
+  '  nsym memory export <dir> [--as actorId] [--json]',
+  '  nsym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
+  '  nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
 ].join('\n');
@@ -235,8 +251,8 @@ export async function runCli(
     return { exitCode: 1, stdout: USAGE };
   }
 
-  // `eval` and `audit` take a subcommand before the directory.
-  const hasSub = cmd === 'eval' || cmd === 'audit';
+  // Multi-verb commands (`eval`, `audit`, `proposals`, `releases`, `memory`, `kill-switch`) take a subcommand before `<dir>`.
+  const hasSub = SUBCOMMAND_COMMANDS.has(cmd);
   const sub = hasSub ? afterCmd[0] : undefined;
   const { rest, tenantId, turnsFile, capture } = takeGlobalOptions(hasSub ? afterCmd.slice(1) : afterCmd);
   const [dir, ...commandArgs] = rest;
@@ -260,7 +276,7 @@ export async function runCli(
   }
 }
 
-export { executeCommand, parseArgs, SESSION_COMMANDS, type CommandResult } from './commands.js';
+export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
