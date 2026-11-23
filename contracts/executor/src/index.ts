@@ -63,6 +63,17 @@ export interface HarnessStepInput {
   readonly agentDefId?: string;
   readonly agentDefVersion?: number;
   readonly releaseId?: string;
+  /**
+   * Input tokens the step's model call is estimated to read (its messages, tool specs and response
+   * schema). The estimate over-counts rather than under-counts, so a budget provider can reserve the
+   * call's input with its output (§7 #13). Absent means 0.
+   */
+  readonly estimatedInputTokens?: number;
+  /**
+   * What one token of the step's model costs (`model@1` `pricing`). Absent when the engine does not
+   * know, and then no cost is reserved for the call.
+   */
+  readonly modelPrices?: { readonly inputUsdPerToken: number; readonly outputUsdPerToken: number };
 }
 
 export interface AgentDefRecord {
