@@ -154,6 +154,7 @@ export const actionGateKit: KitDefinition = {
           ...(input.goalRevision !== undefined ? { goalRevision: input.goalRevision } : {}),
           ...(input.paramsHash !== undefined ? { paramsHash: input.paramsHash } : {}),
           ...(input.opKey !== undefined ? { opKey: input.opKey } : {}),
+          ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
           tools: [...input.tools],
           effects,
           ...(input.maxUses !== undefined ? { maxUses: input.maxUses } : {}),
@@ -299,10 +300,24 @@ export const actionGateKit: KitDefinition = {
             if (g.goalId !== undefined && g.goalId !== proposal.goalId) return false;
             if (g.paramsHash !== undefined && g.paramsHash !== proposalParamsHash) return false;
             if (g.opKey !== undefined && g.opKey !== proposal.opKey) return false;
+            // review #58: a grant issued for one task's call is never spent by another task.
+            if (g.taskId !== undefined && g.taskId !== ctx.taskId) return false;
             return true;
           });
 
           const goals = handles.getPort<GoalsPort>(GOALS_PORT);
+          // review #61: the revision a call is for: the one it names, else the goal's live revision.
+          // Grants bound to another revision of the goal (revoked or gone stale when it was revised)
+          // do not answer this call, so a commit under the new revision asks for a new approval
+          // instead of being denied for the old one.
+          const liveRevisions = new Map<string, number | undefined>();
+          const revisionFor = async (goalId: string): Promise<number | undefined> => {
+            if (proposal.goalRevision !== undefined) return proposal.goalRevision;
+            if (!liveRevisions.has(goalId)) {
+              liveRevisions.set(goalId, goals ? (await goals.getGoal(ctx, goalId))?.revision : undefined);
+            }
+            return liveRevisions.get(goalId);
+          };
           let sawRevoked: GrantRecord | undefined;
           let sawInactiveGoal: GrantRecord | undefined;
           let sawStaleGoal: GrantRecord | undefined;
@@ -310,6 +325,10 @@ export const actionGateKit: KitDefinition = {
 
           for (const doc of candidates) {
             const g = doc.data;
+            if (g.goalId !== undefined && g.goalRevision !== undefined) {
+              const callRevision = await revisionFor(g.goalId);
+              if (callRevision !== undefined && callRevision !== g.goalRevision) continue;
+            }
             if (g.status === 'revoked') {
               sawRevoked = g;
               continue;
