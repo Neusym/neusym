@@ -1,0 +1,18 @@
+{
+  "port": "model-router@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Deterministic model routing policy, fallback chains, cost caps, and per-model cooldown health with explicit Z1 policy hashing.",
+  "capabilities": [
+    "fallback",
+    "cooldown",
+    "cost-cap"
+  ],
+  "events": [
+    {
+      "type": "model.route_fallback",
+      "description": "Emitted when a routed model call fails over from one candidate model to a fallback candidate. Carries ids, model names, error code, and route policy hash; never prompt content."
+    }
+  ]
+}
