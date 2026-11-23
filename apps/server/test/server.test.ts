@@ -607,6 +607,52 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
 
+  it('§7 #17: a restarted server, or one that let a binding go, still knows who owns a session', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [] }, vault: { env: {} } },
+    });
+    const tokens = {
+      'tok-bob': { tenantId: 'tenant-b', actorId: 'bob', roles: ['client'] as const },
+      'tok-eve': { tenantId: 'tenant-b', actorId: 'eve', roles: ['client'] as const },
+    };
+    const create = (url: string, token: string, sessionId?: string) =>
+      fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'p', ...(sessionId !== undefined ? { sessionId } : {}) }),
+      });
+    let bobs: { sessionId: string };
+    // The first server process: Bob starts a session, then the process goes away.
+    const first = createOperatorServer({ kernel: ws.kernel, tokens: { ...tokens } });
+    try {
+      const { url } = await first.listen(0, '127.0.0.1');
+      bobs = (await (await create(url, 'tok-bob')).json()) as { sessionId: string };
+    } finally {
+      await first.close();
+    }
+    // A new process over the same store remembers no binding, and only keeps one per tenant.
+    const second = createOperatorServer({ kernel: ws.kernel, tokens: { ...tokens }, maxTrackedSessionsPerTenant: 1 });
+    try {
+      const { url } = await second.listen(0, '127.0.0.1');
+      const hijack = await create(url, 'tok-eve', bobs.sessionId);
+      assert.equal(hijack.status, 403);
+      assert.equal(((await hijack.json()) as { error: string }).error, 'SESSION_OWNER_MISMATCH');
+      assert.equal((await create(url, 'tok-bob', bobs.sessionId)).status, 201);
+      // Bob's next session pushes the first out of memory; the log still names him its owner.
+      assert.equal((await create(url, 'tok-bob')).status, 201);
+      const afterEviction = await create(url, 'tok-eve', bobs.sessionId);
+      assert.equal(afterEviction.status, 403);
+      // A session nobody has used yet is free to bind.
+      assert.equal((await create(url, 'tok-eve', 'sess_eves_own')).status, 201);
+    } finally {
+      await second.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
   it('review #37: a webhook source that no signed request could reach is refused at startup', () => {
     const kernel = {} as Parameters<typeof createOperatorServer>[0]['kernel'];
     for (const source of ['github.prod', '', 'a/b']) {

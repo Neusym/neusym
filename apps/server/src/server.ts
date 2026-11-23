@@ -267,7 +267,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
-  // another tenant's bindings.
+  // another tenant's bindings. This is a cache: a session that did work is owned by the actor the
+  // event log names (`loggedSessionOwner`), so a restart or an eviction hands no session over.
   const MAX_TRACKED_SESSIONS_PER_TENANT = Math.max(1, options.maxTrackedSessionsPerTenant ?? 10_000);
   // A binding is `confirmed` once a request bound to it succeeded; only an unconfirmed binding is
   // ever released.
@@ -314,15 +315,31 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   /**
+   * The actor that started `sessionId`, from the event log: the kernel stamps every event with the
+   * session and actor of the context that committed it, and a session's first event that names an
+   * actor is its owner's. Undefined for a session that never did work (or with sessions off).
+   */
+  const loggedSessionOwner = async (tenantId: string, sessionId: string): Promise<string | undefined> => {
+    let after: number | undefined;
+    for (;;) {
+      const page = await kernel.readEvents(tenantId, { sessionId, limit: 50, ...(after !== undefined ? { after } : {}) });
+      const named = page.find((e) => e.actorId !== undefined);
+      if (named) return named.actorId;
+      if (page.length < 50) return undefined;
+      after = page[page.length - 1]!.seq;
+    }
+  };
+
+  /**
    * Binds the request to a session the caller owns. The request calls `confirm` once it succeeded,
    * or `release` if it failed, which undoes a binding this request made (review #21: a failed
    * request leaves no owner behind) unless another request on the session has since succeeded.
    * Minted ids are 128 random bits, never a guessable sequence.
    */
-  const bindSessionId = (
+  const bindSessionId = async (
     principal: ServerPrincipal,
     requested?: string
-  ): { readonly sessionId: string; confirm(): void; release(): void } => {
+  ): Promise<{ readonly sessionId: string; confirm(): void; release(): void }> => {
     let sessionId: string;
     if (requested === undefined || requested.trim().length === 0) {
       sessionId = `sess_${randomBytes(16).toString('hex')}`;
@@ -332,12 +349,19 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         throw new HttpError(400, 'INVALID_SESSION_ID', `Session id "${sessionId}" is invalid.`);
       }
     }
+    // Not remembered here (a restart, an eviction): the event log says who started it. A minted id
+    // is new, so it has nothing logged.
+    const logged =
+      requested !== undefined && sessionOwners.get(principal.tenantId)?.has(sessionId) !== true
+        ? await loggedSessionOwner(principal.tenantId, sessionId)
+        : undefined;
     let owners = sessionOwners.get(principal.tenantId);
     if (!owners) {
       owners = new Map();
       sessionOwners.set(principal.tenantId, owners);
     }
-    const owner = owners.get(sessionId);
+    // Read after the lookup: another request may have bound the session while it ran.
+    const owner = owners.get(sessionId) ?? (logged !== undefined ? { actorId: logged, confirmed: true } : undefined);
     if (owner !== undefined && owner.actorId !== principal.actorId) {
       throw new HttpError(
         403,
@@ -448,7 +472,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const goalId = typeof body.goalId === 'string' ? body.goalId : undefined;
     const webhookActorId = cfg.actorId ?? `webhook:${source}`;
     // A minted id no other request can name: there is nothing to release, so it is confirmed now.
-    const webhookSession = bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
+    const webhookSession = await bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
     webhookSession.confirm();
     const { sessionId } = webhookSession;
 
@@ -537,7 +561,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         const requestedSession =
           (typeof body.sessionId === 'string' ? body.sessionId : undefined) ?? headerValue(req, 'x-session-id');
-        const session = bindSessionId(principal, requestedSession);
+        const session = await bindSessionId(principal, requestedSession);
         const sessionId = session.sessionId;
         const ctx = makeContext(principal, req, { sessionId });
 
