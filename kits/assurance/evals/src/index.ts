@@ -1012,9 +1012,19 @@ export const evalsKit: KitDefinition = {
       },
 
       async pruneRecordings(ctx, options = {}) {
-        const days = options.olderThanDays ?? recordingRetentionDays;
-        if (!Number.isFinite(days) || days < 0) throw new Error(`olderThanDays must be a non-negative number, got ${days}.`);
-        const before = new Date(ctx.nowMs() - days * DAY_MS).toISOString();
+        if (options.beforeIso !== undefined && options.olderThanDays !== undefined) {
+          throw new Error('pruneRecordings accepts either olderThanDays or beforeIso, not both.');
+        }
+        let before: string;
+        if (options.beforeIso !== undefined) {
+          const parsed = Date.parse(options.beforeIso);
+          if (!Number.isFinite(parsed)) throw new Error(`Invalid beforeIso timestamp: "${options.beforeIso}".`);
+          before = new Date(parsed).toISOString();
+        } else {
+          const days = options.olderThanDays ?? recordingRetentionDays;
+          if (!Number.isFinite(days) || days < 0) throw new Error(`olderThanDays must be a non-negative number, got ${days}.`);
+          before = new Date(ctx.nowMs() - days * DAY_MS).toISOString();
+        }
         const store = handles.storeFor(ctx);
         const docs = await store.query<StoredRecording>(RECORDINGS, { index: 'by_kind', values: [RECORDING_KIND] });
         let removed = 0;
