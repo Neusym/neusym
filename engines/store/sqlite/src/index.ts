@@ -55,6 +55,7 @@ const VERSIONED_MIGRATIONS: readonly { version: number; file: string }[] = [
   { version: 2, file: '002_event_run_context.sql' },
   { version: 3, file: '003_event_backbone.sql' },
   { version: 4, file: '004_event_session.sql' },
+  { version: 5, file: '005_document_tombstones.sql' },
 ];
 
 const EVENT_COLUMNS =
@@ -457,6 +458,14 @@ export class SqliteStore implements StoreEngine {
       const deleteDoc = this.db.prepare(
         `DELETE FROM documents WHERE tenant_id = ? AND collection = ? AND id = ?`
       );
+      // review #32: a deleted document's version is kept, so recreating it never reuses one.
+      const selectTombstone = this.db.prepare(
+        `SELECT version FROM document_tombstones WHERE tenant_id = ? AND collection = ? AND id = ?`
+      );
+      const upsertTombstone = this.db.prepare(
+        `INSERT INTO document_tombstones (tenant_id, collection, id, version) VALUES (?, ?, ?, ?)
+         ON CONFLICT (tenant_id, collection, id) DO UPDATE SET version = excluded.version`
+      );
       const deleteIdx = this.db.prepare(
         `DELETE FROM doc_indexes WHERE tenant_id = ? AND collection = ? AND doc_id = ?`
       );
@@ -481,7 +490,11 @@ export class SqliteStore implements StoreEngine {
         deleteIdx.run(request.tenantId, op.collection, op.id);
 
         if (op.kind === 'put') {
-          const nextVersion = currentVersion + 1;
+          const tombstone =
+            cur === undefined
+              ? (selectTombstone.get(request.tenantId, op.collection, op.id) as { version: number } | undefined)
+              : undefined;
+          const nextVersion = (cur?.version ?? tombstone?.version ?? 0) + 1;
           upsertDoc.run(
             request.tenantId,
             op.collection,
@@ -494,8 +507,9 @@ export class SqliteStore implements StoreEngine {
             const key = encodeIndexKey(idx.fields.map((f) => readFieldPath(op.data, f)));
             insertIdx.run(request.tenantId, op.collection, idx.name, key, op.id);
           }
-        } else {
+        } else if (cur !== undefined) {
           deleteDoc.run(request.tenantId, op.collection, op.id);
+          upsertTombstone.run(request.tenantId, op.collection, op.id, cur.version);
         }
       }
 

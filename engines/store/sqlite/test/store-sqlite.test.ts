@@ -180,6 +180,7 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
       old.close();
 
       const store = createSqliteStore({ path: dbPath, clock: createClock(), ids: createIds() });
+      store.registerCollections([{ name: 'items', indexes: [] }]);
       const [kept] = await store.readEvents({ tenantId: 't1', runId: 'run-1' });
       assert.equal(kept?.id, 'evt-old');
       assert.deepStrictEqual([kept?.actorId, kept?.causationId, kept?.depth], [undefined, undefined, undefined]);
@@ -201,12 +202,17 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
       const bySession = await store.readEvents({ tenantId: 't1', sessionId: 'ses-1' });
       assert.deepStrictEqual(bySession.map((e) => [e.type, e.sessionId, e.capture]), [['c.happened', 'ses-1', 'metadata']]);
       assert.equal(kept?.sessionId, undefined);
+      // Schema v5: a document deleted in an upgraded database keeps its version for its successor.
+      await store.commit({ tenantId: 't1', writes: [{ kind: 'put', collection: 'items', id: 'z', data: { status: 'open' }, expectedVersion: 0 }] });
+      await store.commit({ tenantId: 't1', writes: [{ kind: 'delete', collection: 'items', id: 'z', expectedVersion: 1 }] });
+      await store.commit({ tenantId: 't1', writes: [{ kind: 'put', collection: 'items', id: 'z', data: { status: 'open' }, expectedVersion: 0 }] });
+      assert.equal((await store.get('t1', 'items', 'z'))?.version, 2);
       await store.close();
 
       const check = new DatabaseSync(dbPath);
       const version = check.prepare(`SELECT value FROM meta WHERE key = 'schema_version'`).get() as { value: string };
       check.close();
-      assert.equal(version.value, '4');
+      assert.equal(version.value, '5');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
