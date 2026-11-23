@@ -86,6 +86,9 @@
       "path": "./engines/model/openai-compat"
     },
     {
+      "path": "./engines/model/ai-sdk"
+    },
+    {
       "path": "./engines/telemetry/memory"
     },
     {
