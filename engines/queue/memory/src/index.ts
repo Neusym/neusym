@@ -86,7 +86,13 @@ export class MemoryQueue implements QueueEngine {
     for (const job of due) {
       if (leases.length >= limit) break;
       if (job.status === 'leased' && job.attempts >= job.maxAttempts) {
-        this.replace(job, { status: 'dead', lastError: `lease expired after attempt ${job.attempts}` });
+        // review #34: a dead job holds no lease, as in queue-sqlite.
+        this.replace(job, {
+          status: 'dead',
+          lastError: `lease expired after attempt ${job.attempts}`,
+          leasedBy: undefined,
+          leaseExpiresAtMs: undefined,
+        });
         continue;
       }
       const leased = this.replace(job, {
