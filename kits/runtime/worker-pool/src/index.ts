@@ -55,6 +55,10 @@ const codeOf = (err: unknown): string | undefined => {
 const isLeaseLost = (err: unknown): boolean => codeOf(err) === 'LEASE_LOST';
 const isFenceStale = (err: unknown): boolean => codeOf(err) === 'FENCE_STALE';
 const isNonRetryable = (err: unknown): boolean => (err as { retryable?: unknown } | undefined)?.retryable === false;
+const retryAfterMsOf = (err: unknown): number | undefined => {
+  const v = (err as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+};
 
 /** The origin a queued task's run continues: the kernel-stamped envelope of its `queued` event. */
 function originOf(ev: StoredEvent): TaskOrigin {
@@ -302,7 +306,10 @@ export const workerPoolKit: KitDefinition = {
             await giveUp(ctx, taskId, error, latest?.activeRunId ?? activeRunId);
             return { ...base, outcome: 'gave_up', error };
           }
-          await queue.fail(sweep, held, { error, retryAfterMs });
+          const errorHintMs = retryAfterMsOf(err);
+          const effectiveDelayMs =
+            errorHintMs !== undefined ? Math.min(maxRetryAfterMs, Math.max(retryAfterMs, errorHintMs)) : retryAfterMs;
+          await queue.fail(sweep, held, { error, retryAfterMs: effectiveDelayMs });
           return { ...base, outcome: 'retry', error };
         }
         // Outside the run's try: a failure answering the job is the worker's own, not the run's.
