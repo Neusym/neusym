@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -8,7 +8,7 @@ import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import scriptedModelEngine from '@nsym/engine-model-scripted';
@@ -24,6 +24,7 @@ import {
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
+  loadWorkspacePackConnectors,
 } from '@nsym/loader';
 import actionGateKit from '@nsym/kit-action-gate';
 import approvalsKit from '@nsym/kit-approvals';
@@ -372,6 +373,158 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       assert.ok(seenDockerFlags[0]?.includes('--read-only'));
     } finally {
       await hDocker.stop();
+    }
+  });
+
+  it('runs a named repository workspace through sandbox.exec + connectorConfigs while keeping host source and .env untouched', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-repo-sbx-proof-'));
+    try {
+      const demoDir = resolve(repoRoot, 'examples/demo-product');
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const srcRepo = join(dir, 'source-tree');
+      mkdirSync(join(srcRepo, 'src'), { recursive: true });
+      writeFileSync(join(srcRepo, 'src', 'lib.js'), 'exports.value = 1;\n', 'utf8');
+      writeFileSync(join(srcRepo, 'README.md'), 'unchanged\n', 'utf8');
+      writeFileSync(join(srcRepo, '.env'), 'REPO_SECRET=never-expose\n', 'utf8');
+
+      const baseWs = JSON.parse(readFileSync(join(dir, 'workspace.json'), 'utf8')) as {
+        kits: string[];
+        grants?: Record<string, string[]>;
+      };
+      writeFileSync(
+        join(dir, 'workspace.json'),
+        JSON.stringify(
+          {
+            level: 'draft',
+            profile: 'test',
+            packs: ['./pack.json'],
+            kits: [
+              ...baseWs.kits,
+              '@nsym/kit-goals@0.1.0',
+              '@nsym/kit-artifacts@0.1.0',
+              '@nsym/kit-validators@0.1.0',
+              '@nsym/kit-completion-gate@0.1.0',
+              '@nsym/kit-sandbox@0.1.0',
+            ],
+            grants: baseWs.grants,
+            connectorConfigs: {
+              'connector-demo': { simulateStaleData: true },
+            },
+            kitConfigs: {
+              sandbox: {
+                allowedWorkspaces: ['target-repo'],
+                allowedImages: ['node:22-alpine'],
+              },
+            },
+            bindingOverrides: {
+              runner: {
+                config: {
+                  testOnly: true,
+                  workspaces: {
+                    'target-repo': {
+                      baseDir: './source-tree',
+                    },
+                  },
+                },
+              },
+            },
+          },
+          null,
+          2
+        )
+      );
+
+      const ws = loadWorkspaceConfig(dir);
+      const profile = loadProfileBySpec(ws.profile, dir, [repoRoot]);
+      const kits = await Promise.all(ws.kits.map((spec) => loadKitDefinition(spec, dir, [repoRoot])));
+      const clock = new FakeClock();
+      const ids = new SeqIdGenerator();
+      const loaded = await loadEnginesFromProfile({
+        profile,
+        level: ws.level,
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        kits: kits.map((k) => k.manifest),
+        fromDir: dir,
+        fallbackDirs: [repoRoot],
+        bindingOverrides: ws.bindingOverrides,
+        clock,
+        ids,
+        runtimeOverrides: {
+          vault: { env: {} },
+          model: { turns: [] },
+        },
+      });
+      const kernel = await bootKernel({
+        level: ws.level,
+        profile,
+        kits,
+        engines: loaded.engines,
+        engineOrder: loaded.orderedPorts,
+        clock,
+        ids,
+        levelRules: PLATFORM_LEVEL_RULES,
+        grants: ws.grants,
+        kitConfigs: ws.kitConfigs,
+      });
+
+      try {
+        const tools = kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const blobs = kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+        const connTools = await loadWorkspacePackConnectors<ToolDefinition>({
+          workspaceDir: dir,
+          level: kernel.plan.level,
+          portProviders: kernel.plan.portProviders,
+          packs: ws.packs,
+          connectorConfigs: ws.connectorConfigs,
+          fallbackDirs: [repoRoot],
+        });
+        for (const t of connTools) tools.registerTool(t);
+
+        const ctx = kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+
+        // Connector config took effect (simulateStaleData: true)
+        const connRes = await tools.invoke(ctx, { toolName: 'demo_inspect', args: { itemId: 'item-1' } });
+        assert.equal(connRes.status, 'quarantined');
+        assert.equal(connRes.code, 'STALE_CONNECTOR_PAYLOAD');
+
+        // Run staged edit inside named source workspace via sandbox.exec
+        const sbxRes = await tools.invoke(ctx, {
+          toolName: 'sandbox.exec',
+          args: {
+            workspace: 'target-repo',
+            cwd: 'src',
+            files: { 'src/lib.js': 'exports.value = 2;\n' },
+            command: process.execPath,
+            args: [
+              '-e',
+              [
+                "const fs = require('node:fs');",
+                "const lib = require('./lib.js');",
+                "console.log(JSON.stringify({ value: lib.value, envExists: fs.existsSync('../.env') }));",
+              ].join(' '),
+            ],
+            extractPatch: true,
+          },
+        });
+        assert.equal(sbxRes.status, 'ok');
+        const out = JSON.parse((sbxRes.data?.stdout as string).trim()) as { value: number; envExists: boolean };
+        assert.deepEqual(out, { value: 2, envExists: false });
+
+        // Host source directory stays completely untouched
+        assert.equal(readFileSync(join(srcRepo, 'src', 'lib.js'), 'utf8'), 'exports.value = 1;\n');
+        assert.equal(readFileSync(join(srcRepo, '.env'), 'utf8'), 'REPO_SECRET=never-expose\n');
+
+        // Extracted patch blob contains ONLY modified src/lib.js (never unchanged README.md)
+        const patchSha = sbxRes.data?.patchBlobSha256 as string;
+        assert.ok(patchSha);
+        const blob = await blobs.get(patchSha);
+        const patches = JSON.parse(new TextDecoder().decode(blob?.data)) as { path: string; kind: string; content?: string }[];
+        assert.deepEqual(patches, [{ path: 'src/lib.js', kind: 'modified', content: 'exports.value = 2;\n' }]);
+      } finally {
+        await kernel.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });
