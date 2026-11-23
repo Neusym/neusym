@@ -8,7 +8,8 @@
         "node:assert/strict"
       ],
       "allowNetwork": false,
-      "allowNonDeterminism": false
+      "allowNonDeterminism": false,
+      "dynamicImport": false
     },
     "core/kernel": {
       "allowImports": [
@@ -17,7 +18,8 @@
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,
-      "description": "The kernel plans and runs a workspace; it reads no files and imports no modules (that is @nsym/loader)."
+      "description": "The kernel plans and runs a workspace; it reads no files and imports no modules (that is @nsym/loader).",
+      "dynamicImport": false
     },
     "core/loader": {
       "allowImports": [
@@ -104,7 +106,8 @@
         "declared:@nsym/contract-*"
       ],
       "allowNetwork": "from-manifest",
-      "allowNonDeterminism": false
+      "allowNonDeterminism": false,
+      "dynamicImport": false
     }
   },
   "forbiddenGlobalsNotation": "\"A.b\" forbids reading member b of global A in any spelling (A.b, A?.b, A['b'], globalThis.A.b). \"new A()\" forbids constructing A with no arguments (new A, new A(), Reflect.construct(A, [])); new A(x) stays allowed. \"A()\" forbids calling A as a function (A(), A.call/apply/bind, Reflect.apply(A, ...)).",
