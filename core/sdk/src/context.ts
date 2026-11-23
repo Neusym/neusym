@@ -60,6 +60,7 @@ export interface ActionProposal {
   opKey?: string;
   goalId?: string;
   goalRevision?: number;
+  scopeId?: string;
   tainted?: boolean;
   meta?: Record<string, unknown>;
 }
