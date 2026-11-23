@@ -250,6 +250,11 @@ export interface FeedbackInput {
   labels?: readonly string[];
   /** Default `person`. */
   source?: FeedbackSource;
+  /**
+   * Makes recording idempotent: one record per run and key, however often or concurrently it is
+   * recorded; a repeat returns the first record (review #94).
+   */
+  dedupeKey?: string;
 }
 
 export interface FeedbackRecord {
