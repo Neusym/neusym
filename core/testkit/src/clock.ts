@@ -17,6 +17,11 @@ export class FakeClock implements Clock {
     return new Date(this.currentMs).toISOString();
   }
 
+  /** Advances the clock by `ms` at once: tests never wait real time for a backoff. */
+  async sleep(ms: number): Promise<void> {
+    this.advance(Number.isFinite(ms) && ms > 0 ? ms : 0);
+  }
+
   advance(deltaMs: number): number {
     if (deltaMs < 0) {
       throw new Error(`FakeClock.advance requires non-negative deltaMs, got ${deltaMs}`);
