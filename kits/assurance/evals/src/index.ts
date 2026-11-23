@@ -895,13 +895,32 @@ export const evalsKit: KitDefinition = {
           ),
         ];
 
+        // review #88: a run under capture "metadata" or "none" keeps the metrics and verdicts, never
+        // the content: answers, error text, failure quotes and judge rationales are dropped.
+        const keepContent = captureAllows(captureOf(ctx), 'content');
+        const NOT_KEPT = '[content not kept]';
+        const keptResults: EvalCaseResult[] = keepContent
+          ? results
+          : results.map((r) => ({
+              ...r,
+              attempts: r.attempts.map((a) => {
+                const { output: _output, ...outcome } = a.outcome;
+                return {
+                  ...a,
+                  outcome,
+                  failures: a.failures.map(() => NOT_KEPT),
+                  ...(a.error !== undefined ? { error: NOT_KEPT } : {}),
+                  ...(a.scorerResult !== undefined ? { scorerResult: { ...a.scorerResult, rationale: NOT_KEPT } } : {}),
+                };
+              }),
+            }));
         const report: EvalRunReport = {
           id: evalRunId,
           suite,
           repeats,
           startedAt,
           finishedAt: ctx.nowIso(),
-          cases: results,
+          cases: keptResults,
           passRate: round(passedAttempts / attemptCount),
           passAllRate: round(results.filter((r) => r.passedAll).length / results.length),
           fixed: results.filter((r) => r.verdict === 'fixed').length,

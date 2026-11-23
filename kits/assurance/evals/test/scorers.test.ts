@@ -425,6 +425,38 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     await h.stop();
   });
 
+  it('review #88: a suite run under capture "metadata" keeps verdicts and metrics, never answers or failure text', async () => {
+    const world = createStubTasksAndDiagnostics();
+    const h = await bootKitInIsolation(evalsKit, {
+      engineDefinitions: engines(),
+      extraKits: [world.stubKit],
+      stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
+    });
+    try {
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      const full = h.kernel.createContext({ tenantId: 't1' });
+      world.enqueueTurn({ text: 'Use mTLS certificates.', costUsd: 0.001 });
+      const baseTask = await world.tasksPort.createTask(full, { prompt: 'How do services auth?' });
+      const doneBase = await world.tasksPort.runTask(full, baseTask.id);
+      await evals.captureCase(full, { suite: 'quiet', runId: doneBase.activeRunId!, expect: { outputIncludes: ['mTLS'] } });
+
+      const metadataOnly = h.kernel.createContext({ tenantId: 't1', capture: 'metadata' });
+      world.enqueueTurn({ text: 'The patient record says: diabetic, ward 4.', costUsd: 0.001 });
+      const report = await evals.runSuite(metadataOnly, 'quiet', { repeats: 1 });
+      assert.equal(report.passRate, 0);
+      const stored = await evals.getReport(full, report.id);
+      const text = JSON.stringify(stored);
+      assert.ok(!text.includes('diabetic'), 'the answer was kept');
+      assert.ok(!text.includes('mTLS'), 'a failure quote was kept');
+      const attempt = stored!.cases[0]!.attempts[0]!;
+      assert.equal(attempt.outcome.output, undefined);
+      assert.equal(attempt.passed, false);
+      assert.ok(attempt.failures.length > 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #91: compares cost over successful runs only, and an unrecorded baseline cost is unknown, not $0', () => {
     const ok = (costUsd: number | undefined, tokens = 100) => ({
       status: 'completed',
