@@ -5,7 +5,7 @@
     "Z11",
     "Z12"
   ],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Hybrid search, reranking, and scope-aware retrieval cache (Z11/Z12).",
   "capabilities": [],
   "points": [
@@ -17,7 +17,7 @@
         ]
       },
       "requiresAuthority": false,
-      "description": "Collectors contributing candidate facts to retrieval search. Input: { query, limit? }."
+      "description": "Collectors contributing candidate facts to retrieval search. Input: { query, limit?, scope?, kinds?, sourceIds? }."
     }
   ]
 }

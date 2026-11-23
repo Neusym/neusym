@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-points';
+import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import type { EngineDefinition } from '@nsym/sdk';

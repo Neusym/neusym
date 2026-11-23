@@ -15,24 +15,4 @@ export {
   type GuardRefusedPayload,
 } from '@nsym/sdk';
 
-/** Events whose publishing kit's port contract is not built yet. */
-export const EVENT_DERIVED_INVALIDATED = 'derived.invalidated' as const;
-export const EVENT_MEMORY_CHANGED = 'memory.changed' as const;
-export const EVENT_SOURCE_CHANGED = 'source.changed' as const;
-
-export interface DerivedInvalidatedPayload {
-  readonly sourceId: string;
-  readonly derivedIds: readonly string[];
-}
-
-export interface MemoryChangedPayload {
-  readonly claimId: string;
-  readonly action: 'added' | 'updated' | 'invalidated';
-}
-
-export interface SourceChangedPayload {
-  readonly sourceId: string;
-  readonly version?: string;
-}
-
 export const PLATFORM_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];

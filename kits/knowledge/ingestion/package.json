@@ -4,8 +4,8 @@
   "type": "module",
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-events": "^0.1.0",
     "@nsym/contract-index": "^0.1.0",
+    "@nsym/contract-ingestion": "^0.1.0",
     "@nsym/contract-scopes": "^0.1.0"
   },
   "exports": {

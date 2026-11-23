@@ -1,0 +1,24 @@
+{
+  "name": "@nsym/contract-workspace-ui",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "description": "Read-only operator workspace cockpit port contract.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-approvals": "^0.1.0",
+    "@nsym/contract-diagnostics": "^0.1.0",
+    "@nsym/contract-goals": "^0.1.0",
+    "@nsym/contract-operations": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/contract-telemetry": "^0.1.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  }
+}

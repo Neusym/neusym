@@ -4,15 +4,18 @@
   "needs": {
     "minLevel": "review"
   },
-  "provides": [],
+  "provides": [
+    "workspace-ui@1"
+  ],
   "requires": [
-    "tasks@1",
-    "identity@1"
+    "tasks@1"
   ],
   "optional": [
     "goals@1",
     "approvals@1",
-    "operations@1"
+    "operations@1",
+    "diagnostics@1",
+    "telemetry@1"
   ],
   "owns": [],
   "collections": [],

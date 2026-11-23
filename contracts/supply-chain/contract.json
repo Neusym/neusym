@@ -1,0 +1,20 @@
+{
+  "port": "supply-chain@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Package provenance & SHA-256 integrity verification (package.install).",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "package.install",
+      "phases": {
+        "guard": [
+          "provenance"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Guards verifying provenance and integrity digests before installing external packages or packs."
+    }
+  ]
+}

@@ -4,7 +4,9 @@
   "needs": {
     "minLevel": "review"
   },
-  "provides": [],
+  "provides": [
+    "ingestion@1"
+  ],
   "requires": [
     "scopes@1",
     "index@1"

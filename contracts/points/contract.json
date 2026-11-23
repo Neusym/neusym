@@ -3,27 +3,5 @@
   "rules": [],
   "hasContractSuite": false,
   "description": "Extension points that no port contract owns yet. A point moves into the contract of the port whose kit runs it once that contract is built.",
-  "points": [
-    {
-      "point": "memory.admit",
-      "phases": {
-        "guard": [
-          "schema",
-          "validate"
-        ]
-      },
-      "requiresAuthority": false,
-      "description": "Guards checked before admitting a claim into long-term memory."
-    },
-    {
-      "point": "package.install",
-      "phases": {
-        "guard": [
-          "provenance"
-        ]
-      },
-      "requiresAuthority": false,
-      "description": "Guards verifying provenance before installing external packages or packs."
-    }
-  ]
+  "points": []
 }

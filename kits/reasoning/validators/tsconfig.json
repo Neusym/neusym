@@ -9,7 +9,7 @@
       "path": "../../../core/sdk"
     },
     {
-      "path": "../../../contracts/points"
+      "path": "../../../contracts/memory"
     },
     {
       "path": "../../../contracts/tasks"

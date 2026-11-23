@@ -1,0 +1,18 @@
+{
+  "name": "@nsym/contract-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "description": "Long-term memory port contract, memory.admit point, memory.changed event, and Z14 guard isolation rule.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  }
+}

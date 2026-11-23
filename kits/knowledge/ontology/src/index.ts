@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
-import { PLATFORM_POINTS, type MemoryAdmitInput } from '@nsym/contract-points';
+import { MEMORY_POINTS, type MemoryAdmitInput } from '@nsym/contract-memory';
 import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -16,7 +16,7 @@ export interface OntologyTermConfig {
 export const ontologyKit: KitDefinition = {
   manifest: ONTOLOGY_KIT,
   contracts: {
-    points: [...EXECUTOR_POINTS, ...PLATFORM_POINTS],
+    points: [...EXECUTOR_POINTS, ...MEMORY_POINTS],
   },
   create(_handles, config) {
     const strictEntityTypes = config.strictEntityTypes as boolean;

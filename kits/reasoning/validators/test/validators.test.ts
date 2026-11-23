@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-points';
+import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
 import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';

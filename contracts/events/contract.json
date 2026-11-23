@@ -5,21 +5,9 @@
   "description": "Events no port contract owns: those the kernel publishes itself (\"publisher\": \"kernel\"; no kit may publish them), and those whose publishing kit's port contract is not built yet (they move into it once it is).",
   "events": [
     {
-      "type": "derived.invalidated",
-      "description": "Emitted when upstream lineage changes invalidate derived facts."
-    },
-    {
       "type": "guard.refused",
       "publisher": "kernel",
       "description": "Published by the kernel when a guard point run ends in deny or require_approval, at every point: point, decision, code and decidedBy (and tool and effect for action.authorize), never the reason text."
-    },
-    {
-      "type": "memory.changed",
-      "description": "Emitted when a memory claim is added, updated, or invalidated."
-    },
-    {
-      "type": "source.changed",
-      "description": "Emitted when an ingested source document changes."
     }
   ]
 }

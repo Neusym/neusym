@@ -43,6 +43,8 @@ export function toolContextSource(toolName: string): string {
 export interface ContextBuildInput {
   readonly taskId?: string;
   readonly goalId?: string;
+  /** Optional query hint (e.g. task prompt) used by retrieval and memory collectors on step 0. */
+  readonly query?: string;
   /**
    * Set only when the executor filters the result of one tool call (`runContextFilters` with that
    * single item). The item whose id is `callId`, of kind `tool_output`, is then the gateway's result,

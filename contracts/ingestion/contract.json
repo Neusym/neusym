@@ -1,0 +1,14 @@
+{
+  "port": "ingestion@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Content-addressed source document ingestion, deterministic chunking, and source.changed notifications.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "source.changed",
+      "description": "Emitted when an ingested source document is added, updated, or deleted."
+    }
+  ]
+}

@@ -276,6 +276,27 @@
     },
     {
       "path": "./engines/index/local-fts"
+    },
+    {
+      "path": "./contracts/ingestion"
+    },
+    {
+      "path": "./contracts/lineage"
+    },
+    {
+      "path": "./contracts/memory"
+    },
+    {
+      "path": "./contracts/retrieval"
+    },
+    {
+      "path": "./contracts/policy"
+    },
+    {
+      "path": "./contracts/supply-chain"
+    },
+    {
+      "path": "./contracts/workspace-ui"
     }
   ]
 }

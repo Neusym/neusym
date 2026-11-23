@@ -1,0 +1,8 @@
+{
+  "port": "workspace-ui@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Read-only operator cockpit aggregating tasks, goals, traces, diagnostics, and waiting approvals/operations.",
+  "capabilities": []
+}

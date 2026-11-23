@@ -1,0 +1,14 @@
+{
+  "port": "lineage@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Provenance graph and transitive derived-fact invalidation (derived.invalidated).",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "derived.invalidated",
+      "description": "Emitted when upstream source or memory changes invalidate derived facts."
+    }
+  ]
+}

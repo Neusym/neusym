@@ -1,0 +1,29 @@
+{
+  "port": "memory@1",
+  "kind": "kit",
+  "rules": [
+    "Z14"
+  ],
+  "hasContractSuite": true,
+  "description": "Long-term tenant- and actor-scoped memory claims (fact, episode, preference), admitted as candidates through memory.admit (Z14).",
+  "capabilities": [],
+  "points": [
+    {
+      "point": "memory.admit",
+      "phases": {
+        "guard": [
+          "schema",
+          "validate"
+        ]
+      },
+      "requiresAuthority": false,
+      "description": "Guards checked before admitting a claim into long-term memory."
+    }
+  ],
+  "events": [
+    {
+      "type": "memory.changed",
+      "description": "Emitted when a memory claim is added, updated, verified, or invalidated."
+    }
+  ]
+}

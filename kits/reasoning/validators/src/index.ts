@@ -1,4 +1,4 @@
-import { PLATFORM_POINTS, type MemoryAdmitInput } from '@nsym/contract-points';
+import { MEMORY_POINTS, type MemoryAdmitInput } from '@nsym/contract-memory';
 import { TASKS_POINTS, type TaskCompleteInput } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
 import type { KitDefinition, KitManifest } from '@nsym/sdk';
@@ -24,7 +24,7 @@ function hasNonFiniteNumber(value: unknown, seen = new Set<unknown>()): boolean 
 export const validatorsKit: KitDefinition = {
   manifest: VALIDATORS_KIT,
   contracts: {
-    points: [...PLATFORM_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
+    points: [...MEMORY_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
   },
   create() {
     return {
