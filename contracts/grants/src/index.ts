@@ -31,6 +31,8 @@ export interface GrantRecord {
   readonly paramsHash?: string;
   /** Optional operation-key binding for bound commit grants. */
   readonly opKey?: string;
+  /** Optional task binding: a grant issued for one task's call is never spent by another task. */
+  readonly taskId?: string;
   /** Tool names authorized by this grant, or `['*']` for any tool. */
   readonly tools: readonly string[];
   readonly effects: readonly ActionEffectKind[];
@@ -51,6 +53,7 @@ export interface IssueGrantInput {
   goalRevision?: number;
   paramsHash?: string;
   opKey?: string;
+  taskId?: string;
   tools: readonly string[];
   effects?: readonly ActionEffectKind[];
   maxUses?: number;
