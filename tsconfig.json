@@ -245,6 +245,9 @@
       "path": "./contracts/identity"
     },
     {
+      "path": "./engines/identity/local-token"
+    },
+    {
       "path": "./kits/collaboration/delegation"
     },
     {

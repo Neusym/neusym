@@ -12,7 +12,40 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "defaultTenantId": {
+        "type": "string",
+        "minLength": 1,
+        "default": "default"
+      },
+      "defaultActorId": {
+        "type": "string",
+        "minLength": 1,
+        "default": "operator"
+      },
+      "defaultRoles": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [
+          "operator",
+          "approver",
+          "client"
+        ]
+      },
+      "defaultWebhookSource": {
+        "type": "string",
+        "minLength": 1,
+        "default": "default"
+      },
+      "webhookReplayWindowMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 300000
+      }
+    }
   },
   "description": "Local Bearer token verifier and HMAC webhook signature + replay guard."
 }
