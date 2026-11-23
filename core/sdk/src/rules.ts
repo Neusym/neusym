@@ -1,4 +1,4 @@
-import type { ActionEffectKind } from './context.js';
+import type { ActionEffectKind, RuntimeContext } from './context.js';
 import type {
   AuthorityLevel,
   CollectionSpec,
@@ -22,6 +22,22 @@ export interface PlannedEngine {
   manifest: EngineManifest;
 }
 
+/**
+ * How one member of an engine port binds the calling kit's tenant (review #2). Kits call a bound
+ * member context-first, `member(ctx, ...args)`; the kernel checks `ctx` and then binds its tenant:
+ * - `{ arg }`: argument `arg` is a tenant id, and must be the context's;
+ * - `{ arg, field }`: argument `arg` is an object (absent: `{}`) whose `field` must be the context's
+ *   tenant, and is set to it when absent (so a filter never reaches across tenants);
+ * - `{ arg, field, each: true }`: argument `arg` is an array, and every element's `field` is bound so;
+ * - `"none"`: the member takes no tenant, but is still called context-first;
+ * - `"platform"`: the member crosses tenants by design (leasing queued work); only kits granted
+ *   `contextIssuer`, which already act for every tenant, get it.
+ */
+export type TenantBinding =
+  | 'none'
+  | 'platform'
+  | { readonly arg: number; readonly field?: string; readonly each?: boolean };
+
 export interface PortContract {
   readonly port: string;
   readonly kind: 'engine' | 'kit';
@@ -42,9 +58,20 @@ export interface PortContract {
    * `PHASE1_WRITE_FORBIDDEN`. Without the list, no method may be called during a guard.
    */
   readonly readMembers?: readonly string[];
+  /**
+   * When present, kits get this engine port context-first and tenant-bound (review #2): each
+   * member listed here is called as `member(ctx, ...args)` with its tenant bound as the binding
+   * says, and a member not listed here is not on the kit's facade at all.
+   */
+  readonly tenantBinding?: Readonly<Record<string, TenantBinding>>;
   readonly rules?: readonly CompositionRule[];
   readonly description?: string;
 }
+
+/** What a kit calls an engine port with `tenantBinding` as: every method takes the caller's context first. */
+export type KitEnginePort<T> = {
+  readonly [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (ctx: RuntimeContext, ...args: A) => R : T[K];
+};
 
 export interface ExtensionPointContract {
   readonly point: string;
