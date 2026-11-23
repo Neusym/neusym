@@ -383,7 +383,7 @@ export const budgetKit: KitDefinition = {
             };
           }
 
-          const scopeId = budgetScopeFor({ goalId: proposal.goalId, taskId: ctx.taskId });
+          const scopeId = budgetScopeFor({ goalId: proposal.goalId, scopeId: proposal.scopeId, taskId: ctx.taskId });
           if (!scopeId) return { decision: 'abstain' };
 
           const ledgerDoc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
@@ -485,7 +485,7 @@ export const budgetKit: KitDefinition = {
           const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
           if (typeof p.runId !== 'string' || typeof p.taskId !== 'string' || p.status === undefined) return;
           if (!isTerminalTaskStatus(p.status)) return;
-          const scopeId = budgetScopeFor({ goalId: p.goalId, taskId: p.taskId });
+          const scopeId = budgetScopeFor({ goalId: p.goalId, scopeId: p.scopeId, taskId: p.taskId });
           if (!scopeId || scopeId === KILL_SWITCH_DOC_ID) return;
           await releaseReservation(ctx, scopeId, p.runId);
         },

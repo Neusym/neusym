@@ -296,4 +296,49 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     assert.deepEqual(await reserved(), []);
     await h.stop();
   });
+
+  it('charges action-budget and releases task reservations under shared task scopeId', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const base = h.kernel.createContext({ tenantId: 't1' });
+    await budget.setScopeBudget(base, 'shared-scope', { maxActions: 1, maxTokens: 500 });
+
+    const runCtx = { ...base, taskId: 'child-1', runId: 'run-child' };
+    assert.equal(
+      (await h.kernel.runGuards(POINT_HARNESS_STEP, runCtx, { taskId: 'child-1', scopeId: 'shared-scope', step: 0 })).decision,
+      'allow'
+    );
+    assert.deepEqual(Object.keys((await budget.getScopeBudget(base, 'shared-scope'))!.reservations ?? {}), ['run-child']);
+
+    const act1 = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, runCtx, {
+      toolName: 'read_item',
+      effect: 'read',
+      args: {},
+      scopeId: 'shared-scope',
+    });
+    assert.equal(act1.decision, 'allow');
+    const act2 = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, runCtx, {
+      toolName: 'read_item',
+      effect: 'read',
+      args: {},
+      scopeId: 'shared-scope',
+    });
+    assert.equal(act2.decision, 'deny');
+    assert.equal(act2.code, 'BUDGET_ACTIONS_EXCEEDED');
+
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_TASK_CHANGED,
+          source: 'tasks',
+          traceId: base.traceId,
+          payload: { taskId: 'child-1', runId: 'run-child', scopeId: 'shared-scope', status: 'completed' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.deepEqual(Object.keys((await budget.getScopeBudget(base, 'shared-scope'))!.reservations ?? {}), []);
+    await h.stop();
+  });
 });
