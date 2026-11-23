@@ -66,9 +66,10 @@ export interface WorkspaceSession {
   readonly spans: readonly SpanRecord[];
   /**
    * A context for one operation, with its own trace id, in `sessionId`'s session when one is given
-   * (and sessions are on), capturing at most the invocation's `capture`.
+   * (and sessions are on), capturing at most the invocation's `capture`. It acts as `cli` unless
+   * `actorId` names the person the operator decides for (`--as`).
    */
-  newContext(options?: { sessionId?: string }): RuntimeContext;
+  newContext(options?: { sessionId?: string; actorId?: string }): RuntimeContext;
   /** A new session id, or none when the workspace turns sessions off. */
   newSessionId(): string | undefined;
   /**
@@ -201,7 +202,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     newContext: (opts = {}) =>
       kernel.createContext({
         tenantId,
-        actorId: 'cli',
+        actorId: opts.actorId ?? 'cli',
         ...(opts.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
         ...(options.capture !== undefined ? { capture: options.capture } : {}),
       }),

@@ -166,6 +166,9 @@ export const USAGE = [
   '  nsym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
   '  nsym work <dir> [--watch] [--interval ms] [--json]',
   '  nsym waiting <dir> [--json]',
+  '  nsym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
+  '  nsym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
+  '  nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
 ].join('\n');

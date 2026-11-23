@@ -8,8 +8,10 @@ import {
   type ReportGrouping,
   type RunCategory,
 } from '@nsym/contract-diagnostics';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
@@ -81,6 +83,9 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   },
   work: { values: ['interval'], switches: ['watch', 'json'] },
   waiting: { values: [], switches: ['json'] },
+  approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
+  reject: { values: ['as', 'reason'], switches: ['json'] },
+  reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
 };
@@ -585,6 +590,89 @@ async function showWaiting(session: WorkspaceSession, args: ParsedArgs): Promise
   return args.switches.has('json') ? json(snapshot) : { exitCode: 0, stdout: renderWaiting(snapshot) };
 }
 
+/**
+ * The person a decision is recorded for (`--as`). The CLI trusts whoever runs it with the workspace,
+ * so it never decides as itself: separation of duties compares this name with the requester's, and
+ * the record keeps it as `decidedBy` / `reconciledBy`. (`@nsym/server` takes it from the caller's token.)
+ */
+function decider(args: ParsedArgs, usage: string): string {
+  const actorId = one(args, 'as')?.trim();
+  if (!actorId) throw new Error(`Name who decides with --as <actorId>.\n${usage}`);
+  return actorId;
+}
+
+function renderApproval(approval: ApprovalRecord): string {
+  return [
+    `approval ${approval.id}: ${approval.status} by ${approval.decidedBy ?? '?'} · tool=${approval.toolName}` +
+      (approval.taskId !== undefined ? ` · task=${approval.taskId}` : ''),
+    ...(approval.grantId !== undefined ? [`grant ${approval.grantId} (single use, for exactly the approved call)`] : []),
+    ...(approval.taskId !== undefined
+      ? [`the task waiting on it is woken; nsym work <dir> runs it on`]
+      : []),
+  ].join('\n');
+}
+
+/**
+ * `nsym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]` and
+ * `nsym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]`: decides a pending request.
+ * The decision wakes the task waiting on it (its events are delivered before this returns).
+ */
+async function decideApproval(
+  session: WorkspaceSession,
+  decision: 'approved' | 'rejected',
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const verb = decision === 'approved' ? 'approve' : 'reject';
+  const usage = `Usage: nsym ${verb} <dir> <approvalId> --as <actorId> [--reason text]${decision === 'approved' ? ' [--target-state hash]' : ''} [--json]`;
+  const approvals = requirePort<ApprovalsPort>(session, APPROVALS_PORT);
+  const [approvalId, ...extra] = args.positionals;
+  if (approvalId === undefined || extra.length > 0) throw new Error(usage);
+  const ctx = session.newContext({ actorId: decider(args, usage) });
+  const reason = one(args, 'reason');
+  const targetState = one(args, 'target-state');
+  const approval = await approvals.decideApproval(ctx, approvalId, {
+    decision,
+    ...(reason !== undefined ? { reason } : {}),
+    ...(targetState !== undefined ? { currentTargetStateHash: targetState } : {}),
+  });
+  const deliveryFailures = (await session.flushEvents()).failures ?? [];
+  if (args.switches.has('json')) return json({ approval, deliveryFailures });
+  return { exitCode: 0, stdout: [renderApproval(approval), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
+}
+
+function renderOperation(operation: OperationRecord): string {
+  return [
+    `operation ${operation.opKey}: ${operation.status} by ${operation.reconciledBy ?? '?'} · tool=${operation.toolName}` +
+      (operation.taskId !== undefined ? ` · task=${operation.taskId}` : ''),
+    ...(operation.reconciledNote !== undefined ? [`note: ${operation.reconciledNote}`] : []),
+  ].join('\n');
+}
+
+/**
+ * `nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]`:
+ * records what happened to an operation whose outcome is unknown (or that never got past PREPARED),
+ * after someone checked the external system. A task held in `reconciling` goes back to the queue once
+ * none of its operations is unresolved.
+ */
+async function reconcileOperation(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const usage = 'Usage: nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]';
+  const operations = requirePort<OperationsPort>(session, OPERATIONS_PORT);
+  const [opKey, outcome, ...extra] = args.positionals;
+  if (opKey === undefined || (outcome !== 'confirmed' && outcome !== 'rejected') || extra.length > 0) throw new Error(usage);
+  const ctx = session.newContext({ actorId: decider(args, usage) });
+  const note = one(args, 'note');
+  const errorCode = one(args, 'error-code');
+  if (errorCode !== undefined && outcome !== 'rejected') throw new Error('--error-code describes a rejected operation only.');
+  const operation = await operations.reconcileOperation(ctx, opKey, {
+    status: outcome === 'confirmed' ? 'CONFIRMED' : 'REJECTED',
+    ...(note !== undefined ? { note } : {}),
+    ...(errorCode !== undefined ? { errorCode } : {}),
+  });
+  const deliveryFailures = (await session.flushEvents()).failures ?? [];
+  if (args.switches.has('json')) return json({ operation, deliveryFailures });
+  return { exitCode: 0, stdout: [renderOperation(operation), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
+}
+
 /** Commands that open a workspace session. `eval` takes a subcommand before the directory. */
 export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'run',
@@ -595,6 +683,9 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'events',
   'work',
   'waiting',
+  'approve',
+  'reject',
+  'reconcile',
   'session',
   'sessions',
 ]);
@@ -629,6 +720,12 @@ export async function executeCommand(
       return work(session, args);
     case 'waiting':
       return showWaiting(session, args);
+    case 'approve':
+      return decideApproval(session, 'approved', args);
+    case 'reject':
+      return decideApproval(session, 'rejected', args);
+    case 'reconcile':
+      return reconcileOperation(session, args);
     case 'session':
       return showSession(session, args);
     case 'sessions':

@@ -73,5 +73,9 @@ export function renderWaiting(snapshot: CliWaitingSnapshot): string {
       `  [delivery]  ${f.consumerId}#${f.seq}  ${f.status}  ${f.eventType}  attempts=${f.attempts}  ${f.message}`
     );
   }
+  // What settles each kind of item, for the kinds listed.
+  if (snapshot.counts.approvals > 0) lines.push('decide:     nsym approve|reject <dir> <approvalId> --as <you>');
+  if (snapshot.counts.operations > 0) lines.push('settle:     nsym reconcile <dir> <opKey> confirmed|rejected --as <you>');
+  if (snapshot.counts.deliveryFailures > 0) lines.push('redeliver:  nsym events <dir> --redeliver');
   return lines.join('\n');
 }

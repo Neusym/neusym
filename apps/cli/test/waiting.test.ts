@@ -1,10 +1,30 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { renderWaiting, runCli, type CliWaitingSnapshot } from '../src/index.js';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
+import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+import { POINT_ACTION_EXECUTE, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import { executeCommand, openWorkspace, renderWaiting, runCli, type CliWaitingSnapshot } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
+
+/** A commit-level workspace (approvals, grants, the operation journal) in a temporary directory. */
+function createCommitWorkspace(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-commit-'));
+  const kits = [
+    'intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard',
+    'observability', 'diagnostics', 'goals', 'artifacts', 'validators', 'completion-gate', 'action-gate',
+    'operation-journal', 'audit-ledger', 'approvals',
+  ].map((id) => `@nsym/kit-${id}@0.1.0`);
+  writeFileSync(
+    join(dir, 'workspace.json'),
+    JSON.stringify({ level: 'commit', profile: 'test', kits, grants: { systemStore: ['tenancy'] } })
+  );
+  return dir;
+}
 
 describe('@nsym/cli waiting module', () => {
   it('runs `nsym waiting <dir> [--json]` cleanly against a review-level workspace', async () => {
@@ -16,6 +36,54 @@ describe('@nsym/cli waiting module', () => {
     assert.equal(asJson.exitCode, 0);
     const parsed = JSON.parse(asJson.stdout) as CliWaitingSnapshot;
     assert.deepEqual(parsed.counts, { approvals: 0, operations: 0, deliveryFailures: 0, total: 0 });
+  });
+
+  it('decides approvals and settles operations for a named person: nsym approve, reject and reconcile', async () => {
+    const dir = createCommitWorkspace();
+    const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, runtimeOverrides: { model: { turns: [] } } });
+    try {
+      const approvals = session.port<ApprovalsPort>(APPROVALS_PORT)!;
+      const agent = session.kernel.createContext({ tenantId: session.tenantId, actorId: 'agent-1' });
+      const pay = await approvals.requestApproval(agent, { toolName: 'bank.send_payment', args: { to: 'acme', amount: 640 } });
+      const refund = await approvals.requestApproval(agent, { toolName: 'bank.refund', args: { to: 'acme', amount: 5 } });
+      assert.match((await executeCommand(session, 'waiting', [])).stdout, /decide:\s+nsym approve\|reject <dir> <approvalId> --as <you>/);
+
+      // Nobody decides without being named, and nobody approves their own request.
+      await assert.rejects(() => executeCommand(session, 'approve', [pay.id]), /--as <actorId>/);
+      await assert.rejects(() => executeCommand(session, 'approve', [pay.id, '--as', 'agent-1']), /Self-approval is forbidden/);
+
+      const approved = await executeCommand(session, 'approve', [pay.id, '--as', 'alice', '--reason', 'Invoice checked']);
+      assert.match(approved.stdout, new RegExp(`^approval ${pay.id}: approved by alice · tool=bank\\.send_payment`));
+      assert.match(approved.stdout, /^grant \S+ \(single use/m);
+      const rejected = JSON.parse((await executeCommand(session, 'reject', [refund.id, '--as', 'bob', '--json'])).stdout) as {
+        approval: ApprovalRecord;
+      };
+      assert.deepEqual([rejected.approval.status, rejected.approval.decidedBy, rejected.approval.grantId], ['rejected', 'bob', undefined]);
+      await assert.rejects(() => executeCommand(session, 'approve', [refund.id, '--as', 'alice']), /already "rejected"/);
+
+      // An external call whose outcome is unknown is settled by the person who checked the other system.
+      await assert.rejects(() =>
+        session.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          agent,
+          { toolName: 'crm.write', effect: 'execute', args: { id: '2' }, opKey: 'op-crm-2' },
+          async () => {
+            throw new Error('network timeout');
+          }
+        )
+      );
+      const operations = session.port<OperationsPort>(OPERATIONS_PORT)!;
+      assert.equal((await operations.getByOpKey(agent, 'op-crm-2'))?.status, 'UNKNOWN');
+      assert.match((await executeCommand(session, 'waiting', [])).stdout, /settle:\s+nsym reconcile/);
+      await assert.rejects(() => executeCommand(session, 'reconcile', ['op-crm-2', 'maybe', '--as', 'carol']), /Usage: nsym reconcile/);
+      await assert.rejects(() => executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed']), /--as <actorId>/);
+      const settled = await executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed', '--as', 'carol', '--note', 'Seen in the CRM']);
+      assert.match(settled.stdout, /^operation op-crm-2: CONFIRMED by carol · tool=crm\.write\nnote: Seen in the CRM$/);
+      assert.equal((await executeCommand(session, 'waiting', [])).stdout, 'waiting (default): nothing pending.');
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('renderWaiting formats pending approvals, unresolved operations, and delivery failures', () => {
