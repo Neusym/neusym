@@ -19,6 +19,14 @@ const kit = {
   netAllowed: false,
   knownLiterals: KNOWN,
 };
+// review #24: the SDK and kernel load no modules (that is @nsym/loader), so they get the same rule.
+const kernel = {
+  pkgRel: 'core/kernel',
+  rule: rules.layers['core/kernel'],
+  pkgDeps: new Set(['@nsym/sdk']),
+  netAllowed: false,
+  knownLiterals: null,
+};
 const contract = {
   pkgRel: 'contracts/c',
   rule: rules.layers['contracts/*'],
@@ -28,6 +36,13 @@ const contract = {
 };
 
 const fixtures = [
+  {
+    name: 'module loading in the kernel (review #24)',
+    layer: kernel,
+    code: `export const load = (name: string) => import(name);
+`,
+    expect: ['1: runtime module loading (import())'],
+  },
   {
     name: 'audit evasion file (kits/assurance/observability/src/evade.ts)',
     layer: kit,
