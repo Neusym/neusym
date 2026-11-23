@@ -1,6 +1,6 @@
 # Tenant-bound engine facades for kits (review #2)
 
-Status: decided, not yet implemented. Implementation follows the phases below, one commit per step.
+Status: decided. Phase 1 (kernel and SDK) is done; the engines follow one commit at a time.
 
 ## Problem
 
@@ -40,20 +40,20 @@ Each engine contract declares, per member, how the tenant is bound:
 ```json
 "tenantBinding": {
   "get": { "arg": 0 },
-  "upsert": { "each": 0, "field": "tenantId" },
-  "search": { "field": "0.tenantId" },
-  "listNotices": { "filter": 0 },
+  "search": { "arg": 0, "field": "tenantId" },
+  "upsert": { "arg": 0, "field": "tenantId", "each": true },
   "lease": "platform",
   "propose": "none"
 }
 ```
 
-- `{ "arg": n }`: positional tenant id parameter.
-- `{ "field": "n.path" }`: a field of an object argument.
-- `{ "each": n, "field": "path" }`: a field of every element of an array argument.
-- `{ "filter": n }`: a filter object, whose `tenantId` is forced to `ctx.tenantId` (filled in when absent, refused when different).
+- `{ "arg": n }`: positional tenant id parameter, which must be the context's tenant.
+- `{ "arg": n, "field": "f" }`: an object argument (absent counts as `{}`) whose field `f` must be the context's tenant and is set to it when absent. This covers filters (`listNotices`, `listJobs`): a kit can never list across tenants.
+- `{ "arg": n, "field": "f", "each": true }`: an array argument, every element bound that way.
 - `"none"`: tenant-free (`model.propose`, `runner.exec`, `identity.verify*`, `vault.redact`). Called as `method(ctx, ...args)` all the same, so every kit-facing engine call carries a context.
-- `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`, cross-tenant `listJobs`). Only kits granted `grants.platformEngines["queue@1"]` get these members, the way `contextIssuer` is granted. Every other kit's facade omits them.
+- `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`). Only kits granted `contextIssuer` get these members. Those kits (worker-pool, scheduler) already act for every tenant, so no new grant is needed. Every other kit's facade omits them.
+
+The SDK's `KitEnginePort<T>` type turns an engine interface into its context-first kit-facing form.
 
 A member with no binding is left off the kit facade (fail closed), as a member missing from `members` is today.
 
@@ -66,10 +66,10 @@ Two engines cannot be bound with their current methods. Both change in place, si
 
 ## Phases
 
-1. **Kernel and SDK.** Add the `tenantBinding` spec to `PortContract` and the loader, and `grants.platformEngines` to the workspace manifest. Build ctx-first facades for contracts that declare a binding. Add a confinement test: a mismatched tenant is refused, a filter is filled in, a platform member is reachable only with the grant. Contracts without a binding keep today's facade, so the migration is incremental.
+1. **Kernel and SDK (done).** Add the `tenantBinding` spec to `PortContract` and the loader. Build ctx-first facades for contracts that declare a binding. Add a confinement test: a mismatched tenant is refused, a filter is filled in, a platform member is reachable only with `contextIssuer`. Contracts without a binding keep today's facade, so the migration is incremental.
 2. **One engine per commit.** For each engine: annotate its contract, add a kit-facing interface to its contract package (for example `IndexKitPort`), and migrate its kits:
    - `index@1`: ingestion, knowledge-graph, lineage, memory, memory-consolidation, search-graph, search-keyword;
-   - `queue@1`: resilience, scheduler, worker-pool (which gets `platformEngines`);
+   - `queue@1`: resilience, scheduler, worker-pool (the last two hold `contextIssuer` and get the platform members);
    - `telemetry@1`: observability, workspace-ui;
    - `notifier@1`: approvals (after its API change);
    - `blobs@1`: artifacts, sandbox, simulation (after its API change);
