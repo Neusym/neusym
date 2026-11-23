@@ -1,0 +1,14 @@
+{
+  "port": "proposals@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Proposed improvements to agent definitions: turns people's corrections of rated-down runs into a new, inactive definition version, evaluates it as a release candidate on a held-out suite, and keeps the verdict and the instructions diff for the person deciding. Never promotes.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "proposal.changed",
+      "description": "Emitted when a proposal is requested, drafted, evaluated, adopted, rejected, superseded or fails. Carries ids, state, counts and flags, never instructions or correction text."
+    }
+  ]
+}
