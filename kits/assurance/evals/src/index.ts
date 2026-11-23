@@ -595,7 +595,8 @@ export const evalsKit: KitDefinition = {
               skipped: 'cost_cap',
             };
           } else {
-            const cacheKey = `${shadow.tenantId}:${evalCase.id}`;
+            // review #90: one candidate's cooldown never leaves another candidate's answer unjudged.
+            const cacheKey = JSON.stringify([shadow.tenantId, state.agentDefId ?? null, evalCase.id]);
             const answerHash = stableHash(outcome.output ?? '');
             const cached = judgeCache.get(cacheKey);
             if (judgeCooldownMs > 0 && cached && shadow.nowMs() - cached.atMs < judgeCooldownMs) {
@@ -893,6 +894,8 @@ export const evalsKit: KitDefinition = {
         const passedAttempts = allAttempts.filter((a) => a.passed).length;
         const detPassedAttempts = allAttempts.filter((a) => a.deterministicPassed !== false).length;
         const allScoredAttempts = allAttempts.filter((a) => a.scorerResult !== undefined && a.scorerResult.unscored !== true);
+        // review #90: attempts whose answer has no judge verdict; a release gate refuses a run with any.
+        const unscoredAttempts = allAttempts.filter((a) => a.scorerResult?.unscored === true).length;
         const deterministicPassRate = round(detPassedAttempts / attemptCount);
         const scoredPassRate =
           allScoredAttempts.length > 0
@@ -952,6 +955,7 @@ export const evalsKit: KitDefinition = {
           judgeCalls: runState.judgeCallsUsed,
           judgeSkippedCooldown: runState.judgeSkippedCooldown,
           judgeCostUsd: round(runState.judgeCostUsed),
+          unscoredAttempts,
         };
         const hasCostMetrics =
           costSummary.baselineCostUsd > 0 ||
@@ -971,6 +975,7 @@ export const evalsKit: KitDefinition = {
           ...(manifestIds.length > 0 ? { manifestIds } : {}),
           ...(scoredPassRate !== undefined ? { deterministicPassRate, scoredPassRate } : {}),
           ...((hasCostMetrics || costRegressed) ? { costSummary, costRegressed } : {}),
+          ...(unscoredAttempts > 0 ? { unscoredAttempts } : {}),
         };
 
         for (let attempt = 1; ; attempt++) {

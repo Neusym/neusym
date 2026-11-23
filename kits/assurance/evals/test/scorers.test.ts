@@ -559,6 +559,52 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
       assert.equal(second.scoredPassRate, undefined, 'an unjudged answer must not count as a failed score');
       assert.equal(second.passRate, 1);
       assert.equal(second.deterministicPassRate, 1);
+      // A run with an unjudged answer says so, in its report and its event, so a gate can refuse it.
+      assert.equal(first.unscoredAttempts, 0);
+      assert.equal(second.unscoredAttempts, 1);
+      const completed = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_EVAL_COMPLETED] })).map(
+        (e) => e.payload as EvalCompletedPayload
+      );
+      assert.equal(completed.find((p) => p.evalRunId === second.id)?.unscoredAttempts, 1);
+      assert.equal(completed.find((p) => p.evalRunId === first.id)?.unscoredAttempts, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #90: the judge cooldown of one candidate never leaves another candidate unjudged', async () => {
+    const world = createStubTasksAndDiagnostics();
+    const verdict = { structured: { pass: true, score: 0.95, rationale: 'Accurate.' }, usage: { inputTokens: 20, outputTokens: 10, costUsd: 0.005 } };
+    const judgeModel = createScriptedModel({ turns: [verdict, verdict] });
+    const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
+    const h = await bootKitInIsolation(evalsKit, {
+      engineDefinitions: engines(),
+      extraKits: [world.stubKit],
+      stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort, [MODEL_PORT]: judgeModel },
+      kitConfig: { judgeCooldownMs: 60_000 },
+      clock,
+    });
+    try {
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      world.enqueueTurn({ text: 'Use mTLS certificates.', costUsd: 0.001 });
+      const baseTask = await world.tasksPort.createTask(ctx, { prompt: 'How do services auth?' });
+      const doneBase = await world.tasksPort.runTask(ctx, baseTask.id);
+      await evals.captureCase(ctx, {
+        suite: 'judged',
+        runId: doneBase.activeRunId!,
+        expect: { outputIncludes: ['mTLS'], correction: 'Use mTLS certificates.', scorer: { kind: 'model-judge', minScore: 0.85 } },
+      });
+
+      world.enqueueTurn({ text: 'Services use mTLS.', costUsd: 0.001 });
+      const v1 = await evals.runSuite(ctx, 'judged', { agentDefId: 'assistant@v1' });
+      world.enqueueTurn({ text: 'Auth is mTLS between services.', costUsd: 0.001 });
+      const v2 = await evals.runSuite(ctx, 'judged', { agentDefId: 'assistant@v2' });
+      assert.equal(v1.judgeCalls, 1);
+      assert.equal(v2.judgeCalls, 1, "v1's cooldown must not skip v2's judge");
+      assert.equal(v2.judgeSkippedCooldown, 0);
+      assert.equal(v2.unscoredAttempts, 0);
+      assert.equal(v2.scoredPassRate, 1);
     } finally {
       await h.stop();
     }
