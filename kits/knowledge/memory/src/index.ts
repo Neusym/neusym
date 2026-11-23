@@ -183,6 +183,8 @@ export const memoryKit: KitDefinition = {
           claimId: claim.id,
           claimKind: claim.kind,
           claimStatus: claim.status,
+          // The generic flag retrievers read to keep unverified memory out of context (review #73).
+          candidate: claim.status === 'candidate',
           scope: claim.scope,
         },
         updatedAt: claim.updatedAt,
