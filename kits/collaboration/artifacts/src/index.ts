@@ -100,14 +100,15 @@ export const artifactsKit: KitDefinition = {
         for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
           const existingHead = await store.get<ArtifactHead>(ARTIFACT_HEADS_COLLECTION, hId);
 
-          // Content-addressed deduplication: identical content & kind on latest version returns existing version.
+          // Content-addressed deduplication: identical content, kind and trust on the latest version
+          // returns that version.
           if (
             existingHead &&
             existingHead.data.latestSha256 === storedBlob.sha256 &&
             existingHead.data.latestKind === kind
           ) {
             const latest = await store.get<ArtifactRecord>(ARTIFACTS_COLLECTION, existingHead.data.latestArtifactId);
-            if (latest) {
+            if (latest && (latest.data.trusted === true) === (input.trusted === true)) {
               return { artifact: latest.data, deduplicated: true };
             }
           }
@@ -132,6 +133,7 @@ export const artifactsKit: KitDefinition = {
             ...(input.goalId !== undefined ? { goalId: input.goalId } : {}),
             ...(input.evidenceIds !== undefined ? { evidenceIds: [...input.evidenceIds] } : {}),
             ...(safeMetadata !== undefined ? { metadata: safeMetadata } : {}),
+            ...(input.trusted === true ? { trusted: true as const } : {}),
             ...(existingHead ? { previousVersionId: existingHead.data.latestArtifactId } : {}),
             createdAt: now,
           };
@@ -310,7 +312,8 @@ export const artifactsKit: KitDefinition = {
                 return { untrusted: false, data: { found: false } };
               }
               return {
-                untrusted: false,
+                // review #76: an artifact's content is as trustworthy as whoever saved it vouched.
+                untrusted: loaded.artifact.trusted !== true,
                 data: {
                   found: true,
                   artifactId: loaded.artifact.id,
