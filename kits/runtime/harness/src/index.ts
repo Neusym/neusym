@@ -72,10 +72,18 @@ import {
   type RuntimeContext,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import { estimateInputTokens } from './estimate.js';
 import { buildSynthesisMessages, MAX_STEPS_SYNTHESIS_NOTE } from './synthesis.js';
 import { compactToolContent, DEFAULT_MAX_SEEN_TOOL_CHARS, trimSeenToolMessages } from './trim.js';
 
-export { buildSynthesisMessages, compactToolContent, DEFAULT_MAX_SEEN_TOOL_CHARS, MAX_STEPS_SYNTHESIS_NOTE, trimSeenToolMessages };
+export {
+  buildSynthesisMessages,
+  compactToolContent,
+  DEFAULT_MAX_SEEN_TOOL_CHARS,
+  estimateInputTokens,
+  MAX_STEPS_SYNTHESIS_NOTE,
+  trimSeenToolMessages,
+};
 
 export const HARNESS_KIT: KitManifest = kitJson as KitManifest;
 
@@ -96,9 +104,9 @@ const headDocIdFor = (name: string): string => `__head__:${name}`;
 const MAX_ERROR_MESSAGE_CHARS = 300;
 
 /**
- * `haltCode` of a run whose step was refused with `TOKENS_RESERVED` (other runs' calls held the rest
- * of its token budget) more than `maxTokenRequeues` times in a row: it is halted instead of being
- * requeued again.
+ * `haltCode` of a run whose step was refused with `TOKENS_RESERVED` (other runs' calls held the
+ * tokens or cost its call needed) more than `maxTokenRequeues` times in a row: it is halted instead
+ * of being requeued again.
  */
 export const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 
@@ -911,9 +919,22 @@ export const harnessKit: KitDefinition = {
         inputSchema: t.inputSchema as unknown as Record<string, unknown>,
       }));
 
+      // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. Every
+      // call of the run uses the pinned agent definition's model, else the engine's default.
+      const modelPrices = model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
       /**
-       * Output tokens this step's model call may ask for: what the step guard reserved for it, else
-       * what the scope has neither used nor reserved for other runs' calls in flight.
+       * How many input tokens the last call read beyond its estimate. The next estimate adds them, so
+       * content the character count undercounts (ids, hashes) is reserved in full after one call.
+       */
+      let inputUnderestimate = 0;
+      const calibrateInputEstimate = (rawEstimate: number, response: ModelResponse): void => {
+        // An engine that reports no input tokens says nothing about the estimate.
+        if (response.usage.inputTokens > 0) inputUnderestimate = Math.max(0, response.usage.inputTokens - rawEstimate);
+      };
+
+      /**
+       * Output tokens this step's model call may ask for: the output part of what the step guard
+       * reserved for it, else what the scope has neither used nor reserved for other runs' calls.
        */
       const remainingTokenAllowance = async (stepCtx: RuntimeContext): Promise<number | undefined> => {
         const ledger = budget ? await budget.getScopeBudget(stepCtx, budgetScopeId) : undefined;
@@ -1052,7 +1073,7 @@ export const harnessKit: KitDefinition = {
         }
       };
 
-      const stepGuardInput = (currentStep: number): HarnessStepInput => ({
+      const stepGuardInput = (currentStep: number, estimatedInputTokens: number): HarnessStepInput => ({
         taskId: task.id,
         goalId: task.goalId,
         ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
@@ -1061,6 +1082,8 @@ export const harnessKit: KitDefinition = {
         ...(manifestId !== undefined ? { manifestId } : {}),
         ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version } : {}),
         ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
+        estimatedInputTokens,
+        ...(modelPrices !== undefined ? { modelPrices } : {}),
       });
 
       /**
@@ -1079,10 +1102,11 @@ export const harnessKit: KitDefinition = {
        * Runs the `harness.step` guards (step budget, kill switch, release compat, plan progress) for a
        * step, including the synthesis step (review #48). Returns `undefined` when the step may go ahead,
        * otherwise what the task became: requeued on transient token contention, halted otherwise.
+       * `estimatedInputTokens` is what the step's model call is expected to read (§7 #13).
        */
-      const checkStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
+      const checkStep = async (span: ActiveSpan, estimatedInputTokens: number): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
-        const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step));
+        const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step, estimatedInputTokens));
         if (stepGuard.decision === 'allow') {
           // The step went ahead: contention before it no longer counts toward the requeue limit.
           // review #51: saved now, so a model call that throws does not leave the old count behind.
@@ -1108,7 +1132,7 @@ export const harnessKit: KitDefinition = {
             span.setError(HALT_REQUEUE_LIMIT_EXCEEDED);
             return tasks.transitionTask(stepCtx, task.id, 'halted', {
               haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-              haltReason: `Step ${step} was refused ${requeues} times in a row because other runs held the scope's remaining tokens (limit ${maxTokenRequeues} requeues): ${stepGuard.reason ?? haltCode}`,
+              haltReason: `Step ${step} was refused ${requeues} times in a row because other runs held the tokens or cost its model call needed (limit ${maxTokenRequeues} requeues): ${stepGuard.reason ?? haltCode}`,
             });
           }
           tokenRequeues = { step, count: requeues };
@@ -1132,19 +1156,20 @@ export const harnessKit: KitDefinition = {
         const stepCtx = span.ctx;
         const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(span, haltCode, haltReason);
 
-        // 1. Run `harness.step` guards
-        const refused = await checkStep(span);
+        // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
+        const request: ModelRequest = {
+          messages: trimSeenToolMessages(messages, maxSeenToolChars),
+          tools: toolSpecs,
+          ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
+        };
+        const rawEstimate = estimateInputTokens(request);
+        const refused = await checkStep(span, rawEstimate + inputUnderestimate);
         if (refused) return refused;
 
         // 2. Ask the proposal-only model engine for the next proposal (recorded in `callModel`)
         const maxTokens = await remainingTokenAllowance(stepCtx);
-        const outboundMessages = trimSeenToolMessages(messages, maxSeenToolChars);
-        const response = await callModel(stepCtx, {
-          messages: outboundMessages,
-          tools: toolSpecs,
-          ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
-          ...(maxTokens !== undefined ? { maxTokens } : {}),
-        });
+        const response = await callModel(stepCtx, { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) });
+        calibrateInputEstimate(rawEstimate, response);
 
         // 3. A turn cut off by the token limit is incomplete: neither its tool calls nor its text are used.
         if (response.finishReason === 'length') {
@@ -1271,15 +1296,15 @@ export const harnessKit: KitDefinition = {
           STEP_SPAN,
           async (span): Promise<TaskRecord | undefined> => {
             const stepCtx = span.ctx;
-            // review #48: the synthesis step is a step: token contention requeues it like any other.
-            const refused = await checkStep(span);
-            if (refused) return refused;
-            const maxTokens = await remainingTokenAllowance(stepCtx);
-            const response = await callModel(stepCtx, {
+            const request: ModelRequest = {
               messages: buildSynthesisMessages(messages, maxSeenToolChars),
               ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
-              ...(maxTokens !== undefined ? { maxTokens } : {}),
-            });
+            };
+            // review #48: the synthesis step is a step: token contention requeues it like any other.
+            const refused = await checkStep(span, estimateInputTokens(request) + inputUnderestimate);
+            if (refused) return refused;
+            const maxTokens = await remainingTokenAllowance(stepCtx);
+            const response = await callModel(stepCtx, { ...request, ...(maxTokens !== undefined ? { maxTokens } : {}) });
             // review #48: a summary cut off at the token limit is a truncated answer, as in any step.
             if (response.finishReason === 'length') {
               return failStep(

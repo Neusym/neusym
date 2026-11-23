@@ -9,8 +9,10 @@ import {
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
   type ExecutorPort,
+  type HarnessStepInput,
   type ModelCalledPayload,
 } from '@nsym/contract-executor';
+import type { ModelResponse } from '@nsym/contract-model';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   TASKS_PORT,
@@ -27,7 +29,7 @@ import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsy
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@nsym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
-import harnessKit, { HALT_REQUEUE_LIMIT_EXCEEDED, type RunManifest } from '../src/index.js';
+import harnessKit, { estimateInputTokens, HALT_REQUEUE_LIMIT_EXCEEDED, type RunManifest } from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
   return new Map<string, EngineDefinition>([
@@ -162,12 +164,17 @@ function createStubs(
 async function bootHarness(
   stubs: ReturnType<typeof createStubs>,
   turns: ScriptedTurn[],
-  extra: { kitConfig?: Record<string, unknown>; stubPorts?: Record<string, unknown>; extraKits?: KitDefinition[] } = {}
+  extra: {
+    kitConfig?: Record<string, unknown>;
+    stubPorts?: Record<string, unknown>;
+    extraKits?: KitDefinition[];
+    modelRuntime?: Record<string, unknown>;
+  } = {}
 ) {
   const h = await bootKitInIsolation(harnessKit, {
     engineDefinitions: engines(),
     stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, ...extra.stubPorts },
-    runtimeOverrides: { model: { turns } },
+    runtimeOverrides: { model: { turns, ...extra.modelRuntime } },
     kitConfig: extra.kitConfig,
     extraKits: extra.extraKits,
   });
@@ -199,6 +206,34 @@ function reserveGuardKit(deny: (step: number) => boolean): KitDefinition {
           deny(input?.step ?? 0)
             ? { decision: 'deny', code: 'TOKENS_RESERVED', reason: 'Sibling run holds tokens.' }
             : { decision: 'allow' },
+      },
+    }),
+  };
+}
+
+/** A `harness.step` guard that keeps every input it is asked about. */
+function captureStepGuardKit(seen: HarnessStepInput[]): KitDefinition {
+  return {
+    manifest: {
+      id: 'capture-step',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'capture', phase: 'budget' }],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create: () => ({
+      guards: {
+        capture: (_g: unknown, input: HarnessStepInput) => {
+          seen.push(input);
+          return { decision: 'allow' };
+        },
       },
     }),
   };
@@ -448,6 +483,101 @@ describe('@nsym/kit-harness (standalone)', () => {
     // The failed call used nothing: its run's reservation is freed, on the scope it was charged to.
     assert.deepEqual(released, [{ scopeId: second.id, runId: `run-${second.id}` }]);
     await h.stop();
+  });
+
+  it('§7 #13: tells the step guards its call\'s estimated input and model prices, and asks for the reserved output only', async () => {
+    const seen: HarnessStepInput[] = [];
+    const prices = { inputUsdPerToken: 0.000002, outputUsdPerToken: 0.000008 };
+    const pricedModels: Array<string | undefined> = [];
+    let ledgerState: BudgetLedger = { scopeId: 's', limits: { maxTokens: 1_000 }, usedSteps: 0, usedActions: 0, usedTokens: 0, usedCostUsd: 0 };
+    const budget: BudgetPort = {
+      setScopeBudget: async () => ledgerState,
+      getScopeBudget: async () => ledgerState,
+      setKillSwitch: async () => {},
+      isKillSwitchEnabled: async () => false,
+      recordModelUsage: async () => ledgerState,
+      releaseTokenReservation: async () => {},
+    };
+    const stubs = createStubs();
+    const { h, ctx, model } = await bootHarness(stubs, [{ text: 'done' }], {
+      stubPorts: { [BUDGET_PORT]: budget },
+      extraKits: [captureStepGuardKit(seen)],
+      // The agent definition's model is the one priced.
+      modelRuntime: {
+        prices: (modelId: string | undefined) => {
+          pricedModels.push(modelId);
+          return modelId === 'priced-model' ? prices : undefined;
+        },
+      },
+    });
+    const def = await h.kernel.requirePort<Executor>(EXECUTOR_PORT).registerAgentDef!(ctx, {
+      instructions: 'Answer briefly.',
+      model: 'priced-model',
+    });
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Summarize the open items.', agentDefId: def.id });
+    // The step guard reserved 200 input tokens and a 300-token output cap for this call.
+    ledgerState = { ...ledgerState, reservations: { [`run-${task.id}`]: { tokens: 500, inputTokens: 200, step: 0, reservedAtMs: 0 } } };
+    assert.equal((await stubs.tasksPort.runTask(ctx, task.id)).status, 'completed');
+
+    const request = model.getCalls()[0]!.request;
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0]!.estimatedInputTokens, estimateInputTokens(request));
+    assert.ok(seen[0]!.estimatedInputTokens! > 0);
+    assert.deepEqual(seen[0]!.modelPrices, prices);
+    assert.deepEqual(pricedModels, ['priced-model']);
+    assert.equal(request.maxTokens, 300);
+    await h.stop();
+  });
+
+  it('§7 #13: raises its input estimate by what the previous call read beyond it, and never lowers it', async () => {
+    const seen: HarnessStepInput[] = [];
+    const reads = [80, -5, 0];
+    const turn = (index: number, reply: Partial<ModelResponse>): ScriptedTurn => (request) => ({
+      modelId: 'm',
+      toolCalls: [],
+      finishReason: 'stop',
+      ...reply,
+      usage: { inputTokens: Math.max(0, estimateInputTokens(request) + reads[index]!), outputTokens: 5, costUsd: 0 },
+    });
+    const stubs = createStubs();
+    const { h, ctx, model } = await bootHarness(
+      stubs,
+      [
+        turn(0, { toolCalls: [{ id: 'c1', toolName: 'ping', args: {} }], finishReason: 'tool_calls' }),
+        turn(1, { toolCalls: [{ id: 'c2', toolName: 'ping', args: { again: true } }], finishReason: 'tool_calls' }),
+        turn(2, { text: 'done' }),
+      ],
+      { extraKits: [captureStepGuardKit(seen)] }
+    );
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+    assert.equal((await stubs.tasksPort.runTask(ctx, task.id)).status, 'completed');
+    const raw = model.getCalls().map((c) => estimateInputTokens(c.request));
+    // The first call read 80 more than estimated, so the next estimate carries those 80; the second
+    // read less, which leaves the third at its own conservative estimate.
+    assert.deepEqual(seen.map((s) => s.estimatedInputTokens), [raw[0], raw[1]! + 80, raw[2]]);
+    await h.stop();
+  });
+
+  it('§7 #13: estimates input tokens conservatively from characters', () => {
+    const english = 'The quarterly report lists every open item, who owns it, and when it is due. ';
+    const one = estimateInputTokens({ messages: [{ role: 'user', content: english }] });
+    // Typical English runs about four characters to a token: the estimate counts at least that.
+    assert.ok(one >= english.length / 4, `${one} tokens for ${english.length} characters`);
+    // Text outside ASCII (here CJK, about a token a character) counts a token per character.
+    const cjk = '\u4eca\u65e5\u306e\u4f1a\u8b70\u306e\u8981\u70b9\u3092\u307e\u3068\u3081\u3066';
+    assert.ok(estimateInputTokens({ messages: [{ role: 'user', content: cjk }] }) >= cjk.length);
+    // Tool specs, a response schema and earlier tool calls are read too.
+    const withTools = estimateInputTokens({
+      messages: [
+        { role: 'user', content: english },
+        { role: 'assistant', content: '', toolCalls: [{ id: 'c1', toolName: 'ping', args: { id: 'x-1' } }] },
+        { role: 'tool', content: '{"ok":true}', toolCallId: 'c1', name: 'ping' },
+      ],
+      tools: [{ name: 'ping', description: 'Ping a service.', inputSchema: { type: 'object', properties: { id: { type: 'string' } } } }],
+      responseSchema: { type: 'object', properties: { status: { type: 'string' } } },
+    });
+    assert.ok(withTools > one + 30, `${withTools} vs ${one}`);
+    assert.equal(estimateInputTokens({ messages: [{ role: 'user', content: english }] }), one, 'deterministic');
   });
 
   it('charges the tokens a failed call still spent (a content-filtered reply) instead of releasing them', async () => {

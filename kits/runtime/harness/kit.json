@@ -76,7 +76,7 @@
         "default": 3
       },
       "maxTokenRequeues": {
-        "description": "Times in a row a run's step may be requeued because other runs hold the rest of its token budget (TOKENS_RESERVED) before the task is halted (REQUEUE_LIMIT_EXCEEDED).",
+        "description": "Times in a row a run's step may be requeued because other runs hold the tokens or cost its model call needs (TOKENS_RESERVED) before the task is halted (REQUEUE_LIMIT_EXCEEDED).",
         "type": "integer",
         "minimum": 0,
         "default": 10
