@@ -116,6 +116,7 @@ const MAX_CAS_ATTEMPTS = 5;
 
 /** Error codes callers (and the auto-capture handler) can tell apart. */
 const CASE_EXISTS = 'EVAL_CASE_EXISTS';
+const SUITE_HELD_OUT_MISMATCH = 'SUITE_HELD_OUT_MISMATCH';
 const RUN_NOT_FOUND = 'EVAL_RUN_NOT_FOUND';
 
 interface StoredSuite {
@@ -441,8 +442,11 @@ export const evalsKit: KitDefinition = {
       for (let attempt = 1; ; attempt++) {
         const suiteDoc = await store.get<StoredSuite>(SUITES, input.suite);
         if (suiteDoc && input.heldOut !== undefined && Boolean(suiteDoc.data.heldOut) !== input.heldOut) {
-          throw new Error(
-            `Suite "${input.suite}" already exists with heldOut=${Boolean(suiteDoc.data.heldOut)}; use configureSuite to change it.`
+          throw Object.assign(
+            new Error(
+              `Suite "${input.suite}" already exists with heldOut=${Boolean(suiteDoc.data.heldOut)}; use configureSuite to change it.`
+            ),
+            { code: SUITE_HELD_OUT_MISMATCH }
           );
         }
         const suite: StoredSuite = suiteDoc?.data ?? {
@@ -684,6 +688,16 @@ export const evalsKit: KitDefinition = {
             baselinePassed: 0,
             createdAt: ctx.nowIso(),
           };
+          // review #89: a held-out suite holds only cases chosen for it; one that already has cases
+          // (auto-captured from production feedback, say) cannot become held-out.
+          if (input.heldOut === true && current.heldOut !== true && current.cases > 0) {
+            throw Object.assign(
+              new Error(
+                `Suite "${suite}" already has ${current.cases} case(s) and cannot become held-out; create a new held-out suite.`
+              ),
+              { code: 'SUITE_NOT_EMPTY' }
+            );
+          }
           const next: StoredSuite = {
             ...current,
             ...(input.heldOut !== undefined ? { heldOut: input.heldOut } : {}),
@@ -1195,16 +1209,25 @@ export const evalsKit: KitDefinition = {
                 ? { correction, scorer: { kind: 'token-overlap', minScore: 0.7 } }
                 : {}),
             };
+            // heldOut: false makes the capture refuse a suite that became held-out meanwhile (review #89).
             await captureCase(ctx, {
               suite: autoCaptureSuite,
               runId: p.runId,
+              heldOut: false,
               ...(p.feedbackId !== undefined ? { name: `rated down (${p.feedbackId})` } : {}),
               ...(Object.keys(expect).length > 0 ? { expect } : {}),
             });
           } catch (err) {
             const code = (err as { code?: unknown }).code;
             // Already captured, the run is gone, or it may not be kept: nothing to retry.
-            if (code !== CASE_EXISTS && code !== RUN_NOT_FOUND && code !== EVAL_CAPTURE_NOT_ALLOWED) throw err;
+            if (
+              code !== CASE_EXISTS &&
+              code !== RUN_NOT_FOUND &&
+              code !== EVAL_CAPTURE_NOT_ALLOWED &&
+              code !== SUITE_HELD_OUT_MISMATCH
+            ) {
+              throw err;
+            }
           }
         },
       },

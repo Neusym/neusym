@@ -425,6 +425,36 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     await h.stop();
   });
 
+  it('review #89: a suite with cases cannot become held-out, and capture refuses a suite flipped to held-out', async () => {
+    const world = createStubTasksAndDiagnostics();
+    const h = await bootKitInIsolation(evalsKit, {
+      engineDefinitions: engines(),
+      extraKits: [world.stubKit],
+      stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
+    });
+    try {
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const runOnce = async (text: string) => {
+        world.enqueueTurn({ text, costUsd: 0.001 });
+        const t = await world.tasksPort.createTask(ctx, { prompt: 'q' });
+        return (await world.tasksPort.runTask(ctx, t.id)).activeRunId!;
+      };
+      await evals.captureCase(ctx, { suite: 'from-prod', runId: await runOnce('a1') });
+      await assert.rejects(evals.configureSuite!(ctx, 'from-prod', { heldOut: true }), { code: 'SUITE_NOT_EMPTY' });
+
+      // A capture that expects a non-held-out suite (what auto-capture passes) refuses a held-out one.
+      await evals.configureSuite!(ctx, 'gate', { heldOut: true });
+      await assert.rejects(
+        evals.captureCase(ctx, { suite: 'gate', runId: await runOnce('a2'), heldOut: false }),
+        { code: 'SUITE_HELD_OUT_MISMATCH' }
+      );
+      assert.equal((await evals.listCases(ctx, 'gate')).length, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #88: a suite run under capture "metadata" keeps verdicts and metrics, never answers or failure text', async () => {
     const world = createStubTasksAndDiagnostics();
     const h = await bootKitInIsolation(evalsKit, {
