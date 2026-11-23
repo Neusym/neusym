@@ -9,16 +9,15 @@ import {
   DEFAULT_MAX_DELIVERY_ATTEMPTS,
   EVENT_WILDCARD,
   type BusDeliveryFailure,
+  type BusEventHandler,
   type Clock,
   type ConsumerStartAt,
   type DeliveryFailurePolicy,
   type DeliveryFailureRecord,
   type EngineDefinition,
   type EngineManifest,
-  type EventHandler,
   type FenceCheck,
   type IdGenerator,
-  type RuntimeContext,
   type StoredEvent,
   type StoreSlot,
   type WorkspaceLevel,
@@ -53,9 +52,11 @@ export interface InprocDeliveryReport extends BusDeliveryReport {
 
 export interface InprocBusOptions {
   store: StoreSlot;
-  clock: Clock;
-  ids: IdGenerator;
-  /** Informational `ctx.level` for event handlers. Enforcement always uses the kernel's own level. */
+  /** @deprecated Unused since §7 #10 (kernel alone issues handler contexts); kept optional for caller compatibility. */
+  clock?: Clock;
+  /** @deprecated Unused since §7 #10; kept optional for caller compatibility. */
+  ids?: IdGenerator;
+  /** @deprecated Unused since §7 #10; kept optional for caller compatibility. */
   level?: WorkspaceLevel;
   /** Events read from the log per page (default 256). One cursor write covers a whole page. */
   pageSize?: number;
@@ -66,7 +67,7 @@ export interface InprocBusOptions {
 interface Consumer {
   readonly consumerId: string;
   readonly eventTypes: ReadonlySet<string>;
-  readonly handler: EventHandler;
+  readonly handler: BusEventHandler;
   readonly startAt: ConsumerStartAt;
   readonly onFailure: DeliveryFailurePolicy;
   readonly maxAttempts: number;
@@ -205,7 +206,7 @@ export class InprocBus implements BusEngine {
           throw new Error(`bus-inproc: dead-lettered event #${dead.seq} of tenant "${tenantId}" is missing from the log.`);
         }
         try {
-          await consumer.handler(ev, this.contextFor(ev));
+          await consumer.handler(ev);
         } catch (err) {
           const record = await store.recordDeliveryFailure({
             tenantId,
@@ -378,7 +379,7 @@ export class InprocBus implements BusEngine {
         // Taken over by another bus: the event is its to deliver now
         if (!(await this.holds(claim))) return stop(YIELDED);
         try {
-          await consumer.handler(ev, this.contextFor(ev));
+          await consumer.handler(ev);
           done = ev.seq;
           last = ev;
           delivered++;
@@ -463,19 +464,6 @@ export class InprocBus implements BusEngine {
     }
     return false;
   }
-
-  /** A plain context for the event; the kernel binds it (tenant, actor, cause) before a kit sees it. */
-  private contextFor(ev: StoredEvent): RuntimeContext {
-    return {
-      tenantId: ev.tenantId,
-      traceId: ev.traceId,
-      mode: ev.mode ?? 'live',
-      level: this.options.level ?? 'empty',
-      nowMs: () => this.options.clock.nowMs(),
-      nowIso: () => this.options.clock.nowIso(),
-      nextId: (prefix?: string) => this.options.ids.next(prefix),
-    };
-  }
 }
 
 export function createInprocBus(options: InprocBusOptions): InprocBus {
@@ -488,9 +476,6 @@ export const inprocBusEngine: EngineDefinition<InprocBus> = {
   create(env, config) {
     return new InprocBus({
       store: env.requireEngine<StoreSlot>(STORE_PORT),
-      clock: env.clock,
-      ids: env.ids,
-      level: env.runtime?.level as WorkspaceLevel | undefined,
       ...(typeof config.pageSize === 'number' ? { pageSize: config.pageSize } : {}),
       ...(typeof config.maxRounds === 'number' ? { maxRounds: config.maxRounds } : {}),
     });
