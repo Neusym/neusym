@@ -45,6 +45,11 @@ export interface PlanRecord {
   readonly lastCheckOutcome?: 'action_taken' | 'no_action';
   readonly lastCheckAt?: string;
   readonly activeTaskId?: string;
+  /**
+   * The task whose end the plan recorded last. A redelivered end of that task picks up what followed
+   * it (the next step's task, the next check's timer) if that had not happened yet.
+   */
+  readonly lastTaskId?: string;
   readonly nextTimerId?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
