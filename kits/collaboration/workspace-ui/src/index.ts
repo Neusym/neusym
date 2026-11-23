@@ -24,7 +24,7 @@ import {
 import {
   TELEMETRY_CONTRACT,
   TELEMETRY_PORT,
-  type TelemetryEngine,
+  type TelemetryKitPort,
   type TelemetrySpan,
 } from '@nsym/contract-telemetry';
 import {
@@ -213,14 +213,15 @@ export const workspaceUiKit: KitDefinition = {
       async getRunView(ctx: RuntimeContext, runId: string): Promise<WorkspaceRunView | undefined> {
         const tasksPort = handles.requirePort<TasksPort>(TASKS_PORT);
         const diagnosticsPort = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
-        const telemetryEngine = handles.getPort<TelemetryEngine>(TELEMETRY_PORT);
+        // review #2: context-first; the kernel binds the span query to the caller's tenant.
+        const telemetryEngine = handles.getPort<TelemetryKitPort>(TELEMETRY_PORT);
 
         const [run, summary, feedback, spans] = await Promise.all([
           tasksPort.getRun(ctx, runId),
           diagnosticsPort ? diagnosticsPort.getRun(ctx, runId) : Promise.resolve(undefined),
           diagnosticsPort ? diagnosticsPort.listFeedback(ctx, runId) : Promise.resolve([]),
           telemetryEngine && typeof telemetryEngine.readSpans === 'function'
-            ? Promise.resolve(telemetryEngine.readSpans({ tenantId: ctx.tenantId, runId }))
+            ? Promise.resolve(telemetryEngine.readSpans(ctx, { tenantId: ctx.tenantId, runId }))
             : Promise.resolve([] as readonly TelemetrySpan[]),
         ]);
 
