@@ -25,8 +25,10 @@ export class EnvVault implements VaultEngine {
 
   async lease(key: string, ttlSeconds: number): Promise<SecretLease> {
     const lookupKey = this.prefix ? `${this.prefix}${key}` : key;
-    const value = this.env[lookupKey];
-    if (value === undefined || value.length === 0) {
+    // review #11: only the source's own string values are secrets; an inherited property
+    // ("constructor", "toString") or a non-string is not found.
+    const value = Object.hasOwn(this.env, lookupKey) ? (this.env[lookupKey] as unknown) : undefined;
+    if (typeof value !== 'string' || value.length === 0) {
       throw Object.assign(new Error(`Secret "${key}" not found in vault-env.`), { code: 'VAULT_KEY_NOT_FOUND' });
     }
     this.leasedValues.add(value);
