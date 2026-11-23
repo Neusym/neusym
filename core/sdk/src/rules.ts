@@ -36,6 +36,12 @@ export interface PortContract {
    * Keeps engine internals (private helpers, injected callbacks, lifecycle methods) unreachable.
    */
   readonly members?: readonly string[];
+  /**
+   * The `members` of an engine port that only read (review #5). While a guard is evaluated (Phase 1
+   * is read-only) a kit may call only these; every other method of the facade refuses with
+   * `PHASE1_WRITE_FORBIDDEN`. Without the list, no method may be called during a guard.
+   */
+  readonly readMembers?: readonly string[];
   readonly rules?: readonly CompositionRule[];
   readonly description?: string;
 }
