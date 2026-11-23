@@ -280,6 +280,42 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await h.stop();
   });
 
+  it('review #44: a wake landing between reading the task and completing its job still leaves the task a job', async () => {
+    let resolver!: RuntimeHandles;
+    let wakeBeforeComplete: (() => Promise<void>) | undefined;
+    const queueEngine = hookedQueue({
+      complete: async (next, ...args) => {
+        const wake = wakeBeforeComplete;
+        wakeBeforeComplete = undefined;
+        // The approval lands after finish() read "waiting" and before the job is completed.
+        if (wake) await wake();
+        return next(...args);
+      },
+    });
+    const { h, tasks, workers } = await boot([resolverKit((x) => (resolver = x))], undefined, queueEngine);
+    const requester = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'approver' });
+    tasks.registerExecutor(async (ctx, task) => {
+      if (task.signal !== undefined) return (await tasks.completeTask(ctx, task.id, { output: 'approved' })).task;
+      return tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-1' } });
+    });
+    wakeBeforeComplete = async () => {
+      await resolver.storeFor(approver).commit({
+        events: [{ type: EVENT_SIGNAL_RESOLVED, source: 'resolver', traceId: approver.traceId, payload: { kind: 'approval', ref: 'apr-1', outcome: 'ok' } }],
+      });
+      await h.kernel.drainEvents('t1');
+    };
+    const task = await tasks.createTask(requester, { prompt: 'needs approval' });
+    await h.kernel.drainEvents('t1');
+
+    await workers.runPending();
+    assert.equal(wakeBeforeComplete, undefined, 'the wake was delivered inside complete()');
+    assert.equal((await tasks.getTask(requester, task.id))?.status, 'queued');
+    const second = await workers.runPending();
+    assert.deepEqual(second.outcomes.map((o) => o.outcome), ['completed']);
+    await h.stop();
+  });
+
   it('fails a task whose job died with its worker on the last attempt, instead of leaving it pending', async () => {
     const { h, tasks, workers, queue } = await boot([], { maxAttempts: 1, leaseMs: 1_000 });
     tasks.registerExecutor(async (ctx, task) => (await tasks.completeTask(ctx, task.id, { output: 'never' })).task);

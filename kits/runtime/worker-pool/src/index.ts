@@ -148,7 +148,8 @@ export const workerPoolKit: KitDefinition = {
      * fresh one.
      */
     const finish = async (held: JobLease<TaskJobPayload>, ctx: RuntimeContext): Promise<void> => {
-      const after = await tasks().getTask(ctx, held.job.payload.taskId);
+      const { taskId } = held.job.payload;
+      const after = await tasks().getTask(ctx, taskId);
       if (after?.status === 'queued') {
         await queue.fail(held, {
           error: `${REQUEUE_MARKER}${after.haltCode ?? 'woken while its job was leased'}`,
@@ -157,6 +158,21 @@ export const workerPoolKit: KitDefinition = {
         return;
       }
       await queue.complete(held);
+      // review #44: a wake that landed after the read above was deduplicated against this job,
+      // which is now complete. Read again: a task queued now has no job behind it, so it gets one
+      // (a wake after the completion already has its own job, and this enqueue folds into it).
+      const now = await tasks().getTask(ctx, taskId);
+      if (now?.status === 'queued') {
+        const tenantId = held.job.tenantId;
+        await queue.enqueue({
+          tenantId,
+          queue: TASK_QUEUE,
+          key: taskId,
+          payload: { taskId, origin: takeOrigin(tenantId, taskId, held.job.payload.origin) },
+          ...(now.haltCode !== undefined ? { delayMs: requeueDelay(now) } : {}),
+          maxAttempts,
+        });
+      }
     };
 
     /** Marks a task failed after its job used every attempt (or hit a non-retryable refusal); already finished or gone is fine. */
