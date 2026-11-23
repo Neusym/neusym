@@ -124,6 +124,20 @@ export interface ToolInvocationResult {
   untrusted?: boolean;
   /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
   decidedBy?: string;
+  /**
+   * For `require_approval`: what to wait for before calling again, when the gateway opened a request
+   * a person decides (for a commit action, an approval: `kind` is the approvals signal kind and `ref`
+   * the approval id). An executor parks its task on it; the resolution wakes the task, and calling the
+   * same tool with the same arguments again gets the decided outcome. Absent when nothing was opened
+   * (no provider to ask, not live work, or the request could not be opened): the result is then final.
+   */
+  wait?: ToolInvocationWait;
+}
+
+/** What a tool call waits for: the `kind` and `ref` of the `signal.resolved` that ends the wait. */
+export interface ToolInvocationWait {
+  readonly kind: string;
+  readonly ref: string;
 }
 
 /** One tool invocation's outcome. Published on every exit, so refusals and failures are never silent. */
