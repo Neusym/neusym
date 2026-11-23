@@ -2,11 +2,17 @@
   "name": "@nsym/contract-index",
   "version": "0.1.0",
   "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "description": "Tenant- and scope-aware full-text (and optional vector) search index.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
   },
   "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
     "./contract.json": "./contract.json"
   }
 }

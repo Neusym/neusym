@@ -10,5 +10,13 @@
     "fts",
     "vector",
     "scope-filter"
+  ],
+  "members": [
+    "upsert",
+    "delete",
+    "deleteBySource",
+    "get",
+    "search",
+    "count"
   ]
 }

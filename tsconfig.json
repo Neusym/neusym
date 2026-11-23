@@ -267,6 +267,9 @@
     },
     {
       "path": "./kits/assurance/release-manager"
+    },
+    {
+      "path": "./contracts/index"
     }
   ]
 }
