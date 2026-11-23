@@ -17,8 +17,8 @@ import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } f
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryIndexEngine from '@nsym/engine-index-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
-import { EMPTY_CONFIG_SCHEMA } from '@nsym/sdk';
+import type { CommitRequest, EngineDefinition, KitDefinition, StoreSlot } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, StoreError } from '@nsym/sdk';
 import { FakeClock, bootKitInIsolation } from '@nsym/testkit';
 import retrievalKit from '../src/index.js';
 
@@ -333,6 +333,59 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
       assert.equal((await retrieval.getCacheStats(ctx)).entries, 3);
       assert.equal((await retrieval.search(ctx, { query: 'delta' })).fromCache, true);
       assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).fromCache, false);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #75: a search that loses the race to write or evict cache entries still returns its hits', async () => {
+    // Another search commits the same cache documents between this search's read and its write.
+    let loseNextCacheWrite = false;
+    const racingStore: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, config) {
+        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop !== 'commit') return bound;
+            return async (request: CommitRequest) => {
+              const writesEntry = request.writes?.some(
+                (w) => w.kind === 'put' && (w.data as { recordKind?: unknown } | undefined)?.recordKind === 'cache_entry'
+              );
+              if (loseNextCacheWrite && writesEntry) {
+                loseNextCacheWrite = false;
+                throw new StoreError('CAS_CONFLICT', 'another search wrote this cache entry first');
+              }
+              return bound(request);
+            };
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', racingStore]]),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+      kitConfig: { maxCacheEntries: 1 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      await index.upsert([{ id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'rollback runbook' }]);
+      await retrieval.search(ctx, { query: 'warm' });
+      loseNextCacheWrite = true;
+      const lost = await retrieval.search(ctx, { query: 'rollback runbook' });
+      assert.equal(loseNextCacheWrite, false, 'the conflict was injected');
+      assert.equal(lost.fromCache, false);
+      assert.equal(lost.hits[0]?.id, 'c-1');
+      // The next search caches normally.
+      await retrieval.search(ctx, { query: 'rollback runbook' });
+      assert.equal((await retrieval.search(ctx, { query: 'rollback runbook' })).fromCache, true);
     } finally {
       await h.stop();
     }

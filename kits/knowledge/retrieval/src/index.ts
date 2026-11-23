@@ -50,6 +50,10 @@ import kitJson from '../kit.json' with { type: 'json' };
 export const RETRIEVAL_KIT: KitManifest = kitJson as KitManifest;
 
 const CACHE_COLLECTION = 'retrieval_cache' as const;
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
 const STATS_DOC_ID = '__stats__' as const;
 const DEFAULT_LIMIT = 20;
 
@@ -149,9 +153,10 @@ export const retrievalKit: KitDefinition = {
           });
           return;
         } catch (err) {
-          if (!(err instanceof StoreError && err.code === 'CAS_CONFLICT') || attempt === 4) {
-            throw err;
-          }
+          if (!isCasConflict(err)) throw err;
+          // The counters are advisory: one still contended after five tries is dropped, never
+          // failing the search or invalidation that counted it.
+          if (attempt === 4) return;
         }
       }
     };
@@ -439,7 +444,13 @@ export const retrievalKit: KitDefinition = {
             });
           }
 
-          await store.commit({ writes });
+          try {
+            await store.commit({ writes });
+          } catch (err) {
+            // review #75: another search wrote or evicted these cache documents first. The cache is
+            // best-effort; this search's hits stand, and a later search caches them again.
+            if (!isCasConflict(err)) throw err;
+          }
         }
 
         return { hits, fromCache: false, revoked: false };
