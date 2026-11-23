@@ -1,6 +1,7 @@
 import {
   MODEL_CONTRACT,
   type ModelEngine,
+  type ModelPrices,
   type ModelRequest,
   type ModelResponse,
   type ModelUsage,
@@ -14,10 +15,15 @@ export type ScriptedTurn =
   | Partial<ModelResponse>
   | ((request: ModelRequest, ctx: RuntimeContext, callIndex: number) => ModelResponse | Promise<ModelResponse>);
 
+/** What the scripted model says its tokens cost: the same for every model, or per model id. */
+export type ScriptedPrices = ModelPrices | ((modelId: string | undefined) => ModelPrices | undefined);
+
 export interface ScriptedModelOptions {
   modelId?: string;
   turns?: readonly ScriptedTurn[];
   defaultUsage?: ModelUsage;
+  /** Answers `pricing` (scripted turns still say their own `usage`); without it prices are unknown. */
+  prices?: ScriptedPrices;
 }
 
 const DEFAULT_USAGE: ModelUsage = {
@@ -44,12 +50,19 @@ export class ScriptedModel implements ModelEngine {
   private readonly defaultUsage: ModelUsage;
   private readonly queue: ScriptedTurn[];
   private readonly history: RecordedModelCall[] = [];
+  private readonly prices: ScriptedPrices | undefined;
   private calls = 0;
 
   constructor(options: ScriptedModelOptions = {}) {
     this.modelId = options.modelId ?? 'scripted-v1';
     this.defaultUsage = options.defaultUsage ?? DEFAULT_USAGE;
     this.queue = [...(options.turns ?? [])];
+    this.prices = options.prices;
+  }
+
+  async pricing(_ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined> {
+    const prices = typeof this.prices === 'function' ? this.prices(modelId) : this.prices;
+    return prices === undefined ? undefined : { ...prices };
   }
 
   enqueue(...turns: ScriptedTurn[]): void {
@@ -108,6 +121,7 @@ export const scriptedModelEngine: EngineDefinition<ScriptedModel> = {
       modelId: config.modelId as string,
       turns: env.runtime?.turns as readonly ScriptedTurn[] | undefined,
       defaultUsage: env.runtime?.defaultUsage as ModelUsage | undefined,
+      prices: env.runtime?.prices as ScriptedPrices | undefined,
     });
   },
 };

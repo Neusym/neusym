@@ -28,6 +28,16 @@ describe('@nsym/engine-model-scripted (contract suite)', () => {
     it(c.name, () => c.run());
   }
 
+  it('says what its tokens cost only when it is told, for every model or per model', async () => {
+    const ctx = makeCtx();
+    assert.equal(await createScriptedModel().pricing(ctx), undefined);
+    const prices = { inputUsdPerToken: 0.000001, outputUsdPerToken: 0.000004 };
+    assert.deepEqual(await createScriptedModel({ prices }).pricing(ctx, 'any-model'), prices);
+    const perModel = createScriptedModel({ prices: (modelId) => (modelId === 'priced' ? prices : undefined) });
+    assert.deepEqual(await perModel.pricing(ctx, 'priced'), prices);
+    assert.equal(await perModel.pricing(ctx), undefined);
+  });
+
   it('replays tool-call proposals deterministically and records call history', async () => {
     const model = createScriptedModel({
       turns: [
