@@ -66,7 +66,13 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
     });
     assert.deepEqual(await configured.pricing(ctx), { inputUsdPerToken: 0.000001, outputUsdPerToken: 0.000002 });
     const listed = createOpenAiCompatModel({ baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-llm', fetchFn: stubFetch });
-    assert.deepEqual(await listed.pricing(ctx, 'openai/gpt-4o-2024-11-20'), { inputUsdPerToken: 2.5 / 1_000_000, outputUsdPerToken: 10 / 1_000_000 });
+    assert.deepEqual(await listed.pricing(ctx, 'openai/gpt-4o-2024-11-20'), {
+      inputUsdPerToken: 2.5 / 1_000_000,
+      outputUsdPerToken: 10 / 1_000_000,
+      cachedInputUsdPerToken: 1.25 / 1_000_000,
+    });
+    // contract review #10: a sibling model is not priced as its base model.
+    assert.equal(await listed.pricing(ctx, 'gpt-4o-audio-preview'), undefined);
     // A model in neither has no known price, which is not the same as a free one.
     assert.equal(await listed.pricing(ctx), undefined);
   });
