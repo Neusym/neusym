@@ -329,6 +329,50 @@ function normalize(raw) {
     }
     out.push(t);
   }
+  return unwrapIndirectMembers(out);
+}
+
+/**
+ * review #25: spellings that reach the same member with other syntax. A grouping `(X)` (its "(" does
+ * not follow an operand, so it is no call) reads as `X`, repeatedly, so `(Date).now`, `((Math)).random`
+ * and `new (Date)()` are seen; `Reflect.get(X, 'm')` with a static name reads as `X.m`. Indirection
+ * beyond this (aliases, computed names) stays outside what a token scan can see.
+ */
+function unwrapIndirectMembers(tokens) {
+  let out = tokens;
+  for (let changed = true; changed; ) {
+    changed = false;
+    const next = [];
+    for (let k = 0; k < out.length; k++) {
+      const t = out[k];
+      const prev = next[next.length - 1];
+      if (isPunct(t, '(') && isId(out[k + 1]) && isPunct(out[k + 2], ')') && !endsOperand(prev) && !isId(prev, 'function')) {
+        next.push(out[k + 1]);
+        k += 2;
+        changed = true;
+        continue;
+      }
+      if (
+        isId(t, 'Reflect') &&
+        !isMemberName(prev) &&
+        isDot(out[k + 1]) &&
+        isId(out[k + 2], 'get') &&
+        isPunct(out[k + 3], '(') &&
+        isId(out[k + 4]) &&
+        isPunct(out[k + 5], ',') &&
+        isStaticString(out[k + 6]) &&
+        isPunct(out[k + 7], ')')
+      ) {
+        out[k + 6].memberName = true;
+        next.push(out[k + 4], { type: 'punct', value: '.', line: t.line }, { type: 'id', value: out[k + 6].value, line: t.line });
+        k += 7;
+        changed = true;
+        continue;
+      }
+      next.push(t);
+    }
+    out = next;
+  }
   return out;
 }
 

@@ -66,6 +66,17 @@ const fixtures = [
     expect: [],
   },
   {
+    name: 'nondeterminism behind grouping parens and Reflect.get (review #25)',
+    layer: kit,
+    code: `export const a = (Date).now();
+export const b = ((Math)).random();
+export const c = new (Date)();
+export const d = Reflect.get(Date, 'now')();
+export const e = f(Date);
+`,
+    expect: ['1: "Date.now"', '2: "Math.random"', '3: "new Date()"', '4: "Date.now"'],
+  },
+  {
     name: 'module loading in the kernel (review #24)',
     layer: kernel,
     code: `export const load = (name: string) => import(name);
@@ -164,7 +175,8 @@ fetch(url)
       '8: network usage ("node:https")',
       '9: runtime module loading (process.binding)',
       '10: network usage (EventSource)',
-      '11: runtime module loading ("getBuiltinModule")',
+      // Reflect.get(process, 'getBuiltinModule') reads as process.getBuiltinModule (review #25).
+      '11: runtime module loading (process.getBuiltinModule)',
       '13: network usage (fetch)',
     ],
   },
