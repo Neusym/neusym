@@ -168,45 +168,67 @@ export const plannerKit: KitDefinition = {
         return plan;
       }
 
+      // review #52: claim the plan for the task before creating it, so a plan another caller claimed,
+      // paused or marked stale meanwhile never gets an orphan task. The task id is derived from the
+      // plan and its spawn count, so creating it again after a failure finds the same task.
+      const now = ctx.nowIso();
+      let taskId = '';
+      let prompt = '';
+      let previousTimerId: string | undefined;
+      const claimable = (curr: PlanRecord): boolean =>
+        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.subtasksCreated < maxSubtasksPerGoal;
+      let claimed: PlanRecord | undefined;
       if (plan.goalKind === 'finite') {
-        const idx = stepIndex ?? plan.steps.findIndex((s) => s.status === 'pending');
-        if (idx < 0 || idx >= plan.steps.length) return plan;
-        const step = plan.steps[idx]!;
-        const task = await tasks.createTask(ctx, { prompt: step.prompt, goalId: goal.id });
-        const updatedSteps = plan.steps.map((s, i) =>
-          i === idx ? { ...s, status: 'running' as const, taskId: task.id } : s
-        );
-        const now = ctx.nowIso();
-        const saved = await mutatePlan(ctx, plan.id, (curr) =>
-          curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined
+        const pendingIdx = (curr: PlanRecord): number => stepIndex ?? curr.steps.findIndex((s) => s.status === 'pending');
+        claimed = await mutatePlan(ctx, plan.id, (curr) => {
+          const idx = pendingIdx(curr);
+          if (!claimable(curr) || idx < 0 || idx >= curr.steps.length || curr.steps[idx]!.status !== 'pending') return undefined;
+          taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
+          prompt = curr.steps[idx]!.prompt;
+          return {
+            ...curr,
+            steps: curr.steps.map((s, i) => (i === idx ? { ...s, status: 'running' as const, taskId } : s)),
+            activeTaskId: taskId,
+            subtasksCreated: curr.subtasksCreated + 1,
+            updatedAt: now,
+          };
+        });
+      } else {
+        // Continuous monitoring goal: spawn periodic check task
+        claimed = await mutatePlan(ctx, plan.id, (curr) => {
+          if (!claimable(curr)) return undefined;
+          taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
+          prompt = curr.checkPrompt ?? goal.title;
+          previousTimerId = curr.nextTimerId;
+          return { ...curr, activeTaskId: taskId, nextTimerId: undefined, subtasksCreated: curr.subtasksCreated + 1, updatedAt: now };
+        });
+      }
+      if (!claimed || claimed.activeTaskId !== taskId || taskId === '') return claimed ?? plan;
+
+      try {
+        await tasks.createTask(ctx, { id: taskId, prompt, goalId: goal.id });
+      } catch (err) {
+        // An earlier attempt of this same spawn already created it.
+        if (isCasConflict(err) && (await tasks.getTask(ctx, taskId).catch(() => undefined)) !== undefined) return claimed;
+        // Give the claim back, so the plan is not left waiting on a task that does not exist and a
+        // redelivery can spawn it again.
+        await mutatePlan(ctx, plan.id, (curr) =>
+          curr.activeTaskId === taskId
             ? {
                 ...curr,
-                steps: updatedSteps,
-                activeTaskId: task.id,
-                subtasksCreated: curr.subtasksCreated + 1,
-                updatedAt: now,
+                steps: curr.steps.map((s) =>
+                  s.taskId === taskId ? { id: s.id, title: s.title, prompt: s.prompt, status: 'pending' as const } : s
+                ),
+                activeTaskId: undefined,
+                ...(previousTimerId !== undefined ? { nextTimerId: previousTimerId } : {}),
+                subtasksCreated: curr.subtasksCreated - 1,
+                updatedAt: ctx.nowIso(),
               }
             : undefined
-        );
-        return saved ?? plan;
+        ).catch(() => undefined);
+        throw err;
       }
-
-      // Continuous monitoring goal: spawn periodic check task
-      const prompt = plan.checkPrompt ?? goal.title;
-      const task = await tasks.createTask(ctx, { prompt, goalId: goal.id });
-      const now = ctx.nowIso();
-      const saved = await mutatePlan(ctx, plan.id, (curr) =>
-        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined
-          ? {
-              ...curr,
-              activeTaskId: task.id,
-              nextTimerId: undefined,
-              subtasksCreated: curr.subtasksCreated + 1,
-              updatedAt: now,
-            }
-          : undefined
-      );
-      return saved ?? plan;
+      return claimed;
     };
 
     const cancelPendingTimer = async (ctx: RuntimeContext, timerId: string | undefined): Promise<void> => {
@@ -226,7 +248,11 @@ export const plannerKit: KitDefinition = {
           ? await store.query<PlanRecord>(PLANS_COLLECTION, { index: 'by_goal', values: [payload.goalId] })
           : await store.query<PlanRecord>(PLANS_COLLECTION, { index: 'by_status', values: ['active'] });
 
-      const matched = candidates.find((d) => d.data.activeTaskId === payload.taskId)?.data;
+      // review #49: a plan that already recorded this task's end (a redelivery after the follow-up
+      // failed) is matched too, so the next step or check is still started.
+      const matched =
+        candidates.find((d) => d.data.activeTaskId === payload.taskId)?.data ??
+        candidates.find((d) => d.data.activeTaskId === undefined && d.data.lastTaskId === payload.taskId)?.data;
       if (!matched) return;
 
       const task = await tasks.getTask(ctx, payload.taskId);
@@ -235,7 +261,12 @@ export const plannerKit: KitDefinition = {
       let transitioned: PlanRecord | undefined;
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
         const doc = await store.get<PlanRecord>(PLANS_COLLECTION, matched.id);
-        if (!doc || doc.data.activeTaskId !== payload.taskId) return;
+        if (!doc) return;
+        if (doc.data.activeTaskId === undefined && doc.data.lastTaskId === payload.taskId) {
+          transitioned = doc.data;
+          break;
+        }
+        if (doc.data.activeTaskId !== payload.taskId) return;
         const curr = doc.data;
 
         if (curr.goalKind === 'finite') {
@@ -257,6 +288,7 @@ export const plannerKit: KitDefinition = {
             status: nextStatus,
             steps: nextSteps,
             activeTaskId: undefined,
+            lastTaskId: payload.taskId,
             updatedAt: now,
           };
           try {
@@ -287,6 +319,7 @@ export const plannerKit: KitDefinition = {
           const nextPlan: PlanRecord = {
             ...curr,
             activeTaskId: undefined,
+            lastTaskId: payload.taskId,
             checksCompleted: payload.status === 'completed' ? curr.checksCompleted + 1 : curr.checksCompleted,
             ...(nextOutcome !== undefined ? { lastCheckOutcome: nextOutcome } : {}),
             lastCheckAt: now,
@@ -324,13 +357,16 @@ export const plannerKit: KitDefinition = {
       }
 
       // Schedule next periodic monitoring check timer (do not set taskId: planner listener creates next check task)
+      if (transitioned.nextTimerId !== undefined) return;
       const delayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
+      // Named after the check that ended, so a redelivery schedules the same timer, not a second one.
       const timer = await scheduler.scheduleTimer(ctx, {
+        id: `${payload.taskId}-next-check`,
         delayMs,
         purpose: `plan:${transitioned.id}:check:${transitioned.checksCompleted + 1}`,
       });
       await mutatePlan(ctx, transitioned.id, (curr) =>
-        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined
+        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.nextTimerId === undefined
           ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
           : undefined
       );

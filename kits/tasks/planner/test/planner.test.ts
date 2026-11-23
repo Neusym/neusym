@@ -19,7 +19,7 @@ import goalsKit from '@nsym/kit-goals';
 import schedulerKit from '@nsym/kit-scheduler';
 import tasksKit from '@nsym/kit-tasks';
 import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type EngineDefinition, type KitDefinition, type StoreSlot } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import plannerKit from '../src/index.js';
 
@@ -73,6 +73,79 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('review #49/#52: a step whose task could not be created is started on redelivery, and never orphaned', async () => {
+    // The store refuses the commit that creates the second step's task, once.
+    let refuseNextTaskCreate = false;
+    let refused = 0;
+    const flakyStore: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, config) {
+        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop !== 'commit') return bound;
+            return async (request: CommitRequest) => {
+              const createsTask = request.writes?.some((w) => w.kind === 'put' && w.collection === 'tasks' && w.expectedVersion === 0);
+              if (refuseNextTaskCreate && createsTask) {
+                refuseNextTaskCreate = false;
+                refused++;
+                throw new Error('store briefly unavailable');
+              }
+              return bound(request);
+            };
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', flakyStore]]),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'done' })).task);
+      const goal = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'step-1', title: 'One', prompt: 'Do one' },
+          { id: 'step-2', title: 'Two', prompt: 'Do two' },
+        ],
+      });
+
+      refuseNextTaskCreate = true;
+      await tasks.runTask(ctx, plan.activeTaskId!);
+      for (let i = 0; i < 5; i++) {
+        await h.kernel.drainEvents('t1');
+        h.clock.advance(60_000);
+      }
+      assert.equal(refused, 1);
+      const mid = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(mid.steps[1]!.status, 'running', 'the second step was started on redelivery');
+      assert.ok(mid.activeTaskId);
+      assert.equal(mid.steps[1]!.taskId, mid.activeTaskId);
+      assert.equal(mid.subtasksCreated, 2);
+      // Every task the planner created belongs to the plan: none is orphaned.
+      const created: string[] = [];
+      for (const status of ['queued', 'running', 'waiting', 'reconciling', 'completed', 'halted', 'blocked_output', 'failed']) {
+        const docs = await h.store.query<{ goalId?: string }>('t1', 'tasks', { index: 'by_status', values: [status] });
+        created.push(...docs.filter((d) => d.data.goalId === goal.id).map((d) => d.id));
+      }
+      created.sort();
+      assert.deepEqual(created, [mid.steps[0]!.taskId, mid.steps[1]!.taskId].sort());
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('provides trusted active-plan context collector and enforces plan-progress guard', async () => {
     const h = await bootKitInIsolation(plannerKit, {
