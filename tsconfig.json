@@ -89,6 +89,9 @@
       "path": "./engines/telemetry/jsonl"
     },
     {
+      "path": "./engines/telemetry/otel-genai"
+    },
+    {
       "path": "./engines/vault/env"
     },
     {
