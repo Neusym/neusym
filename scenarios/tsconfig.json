@@ -213,7 +213,19 @@
       "path": "../contracts/delegation"
     },
     {
+      "path": "../contracts/identity"
+    },
+    {
+      "path": "../engines/identity/local-token"
+    },
+    {
+      "path": "../engines/queue/sqlite"
+    },
+    {
       "path": "../kits/collaboration/delegation"
+    },
+    {
+      "path": "../kits/runtime/resilience"
     }
   ],
   "include": [
