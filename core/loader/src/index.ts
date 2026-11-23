@@ -253,6 +253,7 @@ interface ContractJsonFile {
   audience?: 'kits' | 'host';
   capabilities?: readonly string[];
   members?: readonly string[];
+  readMembers?: readonly string[];
   rules?: readonly string[];
   description?: string;
   points?: readonly ExtensionPointContract[];
@@ -293,6 +294,7 @@ async function readContractPackage(depName: string, fromPkgDir: string): Promise
       ...(cj.audience !== undefined ? { audience: cj.audience } : {}),
       capabilities: cj.capabilities ?? [],
       ...(cj.members !== undefined ? { members: cj.members } : {}),
+      ...(cj.readMembers !== undefined ? { readMembers: cj.readMembers } : {}),
       ...(rules.length > 0 ? { rules } : {}),
       ...(cj.description !== undefined ? { description: cj.description } : {}),
     });
