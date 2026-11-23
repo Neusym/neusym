@@ -17,6 +17,8 @@ export const NOTIFIER_CONTRACT: PortContract = {
 export type NoticeKind =
   | 'approval_requested'
   | 'approval_stale'
+  /** A request nobody decided in time; the task waiting on it was woken and told so. */
+  | 'approval_expired'
   | 'escalation'
   | 'reconciliation_needed';
 
