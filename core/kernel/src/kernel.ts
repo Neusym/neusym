@@ -149,6 +149,39 @@ function methodFacade(instance: unknown, allowedMembers: readonly string[]): obj
   return Object.freeze(facade);
 }
 
+/**
+ * What a kit gets for another kit's port (review #1): a frozen object whose methods are the provider's,
+ * bound to it, and whose other members read through to it. A consumer cannot replace a method (an
+ * authorization check, say) on the object every other kit shares.
+ */
+function kitPortFacade(instance: unknown): unknown {
+  if (instance === null || typeof instance !== 'object') return instance;
+  const facade: Record<PropertyKey, unknown> = {};
+  const seen = new Set<PropertyKey>();
+  for (let level: object | null = instance; level && level !== Object.prototype; level = Object.getPrototypeOf(level)) {
+    for (const key of Reflect.ownKeys(level)) {
+      if (key === 'constructor' || seen.has(key)) continue;
+      seen.add(key);
+      const value: unknown = Reflect.get(instance, key, instance);
+      if (typeof value === 'function') {
+        Object.defineProperty(facade, key, {
+          value: (value as (...args: unknown[]) => unknown).bind(instance),
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        });
+      } else {
+        Object.defineProperty(facade, key, {
+          get: () => Reflect.get(instance, key, instance),
+          enumerable: true,
+          configurable: false,
+        });
+      }
+    }
+  }
+  return Object.freeze(facade);
+}
+
 /** Whether a context issued in `issued` mode may run in `requested`: the same mode, or out of `live`. */
 function modeAllows(issued: ExecutionMode, requested: ExecutionMode): boolean {
   return requested === issued || issued === 'live';
@@ -406,6 +439,8 @@ export class Kernel {
   /** Ports bound to engines (as opposed to provided by kits), and the facades kits get for them. */
   private readonly enginePorts = new Set<string>();
   private readonly engineFacades = new Map<string, object>();
+  /** The frozen facades kits get for kit-provided ports (review #1). */
+  private readonly kitFacades = new Map<string, unknown>();
   private readonly maxEventDepth: number;
   /** The workspace's observation settings, defaults applied. */
   readonly observe: Readonly<Required<ObserveSettings>>;
@@ -1016,10 +1051,18 @@ export class Kernel {
     return snapshot;
   }
 
-  /** What kits get for `port`: a kit's port as provided, an engine as a method-only facade. */
+  /** What kits get for `port`: a kit's port as a frozen facade, an engine as a method-only facade. */
   private kitPort<T>(port: string): T | undefined {
     const value = this.ports.get(port);
-    if (value === undefined || !this.enginePorts.has(port)) return value as T | undefined;
+    if (value === undefined) return undefined;
+    if (!this.enginePorts.has(port)) {
+      let facade = this.kitFacades.get(port);
+      if (facade === undefined) {
+        facade = kitPortFacade(value);
+        this.kitFacades.set(port, facade);
+      }
+      return facade as T;
+    }
     let facade = this.engineFacades.get(port);
     if (!facade) {
       const members = this.plan.portContracts.get(port)?.members;
