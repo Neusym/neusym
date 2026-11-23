@@ -2,11 +2,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { EVENT_MODEL_CALLED } from '@nsym/contract-executor';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TELEMETRY_PORT } from '@nsym/contract-telemetry';
+import {
+  TELEMETRY_CONTRACT,
+  TELEMETRY_PORT,
+  type SpanQuery,
+  type TelemetryKitPort,
+  type TelemetrySpan,
+} from '@nsym/contract-telemetry';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import memoryTelemetryEngine, { type MemoryTelemetry } from '@nsym/engine-telemetry-memory';
-import { DEFAULT_MAX_DELIVERY_ATTEMPTS, type EngineDefinition } from '@nsym/sdk';
+import {
+  DEFAULT_MAX_DELIVERY_ATTEMPTS,
+  EMPTY_CONFIG_SCHEMA,
+  type EngineDefinition,
+  type KitDefinition,
+  type RuntimeHandles,
+} from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import observabilityKit from '../src/index.js';
 
@@ -19,6 +31,81 @@ function engines(): Map<string, EngineDefinition> {
 }
 
 describe('@nsym/kit-observability (standalone)', () => {
+  it("review #2: a kit records and reads only its own tenant's telemetry", async () => {
+    let probe!: RuntimeHandles;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'telemetry-probe',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [TELEMETRY_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [TELEMETRY_CONTRACT] },
+      create(handles) {
+        probe = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines(), extraKits: [probeKit] });
+    try {
+      const raw = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+      const telemetry = probe.requirePort<TelemetryKitPort>(TELEMETRY_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1' });
+      const span = (tenantId: string, spanId: string): TelemetrySpan => ({
+        spanId,
+        traceId: 'tr-1',
+        tenantId,
+        name: 'work',
+        startedAt: '2026-01-01T00:00:00.000Z',
+        endedAt: '2026-01-01T00:00:00.100Z',
+        durationMs: 100,
+        status: 'ok',
+      });
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
+      raw.recordSpan(span('t2', 'theirs'));
+      await telemetry.recordSpan(t1, span('t1', 'mine'));
+
+      // Nothing can be recorded for another tenant, or read from one.
+      assert.throws(() => telemetry.recordSpan(t1, span('t2', 'forged')), mismatch);
+      assert.throws(
+        () => telemetry.recordEvent(t1, { traceId: 'tr-1', tenantId: 't2', name: 'forged', timestamp: '2026-01-01T00:00:00.000Z' }),
+        mismatch
+      );
+      assert.throws(
+        () =>
+          telemetry.recordCost(t1, {
+            traceId: 'tr-1',
+            tenantId: 't2',
+            modelId: 'm',
+            inputTokens: 1,
+            outputTokens: 1,
+            costUsd: 1,
+            timestamp: '2026-01-01T00:00:00.000Z',
+          }),
+        mismatch
+      );
+      assert.throws(() => telemetry.readSpans!(t1, { tenantId: 't2' }), mismatch);
+      // A context changed to another tenant is refused too.
+      assert.throws(() => telemetry.readSpans!({ ...t1, tenantId: 't2' }, { tenantId: 't2' }), mismatch);
+      assert.deepEqual([raw.getEvents(), raw.getCosts()], [[], []]);
+      assert.deepEqual(raw.getSpans().map((s) => s.spanId), ['theirs', 'mine']);
+
+      // A query naming no tenant reads the context's.
+      assert.deepEqual((await telemetry.readSpans!(t1, { traceId: 'tr-1' } as SpanQuery)).map((s) => s.spanId), ['mine']);
+      assert.deepEqual((await telemetry.readSpans!(t1, { tenantId: 't1' })).map((s) => s.spanId), ['mine']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('records wildcard events and model.called cost metrics, scrubbing secrets when secrets@1 is bound', async () => {
     const SECRET = 'sk-obs-secret-42';
     const fakeSecrets: SecretsPort = {

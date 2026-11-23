@@ -1,6 +1,6 @@
 import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS, type ModelCalledPayload } from '@nsym/contract-executor';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryEngine } from '@nsym/contract-telemetry';
+import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryKitPort } from '@nsym/contract-telemetry';
 import { captureAllows, captureOf, EVENT_WILDCARD, type KitDefinition, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -13,7 +13,8 @@ export const observabilityKit: KitDefinition = {
     events: EXECUTOR_EVENTS,
   },
   create(handles, config) {
-    const telemetry = handles.requirePort<TelemetryEngine>(TELEMETRY_PORT);
+    // review #2: context-first; the kernel refuses a record for any tenant but the delivery's.
+    const telemetry = handles.requirePort<TelemetryKitPort>(TELEMETRY_PORT);
     const forwardEvents = config.forwardEvents as boolean;
     const eventPayloads = config.eventPayloads as boolean;
     const recordCost = config.recordCost as boolean;
@@ -33,7 +34,7 @@ export const observabilityKit: KitDefinition = {
           const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
           const scrubbedAttrs = withPayload && secrets ? secrets.redactValue(ctx, rawAttrs) : rawAttrs;
 
-          await telemetry.recordEvent({
+          await telemetry.recordEvent(ctx, {
             traceId: ev.traceId,
             tenantId: ev.tenantId,
             // The kernel stamps these on the envelope, so events join their run's span tree.
@@ -52,7 +53,7 @@ export const observabilityKit: KitDefinition = {
           const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
           // A call that failed before the model answered used nothing; there is no cost to record.
           if (p.status === 'error' && !p.inputTokens && !p.outputTokens && !p.costUsd) return;
-          await telemetry.recordCost({
+          await telemetry.recordCost(ctx, {
             traceId: ev.traceId,
             tenantId: ev.tenantId,
             taskId: p.taskId ?? ev.taskId,
