@@ -47,6 +47,19 @@ const CACHE_COLLECTION = 'retrieval_cache' as const;
 const STATS_DOC_ID = '__stats__' as const;
 const DEFAULT_LIMIT = 20;
 
+/**
+ * Whether a hit is unverified candidate memory: its retriever's metadata, or the index document's
+ * metadata it carries (`metadata.metadata`), sets `candidate: true`.
+ */
+function isCandidateHit(hit: RetrievalHit): boolean {
+  const meta = hit.metadata ?? {};
+  const nested = meta.metadata;
+  return (
+    meta.candidate === true ||
+    (typeof nested === 'object' && nested !== null && (nested as { candidate?: unknown }).candidate === true)
+  );
+}
+
 interface CacheEntryDoc {
   readonly recordKind: 'cache_entry';
   readonly tenantId: string;
@@ -84,6 +97,7 @@ export const retrievalKit: KitDefinition = {
   create(handles, config) {
     const cacheEnabled = config.cacheEnabled as boolean;
     const maxContextHits = config.maxContextHits as number;
+    const includeCandidatesInContext = config.includeCandidatesInContext as boolean;
 
     const bumpStats = async (
       ctx: RuntimeContext,
@@ -413,9 +427,18 @@ export const retrievalKit: KitDefinition = {
         ): Promise<readonly ContextItem[]> => {
           const query = input?.query?.trim();
           if (!query || maxContextHits <= 0) return [];
-          const res = await port.search(ctx, { query, limit: maxContextHits });
+          // review #73: unverified candidate memory (claims, consolidations) stays out of context
+          // unless configured in; an explicit retrieval.search still returns it, tagged. Fetch
+          // extra so dropping candidates does not empty the slots.
+          const res = await port.search(ctx, {
+            query,
+            limit: includeCandidatesInContext ? maxContextHits : maxContextHits * 3,
+          });
           if (res.revoked) return [];
-          return res.hits.map(
+          const hits = includeCandidatesInContext
+            ? res.hits
+            : res.hits.filter((hit) => !isCandidateHit(hit)).slice(0, maxContextHits);
+          return hits.map(
             (hit): ContextItem => ({
               id: `ret:${hit.id}`,
               source: `retrieval:${hit.source}`,

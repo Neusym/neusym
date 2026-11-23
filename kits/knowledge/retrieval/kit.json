@@ -77,6 +77,10 @@
         "type": "integer",
         "minimum": 0,
         "default": 5
+      },
+      "includeCandidatesInContext": {
+        "type": "boolean",
+        "default": false
       }
     }
   }
