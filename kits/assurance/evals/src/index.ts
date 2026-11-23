@@ -809,12 +809,14 @@ export const evalsKit: KitDefinition = {
           }
           const reason = entry.reasons.join(' ');
           const labels = [...entry.labels];
+          // One implicit signal per run, even when two scorings of the session race (review #94).
           const rec = await diagnostics.recordFeedback(ctx, {
             runId: entry.runId,
             rating: 'down',
             source: 'scorer',
             comment: reason,
             labels,
+            dedupeKey: 'implicit-session-signal',
           });
           signalsDetected.push({ runId: entry.runId, reason, labels });
           recordedFeedbackIds.push(rec.id);
