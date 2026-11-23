@@ -66,7 +66,8 @@ export const completionGateKit: KitDefinition = {
             ? await artifacts.listArtifacts(ctx, { taskId: input.taskId })
             : [];
           const evidenceArtifacts = taskArtifacts.filter((a) => a.kind === 'evidence');
-          const citedObservations = input.evidenceIds.length;
+          // review #50: distinct observations, so citing one id three times is one piece of evidence.
+          const citedObservations = new Set(input.evidenceIds).size;
 
           // 3. Enforce computed evidence unless goal explicitly opts out
           const mustProveEvidence = goal ? goal.requireEvidence !== false : true;

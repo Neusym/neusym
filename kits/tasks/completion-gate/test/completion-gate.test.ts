@@ -93,6 +93,43 @@ describe('@nsym/kit-completion-gate (standalone isolation)', () => {
     }
   });
 
+  it('review #50: citing one observation several times counts it once toward minEvidenceCount', async () => {
+    const goalsMap = new Map<string, GoalRecord>([
+      [
+        'goal-3',
+        {
+          id: 'goal-3',
+          tenantId: 'tenant-a',
+          title: 'Three sources',
+          kind: 'finite',
+          status: 'active',
+          revision: 1,
+          scope: {},
+          acceptanceCriteria: [{ id: 'c3', description: 'Three observations', minEvidenceCount: 3 }],
+          requireEvidence: true,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    ]);
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      stubPorts: { [GOALS_PORT]: stubGoals(goalsMap) },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const complete = (evidenceIds: string[]) =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { taskId: 'task-3', goalId: 'goal-3', output: 'done', evidenceIds });
+      const repeated = await complete(['obs-1', 'obs-1', 'obs-1']);
+      assert.equal(repeated.decision, 'deny');
+      assert.match(repeated.reason ?? '', /found 1/);
+      assert.equal((await complete(['obs-1', 'obs-2', 'obs-3'])).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('enforces evidence artifacts, goal status, and acceptance criteria when artifacts@1 is bound', async () => {
     const goalsMap = new Map<string, GoalRecord>([
       [
