@@ -62,7 +62,8 @@
     "listens": [
       "scope.revoked",
       "source.changed",
-      "derived.invalidated"
+      "derived.invalidated",
+      "memory.changed"
     ]
   },
   "configSchema": {
@@ -81,6 +82,16 @@
       "includeCandidatesInContext": {
         "type": "boolean",
         "default": false
+      },
+      "cacheTtlSeconds": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 300
+      },
+      "maxCacheEntries": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 500
       }
     }
   }

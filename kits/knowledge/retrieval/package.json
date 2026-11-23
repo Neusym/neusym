@@ -17,6 +17,7 @@
     "@nsym/contract-index": "^0.1.0",
     "@nsym/contract-ingestion": "^0.1.0",
     "@nsym/contract-lineage": "^0.1.0",
+    "@nsym/contract-memory": "^0.1.0",
     "@nsym/contract-retrieval": "^0.1.0",
     "@nsym/contract-scopes": "^0.1.0"
   },

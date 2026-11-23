@@ -4,6 +4,7 @@ import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
 import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
+import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
 import {
   POINT_RETRIEVAL_SEARCH,
   RETRIEVAL_POINTS,
@@ -18,7 +19,7 @@ import memoryIndexEngine from '@nsym/engine-index-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
 import { EMPTY_CONFIG_SCHEMA } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { FakeClock, bootKitInIsolation } from '@nsym/testkit';
 import retrievalKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -240,6 +241,98 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
       });
       await h.kernel.drainEvents('tenant-a');
       assert.equal((await retrieval.getCacheStats(adminCtx)).entries, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #74: a memory claim changed or invalidated through memory@1 evicts the results that cached it', async () => {
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      // memory@1 indexes claim "claim-1" under its own document id.
+      await index.upsert([
+        { id: memoryIndexDocId('claim-1'), tenantId: 'tenant-a', kind: 'memory_claim', text: 'rollback window rule' },
+      ]);
+      const memoryEvent = async (type: string, payload: Record<string, unknown>) => {
+        await h.store.commit({
+          tenantId: 'tenant-a',
+          events: [{ type, source: 'test', traceId: ctx.traceId, payload }],
+        });
+        await h.kernel.drainEvents('tenant-a');
+      };
+
+      await retrieval.search(ctx, { query: 'rollback window' });
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 1);
+      await memoryEvent(EVENT_MEMORY_CHANGED, { claimId: 'claim-1', action: 'invalidated' });
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 0);
+
+      // Lineage names the claim id, not the index document id.
+      await retrieval.search(ctx, { query: 'rollback window' });
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 1);
+      await memoryEvent(EVENT_DERIVED_INVALIDATED, { sourceId: 'src-x', derivedIds: ['claim-1'] });
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #75: new sources clear cached results, entries expire, and the cache is bounded', async () => {
+    const clock = new FakeClock(1_700_000_000_000);
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+      kitConfig: { cacheTtlSeconds: 60, maxCacheEntries: 3 },
+      clock,
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+
+      // A search cached as empty is not served once a matching source is added.
+      assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).hits.length, 0);
+      await index.upsert([
+        { id: 'c-esc', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-esc', text: 'escalation policy' },
+      ]);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_SOURCE_CHANGED,
+            source: 'test',
+            traceId: ctx.traceId,
+            payload: { sourceId: 'src-esc', action: 'added', version: '1' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      const afterAdd = await retrieval.search(ctx, { query: 'escalation policy' });
+      assert.equal(afterAdd.fromCache, false);
+      assert.equal(afterAdd.hits.length, 1);
+
+      // Entries are reused within the TTL and recomputed after it.
+      assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).fromCache, true);
+      clock.advance(61_000);
+      assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).fromCache, false);
+
+      // At most maxCacheEntries results are kept; the oldest go first.
+      for (const q of ['alpha', 'bravo', 'charlie', 'delta']) {
+        clock.advance(1_000);
+        await retrieval.search(ctx, { query: q });
+      }
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 3);
+      assert.equal((await retrieval.search(ctx, { query: 'delta' })).fromCache, true);
+      assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).fromCache, false);
     } finally {
       await h.stop();
     }

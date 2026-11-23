@@ -21,6 +21,9 @@
       "path": "../../../contracts/lineage"
     },
     {
+      "path": "../../../contracts/memory"
+    },
+    {
       "path": "../../../contracts/retrieval"
     },
     {

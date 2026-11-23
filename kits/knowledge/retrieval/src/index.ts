@@ -11,6 +11,12 @@ import {
   type DerivedInvalidatedPayload,
 } from '@nsym/contract-lineage';
 import {
+  EVENT_MEMORY_CHANGED,
+  MEMORY_EVENTS,
+  memoryIndexDocId,
+  type MemoryChangedPayload,
+} from '@nsym/contract-memory';
+import {
   POINT_RETRIEVAL_SEARCH,
   RETRIEVAL_CONTRACT,
   RETRIEVAL_POINTS,
@@ -92,12 +98,21 @@ export const retrievalKit: KitDefinition = {
   contracts: {
     ports: [RETRIEVAL_CONTRACT, SCOPES_CONTRACT, INDEX_CONTRACT],
     points: [...EXECUTOR_POINTS, ...RETRIEVAL_POINTS],
-    events: [...SCOPES_EVENTS, ...INGESTION_EVENTS, ...LINEAGE_EVENTS],
+    events: [...SCOPES_EVENTS, ...INGESTION_EVENTS, ...LINEAGE_EVENTS, ...MEMORY_EVENTS],
   },
   create(handles, config) {
     const cacheEnabled = config.cacheEnabled as boolean;
     const maxContextHits = config.maxContextHits as number;
     const includeCandidatesInContext = config.includeCandidatesInContext as boolean;
+    // review #75: a cached result is reused for at most cacheTtlSeconds (0: until invalidated),
+    // and the tenant keeps at most maxCacheEntries results, evicting the oldest.
+    const cacheTtlMs = (config.cacheTtlSeconds as number) * 1000;
+    const maxCacheEntries = config.maxCacheEntries as number;
+    const isExpired = (ctx: RuntimeContext, entry: CacheEntryDoc): boolean => {
+      if (cacheTtlMs <= 0) return false;
+      const createdMs = Date.parse(entry.createdAt);
+      return !Number.isFinite(createdMs) || ctx.nowMs() - createdMs >= cacheTtlMs;
+    };
 
     const bumpStats = async (
       ctx: RuntimeContext,
@@ -240,7 +255,12 @@ export const retrievalKit: KitDefinition = {
 
         if (cacheEnabled && input.bypassCache !== true) {
           const cached = await store.get<CacheEntryDoc>(CACHE_COLLECTION, cacheKey);
-          if (cached && cached.data.recordKind === 'cache_entry' && cached.data.tenantId === ctx.tenantId) {
+          if (
+            cached &&
+            cached.data.recordKind === 'cache_entry' &&
+            cached.data.tenantId === ctx.tenantId &&
+            !isExpired(ctx, cached.data)
+          ) {
             await bumpStats(ctx, { hits: 1 });
             return {
               hits: cached.data.hits,
@@ -299,7 +319,7 @@ export const retrievalKit: KitDefinition = {
         await bumpStats(ctx, { misses: 1 });
 
         if (cacheEnabled) {
-          const existingDocs = await store.query<CacheEntryDoc | CacheDepDoc>(CACHE_COLLECTION, {
+          const existingDocs = await store.query<CacheEntryDoc | CacheDepDoc | CacheStatsDoc>(CACHE_COLLECTION, {
             index: 'by_tenant',
             values: [ctx.tenantId],
           });
@@ -317,6 +337,39 @@ export const retrievalKit: KitDefinition = {
           const existingEntry = existingDocs.find(
             (d): d is StoredDoc<CacheEntryDoc> => d.id === cacheKey && d.data.recordKind === 'cache_entry'
           );
+
+          // Make room for this entry: evict the oldest others (and their dependencies).
+          const otherEntries = existingDocs
+            .filter(
+              (d): d is StoredDoc<CacheEntryDoc> => d.data.recordKind === 'cache_entry' && d.id !== cacheKey
+            )
+            .sort((a, b) =>
+              a.data.createdAt < b.data.createdAt
+                ? -1
+                : a.data.createdAt > b.data.createdAt
+                  ? 1
+                  : a.id < b.id
+                    ? -1
+                    : a.id > b.id
+                      ? 1
+                      : 0
+            );
+          const evicted = new Set(
+            otherEntries
+              .slice(0, Math.max(0, otherEntries.length - (maxCacheEntries - 1)))
+              .map((d) => d.data.cacheKey)
+          );
+          if (evicted.size > 0) {
+            for (const d of existingDocs) {
+              if (d.data.recordKind === 'cache_stats' || !evicted.has(d.data.cacheKey)) continue;
+              writes.push({
+                kind: 'delete',
+                collection: CACHE_COLLECTION,
+                id: d.id,
+                expectedVersion: d.version,
+              });
+            }
+          }
           const entryDoc: CacheEntryDoc = {
             recordKind: 'cache_entry',
             tenantId: ctx.tenantId,
@@ -474,8 +527,25 @@ export const retrievalKit: KitDefinition = {
         [EVENT_SOURCE_CHANGED]: async (event, ctx) => {
           const payload = event.payload as SourceChangedPayload | undefined;
           if (!payload?.sourceId) return;
+          // review #75: a new source can match any cached query, including one cached as empty.
+          if (payload.action === 'added') {
+            await invalidateKeysByFilter(ctx);
+            return;
+          }
           if (payload.action !== 'updated' && payload.action !== 'deleted') return;
           await invalidateKeysByFilter(ctx, { sourceId: payload.sourceId });
+        },
+
+        // review #74: a claim changed through memory@1 directly (invalidated, verified, updated)
+        // evicts every result that cached it; a new claim can match any cached query.
+        [EVENT_MEMORY_CHANGED]: async (event, ctx) => {
+          const payload = event.payload as MemoryChangedPayload | undefined;
+          if (!payload?.claimId) return;
+          if (payload.action === 'added') {
+            await invalidateKeysByFilter(ctx);
+            return;
+          }
+          await invalidateKeysByFilter(ctx, { sourceId: memoryIndexDocId(payload.claimId) });
         },
 
         [EVENT_DERIVED_INVALIDATED]: async (event, ctx) => {
@@ -486,6 +556,8 @@ export const retrievalKit: KitDefinition = {
           }
           for (const derivedId of payload.derivedIds ?? []) {
             await invalidateKeysByFilter(ctx, { sourceId: derivedId });
+            // A derived memory claim is cached under its index document id (review #74).
+            await invalidateKeysByFilter(ctx, { sourceId: memoryIndexDocId(derivedId) });
           }
         },
       },
