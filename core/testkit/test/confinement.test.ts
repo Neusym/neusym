@@ -245,6 +245,24 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.deepEqual(engine.seen, [{ id: 'x', tenantId: 't1' }, { id: 'y', tenantId: 't1' }]);
       assert.throws(() => port.add(ctx, [{ id: 'z', tenantId: 't2' }]), code('CONTEXT_TENANT_MISMATCH'));
       assert.equal(engine.seen.length, 2);
+      // contract review #6: a getter that names the context's tenant to the check and another
+      // tenant afterwards reaches the engine as a copy bound to the context's tenant.
+      const shifty = (): { tenantId: string; id: string } => {
+        let reads = 0;
+        return {
+          id: 'g',
+          get tenantId() {
+            return reads++ === 0 ? 't1' : 't2';
+          },
+        };
+      };
+      assert.deepEqual(port.list(ctx, shifty()), { id: 'g', tenantId: 't1' });
+      assert.equal(port.add(ctx, [shifty()]), 1);
+      assert.deepEqual(engine.seen.at(-1), { id: 'g', tenantId: 't1' });
+      const listed = port.list(ctx, shifty()) as { tenantId: string };
+      assert.equal(listed.tenantId, 't1');
+      assert.equal(listed.tenantId, 't1', 'the engine reads a plain value, not the getter');
+      engine.seen.length = 2;
       // The context itself is checked like storeFor's.
       assert.throws(() => port.read({ ...ctx, tenantId: 't2' }, 't2', 'a'), code('CONTEXT_TENANT_MISMATCH'));
       assert.throws(() => port.read({ tenantId: 't1' } as unknown as RuntimeContext, 't1', 'a'), code('CONTEXT_NOT_ISSUED'));
