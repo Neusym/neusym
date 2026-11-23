@@ -6,6 +6,7 @@ import {
 } from '@nsym/contract-approvals';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  ACTION_OUTCOME_NOT_STARTED,
   EVENT_ACTION_COMPLETED,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
@@ -33,6 +34,23 @@ import {
   type RuntimeContext,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+
+/**
+ * A refusal raised before the tool was called: nothing happened, so a stage before this one (a
+ * write-ahead operation journal) forgets the attempt instead of recording an unknown outcome that
+ * would lock its operation key. The message and code are kept.
+ */
+function notStarted(err: unknown): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  return Object.assign(new Error(message, { cause: err }), {
+    ...(code !== undefined ? { code } : {}),
+    outcome: ACTION_OUTCOME_NOT_STARTED,
+  });
+}
 
 export const TOOL_GATEWAY_KIT: KitManifest = kitJson as KitManifest;
 
@@ -321,26 +339,35 @@ export const toolGatewayKit: KitDefinition = {
               // What executes is exactly what was authorized: the same tool and effect, and the same
               // argument values (review #3). An intercept that wants different arguments must make
               // a new call, which is authorized on its own.
+              // Every refusal before `registered.execute` is marked not started (see `notStarted`).
               if (execInput.toolName !== tool.name || execInput.effect !== tool.effect) {
-                throw new Error(
-                  `An action.execute intercept changed the call from "${tool.name}" (${tool.effect}) to "${String(execInput.toolName)}" (${String(execInput.effect)}); refused.`
+                throw notStarted(
+                  new Error(
+                    `An action.execute intercept changed the call from "${tool.name}" (${tool.effect}) to "${String(execInput.toolName)}" (${String(execInput.effect)}); refused.`
+                  )
                 );
               }
               if (stableJson(execInput.args) !== authorizedArgsJson) {
-                throw Object.assign(
-                  new Error(
-                    `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
-                  ),
-                  { code: 'ACTION_ARGS_CHANGED' }
+                throw notStarted(
+                  Object.assign(
+                    new Error(
+                      `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
+                    ),
+                    { code: 'ACTION_ARGS_CHANGED' }
+                  )
                 );
               }
               let secretValue: string | undefined;
               if (tool.credentialTarget) {
                 if (!secrets) {
-                  throw new Error(`Tool "${tool.name}" requires ${SECRETS_PORT} for "${tool.credentialTarget}".`);
+                  throw notStarted(new Error(`Tool "${tool.name}" requires ${SECRETS_PORT} for "${tool.credentialTarget}".`));
                 }
-                const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
-                secretValue = lease.secretValue;
+                try {
+                  // A refused lease (VAULT_KEY_NOT_ALLOWED, an unknown target, an unreachable vault).
+                  secretValue = (await secrets.leaseForTarget(execCtx, tool.credentialTarget)).secretValue;
+                } catch (err) {
+                  throw notStarted(err);
+                }
               }
               // The tool gets its own copy: it may change it without touching the authorized one.
               return registered.execute(structuredClone(authorizedArgs) as Record<string, unknown>, {

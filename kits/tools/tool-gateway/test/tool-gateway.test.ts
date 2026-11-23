@@ -5,6 +5,7 @@ import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   EVENT_ACTION_COMPLETED,
+  isActionNotStarted,
   POINT_ACTION_AUTHORIZE,
   TOOLS_PORT,
   type ToolsPort,
@@ -76,6 +77,87 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     assert.equal(res.status, 'ok');
     assert.equal(res.data?.header, 'Bearer [REDACTED]');
     await h.stop();
+  });
+
+  it('marks refusals before the tool ran as not started, so a write-ahead journal can forget them', async () => {
+    const seen: { code?: unknown; notStarted: boolean }[] = [];
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        if (target === 'locked') {
+          throw Object.assign(new Error(`Vault key for "${target}" is not allowed.`), { code: 'VAULT_KEY_NOT_ALLOWED' });
+        }
+        return { leaseId: 'l1', refId: 'r1', target, secretValue: 'v', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      extraKits: [
+        {
+          manifest: {
+            id: 'journal-like',
+            version: '0.1.0',
+            needs: { minLevel: 'review' },
+            provides: [],
+            requires: [],
+            optional: [],
+            owns: [],
+            collections: [],
+            runs: [],
+            contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'observe', phase: 'gate' }],
+            events: { publishes: [], listens: [] },
+            configSchema: { type: 'object', additionalProperties: false, properties: {} },
+          },
+          create: () => ({
+            intercepts: {
+              observe: async (ctx, input: { args: Record<string, unknown> }, next) => {
+                try {
+                  return await next(ctx, input);
+                } catch (err) {
+                  seen.push({ code: (err as { code?: unknown }).code, notStarted: isActionNotStarted(err) });
+                  throw err;
+                }
+              },
+            },
+          }),
+        },
+      ],
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      tools.registerTool({
+        name: 'locked_read',
+        description: 'Needs a credential the vault refuses.',
+        effect: 'read',
+        credentialTarget: 'locked',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => ({ data: {} }),
+      });
+      tools.registerTool({
+        name: 'crashing_read',
+        description: 'Starts, then fails.',
+        effect: 'read',
+        credentialTarget: 'open',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          throw new Error('upstream 500');
+        },
+      });
+      const refused = await tools.invoke(ctx, { toolName: 'locked_read', args: {} });
+      assert.deepEqual([refused.status, refused.code], ['error', 'VAULT_KEY_NOT_ALLOWED']);
+      await tools.invoke(ctx, { toolName: 'crashing_read', args: {} });
+      assert.deepEqual(seen, [
+        { code: 'VAULT_KEY_NOT_ALLOWED', notStarted: true },
+        { code: undefined, notStarted: false },
+      ]);
+    } finally {
+      await h.stop();
+    }
   });
 
   it('checks arguments with the shared JSON-schema rules, and refuses a schema it could not enforce', async () => {
