@@ -504,6 +504,8 @@ export const evalsKit: KitDefinition = {
       readonly maxJudgeCostUsd?: number;
       judgeCallsUsed: number;
       judgeCostUsed: number;
+      /** The dearest single judge call so far, reserved before the next one (review #92). */
+      maxJudgeCallCostSeen: number;
       judgeSkippedCooldown: number;
     }
 
@@ -573,6 +575,10 @@ export const evalsKit: KitDefinition = {
             };
           } else if (
             state.judgeCallsUsed >= maxJudgeCallsPerRun ||
+            // review #92: a call is only made if the dearest call so far still fits under the cap,
+            // so the cap is not overshot by the next call (the first call's cost is unknown).
+            (state.maxJudgeCostUsd !== undefined &&
+              state.judgeCostUsed + state.maxJudgeCallCostSeen > state.maxJudgeCostUsd) ||
             (state.maxJudgeCostUsd !== undefined && state.judgeCostUsed >= state.maxJudgeCostUsd)
           ) {
             scorerResult = {
@@ -597,8 +603,9 @@ export const evalsKit: KitDefinition = {
                       passed: false,
                       score: 0,
                       threshold,
-                      rationale: 'Skipped model judge due to per-case cooldown.',
+                      rationale: 'Skipped model judge due to per-case cooldown; this answer has no verdict.',
                       skipped: 'cooldown',
+                      unscored: true,
                       judgeCostUsd: 0,
                     };
             } else {
@@ -611,6 +618,7 @@ export const evalsKit: KitDefinition = {
               if (scorerResult && scorerResult.skipped !== 'no_model') {
                 state.judgeCallsUsed++;
                 state.judgeCostUsed += scorerResult.judgeCostUsd ?? 0;
+                state.maxJudgeCallCostSeen = Math.max(state.maxJudgeCallCostSeen, scorerResult.judgeCostUsd ?? 0);
                 if (judgeCooldownMs > 0) {
                   judgeCache.set(cacheKey, { atMs: shadow.nowMs(), answerHash, result: scorerResult });
                 }
@@ -624,12 +632,13 @@ export const evalsKit: KitDefinition = {
             expect: evalCase.expect,
           });
         }
-        if (scorerResult && !scorerResult.passed) {
+        if (scorerResult && !scorerResult.passed && scorerResult.unscored !== true) {
           failures.push(`scorer (${scorerResult.kind}): ${scorerResult.rationale}`);
         }
       }
 
-      const passed = deterministicPassed && (scorerResult?.passed ?? true);
+      // An unscored judge result (no verdict) leaves the attempt to its deterministic checks.
+      const passed = deterministicPassed && (scorerResult === undefined || scorerResult.unscored === true || scorerResult.passed);
       return {
         taskId: task.id,
         ...(run !== undefined ? { runId: run.id } : {}),
@@ -825,6 +834,7 @@ export const evalsKit: KitDefinition = {
           ...(options.maxJudgeCostUsd !== undefined ? { maxJudgeCostUsd: options.maxJudgeCostUsd } : {}),
           judgeCallsUsed: 0,
           judgeCostUsed: 0,
+          maxJudgeCallCostSeen: 0,
           judgeSkippedCooldown: 0,
         };
 
@@ -835,7 +845,7 @@ export const evalsKit: KitDefinition = {
           const passed = attempts.filter((a) => a.passed).length;
           const passedAll = passed === attempts.length;
           const detPassed = attempts.filter((a) => a.deterministicPassed !== false).length;
-          const scoredAttempts = attempts.filter((a) => a.scorerResult !== undefined);
+          const scoredAttempts = attempts.filter((a) => a.scorerResult !== undefined && a.scorerResult.unscored !== true);
           const costComparison = compareEvalCosts(
             attempts.map(() => evalCase.baseline),
             attempts.map((a) => a.outcome),
@@ -865,7 +875,7 @@ export const evalsKit: KitDefinition = {
         const attemptCount = allAttempts.length;
         const passedAttempts = allAttempts.filter((a) => a.passed).length;
         const detPassedAttempts = allAttempts.filter((a) => a.deterministicPassed !== false).length;
-        const allScoredAttempts = allAttempts.filter((a) => a.scorerResult !== undefined);
+        const allScoredAttempts = allAttempts.filter((a) => a.scorerResult !== undefined && a.scorerResult.unscored !== true);
         const deterministicPassRate = round(detPassedAttempts / attemptCount);
         const scoredPassRate =
           allScoredAttempts.length > 0

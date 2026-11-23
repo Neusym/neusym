@@ -186,6 +186,7 @@ export async function scoreWithModelJudge(
     `Candidate answer:\n${input.answer}`,
   ];
 
+  let spentUsd: number | undefined;
   try {
     const response = await model.propose(
       {
@@ -198,6 +199,8 @@ export async function scoreWithModelJudge(
       },
       ctx
     );
+    // review #92: the call was paid for; any result below, even a parse failure, carries its cost.
+    spentUsd = response.usage.costUsd;
     let candidate = response.structured;
     if (candidate === undefined && response.text && response.text.trim().length > 0) {
       candidate = JSON.parse(response.text);
@@ -235,6 +238,7 @@ export async function scoreWithModelJudge(
       score: 0,
       threshold,
       rationale: `Model judge failed: ${detail}`,
+      ...(spentUsd !== undefined ? { judgeCostUsd: spentUsd } : {}),
     };
   }
 }

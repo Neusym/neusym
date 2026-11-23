@@ -425,6 +425,60 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     await h.stop();
   });
 
+  it('review #90/#92: a cooldown-skipped judge is unscored, and a judge reply that fails to parse keeps its cost', async () => {
+    // #92: the judge was paid for even when its reply is not JSON.
+    const unparsable = createScriptedModel({
+      turns: [{ text: 'not json at all {', usage: { inputTokens: 20, outputTokens: 10, costUsd: 0.007 } }],
+    });
+    const parseCtx = { nowMs: () => 0 } as unknown as RuntimeContext;
+    const failed = await scoreWithModelJudge(parseCtx, unparsable, {
+      prompt: 'p',
+      answer: 'a',
+      expect: { scorer: { kind: 'model-judge' } },
+    });
+    assert.equal(failed.passed, false);
+    assert.equal(failed.judgeCostUsd, 0.007);
+
+    // #90: within the cooldown, a different answer gets no verdict; it is left unscored, not failed.
+    const world = createStubTasksAndDiagnostics();
+    const judgeModel = createScriptedModel({
+      turns: [{ structured: { pass: true, score: 0.95, rationale: 'Accurate.' }, usage: { inputTokens: 20, outputTokens: 10, costUsd: 0.005 } }],
+    });
+    const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
+    const h = await bootKitInIsolation(evalsKit, {
+      engineDefinitions: engines(),
+      extraKits: [world.stubKit],
+      stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort, [MODEL_PORT]: judgeModel },
+      kitConfig: { judgeCooldownMs: 60_000 },
+      clock,
+    });
+    try {
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      world.enqueueTurn({ text: 'Use mTLS certificates.', costUsd: 0.001 });
+      const baseTask = await world.tasksPort.createTask(ctx, { prompt: 'How do services auth?' });
+      const doneBase = await world.tasksPort.runTask(ctx, baseTask.id);
+      await evals.captureCase(ctx, {
+        suite: 'judged',
+        runId: doneBase.activeRunId!,
+        expect: { outputIncludes: ['mTLS'], correction: 'Use mTLS certificates.', scorer: { kind: 'model-judge', minScore: 0.85 } },
+      });
+
+      world.enqueueTurn({ text: 'Services use mTLS.', costUsd: 0.001 });
+      const first = await evals.runSuite(ctx, 'judged', { repeats: 1 });
+      assert.equal(first.scoredPassRate, 1);
+
+      world.enqueueTurn({ text: 'Auth is mTLS between services.', costUsd: 0.001 });
+      const second = await evals.runSuite(ctx, 'judged', { repeats: 1 });
+      assert.equal(second.judgeSkippedCooldown, 1);
+      assert.equal(second.scoredPassRate, undefined, 'an unjudged answer must not count as a failed score');
+      assert.equal(second.passRate, 1);
+      assert.equal(second.deterministicPassRate, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('auto-captures person corrections with token-overlap scorer while ignoring scorer feedback by default, and detects session signals', async () => {
     const world = createStubTasksAndDiagnostics();
     const h = await bootKitInIsolation(evalsKit, {
