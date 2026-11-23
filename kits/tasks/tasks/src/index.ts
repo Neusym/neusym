@@ -45,6 +45,7 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import {
+  compareText,
   findUnsupportedJsonSchema,
   StoreError,
   validateJsonValue,
@@ -630,7 +631,7 @@ export const tasksKit: KitDefinition = {
       async getLatestRunForTask(ctx, taskId) {
         const docs = await handles.storeFor(ctx).query<RunRecord>('runs', { index: 'by_task', values: [taskId] });
         if (docs.length === 0) return undefined;
-        const sorted = [...docs].sort((a, b) => a.data.createdAt.localeCompare(b.data.createdAt));
+        const sorted = [...docs].sort((a, b) => compareText(a.data.createdAt, b.data.createdAt));
         return sorted[sorted.length - 1]!.data;
       },
 
