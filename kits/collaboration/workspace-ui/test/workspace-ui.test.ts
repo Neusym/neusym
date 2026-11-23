@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
+import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
 import {
   EVENT_TASK_CHANGED,
   TASKS_EVENTS,
@@ -164,6 +167,152 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       const html = await ui.renderSnapshotHtml(ctxA, snapA);
       assert.ok(html.includes('&lt;script&gt;'));
       assert.equal(html.includes('<script>'), false);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('surfaces proposals, releases, and audit-ledger status with escaped action links when optional ports are loaded', async () => {
+    const proposal: ProposalRecord = {
+      id: 'prop-1',
+      agentDefName: 'assistant<img src=x>',
+      baseAgentDefId: 'assistant@v1',
+      baseVersion: 1,
+      state: 'evaluated',
+      trigger: 'on_demand',
+      tainted: false,
+      sources: [],
+      heldOutSuite: 'held-gate',
+      releaseId: 'rel-2',
+      verdict: {
+        evalRunId: 'ev-1',
+        suite: 'held-gate',
+        heldOut: true,
+        passed: true,
+        reasons: [],
+        costWarnings: [],
+        passRate: 1,
+        passAllRate: 1,
+        regressed: 0,
+        fixed: 1,
+        costRegressed: false,
+        evaluatedAt: '2026-01-01T00:05:00.000Z',
+      },
+      createdAt: '2026-01-01T00:01:00.000Z',
+      updatedAt: '2026-01-01T00:05:00.000Z',
+    };
+    const release: ReleaseRecord = {
+      id: 'rel-2',
+      name: 'assistant',
+      version: 2,
+      agentDefId: 'assistant@v2',
+      state: 'candidate',
+      minCompatibleVersion: 1,
+      createdAt: '2026-01-01T00:02:00.000Z',
+      updatedAt: '2026-01-01T00:05:00.000Z',
+    };
+
+    const proposalsStub: ProposalsPort = {
+      async draftProposal() {
+        throw new Error('read-only');
+      },
+      async getProposal() {
+        return proposal;
+      },
+      async listProposals() {
+        return [proposal];
+      },
+      async rejectProposal() {
+        throw new Error('read-only');
+      },
+    };
+    const releasesStub: ReleasesPort = {
+      async createCandidate() {
+        throw new Error('read-only');
+      },
+      async evaluateRelease() {
+        throw new Error('read-only');
+      },
+      async promote() {
+        throw new Error('read-only');
+      },
+      async rollback() {
+        throw new Error('read-only');
+      },
+      async revokeRelease() {
+        throw new Error('read-only');
+      },
+      async getRelease() {
+        return release;
+      },
+      async getActiveRelease() {
+        return undefined;
+      },
+      async listReleases() {
+        return [release];
+      },
+    };
+    let chainValid = true;
+    const auditStub: AuditPort = {
+      async listEntries() {
+        return [];
+      },
+      async getEntry() {
+        return undefined;
+      },
+      async verifyChain() {
+        return chainValid
+          ? { valid: true, count: 4 }
+          : { valid: false, count: 4, brokenAtSeq: 3, reason: 'hash mismatch <bad>' };
+      },
+      async getAnchor(ctx) {
+        if (!chainValid) throw new Error('must not call getAnchor on invalid chain');
+        return { tenantId: ctx.tenantId, seq: 4, hash: 'a'.repeat(64) };
+      },
+    };
+
+    const h = await bootKitInIsolation(workspaceUiKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: {
+        [TASKS_PORT]: stubTasks({ tasks: [], runs: [] }),
+        [PROPOSALS_PORT]: proposalsStub,
+        [RELEASES_PORT]: releasesStub,
+        [AUDIT_PORT]: auditStub,
+      },
+      extraContracts: { events: [...TASKS_EVENTS] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+
+      const snap = await ui.getWorkspaceSnapshot(ctx);
+      assert.equal(snap.counts.openProposals, 1);
+      assert.equal(snap.counts.releases, 1);
+      assert.equal(snap.counts.auditEntries, 4);
+      assert.equal(snap.proposals[0]?.id, 'prop-1');
+      assert.equal(snap.releases[0]?.id, 'rel-2');
+      assert.equal(snap.audit?.chainValid, true);
+      assert.equal(snap.audit?.latestAnchor?.seq, 4);
+
+      const html = await ui.renderSnapshotHtml(ctx, snap);
+      assert.ok(html.includes('data-section="proposals"'));
+      assert.ok(html.includes('data-section="releases"'));
+      assert.ok(html.includes('data-section="audit"'));
+      assert.ok(html.includes('POST /proposals/prop-1/reject'));
+      assert.ok(html.includes('POST /releases/rel-2/promote'));
+      assert.ok(html.includes('/audit/verify'));
+      assert.ok(html.includes('assistant&lt;img src=x&gt;'));
+      assert.equal(html.includes('<img src=x>'), false);
+
+      // Broken audit chain surfaces cleanly without throwing from getAnchor
+      chainValid = false;
+      const brokenSnap = await ui.getWorkspaceSnapshot(ctx);
+      assert.equal(brokenSnap.audit?.chainValid, false);
+      assert.equal(brokenSnap.audit?.brokenAtSeq, 3);
+      const brokenHtml = await ui.renderSnapshotHtml(ctx, brokenSnap);
+      assert.ok(brokenHtml.includes('BROKEN'));
+      assert.ok(brokenHtml.includes('hash mismatch &lt;bad&gt;'));
     } finally {
       await h.stop();
     }

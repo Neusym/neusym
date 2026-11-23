@@ -15,7 +15,10 @@
     "approvals@1",
     "operations@1",
     "diagnostics@1",
-    "telemetry@1"
+    "telemetry@1",
+    "proposals@1",
+    "releases@1",
+    "audit@1"
   ],
   "owns": [
     "ui_task_activity"

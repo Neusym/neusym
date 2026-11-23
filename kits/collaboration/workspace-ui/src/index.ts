@@ -1,4 +1,5 @@
 import { APPROVALS_CONTRACT, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { AUDIT_CONTRACT, AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_PORT,
@@ -12,6 +13,19 @@ import {
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@nsym/contract-operations';
+import {
+  PROPOSALS_CONTRACT,
+  PROPOSALS_PORT,
+  isOpenProposalState,
+  type ProposalRecord,
+  type ProposalsPort,
+} from '@nsym/contract-proposals';
+import {
+  RELEASES_CONTRACT,
+  RELEASES_PORT,
+  type ReleaseRecord,
+  type ReleasesPort,
+} from '@nsym/contract-releases';
 import {
   EVENT_TASK_CHANGED,
   TASKS_CONTRACT,
@@ -30,6 +44,7 @@ import {
 import {
   WORKSPACE_UI_CONTRACT,
   WORKSPACE_UI_PORT,
+  type WorkspaceAuditStatus,
   type WorkspaceRunView,
   type WorkspaceSnapshot,
   type WorkspaceTaskActivityRecord,
@@ -63,6 +78,9 @@ export const workspaceUiKit: KitDefinition = {
       OPERATIONS_CONTRACT,
       DIAGNOSTICS_CONTRACT,
       TELEMETRY_CONTRACT,
+      PROPOSALS_CONTRACT,
+      RELEASES_CONTRACT,
+      AUDIT_CONTRACT,
     ],
     events: [...TASKS_EVENTS],
   },
@@ -136,6 +154,9 @@ export const workspaceUiKit: KitDefinition = {
         const approvalsPort = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
         const operationsPort = handles.getPort<OperationsPort>(OPERATIONS_PORT);
         const diagnosticsPort = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        const proposalsPort = handles.getPort<ProposalsPort>(PROPOSALS_PORT);
+        const releasesPort = handles.getPort<ReleasesPort>(RELEASES_PORT);
+        const auditPort = handles.getPort<AuditPort>(AUDIT_PORT);
 
         const activityDocs = await handles
           .storeFor(ctx)
@@ -148,16 +169,34 @@ export const workspaceUiKit: KitDefinition = {
           .sort((a, b) => b.seq - a.seq)
           .slice(0, limit);
 
-        const [goals, runs, sessions, approvals, unknownOps, preparedOps] = await Promise.all([
-          goalsPort ? goalsPort.listGoals(ctx) : Promise.resolve([] as GoalRecord[]),
-          diagnosticsPort ? diagnosticsPort.listRuns(ctx, { limit }) : Promise.resolve([] as RunSummary[]),
-          diagnosticsPort
-            ? diagnosticsPort.listSessions(ctx, { limit })
-            : Promise.resolve([] as SessionSummary[]),
-          approvalsPort ? approvalsPort.listApprovals(ctx, { status: 'pending' }) : Promise.resolve([]),
-          operationsPort ? operationsPort.listOperations(ctx, { status: 'UNKNOWN' }) : Promise.resolve([]),
-          operationsPort ? operationsPort.listOperations(ctx, { status: 'PREPARED' }) : Promise.resolve([]),
-        ]);
+        const loadAuditStatus = async (): Promise<WorkspaceAuditStatus | undefined> => {
+          if (!auditPort) return undefined;
+          const verification = await auditPort.verifyChain(ctx);
+          const latestAnchor =
+            verification.valid && verification.count > 0 ? await auditPort.getAnchor(ctx) : undefined;
+          return {
+            entryCount: verification.count,
+            chainValid: verification.valid,
+            ...(latestAnchor !== undefined ? { latestAnchor } : {}),
+            ...(verification.brokenAtSeq !== undefined ? { brokenAtSeq: verification.brokenAtSeq } : {}),
+            ...(verification.reason !== undefined ? { reason: verification.reason } : {}),
+          };
+        };
+
+        const [goals, runs, sessions, approvals, unknownOps, preparedOps, allProposals, allReleases, audit] =
+          await Promise.all([
+            goalsPort ? goalsPort.listGoals(ctx) : Promise.resolve([] as GoalRecord[]),
+            diagnosticsPort ? diagnosticsPort.listRuns(ctx, { limit }) : Promise.resolve([] as RunSummary[]),
+            diagnosticsPort
+              ? diagnosticsPort.listSessions(ctx, { limit })
+              : Promise.resolve([] as SessionSummary[]),
+            approvalsPort ? approvalsPort.listApprovals(ctx, { status: 'pending' }) : Promise.resolve([]),
+            operationsPort ? operationsPort.listOperations(ctx, { status: 'UNKNOWN' }) : Promise.resolve([]),
+            operationsPort ? operationsPort.listOperations(ctx, { status: 'PREPARED' }) : Promise.resolve([]),
+            proposalsPort ? proposalsPort.listProposals(ctx) : Promise.resolve([] as ProposalRecord[]),
+            releasesPort ? releasesPort.listReleases(ctx) : Promise.resolve([] as ReleaseRecord[]),
+            loadAuditStatus(),
+          ]);
 
         const taskIds = new Set<string>(activityDocs.map((d) => d.data.taskId));
         for (const r of runs) if (r.taskId) taskIds.add(r.taskId);
@@ -173,6 +212,13 @@ export const workspaceUiKit: KitDefinition = {
         const waiting = await loadWaitingView(ctx, loadedTasks);
         const tasks = loadedTasks.slice(0, limit);
         const feedbackCount = runs.reduce((acc, r) => acc + r.feedback.up + r.feedback.down, 0);
+        const openProposals = allProposals.filter((p) => isOpenProposalState(p.state)).length;
+        const proposals = [...allProposals]
+          .sort((a, b) => (a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : a.id < b.id ? -1 : 1))
+          .slice(0, limit);
+        const releases = [...allReleases]
+          .sort((a, b) => (a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : b.version - a.version))
+          .slice(0, limit);
 
         return {
           tenantId: ctx.tenantId,
@@ -185,6 +231,9 @@ export const workspaceUiKit: KitDefinition = {
             goals: goals.length,
             runs: runs.length,
             feedback: feedbackCount,
+            openProposals,
+            releases: allReleases.length,
+            auditEntries: audit?.entryCount ?? 0,
           },
           tasks,
           recentActivity,
@@ -192,6 +241,9 @@ export const workspaceUiKit: KitDefinition = {
           runs,
           sessions,
           waiting,
+          proposals,
+          releases,
+          ...(audit !== undefined ? { audit } : {}),
         };
       },
 
@@ -257,21 +309,57 @@ export const workspaceUiKit: KitDefinition = {
         const taskRows = snapshot.tasks
           .map(
             (t) =>
-              `<tr><td>${escapeHtml(t.id)}</td><td>${escapeHtml(t.status)}</td><td>${escapeHtml(t.prompt)}</td></tr>`
+              `<tr><td><a href="/tasks/${escapeHtml(encodeURIComponent(t.id))}">${escapeHtml(t.id)}</a></td><td>${escapeHtml(t.status)}</td><td>${escapeHtml(t.prompt)}</td></tr>`
           )
           .join('');
         const runRows = snapshot.runs
           .map(
             (r) =>
-              `<tr><td>${escapeHtml(r.runId)}</td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(r.category)}</td><td>${r.feedback.up}/${r.feedback.down}</td></tr>`
+              `<tr><td><a href="/workspace/runs/${escapeHtml(encodeURIComponent(r.runId))}">${escapeHtml(r.runId)}</a></td><td>${escapeHtml(r.status)}</td><td>${escapeHtml(r.category)}</td><td>${r.feedback.up}/${r.feedback.down}</td></tr>`
           )
           .join('');
-        const waitingRows = snapshot.waiting.approvals
-          .map(
+        const waitingRows = [
+          ...snapshot.waiting.approvals.map(
             (a) =>
-              `<li>approval ${escapeHtml(a.id)}: ${escapeHtml(a.toolName)} (${escapeHtml(a.status)})</li>`
-          )
+              `<li>approval <a href="/approvals/${escapeHtml(encodeURIComponent(a.id))}">${escapeHtml(a.id)}</a>: ${escapeHtml(a.toolName)} (${escapeHtml(a.status)}) · POST <code>/approvals/${escapeHtml(encodeURIComponent(a.id))}/decide</code></li>`
+          ),
+          ...snapshot.waiting.operations.map(
+            (o) =>
+              `<li>operation ${escapeHtml(o.opKey)}: ${escapeHtml(o.toolName)} (${escapeHtml(o.status)}) · POST <code>/operations/${escapeHtml(encodeURIComponent(o.opKey))}/reconcile</code></li>`
+          ),
+        ].join('');
+        const proposalRows = snapshot.proposals
+          .map((p) => {
+            const verdict = p.verdict ? `${p.verdict.passed ? 'PASS' : 'FAIL'} (${p.verdict.suite})` : 'pending';
+            const actions = [
+              `POST /proposals/${encodeURIComponent(p.id)}/reject`,
+              ...(p.releaseId ? [`POST /releases/${encodeURIComponent(p.releaseId)}/promote`] : []),
+            ]
+              .map((act) => `<code>${escapeHtml(act)}</code>`)
+              .join(' · ');
+            return `<tr><td><a href="/proposals/${escapeHtml(encodeURIComponent(p.id))}">${escapeHtml(p.id)}</a></td><td>${escapeHtml(p.agentDefName)}@v${p.baseVersion}</td><td>${escapeHtml(p.state)}</td><td>${escapeHtml(verdict)}</td><td>${actions}</td></tr>`;
+          })
           .join('');
+        const releaseRows = snapshot.releases
+          .map((r) => {
+            const gate = r.gate ? `${r.gate.passed ? 'PASS' : 'FAIL'} (${r.gate.suite})` : '—';
+            const action =
+              r.state === 'active'
+                ? `POST /releases/rollback`
+                : `POST /releases/${encodeURIComponent(r.id)}/promote`;
+            return `<tr><td><a href="/releases/${escapeHtml(encodeURIComponent(r.id))}">${escapeHtml(r.id)}</a></td><td>${escapeHtml(r.name)}@v${r.version}</td><td>${escapeHtml(r.state)}</td><td>${escapeHtml(r.agentDefId)}</td><td>${escapeHtml(gate)}</td><td><code>${escapeHtml(action)}</code></td></tr>`;
+          })
+          .join('');
+        const auditSummary = snapshot.audit
+          ? `<p>Chain: <strong>${snapshot.audit.chainValid ? 'VALID' : 'BROKEN'}</strong> · Entries: ${snapshot.audit.entryCount}` +
+            (snapshot.audit.latestAnchor
+              ? ` · Anchor: <code>${snapshot.audit.latestAnchor.seq}:${escapeHtml(snapshot.audit.latestAnchor.hash)}</code>`
+              : '') +
+            (snapshot.audit.brokenAtSeq !== undefined
+              ? ` · Broken at seq ${snapshot.audit.brokenAtSeq}${snapshot.audit.reason ? ` (${escapeHtml(snapshot.audit.reason)})` : ''}`
+              : '') +
+            ` · <a href="/audit/verify">Verify</a> · <a href="/audit/anchor">Anchor</a></p>`
+          : '<p>Audit ledger not loaded.</p>';
 
         return [
           '<!doctype html>',
@@ -281,10 +369,13 @@ export const workspaceUiKit: KitDefinition = {
           '<main data-view="workspace-ui">',
           `<h1>Workspace ${tenant}</h1>`,
           `<p>Generated at ${generated}</p>`,
-          `<section data-section="counts">Tasks: ${snapshot.counts.tasks} | Runs: ${snapshot.counts.runs} | Waiting Approvals: ${snapshot.counts.waitingApprovals} | Open Operations: ${snapshot.counts.openOperations} | Goals: ${snapshot.counts.goals}</section>`,
+          `<section data-section="counts">Tasks: ${snapshot.counts.tasks} | Runs: ${snapshot.counts.runs} | Waiting Approvals: ${snapshot.counts.waitingApprovals} | Open Operations: ${snapshot.counts.openOperations} | Goals: ${snapshot.counts.goals} | Open Proposals: ${snapshot.counts.openProposals} | Releases: ${snapshot.counts.releases} | Audit Entries: ${snapshot.counts.auditEntries}</section>`,
           `<section data-section="tasks"><h2>Tasks</h2><table><thead><tr><th>ID</th><th>Status</th><th>Prompt</th></tr></thead><tbody>${taskRows}</tbody></table></section>`,
           `<section data-section="runs"><h2>Runs</h2><table><thead><tr><th>Run</th><th>Status</th><th>Category</th><th>Feedback</th></tr></thead><tbody>${runRows}</tbody></table></section>`,
           `<section data-section="waiting"><h2>Waiting</h2><ul>${waitingRows}</ul></section>`,
+          `<section data-section="proposals"><h2>Proposals</h2><table><thead><tr><th>ID</th><th>Definition</th><th>State</th><th>Verdict</th><th>Actions</th></tr></thead><tbody>${proposalRows}</tbody></table></section>`,
+          `<section data-section="releases"><h2>Releases</h2><table><thead><tr><th>ID</th><th>Release</th><th>State</th><th>Agent Def</th><th>Gate</th><th>Action</th></tr></thead><tbody>${releaseRows}</tbody></table></section>`,
+          `<section data-section="audit"><h2>Audit Ledger</h2>${auditSummary}</section>`,
           '</main>',
           '</body>',
           '</html>',

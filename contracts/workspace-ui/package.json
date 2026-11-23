@@ -8,9 +8,12 @@
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-approvals": "^0.1.0",
+    "@nsym/contract-audit": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-goals": "^0.1.0",
     "@nsym/contract-operations": "^0.1.0",
+    "@nsym/contract-proposals": "^0.1.0",
+    "@nsym/contract-releases": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-telemetry": "^0.1.0"
   },

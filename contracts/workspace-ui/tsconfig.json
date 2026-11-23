@@ -12,6 +12,9 @@
       "path": "../approvals"
     },
     {
+      "path": "../audit"
+    },
+    {
       "path": "../diagnostics"
     },
     {
@@ -19,6 +22,12 @@
     },
     {
       "path": "../operations"
+    },
+    {
+      "path": "../proposals"
+    },
+    {
+      "path": "../releases"
     },
     {
       "path": "../tasks"

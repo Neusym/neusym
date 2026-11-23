@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import type { ApprovalRecord } from '@nsym/contract-approvals';
+import type { AuditAnchor } from '@nsym/contract-audit';
 import type { FeedbackRecord, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
 import type { GoalRecord } from '@nsym/contract-goals';
 import type { OperationRecord } from '@nsym/contract-operations';
+import type { ProposalRecord } from '@nsym/contract-proposals';
+import type { ReleaseRecord } from '@nsym/contract-releases';
 import type { RunRecord, TaskRecord, TaskStatus } from '@nsym/contract-tasks';
 import type { TelemetrySpan } from '@nsym/contract-telemetry';
 import type { PortContract, RuntimeContext } from '@nsym/sdk';
@@ -46,6 +49,14 @@ export interface WorkspaceRunView {
   readonly activity: readonly WorkspaceTaskActivityRecord[];
 }
 
+export interface WorkspaceAuditStatus {
+  readonly entryCount: number;
+  readonly chainValid: boolean;
+  readonly latestAnchor?: AuditAnchor;
+  readonly brokenAtSeq?: number;
+  readonly reason?: string;
+}
+
 export interface WorkspaceSnapshot {
   readonly tenantId: string;
   readonly generatedAt: string;
@@ -57,6 +68,9 @@ export interface WorkspaceSnapshot {
     readonly goals: number;
     readonly runs: number;
     readonly feedback: number;
+    readonly openProposals: number;
+    readonly releases: number;
+    readonly auditEntries: number;
   };
   readonly tasks: readonly TaskRecord[];
   readonly recentActivity: readonly WorkspaceTaskActivityRecord[];
@@ -64,6 +78,9 @@ export interface WorkspaceSnapshot {
   readonly runs: readonly RunSummary[];
   readonly sessions: readonly SessionSummary[];
   readonly waiting: WorkspaceWaitingView;
+  readonly proposals: readonly ProposalRecord[];
+  readonly releases: readonly ReleaseRecord[];
+  readonly audit?: WorkspaceAuditStatus;
 }
 
 export interface WorkspaceUiPort {

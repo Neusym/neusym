@@ -12,6 +12,9 @@
       "path": "../../../contracts/approvals"
     },
     {
+      "path": "../../../contracts/audit"
+    },
+    {
       "path": "../../../contracts/diagnostics"
     },
     {
@@ -19,6 +22,12 @@
     },
     {
       "path": "../../../contracts/operations"
+    },
+    {
+      "path": "../../../contracts/proposals"
+    },
+    {
+      "path": "../../../contracts/releases"
     },
     {
       "path": "../../../contracts/tasks"
