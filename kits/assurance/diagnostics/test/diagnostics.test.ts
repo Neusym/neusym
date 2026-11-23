@@ -331,4 +331,53 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
     assert.equal(protoRun?.tools['toString']?.outcomes['constructor'], 1);
     await h.stop();
   });
+
+  it('pruneFeedback deletes old feedback records per tenant while keeping run and session summaries intact', async () => {
+    const { h, diagnostics, publish } = await bootDiagnostics();
+    const t1 = h.kernel.createContext({ tenantId: 't1', sessionId: 'ses-1' });
+    const t2 = h.kernel.createContext({ tenantId: 't2', sessionId: 'ses-2' });
+
+    await publish({ ...t1, runId: 'run-1', taskId: 'task-1' }, [
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-1', taskId: 'task-1', modelId: 'm1', inputTokens: 10, outputTokens: 5, costUsd: 0.01 } },
+      { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-1', runId: 'run-1', status: 'completed' } },
+    ]);
+    await publish({ ...t2, runId: 'run-2', taskId: 'task-2' }, [
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-2', taskId: 'task-2', modelId: 'm1', inputTokens: 10, outputTokens: 5, costUsd: 0.01 } },
+      { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-2', runId: 'run-2', status: 'completed' } },
+    ]);
+
+    const oldFb = await diagnostics.recordFeedback(t1, { runId: 'run-1', rating: 'down', comment: 'old comment', correction: 'old fix' });
+    await diagnostics.recordFeedback(t2, { runId: 'run-2', rating: 'down', comment: 't2 old comment' });
+
+    h.clock.advance(10 * 24 * 60 * 60 * 1000);
+    const recentFb = await diagnostics.recordFeedback(t1, { runId: 'run-1', rating: 'up', comment: 'recent comment' });
+
+    const res = await diagnostics.pruneFeedback!(t1, { olderThanDays: 5 });
+    assert.equal(res.removed, 1);
+    assert.equal(res.kept, 1);
+
+    // Only the recent feedback record survives for t1; t2 is untouched
+    const t1Remaining = await diagnostics.listFeedback(t1, 'run-1');
+    assert.deepStrictEqual(
+      t1Remaining.map((f) => f.id),
+      [recentFb.id]
+    );
+    assert.notEqual(t1Remaining[0]?.id, oldFb.id);
+    assert.equal((await diagnostics.listFeedback(t2, 'run-2')).length, 1);
+
+    // Run and session summaries (including aggregate feedback counts) remain completely intact
+    const runSummary = await diagnostics.getRun(t1, 'run-1');
+    assert.ok(runSummary);
+    assert.deepStrictEqual(runSummary.feedback, { up: 1, down: 1, last: 'up' });
+    const sessionSummary = await diagnostics.getSession(t1, 'ses-1');
+    assert.ok(sessionSummary);
+    assert.deepStrictEqual(sessionSummary.feedback, { up: 1, down: 1 });
+
+    // Invalid cutoff inputs are rejected
+    await assert.rejects(() => diagnostics.pruneFeedback!(t1, {}), /requires either/);
+    await assert.rejects(() => diagnostics.pruneFeedback!(t1, { olderThanDays: -1 }), /non-negative/);
+    await assert.rejects(() => diagnostics.pruneFeedback!(t1, { beforeIso: 'invalid' }), /Invalid beforeIso/);
+    await assert.rejects(() => diagnostics.pruneFeedback!(t1, { olderThanDays: 1, beforeIso: t1.nowIso() }), /not both/);
+    await h.stop();
+  });
 });

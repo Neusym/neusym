@@ -10,6 +10,8 @@ import {
   type FailureReport,
   type FeedbackInput,
   type FeedbackRecord,
+  type PruneFeedbackOptions,
+  type PruneFeedbackResult,
   type ReportGrouping,
   type ReportRow,
   type RunCategory,
@@ -176,6 +178,27 @@ const DEDUPE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_CAS_ATTEMPTS = 5;
 const MAX_EXAMPLE_RUNS = 3;
 const NO_KEY = '(none)';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function resolvePruneCutoff(ctx: RuntimeContext, options: PruneFeedbackOptions): string {
+  if (options.beforeIso !== undefined && options.olderThanDays !== undefined) {
+    throw new Error('pruneFeedback accepts either olderThanDays or beforeIso, not both.');
+  }
+  if (options.beforeIso !== undefined) {
+    const parsed = Date.parse(options.beforeIso);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid beforeIso timestamp: "${options.beforeIso}".`);
+    }
+    return new Date(parsed).toISOString();
+  }
+  if (options.olderThanDays !== undefined) {
+    if (typeof options.olderThanDays !== 'number' || !Number.isFinite(options.olderThanDays) || options.olderThanDays < 0) {
+      throw new Error(`olderThanDays must be a non-negative finite number, got ${options.olderThanDays}.`);
+    }
+    return new Date(ctx.nowMs() - options.olderThanDays * DAY_MS).toISOString();
+  }
+  throw new Error('pruneFeedback requires either olderThanDays or beforeIso.');
+}
 
 interface StoredSummary extends RunSummary {
   kind: typeof RUN_KIND;
@@ -621,6 +644,33 @@ export const diagnosticsKit: KitDefinition = {
           )
           .slice(0, filter.limit ?? maxListedSessions)
           .map(toSession);
+      },
+
+      async pruneFeedback(ctx, options): Promise<PruneFeedbackResult> {
+        const before = resolvePruneCutoff(ctx, options);
+        const store = handles.storeFor(ctx);
+        const runDocs = await store.query<StoredSummary>(RUNS, { index: 'by_kind', values: [RUN_KIND] });
+        let removed = 0;
+        let kept = 0;
+        for (const runDoc of runDocs) {
+          const feedbackDocs = await store.query<FeedbackRecord>(FEEDBACK, { index: 'by_run', values: [runDoc.id] });
+          for (const doc of feedbackDocs) {
+            if ((doc.data.createdAt ?? '') >= before) {
+              kept++;
+              continue;
+            }
+            try {
+              await store.commit({
+                writes: [{ kind: 'delete', collection: FEEDBACK, id: doc.id, expectedVersion: doc.version }],
+              });
+              removed++;
+            } catch (err) {
+              if (!isCasConflict(err)) throw err;
+              kept++;
+            }
+          }
+        }
+        return { before, removed, kept };
       },
     };
 
