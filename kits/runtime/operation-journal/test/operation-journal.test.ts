@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildOperationsContractCases,
+  operationParamsHash,
   OPERATIONS_PORT,
   type OperationsPort,
 } from '@nsym/contract-operations';
@@ -60,6 +61,12 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
       await tc.run();
     });
   }
+
+  it('review #17: operation parameter digests are SHA-256 of the stable JSON', () => {
+    assert.match(operationParamsHash('erp.post', { amount: 1 }), /^[0-9a-f]{64}$/);
+    assert.equal(operationParamsHash('erp.post', { b: 2, a: 1 }), operationParamsHash('erp.post', { a: 1, b: 2 }));
+    assert.notEqual(operationParamsHash('erp.post', { amount: 1 }), operationParamsHash('erp.post', { amount: 2 }));
+  });
 
   it('review #45: a call refused before it started leaves no record, so the opKey can run later', async () => {
     const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
