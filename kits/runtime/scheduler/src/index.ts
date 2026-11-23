@@ -8,6 +8,7 @@ import {
 import {
   SCHEDULER_CONTRACT,
   SCHEDULER_PORT,
+  SCHEDULER_WAIT_TOOL,
   TIMER_FIRED,
   TIMER_SIGNAL_KIND,
   type ListTimersFilter,
@@ -24,6 +25,7 @@ import {
   type FireReport,
   type TimersPort,
 } from '@nsym/contract-timers';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -32,6 +34,15 @@ export const SCHEDULER_KIT: KitManifest = kitJson as KitManifest;
 const TIMERS_COLLECTION = 'timers';
 /** The `queue@1` queue whose delayed jobs make timers fire (one job per timer, keyed by its id). */
 export const TIMER_QUEUE = 'timers';
+
+/**
+ * The id of the timer one `scheduler.wait` call parks on: one per run and model call, so the call
+ * invoked again after the task woke finds its own timer fired instead of starting another wait.
+ * Run ids are platform-issued and hold no ":", so a model's call id cannot reach another run's timer.
+ */
+function waitTimerId(runId: string, callId: string): string {
+  return `wait:${runId}:${callId}`;
+}
 
 /** Where a timer was scheduled, so its firing continues that trace one hop deeper in the event chain. */
 interface TimerOrigin {
@@ -68,7 +79,7 @@ function publicTimer(stored: StoredTimer): TimerRecord {
 export const schedulerKit: KitDefinition = {
   manifest: SCHEDULER_KIT,
   contracts: {
-    ports: [SCHEDULER_CONTRACT, TIMERS_CONTRACT, QUEUE_CONTRACT],
+    ports: [SCHEDULER_CONTRACT, TIMERS_CONTRACT, QUEUE_CONTRACT, TOOLS_CONTRACT],
     events: TASKS_EVENTS,
   },
   create(handles, config) {
@@ -76,6 +87,8 @@ export const schedulerKit: KitDefinition = {
     const leaseMs = config.leaseMs as number;
     const maxAttempts = config.maxAttempts as number;
     const retryAfterMs = config.retryAfterMs as number;
+    const waitTool = config.waitTool as boolean;
+    const maxWaitSeconds = config.maxWaitSeconds as number;
     const issueContext = handles.issueContext;
     if (!issueContext) {
       throw new Error('scheduler fires timers under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
@@ -278,8 +291,75 @@ export const schedulerKit: KitDefinition = {
       },
     };
 
+    /**
+     * `scheduler.wait` (config `waitTool`): an agent pauses its own run, to check something again
+     * later. The call parks the run on a timer the way a commit parks on its approval; when the timer
+     * fires the task wakes, the harness invokes the call again, and it answers `elapsed`. It is a
+     * `read`: it changes nothing another run or person sees, and the paused task still spends under
+     * its budget (Z10) and stops for the kill switch when it wakes.
+     */
+    const registerWaitTool = (): void => {
+      const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
+      if (!tools || tools.getTool(SCHEDULER_WAIT_TOOL)) return;
+      tools.registerTool({
+        name: SCHEDULER_WAIT_TOOL,
+        description: 'Pause this task for a number of seconds, then continue (for example, to check something again later).',
+        effect: 'read',
+        inputSchema: {
+          type: 'object',
+          required: ['seconds'],
+          additionalProperties: false,
+          properties: {
+            seconds: { type: 'integer', minimum: 1, maximum: maxWaitSeconds },
+          },
+        },
+        async execute(args, env) {
+          const ctx = env.ctx;
+          if ((ctx.mode ?? 'live') !== 'live') {
+            return { untrusted: false, data: { status: 'skipped', reason: 'Waiting is skipped outside live mode.' } };
+          }
+          if (ctx.taskId === undefined || ctx.runId === undefined || env.callId === undefined) {
+            return {
+              untrusted: false,
+              data: {
+                status: 'denied',
+                code: 'TASK_RUN_REQUIRED',
+                reason: `${SCHEDULER_WAIT_TOOL} pauses a task's run, so it is called from a model's turn in one.`,
+              },
+            };
+          }
+          const timerId = waitTimerId(ctx.runId, env.callId);
+          const earlier = await scheduler.getTimer(ctx, timerId);
+          if (earlier !== undefined && earlier.status !== 'scheduled') {
+            return {
+              untrusted: false,
+              data: {
+                status: earlier.status === 'fired' ? 'elapsed' : earlier.status,
+                timerId,
+                ...(earlier.firedAt !== undefined ? { elapsedAt: earlier.firedAt } : {}),
+              },
+            };
+          }
+          // Scheduling an id that exists returns that timer, so a call invoked again before it fired
+          // parks on the same one.
+          const timer = await scheduler.scheduleTimer(ctx, {
+            id: timerId,
+            delayMs: (args.seconds as number) * 1000,
+            taskId: ctx.taskId,
+            purpose: 'agent-wait',
+          });
+          return {
+            untrusted: false,
+            data: { status: 'waiting', timerId, dueAt: new Date(timer.dueAtMs).toISOString() },
+            wait: { kind: TIMER_SIGNAL_KIND, ref: timer.id },
+          };
+        },
+      });
+    };
+
     return {
       ports: { [SCHEDULER_PORT]: scheduler, [TIMERS_PORT]: timers },
+      ...(waitTool ? { start: registerWaitTool } : {}),
     };
   },
 };

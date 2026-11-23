@@ -11,7 +11,9 @@
   "requires": [
     "queue@1"
   ],
-  "optional": [],
+  "optional": [
+    "tools@1"
+  ],
   "requests": {
     "contextIssuer": true
   },
@@ -78,6 +80,17 @@
         "type": "integer",
         "minimum": 0,
         "default": 1000
+      },
+      "waitTool": {
+        "description": "Registers the scheduler.wait tool (with tools@1 loaded): an agent pauses its own run for a number of seconds, and the run goes on when the timer fires.",
+        "type": "boolean",
+        "default": false
+      },
+      "maxWaitSeconds": {
+        "description": "The longest pause scheduler.wait accepts.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 604800
       }
     }
   }

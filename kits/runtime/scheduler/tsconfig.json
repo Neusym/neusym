@@ -12,6 +12,7 @@
     { "path": "../../../contracts/scheduler" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/timers" },
+    { "path": "../../../contracts/tools" },
     { "path": "../../tasks/tasks" },
     { "path": "../../../engines/store/memory" },
     { "path": "../../../engines/bus/inproc" },
