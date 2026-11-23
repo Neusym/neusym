@@ -7,6 +7,8 @@ import {
   isEffectAllowedAtLevel,
   levelContractRules,
   phaseSocketKey,
+  REDACTED,
+  redactSecrets,
   StoreError,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -218,5 +220,16 @@ describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
       const expected = createHash('sha256').update(sample, 'utf8').digest('hex');
       assert.equal(sha256Hex(sample), expected, `mismatch for sample of length ${sample.length}`);
     }
+  });
+
+  it('review #65: redacts overlapping and nested secrets without leaving a fragment', () => {
+    // Two leased secrets overlap in the text: neither "GHI" nor "ABC" may survive.
+    assert.equal(redactSecrets('key=ABCDEFGHI;', ['ABCDEF', 'DEFGHI']), `key=${REDACTED};`);
+    // A secret inside a longer one, and overlapping repeats of one secret.
+    assert.equal(redactSecrets('x-tok-123-x', ['tok', 'x-tok-123']), `${REDACTED}-x`);
+    assert.equal(redactSecrets('aaaa', ['aaa']), REDACTED);
+    // Separate occurrences are each replaced; unrelated text and empty secrets are untouched.
+    assert.equal(redactSecrets('s1 and s1s1', ['s1', '']), `${REDACTED} and ${REDACTED}${REDACTED}`);
+    assert.equal(redactSecrets('nothing here', ['secret']), 'nothing here');
   });
 });

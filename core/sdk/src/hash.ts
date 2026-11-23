@@ -63,16 +63,37 @@ export function collectStrings(value: unknown, out: string[] = [], seen = new We
 export const REDACTED = '[REDACTED]';
 
 /**
- * Replaces every occurrence of each of `secrets` in `text` with `REDACTED`, longest first, so a
- * secret that contains a shorter one is replaced whole instead of leaving its remainder in the text.
+ * Replaces every occurrence of each of `secrets` in `text` with `REDACTED`. Occurrences are found in
+ * the original text and overlapping ones are merged into one replaced span, so a secret that
+ * contains, or overlaps, another is never left partly visible (review #65: replacing "ABCDEF" first
+ * used to leave "GHI" of an overlapping "DEFGHI"). Separate occurrences, adjacent or not, are each
+ * replaced.
  */
 export function redactSecrets(text: string, secrets: Iterable<string>): string {
-  const ordered = [...new Set(secrets)].filter((s) => s.length > 0).sort((a, b) => b.length - a.length);
-  let out = text;
-  for (const secret of ordered) {
-    if (out.includes(secret)) out = out.split(secret).join(REDACTED);
+  const spans: [number, number][] = [];
+  for (const secret of new Set(secrets)) {
+    if (secret.length === 0) continue;
+    for (let i = text.indexOf(secret); i !== -1; i = text.indexOf(secret, i + 1)) {
+      spans.push([i, i + secret.length]);
+    }
   }
-  return out;
+  if (spans.length === 0) return text;
+  spans.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  let out = '';
+  let cursor = 0;
+  let k = 0;
+  while (k < spans.length) {
+    const [start] = spans[k]!;
+    let end = spans[k]![1];
+    k++;
+    while (k < spans.length && spans[k]![0] < end) {
+      end = Math.max(end, spans[k]![1]);
+      k++;
+    }
+    out += text.slice(cursor, start) + REDACTED;
+    cursor = end;
+  }
+  return out + text.slice(cursor);
 }
 
 const SHA256_K = new Uint32Array([
