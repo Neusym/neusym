@@ -1,6 +1,6 @@
 # Tenant-bound engine facades for kits (review #2)
 
-Status: phase 1 (kernel and SDK) and phase 2 for every tenant-bearing engine (index, queue, telemetry, notifier, blobs) are done. Left: the tenant-free engines (`runner@1`, `model@1`, `vault@1`) and phase 3.
+Status: done. Every engine kits use declares a `tenantBinding`, and the kernel refuses to hand kits an engine port without one.
 
 ## Problem
 
@@ -50,7 +50,8 @@ Each engine contract declares, per member, how the tenant is bound:
 - `{ "arg": n }`: positional tenant id parameter, which must be the context's tenant.
 - `{ "arg": n, "field": "f" }`: an object argument (absent counts as `{}`) whose field `f` must be the context's tenant and is set to it when absent. This covers filters (`listNotices`, `listJobs`): a kit can never list across tenants.
 - `{ "arg": n, "field": "f", "each": true }`: an array argument, every element bound that way.
-- `"none"`: tenant-free (`model.propose`, `runner.exec`, `identity.verify*`, `vault.redact`). Called as `method(ctx, ...args)` all the same, so every kit-facing engine call carries a context.
+- `"none"`: tenant-free (`runner.exec`, `vault.*`, `identity.verify*`). Called as `method(ctx, ...args)` all the same, so every kit-facing engine call carries a context.
+- `{ "ctx": n }`: the member already takes the caller's context at argument `n` (`model.propose(request, ctx)`). Its shape is unchanged, and the kernel checks that context in place.
 - `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`, and `listAllJobs`, added for worker-pool's sweep of jobs whose worker died). Only kits granted `contextIssuer` get these members. Those kits (worker-pool, scheduler) already act for every tenant, so no new grant is needed. Every other kit's facade omits them.
 
 The SDK's `KitEnginePort<T>` type turns an engine interface into its context-first kit-facing form.
