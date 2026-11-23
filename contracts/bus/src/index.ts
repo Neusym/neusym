@@ -5,6 +5,7 @@ import contractJson from '../contract.json' with { type: 'json' };
 export type {
   BusDeliveryFailure,
   BusDeliveryReport,
+  BusEventHandler,
   BusSlot,
   BusSubscription,
   EventHandler,
@@ -548,16 +549,16 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
         }),
     },
     {
-      name: 'preserves tenantId isolation when delivering events across tenants',
+      name: 'preserves tenantId isolation and passes stored events only (no forged context, §7 #10)',
       run: () =>
         withFixture(async ({ store, bus }) => {
           const seenTenants: string[] = [];
           bus.subscribe({
             consumerId: 'auditor',
             eventTypes: ['*'],
-            handler: (ev, ctx) => {
-              assert.equal(ctx.tenantId, ev.tenantId);
-              seenTenants.push(ctx.tenantId);
+            handler(ev) {
+              assert.equal(arguments.length, 1, 'bus engines must pass only the StoredEvent (kernel issues ctx)');
+              seenTenants.push(ev.tenantId);
             },
           });
 

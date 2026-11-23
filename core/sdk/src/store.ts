@@ -254,6 +254,23 @@ export interface ListDeliveryFailuresOptions {
   status?: DeliveryFailureStatus;
 }
 
+export interface PruneEventsOptions {
+  /** Delete events strictly older than this ISO-8601 timestamp (`occurredAt < beforeIso`). */
+  beforeIso: string;
+  /** Optional upper bound on `seq` (`seq <= beforeSeq`). */
+  beforeSeq?: number;
+}
+
+export interface PruneEventsResult {
+  readonly tenantId: string;
+  /** Number of events removed for this tenant. */
+  readonly removed: number;
+  /** Number of events still kept for this tenant after pruning. */
+  readonly kept: number;
+  /** Effective seq ceiling enforced by active consumer cursors (and `beforeSeq`), when bounded. */
+  readonly upToSeq?: number;
+}
+
 /**
  * Raw multi-tenant store kernel slot implemented by `engines/store/*`.
  */
@@ -299,6 +316,12 @@ export interface StoreSlot {
   listDeliveryFailures(options?: ListDeliveryFailuresOptions): Promise<readonly DeliveryFailureRecord[]>;
   /** Drops one failure record, retrying or dead-lettered (after a redelivery succeeded). Never moves a cursor. */
   resolveDeliveryFailure(tenantId: string, consumerId: string, seq: number): Promise<void>;
+  /**
+   * Prunes old events of one tenant (`occurredAt < beforeIso`) while preserving monotonic sequence
+   * numbers, every event not yet acked by all registered consumers, and every event referenced by an
+   * unresolved delivery failure (retrying or dead-lettered) (§7 #16).
+   */
+  pruneEvents?(tenantId: string, options: PruneEventsOptions): Promise<PruneEventsResult>;
   getRecoveryMode(): Promise<RecoveryMode>;
   setRecoveryMode(mode: RecoveryMode): Promise<void>;
   close?(): Promise<void>;

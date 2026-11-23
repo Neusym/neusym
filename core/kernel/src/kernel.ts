@@ -39,6 +39,8 @@ import type {
   PortContract,
   TenantBinding,
   ProfileManifest,
+  PruneEventsOptions,
+  PruneEventsResult,
   ReadEventsOptions,
   RuntimeContext,
   RuntimeHandles,
@@ -884,15 +886,12 @@ export class Kernel {
           ...(delivery?.startAt !== undefined ? { startAt: delivery.startAt } : {}),
           ...(delivery?.onFailure !== undefined ? { onFailure: delivery.onFailure } : {}),
           ...(delivery?.maxAttempts !== undefined ? { maxAttempts: delivery.maxAttempts } : {}),
-          handler: async (ev, deliveryCtx) => {
-            // The bus engine builds a plain context; the kernel binds it to the event's tenant and
-            // actor and continues the event's run, task, span, mode, session and capture, so what a
-            // handler commits stays linked to the work that caused it and keeps no more than that
-            // work allowed. What it commits names this event as its cause and sits one hop deeper.
+          handler: async (ev) => {
+            // §7 #10: bus engines deliver the stored event only; the kernel alone issues the
+            // handler's context, bound to the event's tenant and actor and continuing the event's
+            // run, task, span, mode, session and capture. What it commits names this event as its
+            // cause and sits one hop deeper.
             const ctx = this.issueContext({
-              ...deliveryCtx,
-              // Informational, like every context's level: the kernel's own, not the bus engine's guess.
-              level: this.level,
               tenantId: ev.tenantId,
               traceId: ev.traceId,
               runId: ev.runId,
@@ -901,9 +900,14 @@ export class Kernel {
               actorId: ev.actorId,
               causationId: ev.id,
               eventDepth: (ev.depth ?? 0) + 1,
-              mode: ev.mode ?? deliveryCtx.mode,
+              mode: ev.mode ?? 'live',
               sessionId: ev.sessionId,
               capture: ev.capture,
+              level: this.level,
+              nowMs: () => this.options.clock.nowMs(),
+              nowIso: () => this.options.clock.nowIso(),
+              nextId: (prefix?: string) => this.options.ids.next(prefix),
+              sleep: (ms: number) => this.sleep(ms),
             });
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
@@ -1272,6 +1276,21 @@ export class Kernel {
     while (this.activeDeliveries.size > 0) {
       await Promise.all([...this.activeDeliveries]);
     }
+  }
+
+  /**
+   * Prunes old events of one tenant (`occurredAt < beforeIso`) while preserving monotonic sequence
+   * numbers, every event ahead of any registered consumer cursor, and every event referenced by an
+   * unresolved delivery failure (§7 #16). Host-only.
+   */
+  async pruneEvents(tenantId: string, options: PruneEventsOptions): Promise<PruneEventsResult> {
+    if (!tenantId || tenantId.trim().length === 0) {
+      throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to prune events.');
+    }
+    if (!this.store.pruneEvents) {
+      throw new Error('The bound store@1 engine does not support pruneEvents.');
+    }
+    return this.store.pruneEvents(tenantId, options);
   }
 
   /**

@@ -1,7 +1,14 @@
 import type { RuntimeContext } from './context.js';
 import type { ConsumerStartAt, StoredEvent } from './store.js';
 
+/** Kit-level event listener signature: the kernel always issues and binds `ctx` before invoking a kit. */
 export type EventHandler = (event: StoredEvent, ctx: RuntimeContext) => Promise<void> | void;
+
+/**
+ * Bus-engine subscription callback signature (§7 #10): bus engines deliver the stored event only;
+ * the kernel alone issues and binds the handler's `RuntimeContext`.
+ */
+export type BusEventHandler = (event: StoredEvent) => Promise<void> | void;
 
 /** Listening to `*` delivers every event type a kit may see. */
 export const EVENT_WILDCARD = '*' as const;
@@ -23,7 +30,7 @@ export interface BusSubscription {
   consumerId: string;
   /** Event types to receive, or `['*']` to receive every event. */
   eventTypes: readonly string[];
-  handler: EventHandler;
+  handler: BusEventHandler;
   /** Where this consumer starts the first time a store sees it (default `beginning`). */
   startAt?: ConsumerStartAt;
   /** What a handler failure does (default `block`). */
