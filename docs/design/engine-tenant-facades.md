@@ -74,7 +74,7 @@ Two engines cannot be bound with their current methods. Both change in place (do
    - `telemetry@1`: observability, workspace-ui;
    - `notifier@1`: approvals (after its API change);
    - `blobs@1`: artifacts, sandbox, simulation (after its API change);
-   - `runner@1`, `model@1`, `vault@1`: `"none"` bindings, call sites gain `ctx`.
+   - `runner@1`, `vault@1`: `"none"` bindings, call sites gain `ctx`. `model@1` binds its context in place instead (`propose` as `{ "ctx": 1 }`, `pricing` as `{ "ctx": 0 }`), so the kernel checks the context the engine receives.
 3. **Flip the default.** An engine contract without a `tenantBinding` can no longer be handed to kits (`PORT_TENANT_BINDING_UNDECLARED`). The raw-argument facades are removed, and ARCHITECTURE §7 Invariant 4 covers engine ports too.
 
 ## What stays out of scope
