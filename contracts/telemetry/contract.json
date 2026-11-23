@@ -16,5 +16,6 @@
     "recordEvent",
     "recordCost",
     "readSpans"
-  ]
+  ],
+  "readMembers": ["readSpans"]
 }
