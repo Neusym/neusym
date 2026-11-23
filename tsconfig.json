@@ -263,6 +263,9 @@
       "path": "./engines/identity/local-token"
     },
     {
+      "path": "./engines/identity/oidc"
+    },
+    {
       "path": "./kits/collaboration/delegation"
     },
     {
