@@ -3,7 +3,7 @@ import { describe, it } from 'node:test';
 import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
@@ -97,6 +97,16 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
     assert.equal(blocked.status, 'error');
     assert.equal(blocked.code, CIRCUIT_OPEN_CODE);
     assert.equal(unkeyedCalls, 2);
+    // review #45: the breaker's refusal says nothing ran, so a journal can drop its record.
+    await assert.rejects(
+      h.kernel.runIntercepts(
+        POINT_ACTION_EXECUTE,
+        ctx,
+        { toolName: 'unkeyed_draft', effect: 'draft', args: { succeed: true } },
+        async () => ({ untrusted: false, data: {} })
+      ),
+      (err: unknown) => isActionNotStarted(err) && (err as { code?: unknown }).code === CIRCUIT_OPEN_CODE
+    );
 
     // After quarantineMs, half-open probe runs and resets breaker
     h.clock.advance(5_000);

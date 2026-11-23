@@ -6,7 +6,12 @@ import {
 import { IDENTITY_CONTRACT } from '@nsym/contract-identity';
 import { QUEUE_CONTRACT, QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_POINTS, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import {
+  ACTION_OUTCOME_NOT_STARTED,
+  TOOLS_POINTS,
+  type ActionExecuteInput,
+  type ActionExecuteOutput,
+} from '@nsym/contract-tools';
 import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -118,7 +123,8 @@ export const resilienceKit: KitDefinition = {
               new Error(
                 `Circuit breaker for tool "${input.toolName}" is open until ${existing.data.openUntilMs}.`
               ),
-              { code: CIRCUIT_OPEN_CODE, retryable: false }
+              // Nothing ran: an operation journal may drop its write-ahead record (review #45).
+              { code: CIRCUIT_OPEN_CODE, retryable: false, outcome: ACTION_OUTCOME_NOT_STARTED }
             );
           }
 
