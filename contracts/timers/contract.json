@@ -1,0 +1,9 @@
+{
+  "port": "timers@1",
+  "kind": "kit",
+  "audience": "host",
+  "rules": [],
+  "hasContractSuite": false,
+  "description": "Host-only: fires every tenant's due timers, each in its own tenant, as the host's loop ticks.",
+  "capabilities": []
+}

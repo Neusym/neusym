@@ -1,0 +1,18 @@
+{
+  "name": "@nsym/contract-timers",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Host-only port that fires every tenant's due timers.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  }
+}
