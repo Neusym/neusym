@@ -46,7 +46,7 @@ export interface ParsedArgs {
 }
 
 /** Flags that never take a value. */
-const SWITCHES = new Set(['json', 'full', 'shadow', 'failures', 'redeliver', 'watch']);
+const SWITCHES = new Set(['json', 'full', 'shadow', 'failures', 'redeliver', 'watch', 'held-out']);
 
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
 const MAX_WORK_ROUNDS = 50;
@@ -70,9 +70,9 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   feedback: { values: ['task', 'comment', 'correction', 'label', 'source'], switches: ['json'] },
   'eval:capture': {
     values: ['suite', 'run', 'task', 'name', 'expect-includes', 'expect-excludes', 'expect-status', 'max-steps'],
-    switches: ['json'],
+    switches: ['held-out', 'json'],
   },
-  'eval:run': { values: ['repeats', 'session'], switches: ['json'] },
+  'eval:run': { values: ['repeats', 'session', 'agent-def'], switches: ['json'] },
   'eval:list': { values: [], switches: ['json'] },
   'eval:prune': { values: ['days'], switches: ['json'] },
   events: {
@@ -498,11 +498,13 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
       ...(maxSteps !== undefined ? { maxSteps } : {}),
     };
     const name = one(args, 'name');
+    const heldOut = args.switches.has('held-out');
     const evalCase = await evals.captureCase(ctx, {
       suite,
       ...(runId !== undefined ? { runId } : {}),
       ...(taskId !== undefined ? { taskId } : {}),
       ...(name !== undefined ? { name } : {}),
+      ...(heldOut ? { heldOut: true } : {}),
       ...(Object.keys(expect).length > 0 ? { expect } : {}),
     });
     if (args.switches.has('json')) return json(evalCase);
@@ -524,12 +526,16 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
   }
   if (sub === 'run') {
     const suite = args.positionals[0];
-    if (suite === undefined) throw new Error('Usage: nsym eval run <dir> <suite> [--repeats k]');
+    if (suite === undefined) throw new Error('Usage: nsym eval run <dir> <suite> [--repeats k] [--agent-def id]');
     const repeats = positiveInt(args, 'repeats');
+    const agentDefId = one(args, 'agent-def');
     // The replays share one session, so `nsym session` shows the whole eval run.
     const sessionId = one(args, 'session') ?? session.newSessionId();
     const runCtx = session.newContext(sessionId !== undefined ? { sessionId } : {});
-    const result = await evals.runSuite(runCtx, suite, repeats !== undefined ? { repeats } : {});
+    const result = await evals.runSuite(runCtx, suite, {
+      ...(repeats !== undefined ? { repeats } : {}),
+      ...(agentDefId !== undefined ? { agentDefId } : {}),
+    });
     const deliveryFailures = (await session.flushEvents()).failures ?? [];
     const exitCode = result.regressed > 0 ? 1 : 0;
     return args.switches.has('json')

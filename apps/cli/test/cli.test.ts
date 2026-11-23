@@ -3,12 +3,14 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import type { EvalRunReport, EvalSuiteSummary } from '@nsym/contract-evals';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import type { StoredEvent } from '@nsym/sdk';
 import { executeCommand, openWorkspace, planWorkspaceDir, runCli, type WorkspaceSession } from '../src/index.js';
+import { renderEvalReport, renderSuites } from '../src/render.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
@@ -586,5 +588,78 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('supports eval capture --held-out, eval run --agent-def, and renders held-out/scorer/cost summaries', async () => {
+    const session = await openWorkspace(demoDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: {
+        model: {
+          turns: [{ text: 'answer v1' }],
+        },
+      },
+    });
+    try {
+      const run = await executeCommand(session, 'run', ['Check item']);
+      assert.equal(run.exitCode, 0, run.stdout);
+      const runId = /run (run_\S+) ·/.exec(run.stdout)![1]!;
+
+      const cap = await executeCommand(
+        session,
+        'eval',
+        ['--suite', 'held-cli', '--run', runId, '--held-out'],
+        'capture'
+      );
+      assert.equal(cap.exitCode, 0, cap.stdout);
+
+      const suitesOut = await executeCommand(session, 'eval', [], 'list');
+      assert.match(suitesOut.stdout, /held-cli \[held-out\]/);
+
+      // Running with --agent-def surfaces AGENT_DEF_NOT_FOUND cleanly when undefined, proving flag wiring.
+      const replay = await executeCommand(session, 'eval', ['held-cli', '--agent-def', 'assistant@v99'], 'run');
+      assert.equal(replay.exitCode, 1);
+      assert.match(replay.stdout, /\[held-out\] · agent assistant@v99/);
+    } finally {
+      await session.close();
+    }
+
+    const summary: EvalSuiteSummary = { suite: 'release-gate', cases: 2, baselinePassed: 2, heldOut: true };
+    assert.match(renderSuites([summary]), /release-gate \[held-out\]/);
+
+    const report: EvalRunReport = {
+      id: 'evalrun_1',
+      suite: 'release-gate',
+      repeats: 1,
+      startedAt: '2026-11-23T00:00:00Z',
+      finishedAt: '2026-11-23T00:00:01Z',
+      cases: [],
+      passRate: 1,
+      passAllRate: 1,
+      fixed: 0,
+      regressed: 0,
+      heldOut: true,
+      agentDefId: 'assistant@v2',
+      deterministicPassRate: 1,
+      scoredPassRate: 0.9,
+      costRegressed: true,
+      costSummary: {
+        baselineCostUsd: 0.001,
+        candidateCostUsd: 0.005,
+        costDeltaUsd: 0.004,
+        costRatio: 5,
+        baselineTokens: 100,
+        candidateTokens: 300,
+        tokenDelta: 200,
+        tokenRatio: 3,
+        baselineSteps: 1,
+        candidateSteps: 2,
+        stepDelta: 1,
+        moreExpensive: true,
+        reasons: ['Average cost increased 5x'],
+      },
+    };
+    const rendered = renderEvalReport(report);
+    assert.match(rendered, /\[held-out\] · agent assistant@v2.*\[COST REGRESSION\]/);
+    assert.match(rendered, /det 100% · scored 90% · cost \$0\.0010 -> \$0\.0050 \(5x\)/);
   });
 });

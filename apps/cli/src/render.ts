@@ -191,10 +191,26 @@ export function renderReport(report: FailureReport): string {
 
 export function renderEvalReport(report: EvalRunReport): string {
   const lines = [
-    `eval ${report.id} · suite ${report.suite} · ${report.cases.length} case(s) × ${report.repeats}` +
+    `eval ${report.id} · suite ${report.suite}${report.heldOut ? ' [held-out]' : ''}` +
+      `${report.agentDefId ? ` · agent ${report.agentDefId}` : ''}` +
+      ` · ${report.cases.length} case(s) × ${report.repeats}` +
       ` · pass ${pct(report.passRate)} · pass^${report.repeats} ${pct(report.passAllRate)}` +
-      ` · ${report.fixed} fixed · ${report.regressed} regressed`,
+      ` · ${report.fixed} fixed · ${report.regressed} regressed` +
+      (report.costRegressed ? ' · [COST REGRESSION]' : ''),
   ];
+  if (report.scoredPassRate !== undefined || report.costSummary !== undefined) {
+    const details: string[] = [];
+    if (report.deterministicPassRate !== undefined) details.push(`det ${pct(report.deterministicPassRate)}`);
+    if (report.scoredPassRate !== undefined) details.push(`scored ${pct(report.scoredPassRate)}`);
+    if (report.costSummary) {
+      const c = report.costSummary;
+      details.push(
+        `cost ${usd(c.baselineCostUsd)} -> ${usd(c.candidateCostUsd)}${c.costRatio !== undefined ? ` (${c.costRatio}x)` : ''}`
+      );
+      if (c.reasons.length > 0) details.push(c.reasons.join('; '));
+    }
+    if (details.length > 0) lines.push(`  ${details.join(' · ')}`);
+  }
   for (const c of report.cases) {
     lines.push(`  ${c.verdict.padEnd(9)} ${c.name}  (${pct(c.passRate)})`);
     for (const a of c.attempts.filter((x) => !x.passed)) {
@@ -209,7 +225,7 @@ export function renderSuites(suites: readonly EvalSuiteSummary[]): string {
   return table([
     ['suite', 'cases', 'baseline passed', 'last run', 'pass', 'regressed', 'fixed'],
     ...suites.map((s) => [
-      s.suite,
+      s.heldOut ? `${s.suite} [held-out]` : s.suite,
       String(s.cases),
       String(s.baselinePassed),
       s.lastRun?.id ?? '-',
