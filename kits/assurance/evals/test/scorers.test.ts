@@ -425,6 +425,29 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     await h.stop();
   });
 
+  it('review #91: compares cost over successful runs only, and an unrecorded baseline cost is unknown, not $0', () => {
+    const ok = (costUsd: number | undefined, tokens = 100) => ({
+      status: 'completed',
+      steps: 1,
+      inputTokens: tokens,
+      outputTokens: 0,
+      ...(costUsd !== undefined ? { costUsd } : {}),
+    });
+    // A candidate that failed fast and cheaply does not pull its average under the baseline's.
+    const failedCheap = { status: 'failed', steps: 1, inputTokens: 1, outputTokens: 0, costUsd: 0.0001 };
+    const mixed = compareEvalCosts([ok(0.01)], [ok(0.03), failedCheap], 1.2);
+    assert.equal(mixed.candidateCostUsd, 0.03);
+    assert.equal(mixed.moreExpensive, true);
+
+    // A baseline captured without a cost (a scripted model) never flags a paid candidate by cost.
+    const unknownBase = compareEvalCosts([ok(undefined)], [ok(0.02)], 1.2);
+    assert.equal(unknownBase.moreExpensive, false);
+    // A baseline that really cost $0 still does.
+    assert.equal(compareEvalCosts([ok(0)], [ok(0.02)], 1.2).moreExpensive, true);
+    // No successful run on one side: nothing to compare.
+    assert.equal(compareEvalCosts([ok(0.01)], [failedCheap], 1.2).moreExpensive, false);
+  });
+
   it('review #90/#92: a cooldown-skipped judge is unscored, and a judge reply that fails to parse keeps its cost', async () => {
     // #92: the judge was paid for even when its reply is not JSON.
     const unparsable = createScriptedModel({

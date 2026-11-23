@@ -300,8 +300,15 @@ export function compareEvalCosts(
     };
   };
 
-  const base = sumMetrics(baselines);
-  const cand = sumMetrics(candidates);
+  // review #91: "same-success" cost: compare only outcomes that completed on both sides, so a run
+  // that failed cheaply (or expensively) never moves the averages.
+  const baseOk = baselines.filter((o) => o.status === 'completed');
+  const candOk = candidates.filter((o) => o.status === 'completed');
+  const comparable = baseOk.length > 0 && candOk.length > 0;
+  const base = sumMetrics(comparable ? baseOk : []);
+  const cand = sumMetrics(comparable ? candOk : []);
+  // A baseline that recorded no cost is unknown, not $0: it never makes a candidate "more expensive".
+  const baseCostKnown = comparable && baseOk.every((o) => o.costUsd !== undefined);
   const costDeltaUsd = roundNum(cand.costUsd - base.costUsd, 9);
   const tokenDelta = roundNum(cand.tokens - base.tokens, 3);
   const stepDelta = roundNum(cand.steps - base.steps, 3);
@@ -309,7 +316,9 @@ export function compareEvalCosts(
   const tokenRatio = base.tokens > 0 ? roundNum(cand.tokens / base.tokens, 4) : undefined;
 
   const reasons: string[] = [];
-  if (base.costUsd > 0 && costRatio !== undefined && costRatio >= ratioThreshold) {
+  if (!baseCostKnown) {
+    // nothing to say about cost
+  } else if (base.costUsd > 0 && costRatio !== undefined && costRatio >= ratioThreshold) {
     reasons.push(
       `Average cost increased ${costRatio}x ($${roundNum(base.costUsd, 6)} -> $${roundNum(cand.costUsd, 6)}, threshold ${ratioThreshold}x).`
     );
