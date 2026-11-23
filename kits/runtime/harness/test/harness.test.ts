@@ -785,6 +785,61 @@ describe('@nsym/kit-harness (standalone)', () => {
     await h.stop();
   });
 
+  it('review #48: the synthesis step requeues on token contention, and a truncated synthesis fails as truncated', async () => {
+    // maxSteps 1: step 0 calls a tool, step 1 is the synthesis, refused once for tokens.
+    const stubs = createStubs();
+    let synthesisDenials = 1;
+    const guard = reserveGuardKit((step) => step === 1 && synthesisDenials-- > 0);
+    const { h, ctx } = await bootHarness(
+      stubs,
+      [{ toolCalls: [{ id: 'tc1', toolName: 'ping', args: {} }] }, { text: 'Summary of what was found.' }],
+      { kitConfig: { maxSteps: 1, synthesizeOnMaxSteps: true }, extraKits: [guard] }
+    );
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+    const requeued = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.deepEqual([requeued.status, requeued.haltCode], ['queued', 'TOKENS_RESERVED']);
+    const done = await stubs.resumeTask(ctx, task.id);
+    assert.equal(done.status, 'completed');
+    await h.stop();
+
+    const stubs2 = createStubs();
+    const truncated = await bootHarness(
+      stubs2,
+      [{ toolCalls: [{ id: 'tc1', toolName: 'ping', args: {} }] }, { text: 'The summary is', finishReason: 'length' }],
+      { kitConfig: { maxSteps: 1, synthesizeOnMaxSteps: true } }
+    );
+    const task2 = await stubs2.tasksPort.createTask(truncated.ctx, { prompt: 'p' });
+    const failed = await stubs2.tasksPort.runTask(truncated.ctx, task2.id);
+    assert.deepEqual([failed.status, failed.haltCode], ['failed', 'MODEL_OUTPUT_TRUNCATED']);
+    await truncated.h.stop();
+  });
+
+  it('review #51: a step that went ahead clears its requeue count even when its model call then throws', async () => {
+    const stubs = createStubs();
+    // Step 0: refused, allowed (the model throws), refused again: a fresh run of contention.
+    const denials = [true, false, true, false];
+    const guard = reserveGuardKit((step) => step === 0 && (denials.shift() ?? false));
+    const { h, ctx } = await bootHarness(
+      stubs,
+      [
+        () => {
+          throw new Error('upstream 503');
+        },
+        { text: 'Done.' },
+      ],
+      { kitConfig: { maxTokenRequeues: 1 }, extraKits: [guard] }
+    );
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+    const first = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.deepEqual([first.status, first.requeues], ['queued', 1]);
+    await assert.rejects(stubs.resumeTask(ctx, task.id), /upstream 503/);
+    // Refused once more: one requeue in a row, not two, so maxTokenRequeues 1 still allows it.
+    const again = await stubs.resumeTask(ctx, task.id);
+    assert.deepEqual([again.status, again.haltCode, again.requeues], ['queued', 'TOKENS_RESERVED', 1]);
+    assert.equal((await stubs.resumeTask(ctx, task.id)).status, 'completed');
+    await h.stop();
+  });
+
   it('delivers each signal resolution once across resumes, tells a second identical resolution apart, and taints the run', async () => {
     const stubs = createStubs();
     const { h, ctx, model } = await bootHarness(stubs, [

@@ -1067,55 +1067,74 @@ export const harnessKit: KitDefinition = {
        * Runs one step inside `span`. Returns the task when the run ended in this step, or nothing
        * when the loop should take another step.
        */
-      const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
-        const stepCtx = span.ctx;
-        const fail = async (haltCode: string, haltReason: string): Promise<TaskRecord> => {
-          await persistUsageCheckpointBestEffort(stepCtx);
-          span.setAttributes({ outcome: 'failed' });
-          span.setError(haltCode);
-          return tasks.transitionTask(stepCtx, task.id, 'failed', { haltCode, haltReason });
-        };
+      /** Fails the task with `haltCode`, keeping the run's usage. */
+      const failStep = async (span: ActiveSpan, haltCode: string, haltReason: string): Promise<TaskRecord> => {
+        await persistUsageCheckpointBestEffort(span.ctx);
+        span.setAttributes({ outcome: 'failed' });
+        span.setError(haltCode);
+        return tasks.transitionTask(span.ctx, task.id, 'failed', { haltCode, haltReason });
+      };
 
-        // 1. Run `harness.step` guards (step budget, kill switch, release compat, plan progress)
+      /**
+       * Runs the `harness.step` guards (step budget, kill switch, release compat, plan progress) for a
+       * step, including the synthesis step (review #48). Returns `undefined` when the step may go ahead,
+       * otherwise what the task became: requeued on transient token contention, halted otherwise.
+       */
+      const checkStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
+        const stepCtx = span.ctx;
         const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step));
-        if (stepGuard.decision !== 'allow') {
-          const haltCode = stepGuard.code ?? 'STEP_DENIED';
-          if (haltCode === HALT_LEASE_LOST) {
-            span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
-            span.setError(HALT_LEASE_LOST);
-            throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
-          }
-          // Transient token-reservation contention from a concurrent sibling run: requeue with the
-          // current checkpoint intact instead of permanently halting the task, counting the requeues
-          // in the checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
-          if (haltCode === HALT_TOKENS_RESERVED) {
-            const requeues = (tokenRequeues?.step === step ? tokenRequeues.count : 0) + 1;
-            if (requeues > maxTokenRequeues) {
-              span.setAttributes({ outcome: 'halted' });
-              span.setError(HALT_REQUEUE_LIMIT_EXCEEDED);
-              return tasks.transitionTask(stepCtx, task.id, 'halted', {
-                haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
-                haltReason: `Step ${step} was refused ${requeues} times in a row because other runs held the scope's remaining tokens (limit ${maxTokenRequeues} requeues): ${stepGuard.reason ?? haltCode}`,
-              });
-            }
-            tokenRequeues = { step, count: requeues };
+        if (stepGuard.decision === 'allow') {
+          // The step went ahead: contention before it no longer counts toward the requeue limit.
+          // review #51: saved now, so a model call that throws does not leave the old count behind.
+          if (tokenRequeues !== undefined) {
+            tokenRequeues = undefined;
             await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
-            span.setAttributes({ outcome: 'requeued', haltCode, requeues });
-            return tasks.transitionTask(stepCtx, task.id, 'queued', {
-              haltCode,
-              haltReason: stepGuard.reason,
-              requeues,
+          }
+          return undefined;
+        }
+        const haltCode = stepGuard.code ?? 'STEP_DENIED';
+        if (haltCode === HALT_LEASE_LOST) {
+          span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
+          span.setError(HALT_LEASE_LOST);
+          throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
+        }
+        // Transient token-reservation contention from a concurrent sibling run: requeue with the
+        // current checkpoint intact instead of permanently halting the task, counting the requeues
+        // in the checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
+        if (haltCode === HALT_TOKENS_RESERVED) {
+          const requeues = (tokenRequeues?.step === step ? tokenRequeues.count : 0) + 1;
+          if (requeues > maxTokenRequeues) {
+            span.setAttributes({ outcome: 'halted' });
+            span.setError(HALT_REQUEUE_LIMIT_EXCEEDED);
+            return tasks.transitionTask(stepCtx, task.id, 'halted', {
+              haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+              haltReason: `Step ${step} was refused ${requeues} times in a row because other runs held the scope's remaining tokens (limit ${maxTokenRequeues} requeues): ${stepGuard.reason ?? haltCode}`,
             });
           }
-          span.setAttributes({ outcome: 'halted' });
-          span.setError(haltCode);
-          return tasks.transitionTask(stepCtx, task.id, 'halted', {
+          tokenRequeues = { step, count: requeues };
+          await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
+          span.setAttributes({ outcome: 'requeued', haltCode, requeues });
+          return tasks.transitionTask(stepCtx, task.id, 'queued', {
             haltCode,
             haltReason: stepGuard.reason,
+            requeues,
           });
         }
-        // The step went ahead: contention before it no longer counts toward the requeue limit.
-        tokenRequeues = undefined;
+        span.setAttributes({ outcome: 'halted', code: haltCode });
+        span.setError(haltCode);
+        return tasks.transitionTask(stepCtx, task.id, 'halted', {
+          haltCode,
+          haltReason: stepGuard.reason,
+        });
+      };
+
+      const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
+        const stepCtx = span.ctx;
+        const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(span, haltCode, haltReason);
+
+        // 1. Run `harness.step` guards
+        const refused = await checkStep(span);
+        if (refused) return refused;
 
         // 2. Ask the proposal-only model engine for the next proposal (recorded in `callModel`)
         const maxTokens = await remainingTokenAllowance(stepCtx);
@@ -1252,28 +1271,24 @@ export const harnessKit: KitDefinition = {
           STEP_SPAN,
           async (span): Promise<TaskRecord | undefined> => {
             const stepCtx = span.ctx;
-            const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepGuardInput(step));
-            if (stepGuard.decision !== 'allow') {
-              const haltCode = stepGuard.code ?? 'STEP_DENIED';
-              if (haltCode === HALT_LEASE_LOST) {
-                span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
-                span.setError(HALT_LEASE_LOST);
-                throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
-              }
-              span.setAttributes({ outcome: 'halted', code: haltCode });
-              span.setError(haltCode);
-              return tasks.transitionTask(stepCtx, task.id, 'halted', {
-                haltCode,
-                haltReason: stepGuard.reason,
-              });
-            }
+            // review #48: the synthesis step is a step: token contention requeues it like any other.
+            const refused = await checkStep(span);
+            if (refused) return refused;
             const maxTokens = await remainingTokenAllowance(stepCtx);
             const response = await callModel(stepCtx, {
               messages: buildSynthesisMessages(messages, maxSeenToolChars),
               ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
             });
-            if (response.finishReason === 'length' || response.toolCalls.length > 0) {
+            // review #48: a summary cut off at the token limit is a truncated answer, as in any step.
+            if (response.finishReason === 'length') {
+              return failStep(
+                span,
+                'MODEL_OUTPUT_TRUNCATED',
+                `Model "${response.modelId}" stopped at its token limit while synthesizing the final answer; the truncated summary was discarded.`
+              );
+            }
+            if (response.toolCalls.length > 0) {
               span.setAttributes({ outcome: 'synthesis_discarded' });
               return undefined;
             }
