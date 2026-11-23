@@ -80,6 +80,12 @@ export interface FailOptions {
   readonly error: string;
   /** Not leased again before this many milliseconds from now (default 0). */
   readonly retryAfterMs?: number;
+  /**
+   * The job is given back for a reason that is not a failure (the work was requeued or woken while
+   * the job was leased): this attempt is not counted, so the job is `ready` again and never `dead`
+   * for it (review #47).
+   */
+  readonly requeue?: boolean;
 }
 
 export interface ListJobsFilter {
@@ -123,7 +129,8 @@ export interface QueueEngine {
   complete<T>(lease: JobLease<T>): Promise<QueueJob<T>>;
   /**
    * Gives the job back after a failed attempt: `ready` again after `retryAfterMs`, or `dead` once it
-   * has used `maxAttempts`. Throws `LEASE_LOST` if the lease is no longer the caller's.
+   * has used `maxAttempts`. With `requeue: true` the attempt is not counted and the job is always
+   * `ready` again. Throws `LEASE_LOST` if the lease is no longer the caller's.
    */
   fail<T>(lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>>;
   getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined>;
@@ -326,6 +333,27 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           // A dead job frees its key
           assert.equal((await queue.enqueue(job('t1', 'k'))).deduplicated, false);
           assert.equal((await queue.getJob('t1', enqueued.id))?.status, 'dead');
+        }),
+    },
+    {
+      name: 'a requeued job keeps its attempts and is never dead for it (review #47)',
+      run: () =>
+        withFixture(async ({ queue, clock }) => {
+          await queue.enqueue(job('t1', 'k', { maxAttempts: 2 }));
+          // Requeued more times than maxAttempts: none of them counts.
+          for (let n = 0; n < 4; n++) {
+            const [held] = await queue.lease('work', { workerId: 'w1' });
+            assert.equal(held?.job.attempts, 1, `requeue ${n} used an attempt`);
+            const back = await queue.fail(held!, { error: 'requeued', retryAfterMs: 500, requeue: true });
+            assert.deepEqual([back.status, back.attempts], ['ready', 0]);
+            assert.deepEqual(await queue.lease('work', { workerId: 'w1' }), []);
+            clock.advance(500);
+          }
+          // Real failures still count and still end the job.
+          const [a] = await queue.lease('work', { workerId: 'w1' });
+          await queue.fail(a!, { error: 'boom 1' });
+          const [b] = await queue.lease('work', { workerId: 'w1' });
+          assert.equal((await queue.fail(b!, { error: 'boom 2' })).status, 'dead');
         }),
     },
     {
