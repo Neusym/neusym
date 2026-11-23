@@ -14,5 +14,10 @@
     "revoke",
     "redact"
   ],
-  "readMembers": ["redact"]
+  "readMembers": ["redact"],
+  "tenantBinding": {
+    "lease": "none",
+    "revoke": "none",
+    "redact": "none"
+  }
 }
