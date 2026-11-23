@@ -12,10 +12,10 @@ import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
 import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@nsym/contract-tools';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
 import cliNotifierEngine from '@nsym/engine-notifier-cli';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
@@ -437,6 +437,153 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal(replay.status, 'require_approval');
       assert.equal(replay.wait, undefined);
       assert.equal((await approvals.listApprovals(agentCtx)).length, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  /** Registers a commit tool `bank.send_payment` and returns how many payments it made. */
+  function registerPayments(tools: ToolsPort): { count: () => number } {
+    let payments = 0;
+    tools.registerTool({
+      name: 'bank.send_payment',
+      description: 'Send a payment',
+      effect: 'commit',
+      inputSchema: {
+        type: 'object',
+        required: ['to', 'amount'],
+        additionalProperties: false,
+        properties: { to: { type: 'string', minLength: 1 }, amount: { type: 'number', minimum: 1 } },
+      },
+      execute(args) {
+        payments++;
+        return { untrusted: false, data: { paymentId: `pay-${payments}`, to: args.to, amount: args.amount } };
+      },
+    });
+    return { count: () => payments };
+  }
+
+  it('an agent\'s payment waits for a person\'s approval, then its run resumes where it stopped and finishes', async () => {
+    const h = await bootCommitWorkspace({
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      turns: [
+        { toolCalls: [{ id: 'call-pay', toolName: 'bank.send_payment', args: { to: 'acme', amount: 120 } }] },
+        { text: 'Paid the acme invoice (pay-1).' },
+      ],
+    });
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const payments = registerPayments(h.kernel.requirePort<ToolsPort>(TOOLS_PORT));
+
+      // 1. The agent proposes the payment: nothing is paid, the run parks on an approval request
+      //    bound to this task and run, and a person is told.
+      const task = await tasks.createTask(agentCtx, { prompt: 'Pay the acme invoice of 120.' });
+      const parked = await tasks.runTask(agentCtx, task.id);
+      assert.equal(parked.status, 'waiting');
+      assert.equal(parked.waitingFor?.kind, 'approval');
+      const approval = await approvals.getApproval(agentCtx, parked.waitingFor!.ref);
+      assert.equal(approval?.status, 'pending');
+      assert.equal(approval?.taskId, task.id);
+      assert.equal(approval?.runId, parked.activeRunId);
+      assert.deepEqual(approval?.args, { to: 'acme', amount: 120 });
+      assert.equal(payments.count(), 0);
+      assert.deepEqual(
+        (await notifier.listNotices({ tenantId: 'tenant-a' })).map((n) => [n.kind, n.ref]),
+        [['approval_requested', approval!.id]]
+      );
+
+      // 2. A person approves; the decision wakes the task.
+      await approvals.decideApproval(approverCtx, approval!.id, { decision: 'approved' });
+      await h.kernel.drainEvents('tenant-a');
+      const woken = await tasks.getTask(agentCtx, task.id);
+      assert.equal(woken?.status, 'queued');
+      assert.equal(woken?.signal?.outcome, 'approved');
+
+      // 3. The run resumes in the same run: the approved call is paid once, answers the model's own
+      //    call, and the task completes citing it as evidence.
+      const done = await tasks.runTask(agentCtx, task.id);
+      assert.equal(done.status, 'completed');
+      assert.equal(done.output, 'Paid the acme invoice (pay-1).');
+      assert.equal(done.activeRunId, parked.activeRunId);
+      assert.equal(payments.count(), 1);
+      assert.deepEqual(done.evidenceIds, ['call-pay']);
+      const run = await tasks.getRun(agentCtx, done.activeRunId!);
+      assert.equal(run?.status, 'completed');
+      assert.equal(run?.checkpoint.tainted, false);
+      assert.equal((await approvals.getApproval(agentCtx, approval!.id))?.usedCount, 1);
+
+      // The call's outcomes are on the log: held for approval, then paid.
+      const outcomes = (await h.kernel.readEvents('tenant-a', { types: [EVENT_ACTION_COMPLETED] }))
+        .map((e) => e.payload as ActionCompletedPayload)
+        .filter((p) => p.callId === 'call-pay')
+        .map((p) => p.status);
+      assert.deepEqual(outcomes, ['require_approval', 'ok']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a rejected payment is never made: the resumed run hears the rejection and answers without paying', async () => {
+    const h = await bootCommitWorkspace({
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      turns: [
+        // One turn reads the invoice and proposes the payment: the read is answered at once, the
+        // payment waits.
+        {
+          toolCalls: [
+            { id: 'call-read', toolName: 'invoice.read', args: { invoiceId: 'INV-7' } },
+            { id: 'call-pay', toolName: 'bank.send_payment', args: { to: 'acme', amount: 9000 } },
+          ],
+        },
+        { text: 'The payment was rejected, so nothing was paid.' },
+      ],
+    });
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const payments = registerPayments(tools);
+      const model = h.kernel.requirePort<ScriptedModel>('model@1');
+      tools.registerTool({
+        name: 'invoice.read',
+        description: 'Read an invoice',
+        effect: 'read',
+        inputSchema: {
+          type: 'object',
+          required: ['invoiceId'],
+          additionalProperties: false,
+          properties: { invoiceId: { type: 'string', minLength: 1 } },
+        },
+        execute: (args) => ({ untrusted: false, data: { invoiceId: args.invoiceId, vendor: 'acme', amount: 9000 } }),
+      });
+
+      const task = await tasks.createTask(agentCtx, { prompt: 'Pay the acme invoice INV-7.' });
+      const parked = await tasks.runTask(agentCtx, task.id);
+      assert.equal(parked.status, 'waiting');
+
+      await approvals.decideApproval(approverCtx, parked.waitingFor!.ref, {
+        decision: 'rejected',
+        reason: 'Amount exceeds the purchase order',
+      });
+      await h.kernel.drainEvents('tenant-a');
+      const done = await tasks.runTask(agentCtx, task.id);
+      assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+      assert.equal(done.output, 'The payment was rejected, so nothing was paid.');
+      assert.equal(payments.count(), 0);
+
+      // The model's own call was answered with the refusal, not with a separate note, and the answer
+      // cites the invoice it read.
+      const answer = model.getCalls()[1]!.request.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call-pay');
+      const result = JSON.parse(answer!.content) as { status: string; code: string };
+      assert.equal(result.status, 'denied');
+      assert.equal(result.code, 'APPROVAL_REJECTED');
+      assert.deepEqual(done.evidenceIds, ['call-read']);
     } finally {
       await h.stop();
     }
