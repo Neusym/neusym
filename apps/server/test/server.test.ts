@@ -606,4 +606,70 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
+
+  it('review #21: a failed request never unbinds a session another request already used', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [] }, vault: { env: {} } },
+    });
+    // Bob's first request creates the session's binding, then fails after his second succeeded.
+    let failSlow!: () => void;
+    const slowFailure = new Promise<void>((resolve) => (failSlow = resolve));
+    let slowBound!: () => void;
+    const slowStarted = new Promise<void>((resolve) => (slowBound = resolve));
+    const realTasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const tasks = new Proxy(realTasks, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        if (prop !== 'createTask') return typeof value === 'function' ? value.bind(target) : value;
+        return async (ctx: Parameters<TasksPort['createTask']>[0], input: Parameters<TasksPort['createTask']>[1]) => {
+          if (input.prompt === 'slow-fail') {
+            slowBound();
+            await slowFailure;
+            throw new Error('task store unavailable');
+          }
+          return target.createTask(ctx, input);
+        };
+      },
+    });
+    const kernel = new Proxy(ws.kernel, {
+      get(target, prop, receiver) {
+        const value = Reflect.get(target, prop, receiver) as unknown;
+        if (prop === 'getPort' || prop === 'requirePort') {
+          return (port: string) => (port === TASKS_PORT ? tasks : (value as (p: string) => unknown).call(target, port));
+        }
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    const srv = createOperatorServer({
+      kernel,
+      tokens: {
+        'tok-bob': { tenantId: 'tenant-b', actorId: 'bob', roles: ['client'] },
+        'tok-eve': { tenantId: 'tenant-b', actorId: 'eve', roles: ['client'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const create = (token: string, prompt: string) =>
+        fetch(`${url}/tasks`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt, sessionId: 'sess_shared' }),
+        });
+      const first = create('tok-bob', 'slow-fail');
+      // The first request has bound the session (it is creating its task) before the second arrives.
+      await slowStarted;
+      assert.equal((await create('tok-bob', 'p')).status, 201);
+      failSlow();
+      assert.equal((await first).status >= 500, true);
+      const hijack = await create('tok-eve', 'p');
+      assert.equal(hijack.status, 403);
+      assert.equal(((await hijack.json()) as { error: string }).error, 'SESSION_OWNER_MISMATCH');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });

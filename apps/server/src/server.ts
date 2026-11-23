@@ -262,7 +262,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
   // another tenant's bindings.
   const MAX_TRACKED_SESSIONS_PER_TENANT = Math.max(1, options.maxTrackedSessionsPerTenant ?? 10_000);
-  const sessionOwners = new Map<string, Map<string, string>>();
+  // A binding is `confirmed` once a request bound to it succeeded; only an unconfirmed binding is
+  // ever released.
+  const sessionOwners = new Map<string, Map<string, { readonly actorId: string; confirmed: boolean }>>();
   // Webhook replay cache: `${source}\0${eventId}` -> seenAtMs
   const webhookSeen = new Map<string, number>();
 
@@ -305,14 +307,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   /**
-   * Binds the request to a session the caller owns and returns it with `release`, which undoes a
-   * binding this request made if the request then fails (review #21: a failed request leaves no
-   * owner behind). Minted ids are 128 random bits, never a guessable sequence.
+   * Binds the request to a session the caller owns. The request calls `confirm` once it succeeded,
+   * or `release` if it failed, which undoes a binding this request made (review #21: a failed
+   * request leaves no owner behind) unless another request on the session has since succeeded.
+   * Minted ids are 128 random bits, never a guessable sequence.
    */
   const bindSessionId = (
     principal: ServerPrincipal,
     requested?: string
-  ): { readonly sessionId: string; release(): void } => {
+  ): { readonly sessionId: string; confirm(): void; release(): void } => {
     let sessionId: string;
     if (requested === undefined || requested.trim().length === 0) {
       sessionId = `sess_${randomBytes(16).toString('hex')}`;
@@ -328,7 +331,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       sessionOwners.set(principal.tenantId, owners);
     }
     const owner = owners.get(sessionId);
-    if (owner !== undefined && owner !== principal.actorId) {
+    if (owner !== undefined && owner.actorId !== principal.actorId) {
       throw new HttpError(
         403,
         'SESSION_OWNER_MISMATCH',
@@ -341,12 +344,18 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       const oldest = owners.keys().next().value;
       if (oldest !== undefined) owners.delete(oldest);
     }
-    owners.set(sessionId, principal.actorId);
+    const binding = owner ?? { actorId: principal.actorId, confirmed: false };
+    owners.set(sessionId, binding);
     const tenantOwners = owners;
     return {
       sessionId,
+      confirm: () => {
+        binding.confirmed = true;
+      },
       release: () => {
-        if (owner === undefined && tenantOwners.get(sessionId) === principal.actorId) tenantOwners.delete(sessionId);
+        if (owner === undefined && !binding.confirmed && tenantOwners.get(sessionId) === binding) {
+          tenantOwners.delete(sessionId);
+        }
       },
     };
   };
@@ -431,7 +440,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const prompt = cfg.promptTemplate ?? `Webhook event ${eventId} from ${source}`;
     const goalId = typeof body.goalId === 'string' ? body.goalId : undefined;
     const webhookActorId = cfg.actorId ?? `webhook:${source}`;
-    const { sessionId } = bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
+    // A minted id no other request can name: there is nothing to release, so it is confirmed now.
+    const webhookSession = bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
+    webhookSession.confirm();
+    const { sessionId } = webhookSession;
 
     const ctx = kernel.createContext({
       tenantId: cfg.tenantId,
@@ -532,6 +544,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           session.release();
           throw err;
         }
+        session.confirm();
         let task = created;
         if (body.run === true) {
           task = await tasks.runTask(ctx, created.id);
