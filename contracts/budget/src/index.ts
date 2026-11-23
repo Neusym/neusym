@@ -106,10 +106,12 @@ export function reservedTokens(ledger: BudgetLedger, exceptRunId?: string): numb
  * used nor reserved for other calls. Never below 1, since a model request needs a positive limit.
  */
 export function modelCallAllowance(ledger: BudgetLedger, runId: string | undefined, step: number): number | undefined {
-  const max = ledger.limits.maxTokens;
-  if (max === undefined) return undefined;
+  // The run's reservation for this step caps the call first: it also carries a per-call ceiling on
+  // a scope without maxTokens (review #63).
   const own = runId !== undefined ? ledger.reservations?.[runId] : undefined;
   if (own !== undefined && own.step === step) return Math.max(1, own.tokens);
+  const max = ledger.limits.maxTokens;
+  if (max === undefined) return undefined;
   return Math.max(1, max - ledger.usedTokens - reservedTokens(ledger, runId));
 }
 
