@@ -157,6 +157,8 @@ export const resilienceKit: KitDefinition = {
               lastError = err;
               if (attempt < attemptsAllowed && isRetryableError(err)) {
                 lastBackoffMs = baseBackoffMs * 2 ** (attempt - 1);
+                // review #54: back off before the next try, on the kernel's clock.
+                if (lastBackoffMs > 0) await ctx.sleep?.(lastBackoffMs);
                 continue;
               }
               break;

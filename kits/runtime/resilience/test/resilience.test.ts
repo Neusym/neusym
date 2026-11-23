@@ -71,9 +71,12 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
         return { untrusted: false, data: { ok: true, attempts: readAttempts } };
       },
     });
+    const before = h.clock.nowMs();
     const readRes = await tools.invoke(ctx, { toolName: 'flaky_read', args: {} });
     assert.equal(readRes.status, 'ok');
     assert.equal(readAttempts, 3);
+    // review #54: it backed off 100ms, then 200ms, on the kernel's clock before the retries.
+    assert.equal(h.clock.nowMs() - before, 300);
 
     // 2. Unkeyed draft write is NOT retried and trips circuit breaker after 2 invocations
     let unkeyedCalls = 0;
