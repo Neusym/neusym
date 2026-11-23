@@ -4,7 +4,7 @@ import {
   type HarnessStepInput,
 } from '@nsym/contract-executor';
 import { IDENTITY_CONTRACT } from '@nsym/contract-identity';
-import { QUEUE_CONTRACT, QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { QUEUE_CONTRACT, QUEUE_PORT, type QueueKitPort } from '@nsym/contract-queue';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
@@ -71,7 +71,7 @@ export const resilienceKit: KitDefinition = {
   },
   create(handles, config) {
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
-    const queue = handles.requirePort<QueueEngine>(QUEUE_PORT);
+    const queue = handles.requirePort<QueueKitPort>(QUEUE_PORT);
     const maxRetries = typeof config.maxRetries === 'number' ? config.maxRetries : 3;
     const baseBackoffMs = typeof config.baseBackoffMs === 'number' ? config.baseBackoffMs : 250;
     const failureThreshold = typeof config.failureThreshold === 'number' ? config.failureThreshold : 3;
@@ -220,7 +220,8 @@ export const resilienceKit: KitDefinition = {
             };
           }
 
-          const leasedJobs = await queue.listJobs(taskQueue, { tenantId: ctx.tenantId, status: 'leased' });
+          // review #2: bound to the context's tenant; this kit sees no other tenant's jobs.
+          const leasedJobs = await queue.listJobs(ctx, taskQueue, { tenantId: ctx.tenantId, status: 'leased' });
           const currentJob = leasedJobs.find((j) => j.key === taskId);
           if (
             currentJob &&
