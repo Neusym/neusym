@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import type {
-  CompositionDiagnostic,
-  CompositionRule,
-  PortContract,
-  RuntimeContext,
+import {
+  checkNoMemoryInGuards,
+  type CompositionDiagnostic,
+  type CompositionRule,
+  type PortContract,
+  type RuntimeContext,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -65,41 +66,8 @@ export const Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS: CompositionRule = {
 export const Z14_NO_MEMORY_IN_GUARDS: CompositionRule = {
   id: 'Z14',
   description:
-    'Learned/candidate memory claims (memory@1) must never reach or influence any guard stage.',
-  check(plan) {
-    const diags: CompositionDiagnostic[] = [];
-    for (const kit of plan.kits) {
-      const cfg = plan.resolvedKitConfigs.get(kit.id);
-      const hasGuard = kit.contributes.some((c) => c.kind === 'guard');
-      if (hasGuard) {
-        if (kit.provides.includes(MEMORY_PORT)) {
-          diags.push({
-            rule: 'Z14',
-            severity: 'error',
-            subject: kit.id,
-            message: `Kit "${kit.id}" provides ${MEMORY_PORT} and also contributes a guard stage, violating Z14 guard isolation.`,
-          });
-        }
-        if (kit.requires.includes(MEMORY_PORT) || kit.optional.includes(MEMORY_PORT)) {
-          diags.push({
-            rule: 'Z14',
-            severity: 'error',
-            subject: kit.id,
-            message: `Guard-contributing kit "${kit.id}" declares "${MEMORY_PORT}" in requires/optional; learned memory cannot feed guard decisions (Z14).`,
-          });
-        }
-        if (cfg?.allowCandidateClaims === true) {
-          diags.push({
-            rule: 'Z14',
-            severity: 'error',
-            subject: kit.id,
-            message: `Guard-contributing kit "${kit.id}" sets allowCandidateClaims=true, which Z14 forbids.`,
-          });
-        }
-      }
-    }
-    return diags;
-  },
+    'Learned/candidate memory (memory@1, or retrieval@1 / index@1 where candidate claims are indexed) must never reach or influence any guard stage, directly or through another kit.',
+  check: checkNoMemoryInGuards,
 };
 
 export const CONTRACT_RULES: readonly CompositionRule[] = [
