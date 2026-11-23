@@ -14,5 +14,6 @@
     "get",
     "has",
     "delete"
-  ]
+  ],
+  "readMembers": ["get", "has"]
 }
