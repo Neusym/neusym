@@ -159,21 +159,66 @@ export function assertSafeMountTarget(target: string): void {
 
 const ALLOWED_ENV_TEMPLATE_NAMES = new Set(['.env.example', '.env.sample', '.env.template']);
 
+/** Credential files of common CLIs and tools, by exact (lowercased) file name (review #16). */
+const SECRET_FILE_NAMES = new Set([
+  'id_rsa',
+  'id_dsa',
+  'id_ecdsa',
+  'id_ed25519',
+  'id_ecdsa_sk',
+  'id_ed25519_sk',
+  '.npmrc',
+  '.yarnrc.yml',
+  '.pypirc',
+  '.netrc',
+  '_netrc',
+  '.git-credentials',
+  '.pgpass',
+  '.my.cnf',
+  '.htpasswd',
+  '.dockercfg',
+  'credentials.json',
+  'client_secret.json',
+  'service-account.json',
+  'kubeconfig',
+]);
+
+/** Credential files that are only secret inside a tool's own directory (`.aws/credentials`). */
+const SECRET_FILES_IN_DIR: ReadonlyArray<readonly [string, string]> = [
+  ['.aws', 'credentials'],
+  ['.aws', 'config'],
+  ['.docker', 'config.json'],
+  ['.kube', 'config'],
+  ['.ssh', 'id_rsa'],
+  ['gcloud', 'application_default_credentials.json'],
+  ['.config/gh', 'hosts.yml'],
+];
+
 /** Returns true for common credential/key filenames that must be skipped when snapshotting host trees. */
 export function isExcludedSecretFileName(relPath: string): boolean {
-  const slash = relPath.lastIndexOf('/');
-  const base = (slash >= 0 ? relPath.slice(slash + 1) : relPath).toLowerCase();
+  const lower = relPath.toLowerCase();
+  const slash = lower.lastIndexOf('/');
+  const base = slash >= 0 ? lower.slice(slash + 1) : lower;
+  const dir = slash >= 0 ? lower.slice(0, slash) : '';
   if (base === '.env') return true;
   if (base.startsWith('.env.')) return !ALLOWED_ENV_TEMPLATE_NAMES.has(base);
   if (
     base.endsWith('.pem') ||
     base.endsWith('.key') ||
     base.endsWith('.p12') ||
-    base.endsWith('.pfx')
+    base.endsWith('.pfx') ||
+    base.endsWith('.jks') ||
+    base.endsWith('.keystore') ||
+    base.endsWith('.ppk') ||
+    base.endsWith('.kdbx')
   ) {
     return true;
   }
-  return base === 'id_rsa' || base === 'id_ed25519';
+  if (SECRET_FILE_NAMES.has(base)) return true;
+  // GCP service-account keys are usually named after the account: "<project>-<hash>.json" files
+  // holding "private_key"; catch the conventional names.
+  if (base.endsWith('.json') && (base.includes('service-account') || base.includes('serviceaccount'))) return true;
+  return SECRET_FILES_IN_DIR.some(([d, f]) => base === f && (dir === d || dir.endsWith(`/${d}`)));
 }
 
 function matchSegmentWildcard(text: string, pattern: string): boolean {
