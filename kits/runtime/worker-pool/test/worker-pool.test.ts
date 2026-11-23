@@ -489,6 +489,29 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await h.stop();
   });
 
+  it('review #47: requeues do not use up attempts, so real failures still get every retry', async () => {
+    const { h, tasks, workers } = await boot([], { maxAttempts: 3, retryAfterMs: 10, maxRetryAfterMs: 10 });
+    let runs = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      runs++;
+      if (runs === 1) return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'TOKENS_RESERVED', haltReason: 'busy', requeues: 1 });
+      if (runs <= 3) throw new Error(`transient crash ${runs}`);
+      return (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const task = await tasks.createTask(ctx, { prompt: 'p' });
+    await h.kernel.drainEvents('t1');
+    // One requeue, then two crashes: with maxAttempts 3 the third real attempt still runs.
+    for (let n = 0; n < 6 && (await tasks.getTask(ctx, task.id))?.status !== 'completed'; n++) {
+      await workers.runPending();
+      await h.kernel.drainEvents('t1');
+      h.clock.advance(1_000);
+    }
+    assert.equal(runs, 4);
+    assert.equal((await tasks.getTask(ctx, task.id))?.status, 'completed');
+    await h.stop();
+  });
+
   it('a task requeued on a transient refusal keeps a job, backs off longer each time up to the ceiling, and is never failed for it', async () => {
     const { h, tasks, workers, queue } = await boot([], { maxAttempts: 2, retryAfterMs: 1_000, maxRetryAfterMs: 3_000 });
     let requeues = 0;
@@ -510,8 +533,8 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
       await h.kernel.drainEvents('t1');
       const stored = await tasks.getTask(ctx, task.id);
       assert.deepEqual([stored?.status, stored?.requeues], ['queued', n]);
-      // Exactly one open job at every moment (every second requeue uses the job's last attempt: it
-      // dies and is replaced by a fresh one, never leaving the task without a job or failing it).
+      // Exactly one open job at every moment: a requeue gives the job back without using an attempt
+      // (review #47), so it never dies for it and the task is never left without a job.
       const open = (await queue.listJobs(TASK_QUEUE)).filter((j) => j.status === 'ready' || j.status === 'leased');
       assert.equal(open.length, 1, `requeue ${n}`);
       const delay = open[0]!.availableAtMs - h.clock.nowMs();

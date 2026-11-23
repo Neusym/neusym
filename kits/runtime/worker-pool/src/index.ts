@@ -151,9 +151,11 @@ export const workerPoolKit: KitDefinition = {
       const { taskId } = held.job.payload;
       const after = await tasks().getTask(ctx, taskId);
       if (after?.status === 'queued') {
+        // review #47: a requeue is not a failed attempt; giving the job back keeps its attempts.
         await queue.fail(held, {
           error: `${REQUEUE_MARKER}${after.haltCode ?? 'woken while its job was leased'}`,
           retryAfterMs: requeueDelay(after),
+          requeue: true,
         });
         return;
       }
