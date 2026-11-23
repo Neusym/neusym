@@ -59,6 +59,7 @@ import {
   type ToolsPort,
 } from '@nsym/contract-tools';
 import {
+  compareText,
   stableHash,
   stableJson,
   StoreError,
@@ -290,7 +291,7 @@ export const harnessKit: KitDefinition = {
       return docs
         .filter((d) => d.data.kind === 'def')
         .map((d) => toAgentDefRecord(d.data))
-        .sort((a, b) => a.name.localeCompare(b.name) || a.version - b.version);
+        .sort((a, b) => compareText(a.name, b.name) || a.version - b.version);
     };
 
     const registerAgentDef = async (ctx: RuntimeContext, input: RegisterAgentDefInput): Promise<AgentDefRecord> => {
