@@ -9,7 +9,7 @@ import {
 } from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import type { KitDefinition, KitManifest } from '@nsym/sdk';
+import type { KitDefinition, KitEnginePort, KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import {
   assertZeroSecretSandboxInputs,
@@ -34,7 +34,7 @@ export const sandboxKit: KitDefinition = {
     ports: [RUNNER_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
   },
   create(handles, config) {
-    const runner = handles.requirePort<RunnerEngine>(RUNNER_PORT);
+    const runner = handles.requirePort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
     const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
     const maxExecInlineBytes = config.maxExecInlineBytes as number;
     const maxTimeoutMs = config.maxTimeoutMs as number;
@@ -144,7 +144,7 @@ export const sandboxKit: KitDefinition = {
               ...(secrets ? { redactText: (t: string) => secrets.redactText(env.ctx, t) } : {}),
             });
 
-            const result = await runner.exec({
+            const result = await runner.exec(env.ctx, {
               command,
               args: cmdArgs,
               ...(workspace !== undefined ? { workspace } : {}),
