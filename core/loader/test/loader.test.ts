@@ -107,7 +107,7 @@ describe('package specs and versions (loader)', () => {
     assert.equal(intake.id, 'intake');
     assert.equal(intake.needs.minLevel, 'review');
     assert.ok(intake.provides.includes('intake@1'));
-    assert.ok(scheduler.requires.includes('tasks@1'));
+    assert.deepEqual(scheduler.provides, ['scheduler@1', 'timers@1']);
     assert.ok(scheduler.requires.includes('queue@1'));
   });
 
