@@ -98,6 +98,14 @@ export interface ToolObservation {
   step: number;
 }
 
+export interface RunUsageSummary {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly costUsd: number;
+  readonly modelCalls: number;
+  readonly modelIds?: readonly string[];
+}
+
 /**
  * A run's progress. `tasks@1` reads only the envelope (`step`, `tainted`, `observations`); how the
  * executor resumes is its own business, kept in `executorState`.
@@ -109,6 +117,14 @@ export interface RunCheckpoint {
   tainted: boolean;
   /** Tool results seen so far, in call order: what a completion may cite as evidence. */
   observations?: readonly ToolObservation[];
+  /** Cumulative model usage and cost recorded on this run so far. */
+  usage?: RunUsageSummary;
+  /** Run manifest pinned for this run. */
+  manifestId?: string;
+  /** Agent definition pinned for this run, when loaded from `agent_defs`. */
+  agentDefId?: string;
+  /** Release id pinned for this run, when executed under an active release. */
+  releaseId?: string;
   /**
    * The executor's resume state (for example its conversation), plain JSON. Opaque to `tasks@1` and
    * to every other reader. An executor marks its state with its own format and refuses to resume
@@ -125,6 +141,7 @@ export interface TaskRecord {
   contextItems: readonly ContextItem[];
   goalId?: string;
   scopeId?: string;
+  agentDefId?: string;
   activeRunId?: string;
   output?: string;
   structuredOutput?: unknown;
@@ -205,6 +222,7 @@ export interface CreateTaskInput {
   contextItems?: readonly ContextItem[];
   goalId?: string;
   scopeId?: string;
+  agentDefId?: string;
   /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
   outputSchema?: JsonSchema;
 }
