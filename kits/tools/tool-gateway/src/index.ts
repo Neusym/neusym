@@ -24,6 +24,7 @@ import {
 import {
   StoreError,
   findUnsupportedJsonSchema,
+  stableJson,
   validateJsonValue,
   type ActionProposal,
   type JsonSchema,
@@ -277,10 +278,14 @@ export const toolGatewayKit: KitDefinition = {
         }
 
         // 2. Run 2-phase action.authorize guards (level ceiling, taint guard, tenant scope, budget, etc.)
+        // review #3: guards see one deeply frozen copy of the arguments, so no guard can change what
+        // the others (or the tool) see, and what executes is compared against exactly this copy.
+        const authorizedArgs = deepFreeze(structuredClone(request.args));
+        const authorizedArgsJson = stableJson(authorizedArgs);
         const proposal: ActionProposal = {
           toolName: tool.name,
           effect: tool.effect,
-          args: request.args,
+          args: authorizedArgs,
           opKey: request.opKey,
           goalId: request.goalId,
           goalRevision: request.goalRevision,
@@ -313,17 +318,20 @@ export const toolGatewayKit: KitDefinition = {
             ctx,
             proposal,
             async (execCtx, execInput) => {
-              // An intercept may normalize arguments, but what executes must still be what was
-              // authorized: the same tool and effect, and arguments that satisfy the tool's schema.
+              // What executes is exactly what was authorized: the same tool and effect, and the same
+              // argument values (review #3). An intercept that wants different arguments must make
+              // a new call, which is authorized on its own.
               if (execInput.toolName !== tool.name || execInput.effect !== tool.effect) {
                 throw new Error(
                   `An action.execute intercept changed the call from "${tool.name}" (${tool.effect}) to "${String(execInput.toolName)}" (${String(execInput.effect)}); refused.`
                 );
               }
-              const execArgErrors = validateJsonValue(tool.inputSchema as unknown as JsonSchema, execInput.args);
-              if (execArgErrors.length > 0) {
-                throw new Error(
-                  `Arguments changed by an action.execute intercept no longer satisfy "${tool.name}"'s input schema: ${execArgErrors.join(' ')}`
+              if (stableJson(execInput.args) !== authorizedArgsJson) {
+                throw Object.assign(
+                  new Error(
+                    `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
+                  ),
+                  { code: 'ACTION_ARGS_CHANGED' }
                 );
               }
               let secretValue: string | undefined;
@@ -334,7 +342,8 @@ export const toolGatewayKit: KitDefinition = {
                 const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
                 secretValue = lease.secretValue;
               }
-              return registered.execute(execInput.args, {
+              // The tool gets its own copy: it may change it without touching the authorized one.
+              return registered.execute(structuredClone(authorizedArgs) as Record<string, unknown>, {
                 ctx: execCtx,
                 secretValue,
                 ...(request.callId !== undefined ? { callId: request.callId } : {}),

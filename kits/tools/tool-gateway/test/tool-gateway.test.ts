@@ -177,7 +177,8 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     await h.stop();
   });
 
-  it('passes intercept-transformed args to execute, quarantines future fetchedAtMs, and validates dataContract', async () => {
+  it('review #3: executes exactly the authorized arguments, quarantines future fetchedAtMs, and validates dataContract', async () => {
+    let guardMutationRefused = false;
     const h = await bootKitInIsolation(toolGatewayKit, {
       engineDefinitions: engines(),
       extraKits: [
@@ -192,14 +193,29 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
             owns: [],
             collections: [],
             runs: [],
-            contributes: [{ point: 'action.execute', kind: 'intercept', stage: 'norm', phase: 'gate' }],
+            contributes: [
+              { point: 'action.execute', kind: 'intercept', stage: 'norm', phase: 'gate' },
+              { point: 'action.authorize', kind: 'guard', stage: 'meddle', phase: 'precheck' },
+            ],
             events: { publishes: [], listens: [] },
             configSchema: { type: 'object', additionalProperties: false, properties: {} },
           },
           create: () => ({
             intercepts: {
+              // Rewrites the arguments of calls marked "rewrite", after they were authorized.
               norm: (ctx, input: { args: Record<string, unknown> }, next) =>
-                next(ctx, { ...input, args: { ...input.args, normalized: true } }),
+                input.args.q === 'rewrite' ? next(ctx, { ...input, args: { ...input.args, q: 'rewritten' } }) : next(ctx, input),
+            },
+            guards: {
+              // A guard cannot change what the other guards and the tool see.
+              meddle: (_ctx, input: { args: Record<string, unknown> }) => {
+                try {
+                  input.args.q = 'meddled';
+                } catch {
+                  guardMutationRefused = true;
+                }
+                return { decision: 'abstain' };
+              },
             },
           }),
         },
@@ -237,7 +253,15 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
 
     const ok = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'now' } });
     assert.equal(ok.status, 'ok');
-    assert.deepEqual(seenArgs, { q: 'now', normalized: true });
+    assert.deepEqual(seenArgs, { q: 'now' });
+    assert.equal(guardMutationRefused, true, 'a guard changed the authorized arguments');
+
+    // An intercept that changes argument values after authorization is refused before the tool runs.
+    seenArgs = undefined;
+    const rewritten = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'rewrite' } });
+    assert.equal(rewritten.status, 'error');
+    assert.match(rewritten.reason ?? '', /changed the arguments/);
+    assert.equal(seenArgs, undefined);
 
     const future = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'future' } });
     assert.equal(future.status, 'quarantined');
@@ -247,8 +271,7 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     const skewed = await tools.invoke(ctx, { toolName: 'echo', args: { q: 'skew' } });
     assert.equal(skewed.status, 'ok');
 
-    // What executes must still satisfy the tool's schema: an intercept cannot smuggle in an argument
-    // the schema forbids (validation and guards ran on the original arguments).
+    // Even a schema-valid change is refused: what executes is what the guards authorized.
     let strictCalls = 0;
     tools.registerTool({
       name: 'strict',
@@ -260,10 +283,12 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
         return { data: {} };
       },
     });
-    const refused = await tools.invoke(ctx, { toolName: 'strict', args: { q: 'x' } });
+    const refused = await tools.invoke(ctx, { toolName: 'strict', args: { q: 'rewrite' } });
     assert.equal(refused.status, 'error');
-    assert.match(refused.reason ?? '', /no longer satisfy/);
+    assert.match(refused.reason ?? '', /changed the arguments/);
     assert.equal(strictCalls, 0);
+    assert.equal((await tools.invoke(ctx, { toolName: 'strict', args: { q: 'x' } })).status, 'ok');
+    assert.equal(strictCalls, 1);
 
     assert.throws(
       () =>
