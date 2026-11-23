@@ -138,7 +138,7 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     let prober!: RuntimeHandles;
     const restrictedProbe: EngineDefinition<Probe> = {
       ...probeEngine,
-      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping'] },
+      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping'], tenantBinding: { ping: 'none' } },
     };
     const h = await boot([probeKit((x) => (prober = x))], {
       engineDefinitions: new Map<string, EngineDefinition>([
@@ -148,19 +148,19 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       ]),
     });
     const port = prober.requirePort<Record<string, unknown>>(PROBE_PORT);
-    assert.equal((port.ping as () => string)(), 'pong');
+    assert.equal((port.ping as (ctx: RuntimeContext) => string)(h.kernel.createContext({ tenantId: 't1' })), 'pong');
     assert.equal(port.store, undefined, 'no raw store');
     assert.equal(port.close, undefined, 'no lifecycle close');
     assert.equal(port.fetchFn, undefined, 'no own function field like fetchFn');
     assert.equal(port.internalRead, undefined, 'no private helper outside contract.members');
     assert.ok(Object.isFrozen(port));
     assert.equal(prober.getPort(PROBE_PORT), port, 'one facade per port');
-    // Without contract.members there is no facade to fall back to: TS-private helpers are plain
-    // properties at runtime, so the kernel refuses to hand kits the engine at all.
+    // Without a tenantBinding (review #2) there is no facade either: an engine reaches kits only
+    // context-first and tenant-bound, so the kernel refuses to hand kits the engine at all.
     let proberFallback!: RuntimeHandles;
     const h2 = await boot([probeKit((x) => (proberFallback = x))]);
-    assert.throws(() => proberFallback.requirePort(PROBE_PORT), /PORT_MEMBERS_UNDECLARED|declares no "members"/);
-    assert.throws(() => proberFallback.getPort(PROBE_PORT), /declares no "members"/);
+    assert.throws(() => proberFallback.requirePort(PROBE_PORT), /PORT_TENANT_BINDING_UNDECLARED|declares no "tenantBinding"/);
+    assert.throws(() => proberFallback.getPort(PROBE_PORT), /declares no "tenantBinding"/);
     // The host still gets the engine itself
     assert.ok(h.kernel.requirePort<Probe>(PROBE_PORT).store);
     assert.throws(() => h.kernel.createContext({ tenantId: 't1', mode: 'bogus' as never }), /mode must be one of/);
@@ -187,6 +187,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       version(): string {
         return 'v1';
       }
+      ask(question: string, ctx: RuntimeContext): string {
+        return `${ctx.tenantId}: ${question}`;
+      }
     }
     let engine!: TenantProbe;
     const tenantProbe: EngineDefinition<TenantProbe> = {
@@ -194,14 +197,15 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       contract: {
         port: PROBE_PORT,
         kind: 'engine',
-        members: ['ping', 'read', 'list', 'add', 'leaseAll', 'version'],
-        readMembers: ['ping', 'read', 'list', 'version'],
+        members: ['ping', 'read', 'list', 'add', 'leaseAll', 'version', 'ask'],
+        readMembers: ['ping', 'read', 'list', 'version', 'ask'],
         tenantBinding: {
           read: { arg: 0 },
           list: { arg: 0, field: 'tenantId' },
           add: { arg: 0, field: 'tenantId', each: true },
           leaseAll: 'platform',
           version: 'none',
+          ask: { ctx: 1 },
         },
       },
       create: (env) => (engine = new TenantProbe(env.requireEngine<StoreSlot>('store@1'))),
@@ -246,6 +250,11 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.throws(() => port.read({ tenantId: 't1' } as unknown as RuntimeContext, 't1', 'a'), code('CONTEXT_NOT_ISSUED'));
       // A tenant-free member is still context-first; an unbound member is not there at all.
       assert.equal(port.version(ctx), 'v1');
+      // A member that takes the context itself keeps its shape, and the context is checked there.
+      const asker = prober.requirePort<TenantProbe>(PROBE_PORT);
+      assert.equal(asker.ask('status?', ctx), 't1: status?');
+      assert.throws(() => asker.ask('status?', { ...ctx, tenantId: 't2' }), code('CONTEXT_TENANT_MISMATCH'));
+      assert.throws(() => asker.ask('status?', { tenantId: 't1' } as unknown as RuntimeContext), code('CONTEXT_NOT_ISSUED'));
       assert.equal((port as unknown as Record<string, unknown>).ping, undefined);
       // Cross-tenant members only for a kit that may act for every tenant.
       assert.equal((port as unknown as Record<string, unknown>).leaseAll, undefined);
@@ -265,7 +274,13 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     let engine!: WritingProbe;
     const writingProbe: EngineDefinition<WritingProbe> = {
       ...(probeEngine as unknown as EngineDefinition<WritingProbe>),
-      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping', 'poke'], readMembers: ['ping'] },
+      contract: {
+        port: PROBE_PORT,
+        kind: 'engine',
+        members: ['ping', 'poke'],
+        readMembers: ['ping'],
+        tenantBinding: { ping: 'none', poke: 'none' },
+      },
       create: (env) => (engine = new WritingProbe(env.requireEngine<StoreSlot>('store@1'))),
     };
     let pinged = '';
@@ -280,12 +295,12 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       create(handles) {
         return {
           guards: {
-            only: async () => {
-              const probe = handles.requirePort<WritingProbe>(PROBE_PORT);
-              pinged = probe.ping();
+            only: async ({ ctx }: { ctx: RuntimeContext }) => {
+              const probe = handles.requirePort<KitEnginePort<WritingProbe>>(PROBE_PORT);
+              pinged = probe.ping(ctx);
               await Promise.resolve();
               try {
-                probe.poke();
+                probe.poke(ctx);
               } catch (err) {
                 guardError = err;
               }
@@ -309,7 +324,7 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.equal((guardError as { code?: unknown } | undefined)?.code, 'PHASE1_WRITE_FORBIDDEN');
       assert.equal(engine.writes, 0);
       // Outside a guard the same method works.
-      assert.equal(prober.requirePort<WritingProbe>(PROBE_PORT).poke(), 1);
+      assert.equal(prober.requirePort<KitEnginePort<WritingProbe>>(PROBE_PORT).poke(ctx), 1);
     } finally {
       await h.stop();
     }
