@@ -1,5 +1,12 @@
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
-import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerEngine } from '@nsym/contract-runner';
+import {
+  RUNNER_CONTRACT,
+  RUNNER_PORT,
+  assertSafeImageRef,
+  assertSafeRelativePath,
+  assertSafeWorkspaceName,
+  type RunnerEngine,
+} from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import type { KitDefinition, KitManifest } from '@nsym/sdk';
@@ -30,10 +37,19 @@ export const sandboxKit: KitDefinition = {
     const runner = handles.requirePort<RunnerEngine>(RUNNER_PORT);
     const blobs = handles.requirePort<BlobsEngine>(BLOBS_PORT);
     const maxExecInlineBytes = config.maxExecInlineBytes as number;
-    const defaultTimeoutMs = config.defaultTimeoutMs as number;
+    const maxTimeoutMs = config.maxTimeoutMs as number;
+    const defaultTimeoutMs = Math.min(config.defaultTimeoutMs as number, maxTimeoutMs);
     const allowedCommands = Array.isArray(config.allowedCommands)
       ? new Set(config.allowedCommands as readonly string[])
       : undefined;
+    const allowedImages = Array.isArray(config.allowedImages)
+      ? new Set(config.allowedImages as readonly string[])
+      : undefined;
+    const allowedWorkspaces = Array.isArray(config.allowedWorkspaces)
+      ? new Set(config.allowedWorkspaces as readonly string[])
+      : undefined;
+    const defaultWorkspace =
+      typeof config.defaultWorkspace === 'string' ? config.defaultWorkspace : undefined;
 
     return {
       start() {
@@ -54,14 +70,36 @@ export const sandboxKit: KitDefinition = {
               args: { type: 'array' },
               files: { type: 'object' },
               env: { type: 'object' },
-              timeoutMs: { type: 'integer', minimum: 1, maximum: 120000 },
+              timeoutMs: { type: 'integer', minimum: 1, maximum: maxTimeoutMs },
               extractPatch: { type: 'boolean' },
+              workspace: { type: 'string', minLength: 1 },
+              cwd: { type: 'string', minLength: 1 },
+              image: { type: 'string', minLength: 1 },
             },
           },
           async execute(args, env) {
             const command = args.command as string;
             if (allowedCommands && !allowedCommands.has(command)) {
               throw new Error(`Command "${command}" is not on the sandbox allowedCommands list.`);
+            }
+            const workspace =
+              typeof args.workspace === 'string' ? args.workspace : defaultWorkspace;
+            if (workspace !== undefined) {
+              assertSafeWorkspaceName(workspace);
+              if (allowedWorkspaces && !allowedWorkspaces.has(workspace)) {
+                throw new Error(`Workspace "${workspace}" is not on the sandbox allowedWorkspaces list.`);
+              }
+            }
+            const cwd = typeof args.cwd === 'string' ? args.cwd : undefined;
+            if (cwd !== undefined) {
+              assertSafeRelativePath(cwd);
+            }
+            const image = typeof args.image === 'string' ? args.image : undefined;
+            if (image !== undefined) {
+              assertSafeImageRef(image);
+              if (!allowedImages || !allowedImages.has(image)) {
+                throw new Error(`Image "${image}" is not on the sandbox allowedImages list.`);
+              }
             }
             const cmdArgs: string[] = [];
             if (Array.isArray(args.args)) {
@@ -93,6 +131,9 @@ export const sandboxKit: KitDefinition = {
               }
             }
             const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : defaultTimeoutMs;
+            if (!Number.isInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > maxTimeoutMs) {
+              throw new Error(`Sandbox timeoutMs (${timeoutMs}) exceeds configured maxTimeoutMs (${maxTimeoutMs}).`);
+            }
             const extractPatch = args.extractPatch === true;
             const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
 
@@ -106,6 +147,9 @@ export const sandboxKit: KitDefinition = {
             const result = await runner.exec({
               command,
               args: cmdArgs,
+              ...(workspace !== undefined ? { workspace } : {}),
+              ...(cwd !== undefined ? { cwd } : {}),
+              ...(image !== undefined ? { image } : {}),
               ...(files !== undefined ? { files } : {}),
               ...(execEnv !== undefined ? { env: execEnv } : {}),
               timeoutMs,
@@ -154,6 +198,7 @@ export const sandboxKit: KitDefinition = {
                 ...(stdoutBlobSha256 !== undefined ? { stdoutBlobSha256 } : {}),
                 ...(stderrBlobSha256 !== undefined ? { stderrBlobSha256 } : {}),
                 ...(patchBlobSha256 !== undefined ? { patchBlobSha256, patchPaths } : {}),
+                ...(result.patchesTruncated ? { patchesTruncated: true } : {}),
               },
             };
           },

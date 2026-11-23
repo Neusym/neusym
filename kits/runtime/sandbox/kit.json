@@ -35,12 +35,36 @@
         "minimum": 1,
         "default": 10000
       },
+      "maxTimeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 3600000,
+        "default": 120000
+      },
       "allowedCommands": {
         "type": "array",
         "items": {
           "type": "string",
           "minLength": 1
         }
+      },
+      "allowedImages": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allowedWorkspaces": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "defaultWorkspace": {
+        "type": "string",
+        "minLength": 1
       }
     }
   }
