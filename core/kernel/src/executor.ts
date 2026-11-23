@@ -1,4 +1,5 @@
 import {
+  compareText,
   EVENT_GUARD_REFUSED,
   isEffectAllowedAtLevel,
   KERNEL_EVENT_SOURCE,
@@ -63,7 +64,7 @@ function compareStages(
   a: { phaseIndex: number; kitId: string; stage: string },
   b: { phaseIndex: number; kitId: string; stage: string }
 ): number {
-  return a.phaseIndex - b.phaseIndex || a.kitId.localeCompare(b.kitId) || a.stage.localeCompare(b.stage);
+  return a.phaseIndex - b.phaseIndex || compareText(a.kitId, b.kitId) || compareText(a.stage, b.stage);
 }
 
 function isActionProposal(value: unknown): value is ActionProposal {
