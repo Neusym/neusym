@@ -602,18 +602,22 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
   };
 
   // Z5-Z8 (level policy sockets) + auto-attached port contract rules (Z9-Z13) + extraRules
+  // review #8: rules are merged by the rule itself, not its id. Two contracts may each carry their
+  // own implementation of one rule (memory@1 and policy@1 both declare Z14), and a rule from another
+  // contract or an extra rule reusing an id must never displace the one already there: every
+  // implementation runs, and identical diagnostics are merged below.
   const autoPortRules: CompositionRule[] = [];
-  const seenRuleIds = new Set<string>();
+  const seenRules = new Set<CompositionRule>();
   for (const port of portProviders.keys()) {
     const contract = portContracts.get(port);
     for (const r of contract?.rules ?? []) {
-      if (!seenRuleIds.has(r.id)) {
-        seenRuleIds.add(r.id);
+      if (!seenRules.has(r)) {
+        seenRules.add(r);
         autoPortRules.push(r);
       }
     }
   }
-  const extraFiltered = (input.extraRules ?? []).filter((r) => !seenRuleIds.has(r.id));
+  const extraFiltered = (input.extraRules ?? []).filter((r) => !seenRules.has(r));
   if (!Array.isArray(input.levelRules)) {
     throw new Error('planWorkspace needs levelRules (the level policy rules, or [] for an isolated kit test).');
   }
@@ -628,8 +632,14 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     });
   }
 
+  const seenDiags = new Set<string>();
   for (const rule of [...levelRules, ...autoPortRules, ...extraFiltered]) {
-    diags.push(...rule.check(plan));
+    for (const d of rule.check(plan)) {
+      const key = `${d.rule}\u0000${d.severity}\u0000${d.subject ?? ''}\u0000${d.message}`;
+      if (seenDiags.has(key)) continue;
+      seenDiags.add(key);
+      diags.push(d);
+    }
   }
 
   const errors = diags.filter((d) => d.severity === 'error');

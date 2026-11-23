@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  checkNoMemoryInGuards,
   EMPTY_CONFIG_SCHEMA,
+  type CompositionRule,
   type EngineManifest,
   type EventContract,
   type ExtensionPointContract,
@@ -390,5 +392,47 @@ describe('@nsym/kernel planner (Rules 1-11) and package manifest loaders', () =>
       () => plan([makeKit({ id: 'k-bad', provides: ['a@1'], capabilities: ['nope'] })], { portContracts: contracts }),
       failsWith('Z4', 'k-bad')
     );
+  });
+
+  it('review #8: two contracts with a rule of the same id both run; neither displaces the other', () => {
+    const lax: CompositionRule = { id: 'Z99', description: 'lax', check: () => [] };
+    const strict: CompositionRule = {
+      id: 'Z99',
+      description: 'strict',
+      check: (p) => p.kits.filter((k) => k.id === 'k-bad').map((k) => ({ rule: 'Z99', severity: 'error' as const, subject: k.id, message: 'refused' })),
+    };
+    const contracts = new Map<string, PortContract>([
+      ...TEST_PORT_CONTRACTS,
+      ['a@1', { port: 'a@1', kind: 'kit', capabilities: [], rules: [lax] }],
+      ['b@1', { port: 'b@1', kind: 'kit', capabilities: [], rules: [strict] }],
+    ]);
+    const kits = [
+      makeKit({ id: 'k-a', provides: ['a@1'] }),
+      makeKit({ id: 'k-b', provides: ['b@1'] }),
+      makeKit({ id: 'k-bad' }),
+    ];
+    assert.throws(() => plan(kits, { portContracts: contracts }), failsWith('Z99', 'k-bad'));
+    // Nor can an extra rule reuse the id to replace it.
+    assert.throws(() => plan(kits, { portContracts: contracts, extraRules: [lax] }), failsWith('Z99', 'k-bad'));
+  });
+
+  it('review #12: Z14 refuses a guard kit that reaches candidate memory through retrieval@1, index@1 or another kit', () => {
+    const z14: CompositionRule = { id: 'Z14', description: 'z14', check: checkNoMemoryInGuards };
+    const contracts = new Map<string, PortContract>([
+      ...TEST_PORT_CONTRACTS,
+      ['retrieval@1', { port: 'retrieval@1', kind: 'kit', capabilities: [], rules: [z14] }],
+      ['facts@1', { port: 'facts@1', kind: 'kit', capabilities: [] }],
+    ]);
+    const guard = { point: 'thing.do', kind: 'guard' as const, stage: 'g', phase: 'policy', optional: true };
+    const retrievalKit = makeKit({ id: 'k-retrieval', provides: ['retrieval@1'] });
+    // A guard kit that depends on facts@1, whose provider reads retrieval@1.
+    const kits = [
+      retrievalKit,
+      makeKit({ id: 'k-facts', provides: ['facts@1'], requires: ['retrieval@1'] }),
+      makeKit({ id: 'k-guard', requires: ['facts@1'], contributes: [guard] }),
+    ];
+    assert.throws(() => plan(kits, { portContracts: contracts }), failsWith('Z14', 'k-guard'));
+    // A guard kit with no path to candidate memory is fine.
+    plan([retrievalKit, makeKit({ id: 'k-guard', contributes: [guard] })], { portContracts: contracts });
   });
 });
