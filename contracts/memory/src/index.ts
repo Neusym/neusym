@@ -140,7 +140,15 @@ export interface QueryClaimsInput {
 
 export interface MemoryPort {
   admitClaim(ctx: RuntimeContext, input: AdmitClaimInput): Promise<AdmitClaimResult>;
+  /**
+   * Marks a claim verified, by the caller. A caller that cannot read the claim cannot vouch for it:
+   * it is refused with `MEMORY_CLAIM_NOT_FOUND`, as an unknown id is.
+   */
   verifyClaim(ctx: RuntimeContext, claimId: string): Promise<MemoryClaimRecord>;
+  /**
+   * Withdraws a claim. Withdrawing is the safe direction, so cleanup may reach claims its context
+   * cannot read; such a caller gets the record back with its content, title and source withheld.
+   */
   invalidateClaim(ctx: RuntimeContext, claimId: string, reason?: string): Promise<MemoryClaimRecord>;
   getClaim(ctx: RuntimeContext, claimId: string): Promise<MemoryClaimRecord | undefined>;
   queryClaims(ctx: RuntimeContext, input?: QueryClaimsInput): Promise<readonly MemoryClaimRecord[]>;
