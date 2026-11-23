@@ -12,7 +12,7 @@ import {
 } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import toolGatewayKit from '../src/index.js';
 
@@ -23,12 +23,47 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
+/** A tool name the contract suite's workspace refuses at action.authorize; every other name passes. */
+const BLOCKED_TOOL = 'blocked_read';
+
+/** A kit whose action.authorize guard denies `BLOCKED_TOOL`, so the suite can see a refused call. */
+const blocklistKit: KitDefinition = {
+  manifest: {
+    id: 'blocklist',
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'deny-listed', phase: 'policy' }],
+    events: { publishes: [], listens: [] },
+    configSchema: { type: 'object', additionalProperties: false, properties: {} },
+  },
+  create: () => ({
+    guards: {
+      'deny-listed': (_ctx, input: { toolName: string }) =>
+        input.toolName === BLOCKED_TOOL
+          ? { decision: 'deny', code: 'TOOL_BLOCKLISTED', reason: `Tool "${BLOCKED_TOOL}" is blocklisted.` }
+          : { decision: 'abstain' },
+    },
+  }),
+};
+
 describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
   for (const tc of buildToolsContractCases(async () => {
-    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [blocklistKit],
+    });
     return {
       tools: h.kernel.requirePort<ToolsPort>(TOOLS_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
+      level: 'review',
+      deniedAtAuthorize: { toolName: BLOCKED_TOOL, code: 'TOOL_BLOCKLISTED', decidedBy: 'blocklist:deny-listed' },
       cleanup: () => h.stop(),
     };
   })) {

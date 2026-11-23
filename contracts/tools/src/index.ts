@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import type {
-  ActionEffectKind,
-  ActionProposal,
-  EventContract,
-  ExtensionPointContract,
-  PortContract,
-  RuntimeContext,
+import {
+  isEffectAllowedAtLevel,
+  type ActionEffectKind,
+  type ActionProposal,
+  type AuthorityLevel,
+  type EventContract,
+  type ExtensionPointContract,
+  type PortContract,
+  type RuntimeContext,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -203,6 +205,16 @@ export interface ToolsPort {
 export interface ToolsContractFixture {
   tools: ToolsPort;
   ctx: RuntimeContext;
+  /**
+   * The level the fixture's workspace runs at. It must leave at least one effect above its ceiling
+   * (`review`, `draft` or `execute`), so the suite can check that the ceiling refuses those effects.
+   */
+  level: AuthorityLevel;
+  /**
+   * A tool name an `action.authorize` guard of the fixture's workspace denies (whatever its effect),
+   * with the refusal code and the deciding stage (`kit:stage`) the guard reports. Other names pass.
+   */
+  deniedAtAuthorize: { toolName: string; code: string; decidedBy: string };
   cleanup?: () => Promise<void> | void;
 }
 
@@ -303,6 +315,64 @@ export function buildToolsContractCases(
           const missingTs = await tools.invoke(ctx, { toolName: 'fresh_check', args: {} });
           assert.equal(missingTs.status, 'quarantined');
           assert.equal(missingTs.code, 'MISSING_FETCH_TIMESTAMP');
+        }),
+    },
+    {
+      name: 'review #15: a call refused at action.authorize never runs the tool and reports who refused it',
+      run: () =>
+        withFixture(async ({ tools, ctx, deniedAtAuthorize }) => {
+          // A read is within every level's ceiling, so the refusal can only come from the guards.
+          let calls = 0;
+          tools.registerTool({
+            name: deniedAtAuthorize.toolName,
+            description: 'A read the workspace refuses at action.authorize.',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            execute: () => {
+              calls++;
+              return { data: { ran: true }, untrusted: false };
+            },
+          });
+          const res = await tools.invoke(ctx, { toolName: deniedAtAuthorize.toolName, args: {} });
+          assert.equal(res.status, 'denied');
+          assert.equal(res.code, deniedAtAuthorize.code);
+          assert.equal(res.decidedBy, deniedAtAuthorize.decidedBy);
+          assert.equal(res.data, undefined);
+          assert.equal(calls, 0);
+        }),
+    },
+    {
+      name: 'review #15: the level ceiling refuses every tool whose declared effect is above it, before it runs',
+      run: () =>
+        withFixture(async ({ tools, ctx, level }) => {
+          const effects: readonly ActionEffectKind[] = ['read', 'draft', 'execute', 'commit'];
+          const aboveCeiling = effects.filter((effect) => !isEffectAllowedAtLevel(level, effect));
+          assert.ok(aboveCeiling.length > 0, `level "${level}" leaves no effect above its ceiling to check`);
+
+          const ran = new Set<ActionEffectKind>();
+          for (const effect of effects) {
+            tools.registerTool({
+              name: `ceiling_${effect}`,
+              description: `A tool with effect ${effect}.`,
+              effect,
+              inputSchema: { type: 'object', properties: {} },
+              execute: () => {
+                ran.add(effect);
+                return { data: { ran: true }, untrusted: false };
+              },
+            });
+          }
+          for (const effect of effects) {
+            const res = await tools.invoke(ctx, { toolName: `ceiling_${effect}`, args: {} });
+            if (aboveCeiling.includes(effect)) {
+              assert.deepEqual([res.status, res.code, res.decidedBy], ['denied', 'LEVEL_CEILING_DENIED', 'kernel'], effect);
+              assert.equal(ran.has(effect), false, `the ${effect} tool ran above the "${level}" ceiling`);
+            } else {
+              assert.notEqual(res.code, 'LEVEL_CEILING_DENIED', effect);
+            }
+          }
+          // Not a blanket refusal: a read is within every level's ceiling and runs.
+          assert.equal(ran.has('read'), true);
         }),
     },
   ];
