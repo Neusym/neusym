@@ -11,6 +11,8 @@ import {
   type EventTenantScan,
   type FenceCheck,
   type ListDeliveryFailuresOptions,
+  type PruneEventsOptions,
+  type PruneEventsResult,
   type QueryByIndex,
   type ReadEventsOptions,
   type RecordDeliveryFailureOptions,
@@ -414,6 +416,52 @@ export class MemoryStore implements StoreEngine {
   async resolveDeliveryFailure(tenantId: string, consumerId: string, seq: number): Promise<void> {
     this.assertTenant(tenantId);
     this.failures.delete(failureKey(tenantId, consumerId, seq));
+  }
+
+  async pruneEvents(tenantId: string, options: PruneEventsOptions): Promise<PruneEventsResult> {
+    this.assertTenant(tenantId);
+    if (!options.beforeIso || typeof options.beforeIso !== 'string') {
+      throw new Error('pruneEvents requires a non-empty beforeIso timestamp.');
+    }
+    if (options.beforeSeq !== undefined && (!Number.isInteger(options.beforeSeq) || options.beforeSeq < 0)) {
+      throw new Error(`pruneEvents beforeSeq must be a non-negative integer, got ${options.beforeSeq}.`);
+    }
+    let upToSeq: number | undefined = options.beforeSeq;
+    for (const [consumerId, startSeq] of this.consumers) {
+      const pos = Math.max(this.cursors.get(cursorKey(tenantId, consumerId)) ?? 0, startSeq);
+      upToSeq = upToSeq === undefined ? pos : Math.min(upToSeq, pos);
+    }
+    const pinnedSeqs = new Set<number>();
+    for (const failure of this.failures.values()) {
+      if (failure.tenantId === tenantId) pinnedSeqs.add(failure.seq);
+    }
+    let removed = 0;
+    let kept = 0;
+    const remaining: StoredEvent[] = [];
+    for (const ev of this.events) {
+      if (ev.tenantId !== tenantId) {
+        remaining.push(ev);
+        continue;
+      }
+      const eligible =
+        ev.occurredAt < options.beforeIso &&
+        (upToSeq === undefined || ev.seq <= upToSeq) &&
+        !pinnedSeqs.has(ev.seq);
+      if (eligible) {
+        removed++;
+      } else {
+        kept++;
+        remaining.push(ev);
+      }
+    }
+    this.events.length = 0;
+    this.events.push(...remaining);
+    return {
+      tenantId,
+      removed,
+      kept,
+      ...(upToSeq !== undefined ? { upToSeq } : {}),
+    };
   }
 
   async listDeliveryFailures(options: ListDeliveryFailuresOptions = {}): Promise<readonly DeliveryFailureRecord[]> {
