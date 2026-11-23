@@ -283,6 +283,24 @@ export interface SignalResolvedPayload {
 
 export type TaskExecutorFn = (ctx: RuntimeContext, task: TaskRecord, run: RunRecord) => Promise<TaskRecord>;
 
+export interface PruneTasksOptions {
+  /** Delete terminal tasks (and their runs/checkpoints) last updated more than this many days ago. */
+  olderThanDays?: number;
+  /** Delete terminal tasks (and their runs/checkpoints) strictly older than this ISO-8601 timestamp (`updatedAt < beforeIso`). */
+  beforeIso?: string;
+}
+
+export interface PruneTasksResult {
+  /** Cutoff timestamp used (`updatedAt < before`). */
+  readonly before: string;
+  /** Terminal tasks deleted for this tenant. */
+  readonly removedTasks: number;
+  /** Run/checkpoint records deleted alongside those tasks. */
+  readonly removedRuns: number;
+  /** Tasks still kept for this tenant (active tasks plus newer terminal tasks). */
+  readonly keptTasks: number;
+}
+
 export interface TasksPort {
   createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord>;
   getTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord | undefined>;
@@ -324,6 +342,11 @@ export interface TasksPort {
    * Concurrent calls for one task share a single execution.
    */
   runTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord>;
+  /**
+   * Deletes terminal tasks (and their runs/checkpoints) for this tenant last updated before the
+   * cutoff. Non-terminal tasks (`queued`, `running`, `waiting`, `reconciling`) are never deleted.
+   */
+  pruneTasks?(ctx: RuntimeContext, options: PruneTasksOptions): Promise<PruneTasksResult>;
 }
 
 export interface TasksContractFixture {
