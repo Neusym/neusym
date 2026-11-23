@@ -381,8 +381,9 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal(first.decidedBy, 'approvals:commit-approval');
       assert.equal(payments, 0);
 
-      const approval = await approvals.requestApproval(agentCtx, call);
-      await approvals.decideApproval(approverCtx, approval.id, { decision: 'approved' });
+      // The gateway opened the request a person decides; once approved, the same call runs.
+      assert.equal(first.wait?.kind, 'approval');
+      await approvals.decideApproval(approverCtx, first.wait!.ref, { decision: 'approved' });
       assert.equal((await tools.invoke(agentCtx, call)).status, 'ok');
       assert.equal(payments, 1);
 
@@ -390,6 +391,52 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       const again = await tools.invoke(agentCtx, call);
       assert.equal(again.status, 'require_approval');
       assert.equal(payments, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('opens one approval request for a commit that needs one, tells the inbox once, and opens none for a replay', async () => {
+    const h = await bootCommitWorkspace();
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-7' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      tools.registerTool({
+        name: 'bank.send_payment',
+        description: 'Send a payment',
+        effect: 'commit',
+        inputSchema: {
+          type: 'object',
+          required: ['to', 'amount'],
+          additionalProperties: false,
+          properties: { to: { type: 'string', minLength: 1 }, amount: { type: 'number', minimum: 1 } },
+        },
+        execute: (args) => ({ untrusted: false, data: { paid: args.amount } }),
+      });
+      const call = { toolName: 'bank.send_payment', args: { to: 'acme', amount: 300 } };
+
+      const first = await tools.invoke(agentCtx, call);
+      assert.equal(first.status, 'require_approval');
+      assert.deepEqual(first.wait?.kind, 'approval');
+      const approval = await approvals.getApproval(agentCtx, first.wait!.ref);
+      assert.equal(approval?.status, 'pending');
+      assert.equal(approval?.taskId, 'task-7');
+      assert.equal(approval?.requestedBy, 'agent-1');
+      assert.deepEqual(approval?.args, call.args);
+
+      // Asking again waits on the same request, and the inbox heard about it once.
+      const second = await tools.invoke(agentCtx, call);
+      assert.equal(second.code, 'APPROVAL_PENDING');
+      assert.equal(second.wait?.ref, first.wait!.ref);
+      assert.equal((await notifier.listNotices({ tenantId: 'tenant-a' })).length, 1);
+
+      // A replay never asks a person: its refusal names nothing to wait for.
+      const replay = await tools.invoke({ ...agentCtx, mode: 'shadow' }, call);
+      assert.equal(replay.status, 'require_approval');
+      assert.equal(replay.wait, undefined);
+      assert.equal((await approvals.listApprovals(agentCtx)).length, 1);
     } finally {
       await h.stop();
     }
