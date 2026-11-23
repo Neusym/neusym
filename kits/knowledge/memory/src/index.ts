@@ -13,6 +13,7 @@ import {
 } from '@nsym/contract-lineage';
 import {
   EVENT_MEMORY_CHANGED,
+  MEMORY_CLAIM_NOT_FOUND,
   MEMORY_CONTRACT,
   MEMORY_EVENTS,
   MEMORY_POINTS,
@@ -90,6 +91,13 @@ function isClaimVisible(
     if (group.length > 0 && !group.some((s) => active.includes(s))) return false;
   }
   return true;
+}
+
+/** Thrown by `verifyClaim` and `invalidateClaim` for an unknown id, with a stable code callers can match. */
+function claimNotFound(claimId: string): Error {
+  return Object.assign(new Error(`Memory claim "${claimId}" was not found.`), {
+    code: MEMORY_CLAIM_NOT_FOUND,
+  });
 }
 
 /** Copies scope groups, dropping empty ones (an empty group restricts nothing). */
@@ -367,7 +375,7 @@ export const memoryKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
         if (!existing) {
-          throw new Error(`Memory claim "${claimId}" was not found.`);
+          throw claimNotFound(claimId);
         }
         if (existing.data.status === 'invalidated') {
           throw new Error(`Memory claim "${claimId}" has been invalidated and cannot be verified.`);
@@ -420,7 +428,7 @@ export const memoryKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
         if (!existing) {
-          throw new Error(`Memory claim "${claimId}" was not found.`);
+          throw claimNotFound(claimId);
         }
         if (existing.data.status === 'invalidated') return existing.data;
         await invalidateDocs(ctx, [existing], reason);
