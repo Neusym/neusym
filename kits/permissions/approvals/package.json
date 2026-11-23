@@ -18,6 +18,7 @@
     "@nsym/contract-goals": "^0.1.0",
     "@nsym/contract-grants": "^0.1.0",
     "@nsym/contract-notifier": "^0.1.0",
+    "@nsym/contract-scheduler": "^0.1.0",
     "@nsym/contract-secrets": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0"

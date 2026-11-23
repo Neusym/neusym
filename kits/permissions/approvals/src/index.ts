@@ -21,6 +21,7 @@ import {
 } from '@nsym/contract-goals';
 import { GRANTS_CONTRACT, GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
+import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, TASKS_EVENTS, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
@@ -54,6 +55,8 @@ export {
 export const APPROVALS_KIT: KitManifest = kitJson as KitManifest;
 
 const APPROVALS_COLLECTION = 'approvals' as const;
+/** The id of the scheduler@1 timer that expires an approval: this prefix plus the approval id. */
+export const APPROVAL_EXPIRY_TIMER_PREFIX = 'approval-expiry:';
 const DEFAULT_POLICY_VERSION = 'approval-v1';
 
 function isCasConflict(err: unknown): boolean {
@@ -73,6 +76,7 @@ export const approvalsKit: KitDefinition = {
       GOALS_CONTRACT,
       NOTIFIER_CONTRACT,
       DIAGNOSTICS_CONTRACT,
+      SCHEDULER_CONTRACT,
       SECRETS_CONTRACT,
     ],
     points: [...TOOLS_POINTS],
@@ -80,6 +84,7 @@ export const approvalsKit: KitDefinition = {
   },
   create(handles, config) {
     const allowSelfApprove = config.allowSelfApprove as boolean;
+    const expireAfterMs = config.expireAfterMs as number;
 
     const markStale = async (
       ctx: RuntimeContext,
@@ -228,7 +233,11 @@ export const approvalsKit: KitDefinition = {
           policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
           ...(ctx.actorId !== undefined ? { requestedBy: ctx.actorId } : {}),
           ...(safeReason !== undefined ? { reason: safeReason } : {}),
-          ...(input.expiresAtMs !== undefined ? { expiresAtMs: input.expiresAtMs } : {}),
+          ...(input.expiresAtMs !== undefined
+            ? { expiresAtMs: input.expiresAtMs }
+            : expireAfterMs > 0
+              ? { expiresAtMs: ctx.nowMs() + expireAfterMs }
+              : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -269,7 +278,68 @@ export const approvalsKit: KitDefinition = {
             .catch(() => undefined);
         }
 
+        // With a scheduler bound, the request expires on time even if nobody looks at it: its timer's
+        // signal makes this kit expire it, which wakes the task waiting on it. Without one, expiry is
+        // noticed when someone tries to decide it.
+        const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+        if (scheduler && record.expiresAtMs !== undefined) {
+          await scheduler
+            .scheduleTimer(ctx, {
+              id: `${APPROVAL_EXPIRY_TIMER_PREFIX}${record.id}`,
+              dueAtMs: record.expiresAtMs,
+              purpose: 'approval-expiry',
+            })
+            .catch(() => undefined);
+        }
+
         return record;
+    };
+
+    /**
+     * Expires a pending approval whose time is up: it turns `expired` and its `signal.resolved`
+     * (outcome `expired`) is committed with that change, which wakes the task waiting on it. Returns
+     * the approval as it stands, unchanged when it is not pending or not yet due.
+     */
+    const expireIfDue = async (ctx: RuntimeContext, approvalId: string): Promise<ApprovalRecord | undefined> => {
+      const store = handles.storeFor(ctx);
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const doc = await store.get<ApprovalRecord>(APPROVALS_COLLECTION, approvalId);
+        if (!doc) return undefined;
+        const a = doc.data;
+        if (a.status !== 'pending' || a.expiresAtMs === undefined || ctx.nowMs() < a.expiresAtMs) return a;
+        const expired: ApprovalRecord = { ...a, status: 'expired', updatedAt: ctx.nowIso() };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: APPROVALS_COLLECTION,
+                id: approvalId,
+                data: expired as unknown as Record<string, unknown>,
+                expectedVersion: doc.version,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_SIGNAL_RESOLVED,
+                source: APPROVALS_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  kind: APPROVAL_SIGNAL_KIND,
+                  ref: approvalId,
+                  ...(a.taskId !== undefined ? { taskId: a.taskId } : {}),
+                  outcome: 'expired',
+                } satisfies SignalResolvedPayload,
+              },
+            ],
+          });
+          return expired;
+        } catch (err) {
+          // Decided in between: read it again.
+          if (!isCasConflict(err)) throw err;
+        }
+      }
+      return undefined;
     };
 
     const approvalsPort: ApprovalsPort = {
@@ -334,20 +404,9 @@ export const approvalsKit: KitDefinition = {
           );
         }
 
-        // Expiry check
+        // Expiry check: an approval past its time is expired (waking its task), never decided.
         if (existing.expiresAtMs !== undefined && ctx.nowMs() >= existing.expiresAtMs) {
-          const expired: ApprovalRecord = { ...existing, status: 'expired', updatedAt: ctx.nowIso() };
-          await store.commit({
-            writes: [
-              {
-                kind: 'put',
-                collection: APPROVALS_COLLECTION,
-                id: approvalId,
-                data: expired as unknown as Record<string, unknown>,
-                expectedVersion: existingDoc.version,
-              },
-            ],
-          });
+          await expireIfDue(ctx, approvalId);
           throw codedError('APPROVAL_EXPIRED', `Approval "${approvalId}" has expired.`);
         }
 
@@ -547,6 +606,7 @@ export const approvalsKit: KitDefinition = {
           let sawPending: ApprovalRecord | undefined;
           let sawStale: ApprovalRecord | undefined;
           let sawRejected: ApprovalRecord | undefined;
+          let sawExpired: ApprovalRecord | undefined;
 
           for (const doc of candidateDocs) {
             const a = doc.data;
@@ -558,7 +618,10 @@ export const approvalsKit: KitDefinition = {
               sawRejected = a;
               continue;
             }
-            if (a.expiresAtMs !== undefined && nowMs >= a.expiresAtMs) {
+            if (a.status === 'expired' || (a.expiresAtMs !== undefined && nowMs >= a.expiresAtMs)) {
+              // An unused approval that ran out while this task waited on it answers this task's call:
+              // the window passed, so the call is refused instead of being put to a person again.
+              if ((a.usedCount ?? 0) === 0 && a.taskId !== undefined && a.taskId === ctx.taskId) sawExpired = a;
               continue;
             }
             if ((a.usedCount ?? 0) >= 1) {
@@ -619,6 +682,13 @@ export const approvalsKit: KitDefinition = {
               reason: `Approval "${sawRejected.id}" for "${proposal.toolName}" was rejected.`,
             };
           }
+          if (sawExpired) {
+            return {
+              decision: 'deny',
+              code: 'APPROVAL_EXPIRED',
+              reason: `Approval "${sawExpired.id}" for "${proposal.toolName}" expired before it was used.`,
+            };
+          }
           if (sawPending) {
             return {
               decision: 'require_approval',
@@ -634,6 +704,14 @@ export const approvalsKit: KitDefinition = {
         },
       },
       events: {
+        /** An approval's expiry timer fired: the approval expires if it is still pending and due. */
+        [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
+          const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
+          if (signal.kind !== TIMER_SIGNAL_KIND || typeof signal.ref !== 'string') return;
+          if (!signal.ref.startsWith(APPROVAL_EXPIRY_TIMER_PREFIX)) return;
+          // The approval's own expiry time decides, so no timer can expire an approval early.
+          await expireIfDue(ctx, signal.ref.slice(APPROVAL_EXPIRY_TIMER_PREFIX.length));
+        },
         [EVENT_GOAL_REVISED]: async (ev, ctx) => {
           const payload = (ev.payload ?? {}) as Partial<GoalRevisedPayload>;
           if (typeof payload.goalId !== 'string' || typeof payload.revision !== 'number') return;

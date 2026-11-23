@@ -24,6 +24,9 @@
       "path": "../../../contracts/notifier"
     },
     {
+      "path": "../../../contracts/scheduler"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {

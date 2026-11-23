@@ -172,4 +172,67 @@ describe('@nsym/kit-approvals (standalone isolation & approvals@1 contract)', ()
       await h.stop();
     }
   });
+  it('expires a request after expireAfterMs: deciding it then wakes its task, and the same task\'s call is refused', async () => {
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+      kitConfig: { expireAfterMs: 60_000 },
+    });
+    try {
+      const requester = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-9' });
+      const otherTask = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-10' });
+      const approver = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const wire = { toolName: 'bank.wire', effect: 'commit' as const, args: { to: 'acct-1', amount: 1000 } };
+
+      const pending = await approvals.ensureApproval(requester, { toolName: wire.toolName, args: wire.args });
+      assert.equal(pending.expiresAtMs, requester.nowMs() + 60_000);
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, requester, wire)).code, 'APPROVAL_PENDING');
+
+      h.clock.advance(60_000);
+      // Past its time, the request is refused for the task that waited on it, never put to a person
+      // again; another task's call still needs an approval of its own.
+      const refused = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, requester, wire);
+      assert.equal(refused.decision, 'deny');
+      assert.equal(refused.code, 'APPROVAL_EXPIRED');
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, otherTask, wire)).decision, 'require_approval');
+
+      // Deciding it now expires it and wakes the task that waited on it.
+      await assert.rejects(
+        () => approvals.decideApproval(approver, pending.id, { decision: 'approved' }),
+        (err: unknown) => (err as { code?: string }).code === 'APPROVAL_EXPIRED'
+      );
+      assert.equal((await approvals.getApproval(requester, pending.id))?.status, 'expired');
+      const signals = await h.kernel.readEvents('tenant-a', { types: [EVENT_SIGNAL_RESOLVED] });
+      assert.deepEqual(signals.map((e) => e.payload), [
+        { kind: 'approval', ref: pending.id, taskId: 'task-9', outcome: 'expired' },
+      ]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('opens requests that never expire when expireAfterMs is 0, and keeps an expiry the request names', async () => {
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+      kitConfig: { expireAfterMs: 0 },
+    });
+    try {
+      const requester = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const open = await approvals.requestApproval(requester, { toolName: 'bank.wire', args: { amount: 1 } });
+      assert.equal(open.expiresAtMs, undefined);
+      const named = await approvals.requestApproval(requester, {
+        toolName: 'bank.wire',
+        args: { amount: 2 },
+        expiresAtMs: requester.nowMs() + 5,
+      });
+      assert.equal(named.expiresAtMs, requester.nowMs() + 5);
+    } finally {
+      await h.stop();
+    }
+  });
 });
