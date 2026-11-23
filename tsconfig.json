@@ -300,6 +300,9 @@
     },
     {
       "path": "./kits/knowledge/ingestion"
+    },
+    {
+      "path": "./kits/knowledge/lineage"
     }
   ]
 }
