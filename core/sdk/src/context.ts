@@ -51,6 +51,11 @@ export interface RuntimeContext {
   nowMs(): number;
   nowIso(): string;
   nextId(prefix?: string): string;
+  /**
+   * Waits `ms` milliseconds on the kernel's clock (a retry backoff, say). Kernel-issued contexts
+   * have it; a test clock advances instead of waiting (review #54).
+   */
+  sleep?(ms: number): Promise<void>;
 }
 
 export interface ActionProposal {
