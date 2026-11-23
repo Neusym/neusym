@@ -49,7 +49,8 @@ export interface ServerRoutePolicy {
     | 'memory.claims.verify'
     | 'memory.claims.invalidate'
     | 'budget.kill_switch.get'
-    | 'budget.kill_switch.set';
+    | 'budget.kill_switch.set'
+    | 'retention.prune';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
   readonly segments: readonly string[];
@@ -407,6 +408,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'budget@1',
   },
+  // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
+  {
+    id: 'retention.prune',
+    method: 'POST',
+    segments: ['retention', 'prune'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+  },
 ]);
 
 /** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
@@ -437,6 +447,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_RECONCILE_STATUS',
   'INVALID_RELEASE',
   'INVALID_REPORT_GROUPING',
+  'INVALID_RETENTION',
   'INVALID_SESSION_ID',
   'INVALID_TASK',
   'INVALID_URL',

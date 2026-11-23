@@ -15,10 +15,11 @@ import {
   RUN_CATEGORIES,
   type DiagnosticsPort,
   type FeedbackSource,
+  type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
 } from '@nsym/contract-diagnostics';
-import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
+import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import {
@@ -45,7 +46,7 @@ import {
   type ReleaseState,
   type ReleasesPort,
 } from '@nsym/contract-releases';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import { WORKSPACE_UI_PORT, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
@@ -55,6 +56,7 @@ import {
   type CaptureLevel,
   type Clock,
   type IdGenerator,
+  type PruneEventsResult,
   type RuntimeContext,
   isCaptureLevel,
 } from '@nsym/sdk';
@@ -1283,6 +1285,97 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           tenantId: principal.tenantId,
           enabled: body.enabled,
           ...(reason !== undefined ? { reason } : {}),
+        });
+        return;
+      }
+
+      case 'retention.prune': {
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const hasDays = body.olderThanDays !== undefined;
+        const hasBefore = body.beforeIso !== undefined;
+        if (hasDays && hasBefore) {
+          throw new HttpError(400, 'INVALID_RETENTION', 'Provide either "olderThanDays" or "beforeIso", not both.');
+        }
+        if (!hasDays && !hasBefore) {
+          throw new HttpError(400, 'INVALID_RETENTION', 'Field "olderThanDays" or "beforeIso" is required.');
+        }
+        const ctx = makeContext(principal, req);
+        let beforeIso: string;
+        if (hasBefore) {
+          if (typeof body.beforeIso !== 'string' || !Number.isFinite(Date.parse(body.beforeIso))) {
+            throw new HttpError(400, 'INVALID_RETENTION', 'Field "beforeIso" must be a valid ISO-8601 timestamp.');
+          }
+          beforeIso = new Date(Date.parse(body.beforeIso)).toISOString();
+        } else {
+          if (typeof body.olderThanDays !== 'number' || !Number.isFinite(body.olderThanDays) || body.olderThanDays < 0) {
+            throw new HttpError(400, 'INVALID_RETENTION', 'Field "olderThanDays" must be a non-negative finite number.');
+          }
+          beforeIso = new Date(ctx.nowMs() - body.olderThanDays * 24 * 60 * 60 * 1000).toISOString();
+        }
+
+        type RetentionTarget = 'tasks' | 'feedback' | 'evals' | 'events';
+        const validTargets: readonly RetentionTarget[] = ['tasks', 'feedback', 'evals', 'events'];
+        let explicit = false;
+        let selected: Set<RetentionTarget>;
+        if (body.targets !== undefined) {
+          if (
+            !Array.isArray(body.targets) ||
+            body.targets.length === 0 ||
+            !body.targets.every((t): t is RetentionTarget => typeof t === 'string' && validTargets.includes(t as RetentionTarget))
+          ) {
+            throw new HttpError(
+              400,
+              'INVALID_RETENTION',
+              `Field "targets" must be a non-empty array of ${validTargets.join(', ')}.`
+            );
+          }
+          explicit = true;
+          selected = new Set(body.targets);
+        } else {
+          selected = new Set(validTargets);
+        }
+
+        let tasksResult: PruneTasksResult | undefined;
+        let feedbackResult: PruneFeedbackResult | undefined;
+        let evalsResult: PruneRecordingsResult | undefined;
+        let eventsResult: PruneEventsResult | undefined;
+
+        if (selected.has('tasks')) {
+          const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+          if (tasks?.pruneTasks) {
+            tasksResult = await tasks.pruneTasks(ctx, { beforeIso });
+          } else if (explicit) {
+            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" does not support pruneTasks.`);
+          }
+        }
+        if (selected.has('feedback')) {
+          const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+          if (diagnostics?.pruneFeedback) {
+            feedbackResult = await diagnostics.pruneFeedback(ctx, { beforeIso });
+          } else if (explicit) {
+            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" does not support pruneFeedback.`);
+          }
+        }
+        if (selected.has('evals')) {
+          const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+          if (evals) {
+            evalsResult = await evals.pruneRecordings(ctx, { beforeIso });
+          } else if (explicit) {
+            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+          }
+        }
+        if (selected.has('events')) {
+          await kernel.settleEvents();
+          eventsResult = await kernel.pruneEvents(principal.tenantId, { beforeIso });
+        }
+
+        sendJson(res, 200, {
+          tenantId: principal.tenantId,
+          before: beforeIso,
+          ...(tasksResult ? { tasks: tasksResult } : {}),
+          ...(feedbackResult ? { feedback: feedbackResult } : {}),
+          ...(evalsResult ? { evals: evalsResult } : {}),
+          ...(eventsResult ? { events: eventsResult } : {}),
         });
         return;
       }

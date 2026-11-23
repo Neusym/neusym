@@ -335,4 +335,112 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('prunes per-tenant tasks, feedback, eval recordings, and events via POST /retention/prune while preserving summaries, audit, and other tenants', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-retention-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'commit',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-diagnostics@0.1.0',
+          '@nsym/kit-evals@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-action-gate@0.1.0',
+          '@nsym/kit-operation-journal@0.1.0',
+          '@nsym/kit-audit-ledger@0.1.0',
+          '@nsym/kit-approvals@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      })
+    );
+    let nowMs = Date.parse('2026-01-01T00:00:00.000Z');
+    const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const booted = await openServerWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      clock,
+      runtimeOverrides: {
+        model: {
+          turns: [{ text: 't1 old answer' }, { text: 't2 old answer' }, { text: 't1 new answer' }],
+        },
+      },
+    });
+    const opT1 = 'tok-op-t1';
+    const clientT1 = 'tok-client-t1';
+    const opT2 = 'tok-op-t2';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      clock,
+      tokens: {
+        [opT1]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
+        [clientT1]: { tenantId: 't1', actorId: 'client-1', roles: ['client'] },
+        [opT2]: { tenantId: 't2', actorId: 'ops-2', roles: ['operator'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // Create & run an old task in t1 and t2
+      const t1Old = await reqJson(url, 'POST', '/tasks', opT1, { prompt: 't1 old' });
+      const t1OldId = (t1Old.body.task as { id: string }).id;
+      const t1OldRun = await reqJson(url, 'POST', `/tasks/${t1OldId}/run`, opT1);
+      const t1OldRunId = (t1OldRun.body.task as { activeRunId: string }).activeRunId;
+      await reqJson(url, 'POST', '/diagnostics/feedback', opT1, { runId: t1OldRunId, rating: 'down', comment: 'old' });
+
+      const t2Old = await reqJson(url, 'POST', '/tasks', opT2, { prompt: 't2 old' });
+      const t2OldId = (t2Old.body.task as { id: string }).id;
+      await reqJson(url, 'POST', `/tasks/${t2OldId}/run`, opT2);
+
+      // Advance 20 days and run a fresh task in t1
+      nowMs += 20 * 24 * 60 * 60 * 1000;
+      const t1New = await reqJson(url, 'POST', '/tasks', opT1, { prompt: 't1 new' });
+      const t1NewId = (t1New.body.task as { id: string }).id;
+      await reqJson(url, 'POST', `/tasks/${t1NewId}/run`, opT1);
+
+      // Non-operator gets 403; invalid body gets 400 INVALID_RETENTION
+      const denied = await reqJson(url, 'POST', '/retention/prune', clientT1, { olderThanDays: 10 });
+      assert.equal(denied.status, 403);
+      const invalid = await reqJson(url, 'POST', '/retention/prune', opT1, { olderThanDays: -5 });
+      assert.equal(invalid.status, 400);
+      assert.equal(invalid.body.error, 'INVALID_RETENTION');
+
+      // Prune t1 with olderThanDays: 10
+      const pruned = await reqJson(url, 'POST', '/retention/prune', opT1, { olderThanDays: 10 });
+      assert.equal(pruned.status, 200);
+      assert.equal(pruned.body.tenantId, 't1');
+      assert.equal((pruned.body.tasks as { removedTasks: number }).removedTasks, 1);
+      assert.equal((pruned.body.tasks as { keptTasks: number }).keptTasks, 1);
+      assert.equal((pruned.body.feedback as { removed: number }).removed, 1);
+      assert.ok((pruned.body.events as { removed: number }).removed > 0);
+
+      // t1 old task is gone; t1 new task and t2 old task survive
+      assert.equal((await reqJson(url, 'GET', `/tasks/${t1OldId}`, opT1)).status, 404);
+      assert.equal((await reqJson(url, 'GET', `/tasks/${t1NewId}`, opT1)).status, 200);
+      assert.equal((await reqJson(url, 'GET', `/tasks/${t2OldId}`, opT2)).status, 200);
+
+      // t1 diagnostics summary and audit-ledger chain remain intact
+      const diagOld = await reqJson(url, 'GET', `/diagnostics/runs/${t1OldRunId}`, opT1);
+      assert.equal(diagOld.status, 200);
+      const auditVerify = await reqJson(url, 'GET', '/audit/verify', opT1);
+      assert.equal(auditVerify.status, 200);
+      assert.equal((auditVerify.body.verification as { valid: boolean }).valid, true);
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
