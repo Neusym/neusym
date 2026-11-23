@@ -49,6 +49,7 @@ import type {
 } from '@nsym/sdk';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
 import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
+import { currentGuardPhase } from './guard-phase.js';
 import { orderEnginesByDependencies } from './engine-order.js';
 import { ExtensionExecutor } from './executor.js';
 import { planWorkspace } from './planner.js';
@@ -126,9 +127,15 @@ const ENGINE_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'fl
  * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
  * so only an explicit allowlist can keep engine internals (tokens, helpers) away from kits.
  */
-function methodFacade(instance: unknown, allowedMembers: readonly string[]): object {
+function methodFacade(
+  port: string,
+  instance: unknown,
+  allowedMembers: readonly string[],
+  readMembers: readonly string[] = []
+): object {
   if (instance === null || typeof instance !== 'object') return Object.freeze({});
   const allow = new Set<PropertyKey>(allowedMembers);
+  const reads = new Set<PropertyKey>(readMembers);
   const facade: Record<PropertyKey, unknown> = {};
   const seen = new Set<PropertyKey>();
   for (let level: object | null = instance; level && level !== Object.prototype; level = Object.getPrototypeOf(level)) {
@@ -139,7 +146,22 @@ function methodFacade(instance: unknown, allowedMembers: readonly string[]): obj
       // Read through the instance (not the descriptor), so a proxy or getter answers as it would to a caller.
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
-        facade[key] = (value as (...args: unknown[]) => unknown).bind(instance);
+        const method = (value as (...args: unknown[]) => unknown).bind(instance);
+        // review #5: a guard's Phase 1 is read-only through engines too, not only through the store.
+        facade[key] = reads.has(key)
+          ? method
+          : (...args: unknown[]) => {
+              const frame = currentGuardPhase();
+              if (frame) {
+                throw Object.assign(
+                  new Error(
+                    `${port} ${String(key)}() called while guard "${frame.kitId}:${frame.stage}" on "${frame.point}" is being evaluated. Guard Phase 1 is read-only; only the port's readMembers may be called.`
+                  ),
+                  { code: 'PHASE1_WRITE_FORBIDDEN', port, member: String(key), ...frame }
+                );
+              }
+              return method(...args);
+            };
       } else if (value === null || ['string', 'number', 'boolean', 'bigint', 'undefined'].includes(typeof value)) {
         facade[key] = value;
       } else if (Array.isArray(value) && value.every((v) => typeof v === 'string')) {
@@ -1075,7 +1097,7 @@ export class Kernel {
           { port }
         );
       }
-      facade = methodFacade(value, members);
+      facade = methodFacade(port, value, members, this.plan.portContracts.get(port)?.readMembers);
       this.engineFacades.set(port, facade);
     }
     return facade as T;
