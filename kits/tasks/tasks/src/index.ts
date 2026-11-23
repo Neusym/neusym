@@ -718,7 +718,8 @@ export const tasksKit: KitDefinition = {
         }
 
         const { output, structuredOutput } = payload;
-        const evidenceIds = [...(payload.evidenceIds ?? [])];
+        // review #50: each observation counts once, however often a completion cites it.
+        const evidenceIds = [...new Set(payload.evidenceIds ?? [])];
         const refuse = (code: string, reason: string): CompleteTaskResult => ({
           completed: false,
           task: existing,
