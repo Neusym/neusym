@@ -284,6 +284,7 @@ export const toolGatewayKit: KitDefinition = {
           opKey: request.opKey,
           goalId: request.goalId,
           goalRevision: request.goalRevision,
+          scopeId: request.scopeId,
           tainted: request.tainted,
         };
         const auth = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal);
@@ -333,7 +334,11 @@ export const toolGatewayKit: KitDefinition = {
                 const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
                 secretValue = lease.secretValue;
               }
-              return registered.execute(execInput.args, { ctx: execCtx, secretValue });
+              return registered.execute(execInput.args, {
+                ctx: execCtx,
+                secretValue,
+                ...(request.callId !== undefined ? { callId: request.callId } : {}),
+              });
             }
           );
 
@@ -385,6 +390,22 @@ export const toolGatewayKit: KitDefinition = {
             }
           }
 
+          if (rawResult.wait !== undefined) {
+            if (
+              !isPlainObject(rawResult.wait) ||
+              typeof rawResult.wait.kind !== 'string' ||
+              rawResult.wait.kind.length === 0 ||
+              typeof rawResult.wait.ref !== 'string' ||
+              rawResult.wait.ref.length === 0
+            ) {
+              return {
+                status: 'quarantined',
+                code: 'CONTRACT_BREAKING_PAYLOAD',
+                reason: 'Tool payload carried a malformed wait target: expected non-empty string "kind" and "ref".',
+              };
+            }
+          }
+
           // 5. Scrub any accidental leased secret echo before returning to model or traces (v5-30)
           const safeData = secrets ? secrets.redactValue(ctx, rawResult.data) : rawResult.data;
 
@@ -392,10 +413,15 @@ export const toolGatewayKit: KitDefinition = {
             typeof rawResult.fetchedAtMs === 'number' && Number.isFinite(rawResult.fetchedAtMs)
               ? rawResult.fetchedAtMs
               : undefined;
+          const wait =
+            (ctx.mode ?? 'live') === 'live' && rawResult.wait !== undefined
+              ? { kind: rawResult.wait.kind, ref: rawResult.wait.ref }
+              : undefined;
           return {
             status: 'ok',
             data: safeData,
             ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+            ...(wait !== undefined ? { wait } : {}),
             // Fails safe: connector content is untrusted unless the connector says otherwise.
             untrusted: rawResult.untrusted !== false,
           };

@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { type ActionCompletedPayload, buildToolsContractCases, EVENT_ACTION_COMPLETED, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import {
+  type ActionCompletedPayload,
+  buildToolsContractCases,
+  EVENT_ACTION_COMPLETED,
+  POINT_ACTION_AUTHORIZE,
+  TOOLS_PORT,
+  type ToolsPort,
+} from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import type { EngineDefinition } from '@nsym/sdk';
@@ -270,6 +277,84 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
         }),
       /requiredFields/
     );
+    await h.stop();
+  });
+
+  it('forwards ok tool wait in live mode only, passes callId to execute, threads scopeId to action.authorize, and quarantines bad wait', async () => {
+    const seenProposals: { scopeId?: string; toolName?: string }[] = [];
+    const seenEnvs: { callId?: string }[] = [];
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      engineDefinitions: engines(),
+      extraKits: [
+        {
+          manifest: {
+            id: 'auth-spy',
+            version: '0.1.0',
+            needs: { minLevel: 'review' },
+            provides: [],
+            requires: [],
+            optional: [],
+            owns: [],
+            collections: [],
+            runs: [],
+            contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'spy', phase: 'precheck' }],
+            events: { publishes: [], listens: [] },
+            configSchema: { type: 'object', additionalProperties: false, properties: {} },
+          },
+          create: () => ({
+            guards: {
+              spy: (_ctx, input: { scopeId?: string; toolName?: string }) => {
+                seenProposals.push({ scopeId: input.scopeId, toolName: input.toolName });
+                return { decision: 'allow' };
+              },
+            },
+          }),
+        },
+      ],
+    });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    tools.registerTool({
+      name: 'async_op',
+      description: 'Async',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: { mode: { type: 'string' } } },
+      execute: (args, env) => {
+        seenEnvs.push({ callId: env.callId });
+        if (args.mode === 'bad') {
+          return { data: {}, untrusted: false, wait: { kind: '', ref: 'x' } };
+        }
+        return { data: { started: true }, untrusted: false, wait: { kind: 'delegation', ref: 'del-1' } };
+      },
+    });
+
+    const liveCtx = h.kernel.createContext({ tenantId: 't1', mode: 'live' });
+    const liveRes = await tools.invoke(liveCtx, {
+      toolName: 'async_op',
+      args: { mode: 'ok' },
+      scopeId: 'parent-scope',
+      callId: 'call-9',
+    });
+    assert.equal(liveRes.status, 'ok');
+    assert.deepEqual(liveRes.wait, { kind: 'delegation', ref: 'del-1' });
+    assert.deepEqual(seenProposals, [{ scopeId: 'parent-scope', toolName: 'async_op' }]);
+    assert.deepEqual(seenEnvs, [{ callId: 'call-9' }]);
+
+    const shadowCtx = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
+    const shadowRes = await tools.invoke(shadowCtx, {
+      toolName: 'async_op',
+      args: { mode: 'ok' },
+      scopeId: 'parent-scope',
+      callId: 'call-10',
+    });
+    assert.equal(shadowRes.status, 'ok');
+    assert.equal(shadowRes.wait, undefined);
+
+    const badWait = await tools.invoke(liveCtx, {
+      toolName: 'async_op',
+      args: { mode: 'bad' },
+    });
+    assert.equal(badWait.status, 'quarantined');
+    assert.equal(badWait.code, 'CONTRACT_BREAKING_PAYLOAD');
     await h.stop();
   });
 });
