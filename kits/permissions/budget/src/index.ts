@@ -30,6 +30,21 @@ import kitJson from '../kit.json' with { type: 'json' };
 
 export const BUDGET_KIT: KitManifest = kitJson as KitManifest;
 
+type ModelPrices = NonNullable<HarnessStepInput['modelPrices']>;
+
+/** The step's estimated input tokens as a whole non-negative count (0 when absent or invalid). */
+function estimatedInputOf(input: HarnessStepInput | undefined): number {
+  const n = input?.estimatedInputTokens;
+  return typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.ceil(n) : 0;
+}
+
+/** The step's model prices, or `undefined` when absent or not finite non-negative numbers. */
+function modelPricesOf(input: HarnessStepInput | undefined): ModelPrices | undefined {
+  const p = input?.modelPrices;
+  const valid = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+  return p !== undefined && valid(p.inputUsdPerToken) && valid(p.outputUsdPerToken) ? p : undefined;
+}
+
 const KILL_SWITCH_DOC_ID = '__kill_switch__';
 /** How long a counted model call is remembered, so a repeat (or its event) is not counted twice. */
 const USAGE_DEDUPE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -81,6 +96,36 @@ export const budgetKit: KitDefinition = {
           throw new Error(`Budget limit "${name}" must be a finite non-negative number, got ${value}.`);
         }
       }
+    };
+
+    /**
+     * The most output tokens a model call reading `inputTokens` may write on scope `l` beside what
+     * other runs hold: the least that maxTokens, maxCostUsd (when the model's prices are known) and
+     * maxTokensPerCall leave, with the limit that leaves it. `undefined` when none of them caps the call.
+     */
+    const outputCap = (
+      l: BudgetLedger,
+      inputTokens: number,
+      prices: ModelPrices | undefined,
+      heldTokens: number,
+      heldCostUsd: number
+    ): { tokens: number; limit: 'tokens' | 'cost' | 'perCall' } | undefined => {
+      let cap: { tokens: number; limit: 'tokens' | 'cost' | 'perCall' } | undefined;
+      const consider = (tokens: number, limit: 'tokens' | 'cost' | 'perCall'): void => {
+        if (cap === undefined || tokens < cap.tokens) cap = { tokens, limit };
+      };
+      // review #63: maxTokensPerCall caps the calls of every budgeted scope, with or without maxTokens.
+      if (maxTokensPerCall > 0) consider(maxTokensPerCall, 'perCall');
+      if (l.limits.maxTokens !== undefined) {
+        consider(l.limits.maxTokens - l.usedTokens - heldTokens - inputTokens, 'tokens');
+      }
+      if (l.limits.maxCostUsd !== undefined && prices !== undefined) {
+        const left = l.limits.maxCostUsd - l.usedCostUsd - heldCostUsd - inputTokens * prices.inputUsdPerToken;
+        if (left < 0) consider(0, 'cost');
+        // The small margin keeps float division from landing just under a whole token count.
+        else if (prices.outputUsdPerToken > 0) consider(Math.floor(left / prices.outputUsdPerToken + 1e-6), 'cost');
+      }
+      return cap;
     };
 
     const isUsageExceeded = (l: BudgetLedger): boolean =>
@@ -339,41 +384,60 @@ export const budgetKit: KitDefinition = {
             return { decision: 'abstain' };
           }
 
-          // The step's model call may spend what the scope has neither used nor reserved for other
-          // runs' calls in flight. It is reserved for this run in the same write as the step, so runs
-          // sharing the scope never ask for the same tokens; a reservation never freed (a crashed
-          // call) lapses after `tokenReservationTtlSeconds`, and the run's own earlier one is replaced.
+          // §7 #13: the step's model call reserves what it may spend, in the same write as the step, so
+          // runs sharing the scope never ask for the same tokens or money: its estimated input, an
+          // output cap, and their cost when the model's prices are known. A reservation never freed
+          // (a crashed call) lapses after `tokenReservationTtlSeconds`, and the run's own earlier one
+          // is replaced.
           let reservations = l.reservations;
-          if (l.limits.maxTokens !== undefined && ctx.runId !== undefined) {
+          if (ctx.runId !== undefined) {
             const nowMs = ctx.nowMs();
             const live = Object.fromEntries(
               Object.entries(l.reservations ?? {}).filter(
                 ([runId, r]) => runId !== ctx.runId && nowMs - r.reservedAtMs < reservationTtlMs
               )
             );
-            const available = l.limits.maxTokens - l.usedTokens - Object.values(live).reduce((n, r) => n + r.tokens, 0);
-            if (available <= 0) {
-              return {
-                decision: 'deny',
-                code: HALT_TOKENS_RESERVED,
-                reason: `Scope "${scopeId}" has no tokens left that other runs' model calls in flight have not reserved (maxTokens ${l.limits.maxTokens}).`,
-              };
+            const inputTokens = estimatedInputOf(input);
+            const prices = modelPricesOf(input);
+            const held = Object.values(live);
+            const heldTokens = held.reduce((n, r) => n + r.tokens, 0);
+            const heldCostUsd = held.reduce((n, r) => n + (r.costUsd ?? 0), 0);
+            const cap = outputCap(l, inputTokens, prices, heldTokens, heldCostUsd);
+            if (cap !== undefined && cap.tokens < 1) {
+              // Other runs' reservations are what is missing only if the call fits on an idle scope.
+              const idle = outputCap(l, inputTokens, prices, 0, 0)!;
+              if (idle.tokens >= 1) {
+                return {
+                  decision: 'deny',
+                  code: HALT_TOKENS_RESERVED,
+                  reason: `Scope "${scopeId}" cannot fit the step's model call (about ${inputTokens} input tokens) in the ${cap.limit === 'cost' ? 'cost' : 'tokens'} that other runs' model calls in flight have not reserved.`,
+                };
+              }
+              // It never will: halting now spends nothing, where requeueing would wait for room that never comes.
+              return idle.limit === 'cost'
+                ? {
+                    decision: 'deny',
+                    code: 'BUDGET_COST_EXCEEDED',
+                    reason: `Scope "${scopeId}" has too little of maxCostUsd (${l.limits.maxCostUsd}) left for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
+                  }
+                : {
+                    decision: 'deny',
+                    code: 'BUDGET_TOKENS_EXCEEDED',
+                    reason: `Scope "${scopeId}" has ${l.limits.maxTokens! - l.usedTokens} of maxTokens (${l.limits.maxTokens}) left, too few for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
+                  };
             }
-            const reserve = maxTokensPerCall > 0 ? Math.min(available, maxTokensPerCall) : available;
-            reservations = { ...live, [ctx.runId]: { tokens: reserve, step: input?.step ?? 0, reservedAtMs: nowMs } };
-          } else if (maxTokensPerCall > 0 && ctx.runId !== undefined) {
-            // review #63: maxTokensPerCall is a per-call output ceiling on every budgeted scope, not
-            // only on one with maxTokens. The reservation carries it to the executor.
-            const nowMs = ctx.nowMs();
-            const live = Object.fromEntries(
-              Object.entries(l.reservations ?? {}).filter(
-                ([runId, r]) => runId !== ctx.runId && nowMs - r.reservedAtMs < reservationTtlMs
-              )
-            );
-            reservations = {
-              ...live,
-              [ctx.runId]: { tokens: maxTokensPerCall, step: input?.step ?? 0, reservedAtMs: nowMs },
-            };
+            if (cap !== undefined) {
+              const reservation: TokenReservation = {
+                tokens: inputTokens + cap.tokens,
+                ...(inputTokens > 0 ? { inputTokens } : {}),
+                ...(prices !== undefined
+                  ? { costUsd: inputTokens * prices.inputUsdPerToken + cap.tokens * prices.outputUsdPerToken }
+                  : {}),
+                step: input?.step ?? 0,
+                reservedAtMs: nowMs,
+              };
+              reservations = { ...live, [ctx.runId]: reservation };
+            }
           }
 
           const updated: BudgetLedger = withReservations({ ...l, usedSteps: l.usedSteps + 1 }, reservations);

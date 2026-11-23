@@ -164,6 +164,160 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     await h.stop();
   });
 
+  it('§7 #13: reserves a call\'s estimated input with its output cap, so both together fit maxTokens', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+      await budget.setScopeBudget(base, 'g-in', { maxTokens: 1_000 });
+      const step = (n: number, estimatedInputTokens: number) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-in', step: n, estimatedInputTokens });
+
+      // 300 input tokens are expected: the call may write the other 700, and together they fill the scope exactly.
+      assert.equal((await step(0, 300)).decision, 'allow');
+      const ledger = (await budget.getScopeBudget(base, 'g-in'))!;
+      assert.deepEqual(ledger.reservations?.['run-a'], { tokens: 1_000, inputTokens: 300, step: 0, reservedAtMs: base.nowMs() });
+      assert.equal(modelCallAllowance(ledger, 'run-a', 0), 700);
+
+      // The call read 250 and wrote all 700 it was allowed: the scope is not overshot.
+      const after = await budget.recordModelUsage(runA, 'g-in', { inputTokens: 250, outputTokens: 700, costUsd: 0 }, 'a-0');
+      assert.deepEqual([after?.usedTokens, after?.reservations], [950, undefined]);
+
+      // 50 left: an input of 49 leaves one output token, an input of 50 leaves none.
+      assert.equal((await step(1, 49)).decision, 'allow');
+      assert.equal(modelCallAllowance((await budget.getScopeBudget(base, 'g-in'))!, 'run-a', 1), 1);
+      const none = await step(2, 50);
+      assert.deepEqual([none.decision, none.code], ['deny', 'BUDGET_TOKENS_EXCEEDED']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('§7 #13: a call whose estimated input alone exceeds what is left is refused for good, not requeued', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+      const runB = { ...base, taskId: 'task-b', runId: 'run-b' };
+      await budget.setScopeBudget(base, 'g-big', { maxTokens: 1_000 });
+      await budget.recordModelUsage(base, 'g-big', { inputTokens: 600, outputTokens: 200, costUsd: 0 }, 'earlier');
+
+      // 200 are left, so a call expected to read 250 cannot fit whatever else happens: halting now
+      // spends nothing, where requeueing would wait for tokens that never come.
+      const alone = await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-big', step: 0, estimatedInputTokens: 250 });
+      assert.deepEqual([alone.decision, alone.code], ['deny', 'BUDGET_TOKENS_EXCEEDED']);
+      assert.equal((await budget.getScopeBudget(base, 'g-big'))!.reservations, undefined);
+
+      // Also while another run holds the rest: that run's reservation is not what is missing.
+      assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runB, { goalId: 'g-big', step: 0, estimatedInputTokens: 20 })).decision, 'allow');
+      const behind = await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-big', step: 0, estimatedInputTokens: 250 });
+      assert.deepEqual([behind.decision, behind.code], ['deny', 'BUDGET_TOKENS_EXCEEDED']);
+      // A call that would fit once run B's settles is only held back.
+      const held = await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-big', step: 0, estimatedInputTokens: 100 });
+      assert.deepEqual([held.decision, held.code], ['deny', 'TOKENS_RESERVED']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('§7 #13: a second run is held back by the input the first run reserved, not only by its output', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines(), kitConfig: { maxTokensPerCall: 600 } });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+      const runB = { ...base, taskId: 'task-b', runId: 'run-b' };
+      await budget.setScopeBudget(base, 'g-two', { maxTokens: 1_000 });
+      const step = (ctx: typeof runA, estimatedInputTokens: number) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'g-two', step: 0, estimatedInputTokens });
+
+      // Run A reserves its 300 input and a 600 output slice: 900 of the 1000.
+      assert.equal((await step(runA, 300)).decision, 'allow');
+      const ledger = (await budget.getScopeBudget(base, 'g-two'))!;
+      assert.deepEqual([ledger.reservations?.['run-a']?.tokens, modelCallAllowance(ledger, 'run-a', 0)], [900, 600]);
+
+      // Run B's 100 input tokens do not fit beside them, though they would on an idle scope.
+      const refused = await step(runB, 100);
+      assert.deepEqual([refused.decision, refused.code], ['deny', 'TOKENS_RESERVED']);
+      // A smaller call fits in what is left, its output capped at it.
+      assert.equal((await step(runB, 60)).decision, 'allow');
+      assert.equal(modelCallAllowance((await budget.getScopeBudget(base, 'g-two'))!, 'run-b', 0), 40);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('§7 #13: with known prices a call reserves its cost, which caps its output and holds back a concurrent run', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+      const runB = { ...base, taskId: 'task-b', runId: 'run-b' };
+      // $10 per million input tokens and $20 per million output tokens.
+      const modelPrices = { inputUsdPerToken: 0.00001, outputUsdPerToken: 0.00002 };
+      await budget.setScopeBudget(base, 'g-cost', { maxCostUsd: 0.01 });
+      const step = (ctx: typeof runA, n: number, estimatedInputTokens: number, prices = modelPrices) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'g-cost', step: n, estimatedInputTokens, modelPrices: prices });
+
+      // 200 input tokens cost $0.002; the $0.008 left buys 400 output tokens.
+      assert.equal((await step(runA, 0, 200)).decision, 'allow');
+      const ledger = (await budget.getScopeBudget(base, 'g-cost'))!;
+      const own = ledger.reservations?.['run-a'];
+      assert.deepEqual([own?.tokens, own?.inputTokens, modelCallAllowance(ledger, 'run-a', 0)], [600, 200, 400]);
+      assert.ok(Math.abs(own!.costUsd! - 0.01) < 1e-12);
+
+      // Run B could pay for its call on an idle scope, but run A holds all the money.
+      const held = await step(runB, 0, 10);
+      assert.deepEqual([held.decision, held.code], ['deny', 'TOKENS_RESERVED']);
+
+      // Run A spent $0.006: run B may now spend the $0.004 left, 10 input tokens and 195 output tokens.
+      await budget.recordModelUsage(runA, 'g-cost', { inputTokens: 200, outputTokens: 200, costUsd: 0.006 }, 'a-0');
+      assert.equal((await step(runB, 0, 10)).decision, 'allow');
+      assert.equal(modelCallAllowance((await budget.getScopeBudget(base, 'g-cost'))!, 'run-b', 0), 195);
+      await budget.releaseTokenReservation(runB, 'g-cost');
+
+      // A call whose input alone costs more than what is left halts: no other run's money is missing.
+      const priced = await step(runA, 1, 500);
+      assert.deepEqual([priced.decision, priced.code], ['deny', 'BUDGET_COST_EXCEEDED']);
+
+      // With maxTokens as well, the output cap is the smaller of the two.
+      await budget.setScopeBudget(base, 'g-cost', { maxCostUsd: 0.01, maxTokens: 500 });
+      assert.equal((await step(runA, 1, 10)).decision, 'allow');
+      assert.equal(modelCallAllowance((await budget.getScopeBudget(base, 'g-cost'))!, 'run-a', 1), 90);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('§7 #13: without the model\'s prices no cost is reserved, as before', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
+      const runB = { ...base, taskId: 'task-b', runId: 'run-b' };
+      await budget.setScopeBudget(base, 'g-unpriced', { maxCostUsd: 0.01 });
+      const step = (ctx: typeof runA) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'g-unpriced', step: 0, estimatedInputTokens: 200 });
+      assert.equal((await step(runA)).decision, 'allow');
+      assert.equal((await step(runB)).decision, 'allow');
+      const ledger = (await budget.getScopeBudget(base, 'g-unpriced'))!;
+      assert.equal(ledger.reservations, undefined);
+      assert.equal(modelCallAllowance(ledger, 'run-a', 0), undefined);
+
+      // A token limit still reserves tokens, with no cost on the reservation.
+      await budget.setScopeBudget(base, 'g-unpriced', { maxCostUsd: 0.01, maxTokens: 1_000 });
+      assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, runA, { goalId: 'g-unpriced', step: 1, estimatedInputTokens: 200 })).decision, 'allow');
+      const reserved = (await budget.getScopeBudget(base, 'g-unpriced'))!.reservations?.['run-a'];
+      assert.deepEqual([reserved?.tokens, reserved?.inputTokens, reserved?.costUsd], [1_000, 200, undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('refuses to spawn sub-tasks under the kill switch or once any limit of the scope is spent', async () => {
     const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);

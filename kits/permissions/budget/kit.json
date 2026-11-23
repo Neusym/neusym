@@ -70,13 +70,13 @@
         "default": false
       },
       "tokenReservationTtlSeconds": {
-        "description": "How long output tokens a step reserved for its model call stay reserved when the call never settles (a crashed process), before other runs may use them.",
+        "description": "How long the tokens and cost a step reserved for its model call stay reserved when the call never settles (a crashed process), before other runs may use them.",
         "type": "integer",
         "minimum": 1,
         "default": 900
       },
       "maxTokensPerCall": {
-        "description": "Maximum output tokens one step's model call may produce on a budgeted scope (0 means uncapped: on a scope with maxTokens, reserve all remaining tokens). This is a hard per-call output ceiling, with or without maxTokens: a reply that reaches it ends with finishReason length and fails the task with MODEL_OUTPUT_TRUNCATED.",
+        "description": "Maximum output tokens one step's model call may produce on a budgeted scope (0 means uncapped: the call may write whatever maxTokens and maxCostUsd leave once its estimated input is reserved). This is a hard per-call output ceiling, with or without maxTokens: a reply that reaches it ends with finishReason length and fails the task with MODEL_OUTPUT_TRUNCATED.",
         "type": "integer",
         "minimum": 0,
         "default": 0
