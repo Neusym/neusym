@@ -242,6 +242,9 @@
       "path": "./contracts/delegation"
     },
     {
+      "path": "./kits/collaboration/delegation"
+    },
+    {
       "path": "./kits/model/skills"
     }
   ]

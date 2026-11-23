@@ -4,14 +4,19 @@
   "needs": {
     "minLevel": "review"
   },
-  "provides": [],
+  "provides": [
+    "delegation@1"
+  ],
   "requires": [
     "tasks@1",
     "budget@1"
   ],
-  "optional": [],
+  "optional": [
+    "tools@1"
+  ],
   "owns": [
-    "delegation_record"
+    "delegation_record",
+    "delegation_dispute"
   ],
   "collections": [
     {
@@ -21,6 +26,29 @@
           "name": "by_parent",
           "fields": [
             "parentTaskId"
+          ]
+        },
+        {
+          "name": "by_child",
+          "fields": [
+            "childTaskId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delegation_disputes",
+      "indexes": [
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
           ]
         }
       ]
@@ -34,7 +62,9 @@
     "publishes": [
       "signal.resolved"
     ],
-    "listens": []
+    "listens": [
+      "task.changed"
+    ]
   },
   "configSchema": {
     "type": "object",
@@ -44,6 +74,10 @@
         "type": "integer",
         "minimum": 0,
         "default": 2
+      },
+      "defaultArbiterId": {
+        "type": "string",
+        "minLength": 1
       }
     }
   }
