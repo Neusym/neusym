@@ -5,15 +5,19 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
+  instantiateEnginesFromProfile,
   loadKitDefinition,
   loadKitManifestByPackage,
   loadProfileBySpec,
   loadWorkspaceContracts,
+  loadWorkspacePackConnectors,
   mergeProfileBinding,
   parsePackageSpec,
+  planWorkspacePacks,
   selectNeededEnginePorts,
   versionSatisfies,
 } from '../src/index.js';
+import type { EngineDefinition } from '@nsym/sdk';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -163,5 +167,206 @@ describe('package specs and versions (loader)', () => {
     assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
     assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
     assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry engine');
+  });
+
+  it('validates pack connectors and connectorConfigs at plan and boot, and resolves nested runner paths', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-packs-'));
+    try {
+      const connDir = join(dir, 'connectors', 'conn-a');
+      mkdirSync(join(connDir, 'src'), { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'conn-a',
+          version: '0.1.0',
+          requires: ['tools@1'],
+          optional: [],
+          network: false,
+          configSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              simulateStale: { type: 'boolean', default: false },
+              label: { type: 'string', default: 'default-label' },
+            },
+          },
+        })
+      );
+      writeFileSync(
+        join(connDir, 'src', 'index.js'),
+        `import manifest from '../manifest.json' with { type: 'json' };
+export default {
+  manifest,
+  create(config, runtime) {
+    return [{ name: 'conn_probe', config, workspaceDir: runtime?.workspaceDir }];
+  },
+};
+`
+      );
+      writeFileSync(
+        join(dir, 'pack.json'),
+        JSON.stringify({
+          id: 'pack-a',
+          version: '0.1.0',
+          minLevel: 'review',
+          needsPorts: ['tools@1'],
+          connectors: { a: './connectors/conn-a/src/index.js' },
+          line: ['check'],
+        })
+      );
+      writeFileSync(
+        join(dir, 'pack-dup.json'),
+        JSON.stringify({
+          id: 'pack-dup',
+          version: '0.1.0',
+          minLevel: 'review',
+          needsPorts: ['tools@1'],
+          connectors: { a: './connectors/conn-a/src/index.js' },
+          line: ['check'],
+        })
+      );
+
+      const ports = new Set(['tools@1']);
+      const planned = planWorkspacePacks({
+        workspaceDir: dir,
+        level: 'review',
+        portProviders: ports,
+        packs: ['./pack.json'],
+        connectorConfigs: { 'conn-a': { simulateStale: true } },
+      });
+      assert.equal(planned.connectors.length, 1);
+      assert.deepEqual(planned.connectors[0]?.config, { simulateStale: true, label: 'default-label' });
+
+      const items = await loadWorkspacePackConnectors<{ name: string; config: unknown; workspaceDir: string }>({
+        workspaceDir: dir,
+        level: 'review',
+        portProviders: ports,
+        packs: ['./pack.json'],
+        connectorConfigs: { 'conn-a': { simulateStale: true } },
+      });
+      assert.equal(items.length, 1);
+      assert.deepEqual(items[0]?.config, { simulateStale: true, label: 'default-label' });
+      assert.equal(items[0]?.workspaceDir, resolve(dir));
+
+      assert.throws(
+        () =>
+          planWorkspacePacks({
+            workspaceDir: dir,
+            level: 'review',
+            portProviders: ports,
+            packs: ['./pack.json'],
+            connectorConfigs: { 'missing-conn': {} },
+          }),
+        /Config supplied for connector "missing-conn"/
+      );
+
+      assert.throws(
+        () =>
+          planWorkspacePacks({
+            workspaceDir: dir,
+            level: 'review',
+            portProviders: ports,
+            packs: ['./pack.json'],
+            connectorConfigs: { 'conn-a': { unknownKey: 1 } },
+          }),
+        /unknown config key/i
+      );
+
+      assert.throws(
+        () =>
+          planWorkspacePacks({
+            workspaceDir: dir,
+            level: 'review',
+            portProviders: ports,
+            packs: ['./pack.json', './pack-dup.json'],
+          }),
+        /Duplicate connector id "conn-a"/
+      );
+
+      // resolveEngineConfigPaths resolves relative allowedMountRoots & workspaces paths without mutating input
+      let capturedConfig: Record<string, unknown> | undefined;
+      const fakeRunnerDef: EngineDefinition = {
+        manifest: {
+          id: 'fake-runner',
+          version: '0.1.0',
+          port: 'runner@1',
+          profile: 'test',
+          network: false,
+          capabilities: [],
+          requires: [],
+          description: 'fake',
+          configSchema: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              allowedMountRoots: { type: 'array', items: { type: 'string' } },
+              workspaces: {
+                type: 'object',
+                additionalProperties: {
+                  type: 'object',
+                  additionalProperties: false,
+                  required: ['baseDir'],
+                  properties: {
+                    baseDir: { type: 'string' },
+                    mounts: {
+                      type: 'array',
+                      items: {
+                        type: 'object',
+                        additionalProperties: false,
+                        required: ['hostPath', 'target'],
+                        properties: { hostPath: { type: 'string' }, target: { type: 'string' } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+        create(_env, cfg) {
+          capturedConfig = cfg;
+          return {};
+        },
+      };
+      const rawWsConfig = {
+        allowedMountRoots: ['./roots'],
+        workspaces: {
+          app: {
+            baseDir: './repos/app',
+            mounts: [{ hostPath: './cache/npm', target: '/cache/npm' }],
+          },
+        },
+      };
+      const loaded = await instantiateEnginesFromProfile({
+        profile: {
+          id: 'test',
+          version: '0.1.0',
+          description: 'test',
+          bindings: { runner: { driver: 'fake-runner', config: {}, secrets: {} } },
+        },
+        definitions: new Map([['runner', fakeRunnerDef]]),
+        bindingOverrides: { runner: { config: rawWsConfig } },
+        baseDir: dir,
+        clock: { nowMs: () => 0, nowIso: () => '1970-01-01T00:00:00.000Z' },
+        ids: { next: (p = 'id') => `${p}_1` },
+      });
+      try {
+        assert.deepEqual(capturedConfig, {
+          allowedMountRoots: [resolve(dir, 'roots')],
+          workspaces: {
+            app: {
+              baseDir: resolve(dir, 'repos/app'),
+              mounts: [{ hostPath: resolve(dir, 'cache/npm'), target: '/cache/npm' }],
+            },
+          },
+        });
+        assert.equal(rawWsConfig.allowedMountRoots[0], './roots');
+        assert.equal(rawWsConfig.workspaces.app.baseDir, './repos/app');
+      } finally {
+        await loaded.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

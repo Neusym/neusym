@@ -18,6 +18,7 @@ import {
   type Clock,
   type CompositionRule,
   type ConnectorDefinition,
+  type ConnectorManifest,
   type EngineCreateEnv,
   type EngineDefinition,
   type EngineInstance,
@@ -398,6 +399,201 @@ export async function loadConnectorDefinition<TItem = unknown>(
 }
 
 /**
+ * Loads a connector's `manifest.json` without importing connector code, supporting both package
+ * names (`@nsym/example-connector-demo`) and relative/absolute file paths.
+ */
+export function loadConnectorManifestByPackage(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[] = []
+): ConnectorManifest {
+  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+  if (!isPath) {
+    const manifest = readJsonFile<ConnectorManifest>(
+      resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
+    );
+    assertSpecVersion(spec, manifest.version, 'Connector');
+    return manifest;
+  }
+  const entry = resolve(fromDir, spec);
+  if (!existsSync(entry)) {
+    throw new Error(`Could not resolve connector entry "${spec}" from "${fromDir}".`);
+  }
+  const dir1 = dirname(entry);
+  const dir2 = dirname(dir1);
+  const dir3 = dirname(dir2);
+  for (const candidateDir of [dir1, dir2, dir3]) {
+    const manifestPath = join(candidateDir, 'manifest.json');
+    if (existsSync(manifestPath)) {
+      return readJsonFile<ConnectorManifest>(manifestPath);
+    }
+  }
+  throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json.`);
+}
+
+export interface PlannedWorkspaceConnector {
+  readonly alias: string;
+  readonly spec: string;
+  readonly packId: string;
+  readonly packDir: string;
+  readonly manifest: ConnectorManifest;
+  readonly config: Record<string, unknown>;
+}
+
+export interface PlannedWorkspacePacks {
+  readonly packs: readonly PackManifest[];
+  readonly connectors: readonly PlannedWorkspaceConnector[];
+}
+
+export interface PlanWorkspacePacksOptions {
+  workspaceDir: string;
+  level: WorkspaceLevel;
+  portProviders: ReadonlySet<string> | ReadonlyMap<string, unknown>;
+  packs?: readonly string[];
+  connectorConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  fallbackDirs?: readonly string[];
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Validates product packs and their connectors purely from manifests (never executing connector
+ * code): level floor, required pack/connector ports, connector entrypoints, duplicate connector
+ * ids, `configSchema` defaults, and `workspace.json` `connectorConfigs` overrides.
+ */
+export function planWorkspacePacks(options: PlanWorkspacePacksOptions): PlannedWorkspacePacks {
+  const wsDir = resolve(options.workspaceDir);
+  const fallbackDirs = options.fallbackDirs ?? [];
+  const hasPort = (port: string): boolean =>
+    options.portProviders instanceof Set
+      ? options.portProviders.has(port)
+      : (options.portProviders as ReadonlyMap<string, unknown>).has(port);
+
+  if (options.connectorConfigs !== undefined && !isPlainObject(options.connectorConfigs)) {
+    throw new Error('connectorConfigs must be an object keyed by connector id.');
+  }
+
+  const packs: PackManifest[] = [];
+  const connectors: PlannedWorkspaceConnector[] = [];
+  const seenConnectorIds = new Set<string>();
+
+  for (const packRel of options.packs ?? []) {
+    const packPath = resolve(wsDir, packRel);
+    const pack = loadPackManifest(packPath);
+    if (pack.minLevel && compareWorkspaceLevel(options.level, pack.minLevel) < 0) {
+      throw new Error(
+        `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${options.level}".`
+      );
+    }
+    for (const reqPort of pack.needsPorts ?? []) {
+      if (!hasPort(reqPort)) {
+        throw new Error(
+          `Pack "${pack.id}" requires port "${reqPort}", which has no provider in this workspace.`
+        );
+      }
+    }
+    packs.push(pack);
+
+    const packDir = dirname(packPath);
+    for (const [alias, spec] of Object.entries(pack.connectors ?? {})) {
+      const searchFallback = [wsDir, ...fallbackDirs];
+      const manifest = loadConnectorManifestByPackage(spec, packDir, searchFallback);
+      const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+      if (!isPath) {
+        resolvePackageEntry(spec, packDir, searchFallback, 'Connector');
+      }
+      for (const reqPort of manifest.requires ?? []) {
+        if (!hasPort(reqPort)) {
+          throw new Error(
+            `Connector "${manifest.id}" (in pack "${pack.id}") requires port "${reqPort}", which has no provider in this workspace.`
+          );
+        }
+      }
+      if (seenConnectorIds.has(manifest.id)) {
+        throw new Error(`Duplicate connector id "${manifest.id}" declared across workspace packs.`);
+      }
+      seenConnectorIds.add(manifest.id);
+
+      const defaultErrors = validateConfigSchemaDefaults(
+        manifest.configSchema,
+        `${manifest.id}.configSchema`
+      );
+      if (defaultErrors.length > 0) {
+        throw new Error(`Invalid connector configSchema for "${manifest.id}": ${defaultErrors.join('; ')}`);
+      }
+      const hasOverride =
+        options.connectorConfigs !== undefined && Object.hasOwn(options.connectorConfigs, manifest.id);
+      const rawCfg = hasOverride ? options.connectorConfigs![manifest.id] : {};
+      if (hasOverride && !isPlainObject(rawCfg)) {
+        throw new Error(`connectorConfigs.${manifest.id}: expected object.`);
+      }
+      const cfgRes = validateConfig(
+        manifest.configSchema,
+        rawCfg,
+        `connectorConfigs.${manifest.id}`
+      );
+      if (!cfgRes.ok) {
+        throw new Error(`Invalid config for connector "${manifest.id}": ${cfgRes.errors.join('; ')}`);
+      }
+      connectors.push({
+        alias,
+        spec,
+        packId: pack.id,
+        packDir,
+        manifest,
+        config: cfgRes.value,
+      });
+    }
+  }
+
+  for (const cfgId of Object.keys(options.connectorConfigs ?? {})) {
+    if (!seenConnectorIds.has(cfgId)) {
+      throw new Error(
+        `Config supplied for connector "${cfgId}", which is not declared by any pack in this workspace.`
+      );
+    }
+  }
+
+  return { packs, connectors };
+}
+
+export interface LoadWorkspacePackConnectorsOptions extends PlanWorkspacePacksOptions {
+  connectorRuntimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+}
+
+/**
+ * Validates packs and `connectorConfigs`, loads each declared connector package, and creates its
+ * items (e.g. `ToolDefinition[]`) with validated config and `workspaceDir` runtime context.
+ */
+export async function loadWorkspacePackConnectors<TItem = unknown>(
+  options: LoadWorkspacePackConnectorsOptions
+): Promise<readonly TItem[]> {
+  const wsDir = resolve(options.workspaceDir);
+  const fallbackDirs = options.fallbackDirs ?? [];
+  const planned = planWorkspacePacks(options);
+  const items: TItem[] = [];
+
+  for (const conn of planned.connectors) {
+    const def = await loadConnectorDefinition<TItem>(conn.spec, conn.packDir, [wsDir, ...fallbackDirs]);
+    if (def.manifest.id !== conn.manifest.id) {
+      throw new Error(
+        `Connector manifest id mismatch for "${conn.spec}": expected "${conn.manifest.id}", got "${def.manifest.id}".`
+      );
+    }
+    const runtime: Record<string, unknown> = {
+      workspaceDir: wsDir,
+      ...(options.connectorRuntimeOverrides?.[conn.manifest.id] ?? {}),
+    };
+    const created = await def.create(conn.config, runtime);
+    items.push(...created);
+  }
+
+  return items;
+}
+
+/**
  * Combines a profile's base binding with a workspace `bindingOverrides` entry. When the override
  * switches to a different driver package, the base driver's `config` and `secrets` are discarded
  * rather than leaked into the new driver.
@@ -430,6 +626,57 @@ function resolveEngineConfigPaths(
     const val = out[key];
     if (typeof val === 'string' && val.length > 0 && val !== ':memory:' && !isAbsolute(val)) {
       out[key] = resolve(baseDir, val);
+      changed = true;
+    }
+  }
+  if (Array.isArray(out.allowedMountRoots)) {
+    let rootsChanged = false;
+    const nextRoots = out.allowedMountRoots.map((entry) => {
+      if (typeof entry === 'string' && entry.length > 0 && !isAbsolute(entry)) {
+        rootsChanged = true;
+        return resolve(baseDir, entry);
+      }
+      return entry;
+    });
+    if (rootsChanged) {
+      out.allowedMountRoots = nextRoots;
+      changed = true;
+    }
+  }
+  if (isPlainObject(out.workspaces)) {
+    let workspacesChanged = false;
+    const nextWorkspaces: Record<string, unknown> = {};
+    for (const [wsName, rawSpec] of Object.entries(out.workspaces)) {
+      if (!isPlainObject(rawSpec)) {
+        nextWorkspaces[wsName] = rawSpec;
+        continue;
+      }
+      let specChanged = false;
+      const nextSpec: Record<string, unknown> = { ...rawSpec };
+      if (typeof nextSpec.baseDir === 'string' && nextSpec.baseDir.length > 0 && !isAbsolute(nextSpec.baseDir)) {
+        nextSpec.baseDir = resolve(baseDir, nextSpec.baseDir);
+        specChanged = true;
+      }
+      if (Array.isArray(nextSpec.mounts)) {
+        let mountsChanged = false;
+        const nextMounts = nextSpec.mounts.map((rawMount) => {
+          if (!isPlainObject(rawMount)) return rawMount;
+          if (typeof rawMount.hostPath === 'string' && rawMount.hostPath.length > 0 && !isAbsolute(rawMount.hostPath)) {
+            mountsChanged = true;
+            return { ...rawMount, hostPath: resolve(baseDir, rawMount.hostPath) };
+          }
+          return rawMount;
+        });
+        if (mountsChanged) {
+          nextSpec.mounts = nextMounts;
+          specChanged = true;
+        }
+      }
+      nextWorkspaces[wsName] = specChanged ? nextSpec : rawSpec;
+      if (specChanged) workspacesChanged = true;
+    }
+    if (workspacesChanged) {
+      out.workspaces = nextWorkspaces;
       changed = true;
     }
   }
