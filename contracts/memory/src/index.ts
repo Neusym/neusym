@@ -149,7 +149,13 @@ export interface MemoryPort {
 
 export interface MemoryContractFixture {
   memory: MemoryPort;
+  /** An actor's context in the fixture's tenant. */
   ctx: RuntimeContext;
+  /**
+   * The same actor id as `ctx` in another tenant, so only the tenant differs: an actor check can
+   * not hide a claim that leaked across tenants.
+   */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -207,16 +213,18 @@ export function buildMemoryContractCases(
           assert.equal(pref.admitted, true);
           assert.equal(pref.claim?.status, 'candidate');
 
-          // Anti-echo loop guard rejects claim citing itself or echoing an unverified recalled claim
+          // Anti-echo loop guard rejects a claim citing itself. review #15: the id is fresh, so the
+          // refusal cannot come from replacing an existing claim, only from the self-citation.
           const echo = await memory.admitClaim(ctx, {
-            id: 'claim-ep-1',
+            id: 'claim-self-1',
             kind: 'episode',
             content: { note: 'echo' },
             source: 'run:r-2',
-            recalledClaimIds: ['claim-ep-1'],
+            recalledClaimIds: ['claim-self-1'],
           });
           assert.equal(echo.admitted, false);
           assert.equal(echo.code, 'ANTI_ECHO_LOOP');
+          assert.equal(await memory.getClaim(ctx, 'claim-self-1'), undefined);
 
           const verified = await memory.verifyClaim(ctx, 'claim-fact-1');
           assert.equal(verified.status, 'verified');
@@ -233,6 +241,100 @@ export function buildMemoryContractCases(
 
           const inv = await memory.invalidateClaim(ctx, 'claim-fact-1', 'source_deleted');
           assert.equal(inv.status, 'invalidated');
+        }),
+    },
+    {
+      name: 'review #15: anti-echo refuses a new claim repeating an unverified recalled claim and admits one recalling a verified claim',
+      run: () =>
+        withFixture(async ({ memory, ctx }) => {
+          const unverified = { step: 'drain the node before patching', region: 'eu-west' };
+          const checked = { step: 'snapshot the volume before resizing', region: 'eu-west' };
+          assert.equal(
+            (await memory.admitClaim(ctx, { id: 'recall-cand', kind: 'episode', content: unverified, source: 'run:r-1' }))
+              .claim?.status,
+            'candidate'
+          );
+          assert.equal(
+            (await memory.admitClaim(ctx, { id: 'recall-fact', kind: 'fact', content: checked, source: 'doc:d-1' })).admitted,
+            true
+          );
+          assert.equal((await memory.verifyClaim(ctx, 'recall-fact')).status, 'verified');
+
+          // A fresh id repeats the candidate it recalled: memory would be confirming its own
+          // unverified output, so the claim is refused and nothing is stored under its id.
+          const echo = await memory.admitClaim(ctx, {
+            id: 'echo-of-cand',
+            kind: 'episode',
+            content: unverified,
+            source: 'run:r-2',
+            recalledClaimIds: ['recall-cand'],
+          });
+          assert.equal(echo.admitted, false);
+          assert.equal(echo.code, 'ANTI_ECHO_DUPLICATE');
+          assert.equal(await memory.getClaim(ctx, 'echo-of-cand'), undefined);
+
+          // The same shape recalling a verified claim is admitted: only unverified recall is an
+          // echo, so a provider refusing every recall fails here.
+          const grounded = await memory.admitClaim(ctx, {
+            id: 'recalls-verified',
+            kind: 'fact',
+            content: checked,
+            source: 'run:r-3',
+            recalledClaimIds: ['recall-fact'],
+          });
+          assert.equal(grounded.admitted, true);
+          assert.equal(grounded.claim?.status, 'candidate');
+          assert.deepEqual(grounded.claim?.recalledClaimIds, ['recall-fact']);
+        }),
+    },
+    {
+      name: 'review #15: verifyClaim and invalidateClaim of an unknown id reject with MEMORY_CLAIM_NOT_FOUND',
+      run: () =>
+        withFixture(async ({ memory, ctx }) => {
+          await assert.rejects(memory.verifyClaim(ctx, 'claim-missing'), { code: MEMORY_CLAIM_NOT_FOUND });
+          await assert.rejects(memory.invalidateClaim(ctx, 'claim-missing', 'source_deleted'), {
+            code: MEMORY_CLAIM_NOT_FOUND,
+          });
+          // Neither call may create the claim it did not find.
+          assert.equal(await memory.getClaim(ctx, 'claim-missing'), undefined);
+          assert.deepEqual(await memory.queryClaims(ctx), []);
+        }),
+    },
+    {
+      name: "review #15: another tenant cannot read, query, verify, invalidate or overwrite a tenant's claims",
+      run: () =>
+        withFixture(async ({ memory, ctx, otherTenantCtx }) => {
+          const admitted = await memory.admitClaim(ctx, {
+            id: 'tenant-claim',
+            kind: 'fact',
+            content: 'rotate the signing keys every ninety days',
+            source: 'doc:policy-1',
+          });
+          assert.equal(admitted.admitted, true);
+
+          // Reads: the claim does not exist for the other tenant, by id, by listing or by search.
+          assert.equal(await memory.getClaim(otherTenantCtx, 'tenant-claim'), undefined);
+          assert.deepEqual(await memory.queryClaims(otherTenantCtx), []);
+          assert.deepEqual(await memory.queryClaims(otherTenantCtx, { query: 'rotate signing keys' }), []);
+          assert.ok(!(await memory.exportAuditMarkdown(otherTenantCtx)).includes('tenant-claim'));
+
+          // Writes: to the other tenant the id is unknown, the same answer as for any missing claim.
+          await assert.rejects(memory.verifyClaim(otherTenantCtx, 'tenant-claim'), { code: MEMORY_CLAIM_NOT_FOUND });
+          await assert.rejects(memory.invalidateClaim(otherTenantCtx, 'tenant-claim', 'source_deleted'), {
+            code: MEMORY_CLAIM_NOT_FOUND,
+          });
+          // Admitting the same id there, whatever the answer, leaves this tenant's claim as it was.
+          await memory.admitClaim(otherTenantCtx, {
+            id: 'tenant-claim',
+            kind: 'fact',
+            content: 'keys never rotate',
+            source: 'doc:policy-2',
+          });
+
+          const own = await memory.getClaim(ctx, 'tenant-claim');
+          assert.equal(own?.status, 'candidate');
+          assert.equal(own?.content, 'rotate the signing keys every ninety days');
+          assert.equal(own?.tenantId, ctx.tenantId);
         }),
     },
   ];

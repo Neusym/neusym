@@ -126,12 +126,27 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+    const grantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+    const ungrantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+    const scopeId = 'sc:ops';
+    await scopes.grantScope(grantedCtx, { id: scopeId, tenantId: 'tenant-a', actorId: 'alice' });
+    await scopes.grantScope(ungrantedCtx, { id: 'sc:other', tenantId: 'tenant-a', actorId: 'bob' });
     const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
-    await index.upsert([
-      { id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'canary deployment guide' },
-    ]);
     const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-    return { retrieval, ctx, cleanup: () => h.stop() };
+    return {
+      retrieval,
+      ctx,
+      // The stub retriever reads index@1, so documents land there.
+      seed: async (tenantId, docs) => {
+        await index.upsert(docs.map((d) => ({ ...d, tenantId })));
+      },
+      scopeId,
+      grantedCtx,
+      ungrantedCtx,
+      revokeGrant: async () => scopes.revoke('tenant-a', scopeId),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b' }),
+      cleanup: () => h.stop(),
+    };
   })) {
     it(tc.name, async () => {
       await tc.run();

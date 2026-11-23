@@ -178,9 +178,38 @@ export interface RetrievalPort {
   getCacheStats(ctx: RuntimeContext): Promise<RetrievalCacheStats>;
 }
 
+/** A document a contract case makes searchable through `RetrievalContractFixture.seed`. */
+export interface RetrievalContractDocument {
+  readonly id: string;
+  readonly kind: string;
+  readonly text: string;
+  readonly sourceId?: string;
+  /** When non-empty, only an actor with an active grant of one of these scopes may see it. */
+  readonly allowedScopes?: readonly string[];
+}
+
 export interface RetrievalContractFixture {
   retrieval: RetrievalPort;
+  /** A context with no actor in the fixture's tenant; it sees only unrestricted documents. */
   ctx: RuntimeContext;
+  /**
+   * Indexes `docs` in `tenantId` where the provider's retrievers find them, each returned as a hit
+   * with the document's `id`. Every tenant starts with no documents.
+   */
+  seed(tenantId: string, docs: readonly RetrievalContractDocument[]): Promise<void>;
+  /** The scope the cases restrict documents to. */
+  scopeId: string;
+  /** An actor in `ctx`'s tenant whose only grant is an active grant of `scopeId`. */
+  grantedCtx: RuntimeContext;
+  /** An actor in `ctx`'s tenant with an active grant of another scope, never of `scopeId`. */
+  ungrantedCtx: RuntimeContext;
+  /**
+   * Revokes `grantedCtx`'s grant of `scopeId` at scopes@1 without delivering scope.revoked, so the
+   * cases see that retrieval fails closed on the next search, not only once the event arrives.
+   */
+  revokeGrant(): Promise<void>;
+  /** A context with no actor in a tenant other than `ctx`'s. */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -205,14 +234,21 @@ export function buildRetrievalContractCases(
     }
   };
 
+  const hitIds = (result: RetrievalSearchResult): string[] => result.hits.map((h) => h.id);
+
   return [
     {
       name: 'searches through retrieval.search, serves subsequent cache hits, and clears entries on invalidateCache',
       run: () =>
-        withFixture(async ({ retrieval, ctx }) => {
+        withFixture(async ({ retrieval, ctx, seed }) => {
+          await seed(ctx.tenantId, [
+            { id: 'doc-canary', kind: 'chunk', sourceId: 'src-canary', text: 'canary deployment guide' },
+          ]);
           const first = await retrieval.search(ctx, { query: 'canary deployment' });
           assert.equal(first.revoked, false);
           assert.equal(first.fromCache, false);
+          // Without this, a provider that never returns anything passes.
+          assert.ok(hitIds(first).includes('doc-canary'));
 
           const second = await retrieval.search(ctx, { query: 'canary deployment' });
           assert.equal(second.fromCache, true);
@@ -225,6 +261,79 @@ export function buildRetrievalContractCases(
           await retrieval.invalidateCache(ctx);
           const afterInv = await retrieval.search(ctx, { query: 'canary deployment' });
           assert.equal(afterInv.fromCache, false);
+        }),
+    },
+    {
+      name: 'review #15: a scope-limited document reaches only actors with an active grant of its scope',
+      run: () =>
+        withFixture(async ({ retrieval, ctx, seed, scopeId, grantedCtx, ungrantedCtx }) => {
+          await seed(ctx.tenantId, [
+            { id: 'doc-scoped', kind: 'chunk', text: 'failover drill runbook for payments', allowedScopes: [scopeId] },
+            { id: 'doc-open', kind: 'chunk', text: 'failover drill overview' },
+          ]);
+
+          // The granted actor searches first, so a cache shared across actors or scope sets would
+          // hand the restricted hit to the searches after it.
+          const granted = await retrieval.search(grantedCtx, { query: 'failover drill' });
+          assert.equal(granted.revoked, false);
+          assert.ok(hitIds(granted).includes('doc-scoped'), 'the granted actor sees the scoped document');
+          assert.ok(hitIds(granted).includes('doc-open'));
+
+          // Holding some other scope is not enough, and the unrestricted document still shows, so
+          // the filter is the document's scope rather than a blanket refusal.
+          const ungranted = await retrieval.search(ungrantedCtx, { query: 'failover drill' });
+          assert.equal(ungranted.revoked, false);
+          assert.ok(!hitIds(ungranted).includes('doc-scoped'), 'an actor without the scope never sees it');
+          assert.ok(hitIds(ungranted).includes('doc-open'));
+
+          // No actor means no grants: a system context reads only unrestricted documents.
+          const system = await retrieval.search(ctx, { query: 'failover drill' });
+          assert.ok(!hitIds(system).includes('doc-scoped'), 'a context with no actor never sees it');
+          assert.ok(hitIds(system).includes('doc-open'));
+        }),
+    },
+    {
+      name: 'review #15: an actor whose grants are all revoked gets nothing, not even cached or unrestricted hits',
+      run: () =>
+        withFixture(async ({ retrieval, ctx, seed, scopeId, grantedCtx, revokeGrant }) => {
+          await seed(ctx.tenantId, [
+            { id: 'doc-scoped', kind: 'chunk', text: 'incident escalation roster', allowedScopes: [scopeId] },
+            { id: 'doc-open', kind: 'chunk', text: 'incident escalation policy' },
+          ]);
+          const before = await retrieval.search(grantedCtx, { query: 'incident escalation' });
+          assert.ok(hitIds(before).includes('doc-scoped'));
+
+          // The same query again must not be served from the entry cached before the revocation,
+          // and a revoked actor fails closed: unrestricted documents are withheld as well.
+          await revokeGrant();
+          const after = await retrieval.search(grantedCtx, { query: 'incident escalation' });
+          assert.equal(after.revoked, true);
+          assert.deepEqual(after.hits, []);
+        }),
+    },
+    {
+      name: "review #15: another tenant never sees a tenant's documents, searched or cached",
+      run: () =>
+        withFixture(async ({ retrieval, ctx, seed, otherTenantCtx }) => {
+          await seed(ctx.tenantId, [
+            { id: 'doc-own', kind: 'chunk', text: 'quarterly revenue forecast' },
+            { id: 'doc-own-only', kind: 'chunk', text: 'merger negotiation memo' },
+          ]);
+          await seed(otherTenantCtx.tenantId, [
+            { id: 'doc-other', kind: 'chunk', text: 'quarterly revenue forecast' },
+          ]);
+
+          // The first tenant's result is cached before the other tenant runs the same query, so a
+          // cache shared across tenants would serve it.
+          const own = await retrieval.search(ctx, { query: 'quarterly revenue forecast' });
+          assert.deepEqual(hitIds(own), ['doc-own']);
+          const other = await retrieval.search(otherTenantCtx, { query: 'quarterly revenue forecast' });
+          assert.deepEqual(hitIds(other), ['doc-other']);
+          assert.ok(other.hits.every((h) => h.tenantId === otherTenantCtx.tenantId));
+
+          // A query only the first tenant's documents match finds nothing for the other one.
+          const onlyOwn = await retrieval.search(otherTenantCtx, { query: 'merger negotiation' });
+          assert.deepEqual(onlyOwn.hits, []);
         }),
     },
   ];

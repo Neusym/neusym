@@ -65,8 +65,9 @@ describe('@nsym/kit-memory (standalone isolation)', () => {
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+    const otherTenantCtx = h.kernel.createContext({ tenantId: 'tenant-b', actorId: 'alice' });
     const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-    return { memory, ctx, cleanup: () => h.stop() };
+    return { memory, ctx, otherTenantCtx, cleanup: () => h.stop() };
   })) {
     it(tc.name, async () => {
       await tc.run();
