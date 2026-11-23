@@ -375,7 +375,8 @@ export const memoryKit: KitDefinition = {
       async verifyClaim(ctx: RuntimeContext, claimId: string): Promise<MemoryClaimRecord> {
         const store = handles.storeFor(ctx);
         const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
-        if (!existing) {
+        // A claim the caller cannot read is one it cannot vouch for, and its existence stays hidden.
+        if (!existing || !isClaimVisible(existing.data, ctx, await resolveScope(ctx))) {
           throw claimNotFound(claimId);
         }
         if (existing.data.status === 'invalidated') {
@@ -431,9 +432,18 @@ export const memoryKit: KitDefinition = {
         if (!existing) {
           throw claimNotFound(claimId);
         }
-        if (existing.data.status === 'invalidated') return existing.data;
+        // Withdrawing a claim is always safe, and cleanup (a revoked scope, an invalidated
+        // consolidation) must reach claims its context cannot read. Such a caller learns nothing of
+        // the claim back: its content, title and source are withheld from the record returned.
+        const visible = isClaimVisible(existing.data, ctx, await resolveScope(ctx));
+        const withheld = (claim: MemoryClaimRecord): MemoryClaimRecord => {
+          if (visible) return claim;
+          const { title: _title, sourceId: _sourceId, recalledClaimIds: _r, derivedFromClaimIds: _d, ...rest } = claim;
+          return { ...rest, content: null, source: 'withheld' };
+        };
+        if (existing.data.status === 'invalidated') return withheld(existing.data);
         await invalidateDocs(ctx, [existing], reason);
-        return (await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId))!.data;
+        return withheld((await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId))!.data);
       },
 
       async getClaim(ctx: RuntimeContext, claimId: string): Promise<MemoryClaimRecord | undefined> {

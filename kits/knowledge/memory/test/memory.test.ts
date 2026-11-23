@@ -6,6 +6,7 @@ import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
 import {
   EVENT_MEMORY_CHANGED,
   MEMORY_POINTS,
+  MEMORY_CLAIM_NOT_FOUND,
   MEMORY_PORT,
   POINT_MEMORY_ADMIT,
   buildMemoryContractCases,
@@ -280,6 +281,40 @@ describe('@nsym/kit-memory (standalone isolation)', () => {
       });
       assert.equal(ownerless.admitted, false);
       assert.equal(ownerless.code, 'ACTOR_SCOPE_REQUIRES_ACTOR');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #15 follow-up: only a caller who can read a claim may verify it, and invalidating one it cannot read reveals nothing', async () => {
+    const h = await bootKitInIsolation(memoryKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+    });
+    try {
+      const aliceCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const bobCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+      const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
+      await memory.admitClaim(aliceCtx, {
+        id: 'pref-private',
+        kind: 'preference',
+        title: 'Private note',
+        content: { note: 'alice private note' },
+        source: 'fb-1',
+      });
+      // Bob cannot vouch for what he cannot read; to him it does not exist.
+      await assert.rejects(memory.verifyClaim(bobCtx, 'pref-private'), { code: MEMORY_CLAIM_NOT_FOUND });
+      assert.equal((await memory.getClaim(aliceCtx, 'pref-private'))?.status, 'candidate');
+
+      // Withdrawing is the safe direction and still works, but hands Bob none of the claim.
+      const withdrawn = await memory.invalidateClaim(bobCtx, 'pref-private', 'cleanup');
+      assert.equal(withdrawn.status, 'invalidated');
+      assert.equal(withdrawn.content, null);
+      assert.equal(withdrawn.title, undefined);
+      assert.doesNotMatch(JSON.stringify(withdrawn), /alice private note/);
+      assert.equal((await memory.getClaim(aliceCtx, 'pref-private'))?.status, 'invalidated');
+      assert.deepEqual((await memory.getClaim(aliceCtx, 'pref-private'))?.content, { note: 'alice private note' });
     } finally {
       await h.stop();
     }
