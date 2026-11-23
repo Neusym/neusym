@@ -4,7 +4,7 @@ import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { PLAN_STALE_GOAL_REVISION, PLANNER_PORT, type PlannerPort } from '@nsym/contract-planner';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
+import { SCHEDULER_PORT, SCHEDULER_WAIT_TOOL, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
@@ -181,6 +181,90 @@ describe('Planner acceptance scenarios (M6 · v5-20)', () => {
     });
     assert.equal(activeGuard.decision, 'allow');
 
+    // The agent's own wait tool is opt-in: this workspace did not turn it on.
+    assert.equal(tools.getTool(SCHEDULER_WAIT_TOOL), undefined);
+
     await h.stop();
+  });
+
+  it('an agent pauses its own run with scheduler.wait and goes on when the timer fires, once', async () => {
+    const h = await createBaseplateHarness({
+      level: 'review',
+      kits: [...createReviewKits(), schedulerKit],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+        ['vault', envVaultEngine],
+        ['model', scriptedModelEngine],
+        ['telemetry', memoryTelemetryEngine],
+      ]),
+      levelRules: PLATFORM_LEVEL_RULES,
+      grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
+      kitConfigs: { scheduler: { waitTool: true, maxWaitSeconds: 86_400 } },
+      runtimeOverrides: {
+        vault: { env: {} },
+        model: {
+          turns: [
+            { toolCalls: [{ id: 'call-wait', toolName: SCHEDULER_WAIT_TOOL, args: { seconds: 3_600 } }] },
+            { toolCalls: [{ id: 'call-probe', toolName: 'health_probe', args: {} }] },
+            { text: 'Checked again an hour later: healthy.' },
+          ],
+        },
+      },
+    });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const scheduler = h.kernel.requirePort<SchedulerPort>(SCHEDULER_PORT);
+      const timers = h.kernel.requirePort<TimersPort>(TIMERS_PORT);
+      const model = h.kernel.requirePort<ScriptedModel>('model@1');
+      let probes = 0;
+      tools.registerTool({
+        name: 'health_probe',
+        description: 'Read current service posture.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        execute: () => ({ untrusted: false, data: { healthy: true, probe: ++probes } }),
+      });
+      assert.equal(tools.getTool(SCHEDULER_WAIT_TOOL)?.effect, 'read');
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+
+      // 1. The call parks the run on a timer due in an hour, for this task only.
+      const task = await tasks.createTask(ctx, { prompt: 'Check the service again in an hour.' });
+      const parked = await tasks.runTask(ctx, task.id);
+      assert.equal(parked.status, 'waiting');
+      assert.equal(parked.waitingFor?.kind, 'timer');
+      const timer = await scheduler.getTimer(ctx, parked.waitingFor!.ref);
+      assert.deepEqual(
+        [timer?.status, timer?.taskId, timer?.purpose, timer?.dueAtMs],
+        ['scheduled', task.id, 'agent-wait', ctx.nowMs() + 3_600_000]
+      );
+      assert.equal(probes, 0);
+
+      // 2. Nothing before its time; on time the timer fires and the task wakes.
+      h.clock.advance(3_599_999);
+      assert.equal((await timers.fireDue()).leased, 0);
+      h.clock.advance(1);
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => o.outcome), ['fired']);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await tasks.getTask(ctx, task.id))?.status, 'queued');
+
+      // 3. The run goes on: the wait call answers "elapsed", and no second wait was started.
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+      assert.equal(done.output, 'Checked again an hour later: healthy.');
+      assert.equal(probes, 1);
+      const answer = model.getCalls()[1]!.request.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call-wait');
+      const waited = JSON.parse(answer!.content) as { status: string; data: { status: string; timerId: string } };
+      assert.deepEqual([waited.status, waited.data.status, waited.data.timerId], ['ok', 'elapsed', timer!.id]);
+      assert.equal((await scheduler.listTimers(ctx, { taskId: task.id })).length, 1);
+
+      // 4. A pause longer than the workspace allows is refused as invalid, never scheduled.
+      const tooLong = await tools.invoke(ctx, { toolName: SCHEDULER_WAIT_TOOL, args: { seconds: 86_401 } });
+      assert.equal(tooLong.status, 'invalid_args');
+    } finally {
+      await h.stop();
+    }
   });
 });
