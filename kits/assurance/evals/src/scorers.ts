@@ -4,7 +4,7 @@ import type {
   EvalOutcome,
   EvalScorerResult,
 } from '@nsym/contract-evals';
-import type { ModelEngine } from '@nsym/contract-model';
+import { spentModelUsageOf, stripJsonCodeFence, type ModelEngine } from '@nsym/contract-model';
 import type { RuntimeContext } from '@nsym/sdk';
 import { validateJsonValue } from '@nsym/sdk';
 
@@ -203,7 +203,7 @@ export async function scoreWithModelJudge(
     spentUsd = response.usage.costUsd;
     let candidate = response.structured;
     if (candidate === undefined && response.text && response.text.trim().length > 0) {
-      candidate = JSON.parse(response.text);
+      candidate = JSON.parse(stripJsonCodeFence(response.text));
     }
     const schemaErrors =
       candidate === undefined
@@ -232,13 +232,14 @@ export async function scoreWithModelJudge(
     };
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
+    const effectiveCost = spentUsd ?? spentModelUsageOf(err)?.costUsd;
     return {
       kind: 'model-judge',
       passed: false,
       score: 0,
       threshold,
       rationale: `Model judge failed: ${detail}`,
-      ...(spentUsd !== undefined ? { judgeCostUsd: spentUsd } : {}),
+      ...(effectiveCost !== undefined ? { judgeCostUsd: effectiveCost } : {}),
     };
   }
 }
