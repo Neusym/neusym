@@ -161,6 +161,9 @@
       "path": "./engines/queue/sqlite"
     },
     {
+      "path": "./engines/queue/postgres"
+    },
+    {
       "path": "./contracts/workers"
     },
     {
