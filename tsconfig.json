@@ -330,6 +330,9 @@
     },
     {
       "path": "./kits/knowledge/search-graph"
+    },
+    {
+      "path": "./kits/tools/simulation"
     }
   ]
 }
