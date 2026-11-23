@@ -46,6 +46,15 @@ export type {
   WriteOp,
 } from '@nsym/sdk';
 export { StoreError } from '@nsym/sdk';
+export {
+  hasPostgresDialect,
+  postgresDialectOf,
+  type PostgresDialect,
+  type PostgresDialectStore,
+  type PostgresQueryable,
+  type PostgresResult,
+  type PostgresTransactionOptions,
+} from './postgres-dialect.js';
 
 export const STORE_PORT = 'store@1' as const;
 export type StoreEngine = StoreSlot;
