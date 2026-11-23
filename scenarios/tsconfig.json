@@ -63,7 +63,13 @@
       "path": "../engines/bus/inproc"
     },
     {
+      "path": "../engines/bus/postgres"
+    },
+    {
       "path": "../engines/model/scripted"
+    },
+    {
+      "path": "../engines/model/openai-compat"
     },
     {
       "path": "../engines/model/ai-sdk"
@@ -78,10 +84,19 @@
       "path": "../engines/store/sqlite"
     },
     {
+      "path": "../engines/store/postgres"
+    },
+    {
       "path": "../engines/telemetry/memory"
     },
     {
+      "path": "../engines/telemetry/otel-genai"
+    },
+    {
       "path": "../engines/vault/env"
+    },
+    {
+      "path": "../engines/vault/openbao"
     },
     {
       "path": "../kits/permissions/budget"
@@ -237,6 +252,18 @@
       "path": "../engines/queue/sqlite"
     },
     {
+      "path": "../engines/queue/postgres"
+    },
+    {
+      "path": "../engines/blobs/s3"
+    },
+    {
+      "path": "../engines/identity/oidc"
+    },
+    {
+      "path": "../engines/notifier/webhook"
+    },
+    {
       "path": "../kits/collaboration/delegation"
     },
     {
@@ -286,6 +313,9 @@
     },
     {
       "path": "../engines/index/local-fts"
+    },
+    {
+      "path": "../engines/index/postgres"
     },
     {
       "path": "../kits/knowledge/ingestion"
