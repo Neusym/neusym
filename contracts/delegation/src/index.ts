@@ -147,7 +147,7 @@ export interface DelegationContractFixture {
   arbiterCtx: RuntimeContext;
   otherActorCtx: RuntimeContext;
   otherTenantCtx: RuntimeContext;
-  drainEvents: (tenantId: string) => Promise<void>;
+  drainEvents: (tenantId: string) => Promise<unknown>;
   cleanup?: () => Promise<void> | void;
 }
 
