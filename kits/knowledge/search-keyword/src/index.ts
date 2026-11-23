@@ -1,7 +1,7 @@
 import {
   INDEX_CONTRACT,
   INDEX_PORT,
-  type IndexEngine,
+  type IndexKitPort,
   type IndexScopeFilter,
 } from '@nsym/contract-index';
 import {
@@ -34,7 +34,7 @@ export const searchKeywordKit: KitDefinition = {
           if (!query) return [];
 
           const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
-          const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
 
           let scopeFilter: IndexScopeFilter | undefined;
           if (ctx.actorId) {
@@ -50,7 +50,7 @@ export const searchKeywordKit: KitDefinition = {
             };
           }
 
-          const hits = await index.search({
+          const hits = await index.search(ctx, {
             tenantId: ctx.tenantId,
             query,
             limit: input.limit,
@@ -83,8 +83,8 @@ export const searchKeywordKit: KitDefinition = {
         [EVENT_SOURCE_CHANGED]: async (event, ctx) => {
           const payload = event.payload as SourceChangedPayload | undefined;
           if (!payload?.sourceId || payload.action !== 'deleted') return;
-          const index = handles.requirePort<IndexEngine>(INDEX_PORT);
-          await index.deleteBySource(ctx.tenantId, payload.sourceId);
+          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+          await index.deleteBySource(ctx, ctx.tenantId, payload.sourceId);
         },
       },
     };
