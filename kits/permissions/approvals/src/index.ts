@@ -337,6 +337,20 @@ export const approvalsKit: KitDefinition = {
               },
             ],
           });
+          // The inbox announced the request, so it is told the request is gone: once, by the
+          // caller whose commit expired it.
+          await handles
+            .getPort<NotifierKitPort>(NOTIFIER_PORT)
+            ?.notify(ctx, {
+              tenantId: ctx.tenantId,
+              kind: 'approval_expired',
+              ref: approvalId,
+              title: `Approval expired for ${a.toolName}`,
+              summary: `Nobody decided the request for "${a.toolName}" before it expired; the action did not run.`,
+              ...(a.taskId !== undefined ? { taskId: a.taskId } : {}),
+              ...(a.goalId !== undefined ? { goalId: a.goalId } : {}),
+            })
+            .catch(() => undefined);
           return expired;
         } catch (err) {
           // Decided in between: read it again.
