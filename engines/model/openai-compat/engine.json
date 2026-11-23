@@ -5,7 +5,8 @@
   "profile": "local",
   "network": true,
   "capabilities": [
-    "tool-calling"
+    "tool-calling",
+    "structured-output"
   ],
   "requires": [],
   "configSchema": {
@@ -24,6 +25,10 @@
         "type": "string",
         "minLength": 1
       },
+      "provider": {
+        "type": "string",
+        "minLength": 1
+      },
       "inputUsdPerMillion": {
         "type": "number",
         "minimum": 0,
@@ -34,6 +39,41 @@
         "minimum": 0,
         "default": 0
       },
+      "cachedInputUsdPerMillion": {
+        "type": "number",
+        "minimum": 0
+      },
+      "modelPricing": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "inputUsdPerMillion",
+            "outputUsdPerMillion"
+          ],
+          "properties": {
+            "inputUsdPerMillion": {
+              "type": "number",
+              "minimum": 0
+            },
+            "outputUsdPerMillion": {
+              "type": "number",
+              "minimum": 0
+            },
+            "cachedInputUsdPerMillion": {
+              "type": "number",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "defaultHeaders": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
       "timeoutMs": {
         "type": "integer",
         "minimum": 1,
@@ -41,5 +81,5 @@
       }
     }
   },
-  "description": "OpenAI-compatible client (OpenAI, OpenRouter, Ollama, llama.cpp, vLLM)."
+  "description": "OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama, llama.cpp, vLLM)."
 }

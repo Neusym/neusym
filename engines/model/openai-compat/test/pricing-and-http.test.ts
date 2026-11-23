@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { isModelError } from '@nsym/contract-model';
 import type { RuntimeContext } from '@nsym/sdk';
 import {
   createOpenAiCompatModel,
   estimateTokenCostUsd,
   isRetryableHttpStatus,
   lookupModelPricing,
+  parseRetryAfterMs,
   resolveModelPricing,
+  stripJsonCodeFence,
 } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -100,6 +103,140 @@ describe('@nsym/engine-model-openai-compat pricing and HTTP classification modul
         const e = err as { code?: string; retryable?: boolean; message?: string };
         return e.code === 'MODEL_HTTP_SERVER_ERROR' && e.retryable === true && /upstream overloaded/.test(e.message ?? '');
       }
+    );
+  });
+
+  it('supports per-model pricing overrides including explicit $0 and cached input token pricing', () => {
+    const freeLocal = resolveModelPricing('deepseek-chat', {
+      modelPricing: { 'deepseek-chat': { inputUsdPerMillion: 0, outputUsdPerMillion: 0 } },
+    });
+    assert.equal(freeLocal.source, 'configured');
+    assert.equal(freeLocal.inputUsdPerMillion, 0);
+    assert.equal(freeLocal.outputUsdPerMillion, 0);
+
+    const multi = resolveModelPricing('gpt-4.1-mini', {
+      modelPricing: {
+        'gpt-4.1': { inputUsdPerMillion: 2.0, outputUsdPerMillion: 8.0 },
+        'gpt-4.1-mini': { inputUsdPerMillion: 0.5, outputUsdPerMillion: 1.5, cachedInputUsdPerMillion: 0.1 },
+      },
+    });
+    assert.equal(multi.source, 'configured');
+    // 600k uncached @ $0.50/M = $0.30 + 400k cached @ $0.10/M = $0.04 + 100k output @ $1.50/M = $0.15 -> $0.49
+    assert.ok(Math.abs(estimateTokenCostUsd(1_000_000, 100_000, multi, 400_000) - 0.49) < 1e-9);
+
+    // Configured rate for `gpt-4o` also matches versioned server responses like `gpt-4o-2024-11-20`
+    const versionedOverride = resolveModelPricing('gpt-4o-2024-11-20', {
+      modelPricing: { 'gpt-4o': { inputUsdPerMillion: 1.0, outputUsdPerMillion: 4.0 } },
+    });
+    assert.equal(versionedOverride.source, 'configured');
+    assert.equal(versionedOverride.inputUsdPerMillion, 1.0);
+    assert.equal(versionedOverride.outputUsdPerMillion, 4.0);
+  });
+
+  it('uses max_completion_tokens and omits temperature for reasoning models like o3-mini and gpt-5-mini', async () => {
+    let sentBody: Record<string, unknown> | undefined;
+    const model = createOpenAiCompatModel({
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'o3-mini',
+      fetchFn: async (_url, init) => {
+        sentBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return new Response(
+          JSON.stringify({
+            id: 'chatcmpl_1',
+            model: 'o3-mini',
+            choices: [{ finish_reason: 'stop', message: { content: 'done', reasoning_content: 'thought' } }],
+            usage: {
+              prompt_tokens: 100,
+              completion_tokens: 50,
+              prompt_tokens_details: { cached_tokens: 40 },
+              completion_tokens_details: { reasoning_tokens: 30 },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json', 'x-request-id': 'req_42' } }
+        );
+      },
+    });
+
+    const res = await model.propose(
+      { messages: [{ role: 'user', content: 'solve' }], maxTokens: 512, temperature: 0.7, reasoningEffort: 'high' },
+      makeCtx()
+    );
+    assert.equal(sentBody?.max_tokens, undefined);
+    assert.equal(sentBody?.max_completion_tokens, 512);
+    assert.equal(sentBody?.temperature, undefined);
+    assert.equal(sentBody?.reasoning_effort, 'high');
+    assert.equal(res.provider, 'openai');
+    assert.equal(res.requestId, 'req_42');
+    assert.equal(res.reasoning, 'thought');
+    assert.equal(res.usage.cachedInputTokens, 40);
+    assert.equal(res.usage.reasoningTokens, 30);
+    assert.equal(res.usage.costSource, 'catalog');
+
+    const desc = await model.describeModel(makeCtx(), 'o3-mini');
+    assert.equal(desc?.provider, 'openai');
+    assert.equal(desc?.capabilities?.usesMaxCompletionTokens, true);
+    assert.equal(desc?.capabilities?.supportsTemperature, false);
+  });
+
+  it('honors gateway-reported usage.cost, strips JSON code fences, and parses Retry-After / auth / invalid JSON errors', async () => {
+    const okModel = createOpenAiCompatModel({
+      baseUrl: 'https://openrouter.ai/api/v1',
+      defaultModel: 'anthropic/claude-sonnet-4',
+      provider: 'openrouter',
+      fetchFn: async () =>
+        new Response(
+          JSON.stringify({
+            model: 'anthropic/claude-sonnet-4',
+            choices: [{ finish_reason: 'stop', message: { content: '```json\n{"ok":true}\n```' } }],
+            usage: { prompt_tokens: 100, completion_tokens: 20, cost: 0.00123 },
+          }),
+          { status: 200 }
+        ),
+    });
+
+    const res = await okModel.propose(
+      { messages: [{ role: 'user', content: 'hi' }], responseSchema: { type: 'object' } },
+      makeCtx()
+    );
+    assert.deepEqual(res.structured, { ok: true });
+    assert.equal(res.usage.costUsd, 0.00123);
+    assert.equal(res.usage.costSource, 'provider');
+    assert.equal(stripJsonCodeFence('```json\n{"a":1}\n```'), '{"a":1}');
+
+    const rateLimited = createOpenAiCompatModel({
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o-mini',
+      fetchFn: async () => new Response('slow down', { status: 429, headers: { 'retry-after': '5' } }),
+    });
+    await assert.rejects(
+      () => rateLimited.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) =>
+        isModelError(err) &&
+        err.code === 'MODEL_RATE_LIMITED' &&
+        err.retryable === true &&
+        err.retryAfterMs === 5_000 &&
+        err.modelId === 'gpt-4o-mini'
+    );
+    assert.equal(parseRetryAfterMs('12', 1000), 12_000);
+
+    const authFailed = createOpenAiCompatModel({
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o-mini',
+      fetchFn: async () => new Response('unauthorized', { status: 401 }),
+    });
+    await assert.rejects(
+      () => authFailed.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) => isModelError(err) && err.code === 'MODEL_AUTH_ERROR' && err.retryable === false
+    );
+
+    const invalidJson = createOpenAiCompatModel({
+      baseUrl: 'https://api.openai.com/v1',
+      defaultModel: 'gpt-4o-mini',
+      fetchFn: async () => new Response('<html>502 Bad Gateway</html>', { status: 200 }),
+    });
+    await assert.rejects(
+      () => invalidJson.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) => isModelError(err) && err.code === 'MODEL_INVALID_RESPONSE' && err.retryable === true
     );
   });
 });

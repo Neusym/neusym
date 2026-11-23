@@ -1,30 +1,47 @@
 import { randomUUID } from 'node:crypto';
 import {
+  buildModelDescriptor,
+  estimateTokenCostUsd,
+  isRetryableHttpStatus,
+  lookupModelCatalog,
+  lookupModelPricing,
+  MODEL_CATALOG,
   MODEL_CONTRACT,
+  MODEL_PRICING_CATALOG,
+  ModelError,
+  parseModelIdentifier,
+  parseRetryAfterMs,
+  pricingToPerToken,
+  resolveModelPricing,
+  stripJsonCodeFence,
+  type ModelCatalogEntry,
+  type ModelDescriptor,
   type ModelEngine,
+  type ModelErrorCode,
   type ModelPrices,
+  type ModelPricing,
   type ModelRequest,
   type ModelResponse,
   type ModelToolCallProposal,
+  type ModelUsage,
+  type ResolvedModelPricing,
 } from '@nsym/contract-model';
 import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
-import {
-  estimateTokenCostUsd,
-  isRetryableHttpStatus,
-  lookupModelPricing,
-  MODEL_PRICING_CATALOG,
-  resolveModelPricing,
-  type ModelPricing,
-  type ResolvedModelPricing,
-} from './pricing.js';
 
 export {
+  buildModelDescriptor,
   estimateTokenCostUsd,
   isRetryableHttpStatus,
+  lookupModelCatalog,
   lookupModelPricing,
+  MODEL_CATALOG,
   MODEL_PRICING_CATALOG,
+  parseModelIdentifier,
+  parseRetryAfterMs,
   resolveModelPricing,
+  stripJsonCodeFence,
+  type ModelCatalogEntry,
   type ModelPricing,
   type ResolvedModelPricing,
 };
@@ -35,9 +52,16 @@ export interface OpenAiCompatModelOptions {
   baseUrl: string;
   defaultModel: string;
   apiKey?: string;
-  /** Optional pricing in USD per 1M tokens for local cost estimation. */
+  /** Optional provider label for telemetry (e.g. `openrouter`, `ollama`, `litellm`). */
+  provider?: string;
+  /** Optional fallback pricing in USD per 1M tokens for single-model bindings. */
   inputUsdPerMillion?: number;
   outputUsdPerMillion?: number;
+  cachedInputUsdPerMillion?: number;
+  /** Per-model pricing overrides (exact or normalized model id; explicit `$0` is honored). */
+  modelPricing?: Readonly<Record<string, ModelPricing>>;
+  /** Optional extra headers sent on every request (e.g. OpenRouter `HTTP-Referer`/`X-Title`). */
+  defaultHeaders?: Readonly<Record<string, string>>;
   /** Injectable fetch for offline contract/unit tests. */
   fetchFn?: typeof fetch;
   /** Aborts a request that has not answered in this time. Default 120 000 ms. */
@@ -86,11 +110,14 @@ function fallbackCallId(prefix: string, index: number): string {
 }
 
 interface OpenAiChatResponse {
+  id?: string;
   model?: string;
   choices?: Array<{
     finish_reason?: string;
     message?: {
       content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
       tool_calls?: Array<{
         id: string;
         function: {
@@ -103,11 +130,66 @@ interface OpenAiChatResponse {
   usage?: {
     prompt_tokens?: number;
     completion_tokens?: number;
+    /** Gateway-reported USD cost (OpenRouter, LiteLLM, Portkey). */
+    cost?: number;
+    prompt_tokens_details?: {
+      cached_tokens?: number;
+    };
+    completion_tokens_details?: {
+      reasoning_tokens?: number;
+    };
+  };
+}
+
+function classifyHttpErrorCode(status: number): ModelErrorCode {
+  if (status === 429) return 'MODEL_RATE_LIMITED';
+  if (status === 408) return 'MODEL_TIMEOUT';
+  if (status === 401 || status === 403) return 'MODEL_AUTH_ERROR';
+  if (status >= 400 && status < 500) return 'MODEL_HTTP_CLIENT_ERROR';
+  return 'MODEL_HTTP_SERVER_ERROR';
+}
+
+function buildUsage(
+  rawUsage: OpenAiChatResponse['usage'],
+  pricing: ResolvedModelPricing
+): ModelUsage {
+  const inputTokens =
+    typeof rawUsage?.prompt_tokens === 'number' && Number.isFinite(rawUsage.prompt_tokens) && rawUsage.prompt_tokens >= 0
+      ? rawUsage.prompt_tokens
+      : 0;
+  const outputTokens =
+    typeof rawUsage?.completion_tokens === 'number' &&
+    Number.isFinite(rawUsage.completion_tokens) &&
+    rawUsage.completion_tokens >= 0
+      ? rawUsage.completion_tokens
+      : 0;
+  const cachedRaw = rawUsage?.prompt_tokens_details?.cached_tokens;
+  const cachedInputTokens =
+    typeof cachedRaw === 'number' && Number.isFinite(cachedRaw) && cachedRaw > 0 ? cachedRaw : undefined;
+  const reasoningRaw = rawUsage?.completion_tokens_details?.reasoning_tokens;
+  const reasoningTokens =
+    typeof reasoningRaw === 'number' && Number.isFinite(reasoningRaw) && reasoningRaw > 0 ? reasoningRaw : undefined;
+
+  const providerCost = rawUsage?.cost;
+  const hasProviderCost = typeof providerCost === 'number' && Number.isFinite(providerCost) && providerCost >= 0;
+  const costUsd = hasProviderCost
+    ? providerCost
+    : estimateTokenCostUsd(inputTokens, outputTokens, pricing, cachedInputTokens ?? 0);
+  const costSource = hasProviderCost ? 'provider' : pricing.source;
+
+  return {
+    inputTokens,
+    outputTokens,
+    costUsd,
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    costSource,
   };
 }
 
 /**
  * Proposal-only OpenAI-compatible HTTP client (`/chat/completions`).
+ * Works with OpenAI, OpenRouter, LiteLLM Proxy, Portkey Gateway, Bifrost, Ollama, llama.cpp, and vLLM.
  * Declares `network: true` in `engine.json`.
  */
 export class OpenAiCompatModel implements ModelEngine {
@@ -118,24 +200,35 @@ export class OpenAiCompatModel implements ModelEngine {
     this.fetchFn = options.fetchFn ?? fetch;
   }
 
+  private providerFor(modelId: string): string {
+    const parsed = parseModelIdentifier(modelId);
+    const entry = lookupModelCatalog(modelId);
+    return parsed.provider ?? this.options.provider ?? entry?.provider ?? 'openai-compatible';
+  }
+
   /**
-   * Per-token prices from the binding's configured rates, else the catalog, the same rates
-   * `propose` charges. A model in neither has no known price (`undefined`), not a free one.
+   * Per-token prices from per-model overrides, else binding rates, else the catalog, the same rates
+   * `propose` charges. A model in none of these has no known price (`undefined`), not a free one.
    */
   async pricing(_ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined> {
     const pricing = resolveModelPricing(modelId ?? this.options.defaultModel, this.options);
-    if (pricing.source === 'unknown') return undefined;
-    return {
-      inputUsdPerToken: pricing.inputUsdPerMillion / 1_000_000,
-      outputUsdPerToken: pricing.outputUsdPerMillion / 1_000_000,
-    };
+    return pricingToPerToken(pricing);
+  }
+
+  async describeModel(_ctx: RuntimeContext, modelId?: string): Promise<ModelDescriptor | undefined> {
+    const target = modelId ?? this.options.defaultModel;
+    return buildModelDescriptor(target, this.options, this.options.provider ?? 'openai-compatible');
   }
 
   async propose(request: ModelRequest, ctx: RuntimeContext): Promise<ModelResponse> {
     const base = this.options.baseUrl.replace(/\/+$/, '');
     const model = request.model ?? this.options.defaultModel;
+    const provider = this.providerFor(model);
+    const catalog = lookupModelCatalog(model);
+    const caps = catalog?.capabilities;
 
     const headers: Record<string, string> = {
+      ...(this.options.defaultHeaders ?? {}),
       'content-type': 'application/json',
       'x-trace-id': ctx.traceId,
     };
@@ -180,38 +273,84 @@ export class OpenAiCompatModel implements ModelEngine {
       // server may ignore or only loosely follow this.
       body.response_format = {
         type: 'json_schema',
-        json_schema: { name: 'response', schema: request.responseSchema },
+        json_schema: {
+          name: 'response',
+          schema: request.responseSchema,
+          ...(request.responseSchemaStrict === true ? { strict: true } : {}),
+        },
       };
     }
-    if (request.maxTokens !== undefined) body.max_tokens = request.maxTokens;
-    if (request.temperature !== undefined) body.temperature = request.temperature;
+    if (request.maxTokens !== undefined) {
+      if (caps?.usesMaxCompletionTokens === true) {
+        body.max_completion_tokens = request.maxTokens;
+      } else {
+        body.max_tokens = request.maxTokens;
+      }
+    }
+    if (request.temperature !== undefined && caps?.supportsTemperature !== false) {
+      body.temperature = request.temperature;
+    }
+    if (request.reasoningEffort !== undefined && caps?.supportsReasoning !== false) {
+      body.reasoning_effort = request.reasoningEffort;
+    }
 
-    const resp = await this.fetchFn(`${base}/chat/completions`, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS),
-    });
+    const timeoutSignal = AbortSignal.timeout(this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS);
+    const signal = request.signal ? AbortSignal.any([request.signal, timeoutSignal]) : timeoutSignal;
+
+    let resp: Response;
+    try {
+      resp = await this.fetchFn(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal,
+      });
+    } catch (err) {
+      const name = err !== null && typeof err === 'object' ? (err as { name?: unknown }).name : undefined;
+      const isTimeout = name === 'TimeoutError' || name === 'AbortError';
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new ModelError(
+        `OpenAI-compat request ${isTimeout ? 'timed out' : 'failed'} for model "${model}": ${detail}`,
+        {
+          code: isTimeout ? 'MODEL_TIMEOUT' : 'MODEL_NETWORK_ERROR',
+          retryable: !request.signal?.aborted,
+          provider,
+          modelId: model,
+          cause: err,
+        }
+      );
+    }
 
     if (!resp.ok) {
       const errText = await resp.text();
       const retryable = isRetryableHttpStatus(resp.status);
-      const code =
-        resp.status === 429
-          ? 'MODEL_RATE_LIMITED'
-          : resp.status === 408
-            ? 'MODEL_TIMEOUT'
-            : resp.status >= 400 && resp.status < 500
-              ? 'MODEL_HTTP_CLIENT_ERROR'
-              : 'MODEL_HTTP_SERVER_ERROR';
-      throw Object.assign(new Error(`OpenAI-compat request failed (${resp.status}): ${errText}`), {
+      const code = classifyHttpErrorCode(resp.status);
+      const retryAfterMs = parseRetryAfterMs(resp.headers?.get?.('retry-after'), ctx.nowMs());
+      throw new ModelError(`OpenAI-compat request failed (${resp.status}): ${errText}`, {
         code,
         statusCode: resp.status,
         retryable,
+        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
+        provider,
+        modelId: model,
       });
     }
 
-    const json = (await resp.json()) as OpenAiChatResponse & { error?: unknown };
+    let json: OpenAiChatResponse & { error?: unknown };
+    try {
+      json = (await resp.json()) as OpenAiChatResponse & { error?: unknown };
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err);
+      throw new ModelError(`OpenAI-compat response (${resp.status}) was not valid JSON: ${detail}`, {
+        code: 'MODEL_INVALID_RESPONSE',
+        statusCode: resp.status,
+        retryable: true,
+        provider,
+        modelId: model,
+        cause: err,
+      });
+    }
+
     const choice = json.choices?.[0];
     // review #39: some gateways answer 200 with an error body and no choices. That is a failed model
     // call (retryable, like a server error), never an empty "stop" answer that ends the task.
@@ -222,33 +361,30 @@ export class OpenAiCompatModel implements ModelEngine {
           : typeof json.error === 'string'
             ? json.error
             : 'response had no choices';
-      throw Object.assign(new Error(`OpenAI-compat response (200) carried no completion: ${detail}`), {
+      throw new ModelError(`OpenAI-compat response (200) carried no completion: ${detail}`, {
         code: 'MODEL_HTTP_SERVER_ERROR',
         statusCode: resp.status,
         retryable: true,
+        provider,
+        modelId: json.model ?? model,
       });
     }
     const resolvedModelId = json.model ?? model;
+    const resolvedProvider = this.providerFor(resolvedModelId);
     const pricing = resolveModelPricing(resolvedModelId, this.options);
-    if (choice?.finish_reason === 'content_filter') {
+    const usage = buildUsage(json.usage, pricing);
+
+    if (choice.finish_reason === 'content_filter') {
       // The tokens were still spent: the error carries the usage so the caller can charge it.
-      const inTok = json.usage?.prompt_tokens ?? 0;
-      const outTok = json.usage?.completion_tokens ?? 0;
-      throw Object.assign(
-        new Error(`OpenAI-compat response for model "${resolvedModelId}" was blocked by content_filter.`),
-        {
-          code: 'MODEL_CONTENT_FILTERED',
-          retryable: false,
-          modelId: resolvedModelId,
-          usage: {
-            inputTokens: inTok,
-            outputTokens: outTok,
-            costUsd: estimateTokenCostUsd(inTok, outTok, pricing),
-          },
-        }
-      );
+      throw new ModelError(`OpenAI-compat response for model "${resolvedModelId}" was blocked by content_filter.`, {
+        code: 'MODEL_CONTENT_FILTERED',
+        retryable: false,
+        provider: resolvedProvider,
+        modelId: resolvedModelId,
+        usage,
+      });
     }
-    const msg = choice?.message;
+    const msg = choice.message;
 
     const toolCalls: ModelToolCallProposal[] = (msg?.tool_calls ?? []).map((tc, index) => {
       const fn = tc?.function;
@@ -267,33 +403,36 @@ export class OpenAiCompatModel implements ModelEngine {
       };
     });
 
-    const inputTokens = json.usage?.prompt_tokens ?? 0;
-    const outputTokens = json.usage?.completion_tokens ?? 0;
-    const costUsd = estimateTokenCostUsd(inputTokens, outputTokens, pricing);
-
     let structured: unknown;
     const text = msg?.content ?? undefined;
     if (request.responseSchema && text) {
       try {
-        structured = JSON.parse(text);
+        structured = JSON.parse(stripJsonCodeFence(text));
       } catch {
         // Leave structured undefined when content is plain text
       }
     }
 
+    const reasoningRaw = msg?.reasoning ?? msg?.reasoning_content;
+    const reasoning = typeof reasoningRaw === 'string' && reasoningRaw.length > 0 ? reasoningRaw : undefined;
+    const requestId = resp.headers?.get?.('x-request-id') ?? json.id;
+
     const finishReason =
-      choice?.finish_reason === 'length'
+      choice.finish_reason === 'length'
         ? 'length'
-        : toolCalls.length > 0 || choice?.finish_reason === 'tool_calls'
+        : toolCalls.length > 0 || choice.finish_reason === 'tool_calls'
           ? 'tool_calls'
           : 'stop';
 
     return {
-      modelId: json.model ?? model,
+      modelId: resolvedModelId,
+      provider: resolvedProvider,
+      ...(typeof requestId === 'string' && requestId.length > 0 ? { requestId } : {}),
       text,
+      ...(reasoning !== undefined ? { reasoning } : {}),
       structured,
       toolCalls,
-      usage: { inputTokens, outputTokens, costUsd },
+      usage,
       finishReason,
     };
   }
@@ -311,9 +450,13 @@ export const openAiCompatModelEngine: EngineDefinition<OpenAiCompatModel> = {
       baseUrl: config.baseUrl as string,
       defaultModel: config.defaultModel as string,
       apiKey: env.secrets.apiKey,
-      inputUsdPerMillion: config.inputUsdPerMillion as number,
-      outputUsdPerMillion: config.outputUsdPerMillion as number,
-      timeoutMs: config.timeoutMs as number,
+      provider: config.provider as string | undefined,
+      inputUsdPerMillion: config.inputUsdPerMillion as number | undefined,
+      outputUsdPerMillion: config.outputUsdPerMillion as number | undefined,
+      cachedInputUsdPerMillion: config.cachedInputUsdPerMillion as number | undefined,
+      modelPricing: config.modelPricing as Readonly<Record<string, ModelPricing>> | undefined,
+      defaultHeaders: config.defaultHeaders as Readonly<Record<string, string>> | undefined,
+      timeoutMs: config.timeoutMs as number | undefined,
       fetchFn: env.runtime?.fetchFn as typeof fetch | undefined,
     });
   },
