@@ -212,7 +212,8 @@ export class SqliteQueue implements QueueEngine {
     return this.withHeld(lease, async (doc) => {
       const job = doc.data;
       const nowIso = this.options.clock.nowIso();
-      if (job.attempts >= job.maxAttempts) {
+      const requeue = options.requeue === true;
+      if (!requeue && job.attempts >= job.maxAttempts) {
         const dead: Job = { ...withoutLease(job), status: 'dead', lastError: options.error, updatedAt: nowIso };
         await this.closeJob(doc, dead);
         return dead as QueueJob<T>;
@@ -221,6 +222,7 @@ export class SqliteQueue implements QueueEngine {
         ...withoutLease(job),
         status: 'ready',
         lastError: options.error,
+        ...(requeue ? { attempts: Math.max(0, job.attempts - 1) } : {}),
         availableAtMs: this.options.clock.nowMs() + (options.retryAfterMs ?? 0),
         updatedAt: nowIso,
       };
