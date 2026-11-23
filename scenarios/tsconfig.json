@@ -208,6 +208,12 @@
     },
     {
       "path": "../kits/runtime/scheduler"
+    },
+    {
+      "path": "../contracts/delegation"
+    },
+    {
+      "path": "../kits/collaboration/delegation"
     }
   ],
   "include": [
