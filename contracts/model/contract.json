@@ -12,5 +12,6 @@
   "members": [
     "id",
     "propose"
-  ]
+  ],
+  "readMembers": ["id", "propose"]
 }
