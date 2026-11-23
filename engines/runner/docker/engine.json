@@ -23,6 +23,126 @@
       "runtime": {
         "type": "string",
         "minLength": 1
+      },
+      "defaultImage": {
+        "type": "string",
+        "minLength": 1,
+        "default": "node:22-alpine"
+      },
+      "allowedImages": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "memory": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*[bBkKmMgG]?$",
+        "default": "256m"
+      },
+      "cpus": {
+        "type": "number",
+        "minimum": 0.1,
+        "maximum": 64,
+        "default": 1
+      },
+      "pidsLimit": {
+        "type": "integer",
+        "minimum": 16,
+        "maximum": 16384,
+        "default": 128
+      },
+      "tmpfsSize": {
+        "type": "string",
+        "pattern": "^[1-9][0-9]*[bBkKmMgG]?$",
+        "default": "64m"
+      },
+      "maxTimeoutMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "maximum": 3600000,
+        "default": 120000
+      },
+      "maxPatchFileBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 1048576
+      },
+      "maxPatchTotalBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 4194304
+      },
+      "allowedMountRoots": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "allowWritableMounts": {
+        "type": "boolean",
+        "default": false
+      },
+      "workspaces": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "baseDir"
+          ],
+          "properties": {
+            "baseDir": {
+              "type": "string",
+              "minLength": 1
+            },
+            "image": {
+              "type": "string",
+              "minLength": 1
+            },
+            "excludeDirs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "excludePatterns": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "mounts": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "hostPath",
+                  "target"
+                ],
+                "properties": {
+                  "hostPath": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "target": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "readOnly": {
+                    "type": "boolean",
+                    "default": true
+                  }
+                }
+              }
+            }
+          }
+        }
       }
     }
   },

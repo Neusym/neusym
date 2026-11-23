@@ -1,22 +1,35 @@
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
+  existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import {
+  DEFAULT_EXCLUDE_DIRS,
+  DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_CONTRACT,
+  assertSafeImageRef,
+  assertSafeMountTarget,
   assertSafeRelativePath,
+  assertSafeWorkspaceName,
+  isExcludedSecretFileName,
+  matchesSimplePattern,
   type RunnerEngine,
   type RunnerExecRequest,
   type RunnerExecResult,
   type RunnerFilePatch,
+  type RunnerMountSpec,
+  type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
@@ -25,10 +38,15 @@ export const DOCKER_RUNNER_MANIFEST: EngineManifest = engineJson as EngineManife
 
 const DEFAULT_IMAGE = 'node:22-alpine';
 const DEFAULT_TIMEOUT_MS = 10_000;
-const MAX_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_TIMEOUT_MS = 120_000;
 const DEFAULT_MAX_OUTPUT_BYTES = 262_144;
-const MAX_PATCH_FILE_BYTES = 1_048_576;
-const MAX_PATCH_TOTAL_BYTES = 4_194_304;
+const DEFAULT_MAX_PATCH_FILE_BYTES = 1_048_576;
+const DEFAULT_MAX_PATCH_TOTAL_BYTES = 4_194_304;
+const DEFAULT_MEMORY = '256m';
+const DEFAULT_CPUS = 1;
+const DEFAULT_PIDS_LIMIT = 128;
+const DEFAULT_TMPFS_SIZE = '64m';
+const SIZE_SPEC_RE = /^[1-9][0-9]*[bBkKmMgG]?$/;
 let containerSeq = 0;
 
 export interface DockerSpawnResult {
@@ -49,13 +67,79 @@ export interface DockerRunnerOptions {
   network?: 'none' | 'bridge';
   runtime?: string;
   defaultImage?: string;
+  allowedImages?: readonly string[];
+  memory?: string;
+  cpus?: number;
+  pidsLimit?: number;
+  tmpfsSize?: string;
+  maxTimeoutMs?: number;
+  maxPatchFileBytes?: number;
+  maxPatchTotalBytes?: number;
+  allowedMountRoots?: readonly string[];
+  allowWritableMounts?: boolean;
+  workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
   /** Optional test injection replacing the `docker` CLI subprocess call. */
   execFn?: DockerExecFn;
 }
 
+function sha256(buf: Buffer): string {
+  return createHash('sha256').update(buf).digest('hex');
+}
+
+function assertValidHostMountPath(hostPath: string): void {
+  if (
+    typeof hostPath !== 'string' ||
+    hostPath.length === 0 ||
+    hostPath.includes('\0') ||
+    hostPath.includes('\n') ||
+    hostPath.includes('\r') ||
+    hostPath.includes(':')
+  ) {
+    throw new Error(`Invalid runner mount hostPath "${String(hostPath)}".`);
+  }
+}
+
+function resolveMountRoots(roots: readonly string[] | undefined): readonly string[] {
+  if (!roots || roots.length === 0) return [];
+  const resolved: string[] = [];
+  for (const r of roots) {
+    if (typeof r !== 'string' || r.trim().length === 0 || !existsSync(r)) continue;
+    const real = realpathSync(r);
+    if (statSync(real).isDirectory()) resolved.push(real);
+  }
+  return resolved;
+}
+
+function resolveAllowedHostDir(
+  hostPath: string,
+  allowedRealRoots: readonly string[],
+  requireRootCheck: boolean
+): string {
+  assertValidHostMountPath(hostPath);
+  if (!existsSync(hostPath)) {
+    throw new Error(`Sandbox directory "${hostPath}" does not exist.`);
+  }
+  const real = realpathSync(hostPath);
+  if (!statSync(real).isDirectory()) {
+    throw new Error(`Sandbox path "${hostPath}" must be a directory.`);
+  }
+  if (requireRootCheck) {
+    if (allowedRealRoots.length === 0) {
+      throw new Error('Sandbox ad-hoc baseDir/mounts require configured allowedMountRoots.');
+    }
+    const inside = allowedRealRoots.some((root) =>
+      root === sep ? real.startsWith(sep) : real === root || real.startsWith(root + sep)
+    );
+    if (!inside) {
+      throw new Error(`Sandbox path "${hostPath}" is outside allowedMountRoots.`);
+    }
+  }
+  return real;
+}
+
 /**
  * Builds hardened `docker run` CLI arguments enforcing offline isolation, dropped capabilities,
- * read-only rootfs, no-new-privileges, bounded tmpfs/memory/CPU/PIDs, and explicit env only.
+ * read-only rootfs, no-new-privileges, bounded tmpfs/memory/CPU/PIDs, explicit env, and validated mounts.
  */
 export function buildDockerRunArgs(params: {
   workDir: string;
@@ -66,7 +150,36 @@ export function buildDockerRunArgs(params: {
   command: string;
   args: readonly string[];
   env?: Readonly<Record<string, string>>;
+  memory?: string;
+  cpus?: number;
+  pidsLimit?: number;
+  tmpfsSize?: string;
+  cwd?: string;
+  mounts?: readonly RunnerMountSpec[];
 }): readonly string[] {
+  const memory = params.memory ?? DEFAULT_MEMORY;
+  const cpus = params.cpus ?? DEFAULT_CPUS;
+  const pidsLimit = params.pidsLimit ?? DEFAULT_PIDS_LIMIT;
+  const tmpfsSize = params.tmpfsSize ?? DEFAULT_TMPFS_SIZE;
+
+  if (typeof memory !== 'string' || !SIZE_SPEC_RE.test(memory)) {
+    throw new Error(`Invalid Docker memory limit "${String(memory)}".`);
+  }
+  if (typeof tmpfsSize !== 'string' || !SIZE_SPEC_RE.test(tmpfsSize)) {
+    throw new Error(`Invalid Docker tmpfsSize "${String(tmpfsSize)}".`);
+  }
+  if (typeof cpus !== 'number' || !Number.isFinite(cpus) || cpus < 0.1 || cpus > 64) {
+    throw new Error(`Invalid Docker cpus limit "${String(cpus)}".`);
+  }
+  if (typeof pidsLimit !== 'number' || !Number.isInteger(pidsLimit) || pidsLimit < 16 || pidsLimit > 16384) {
+    throw new Error(`Invalid Docker pidsLimit "${String(pidsLimit)}".`);
+  }
+
+  assertSafeImageRef(params.image, 'Docker');
+  if (params.cwd !== undefined) {
+    assertSafeRelativePath(params.cwd);
+  }
+
   const out: string[] = [
     'run',
     '--rm',
@@ -78,21 +191,28 @@ export function buildDockerRunArgs(params: {
     '--security-opt=no-new-privileges',
     '--read-only',
     '--tmpfs',
-    '/tmp:rw,noexec,nosuid,size=64m',
+    `/tmp:rw,noexec,nosuid,size=${tmpfsSize}`,
     '--pids-limit',
-    '128',
+    String(pidsLimit),
     '--memory',
-    '256m',
+    memory,
     '--cpus',
-    '1',
+    String(cpus),
   ];
-  if (!params.image || params.image.startsWith('-') || !/^[A-Za-z0-9._:@/-]+$/.test(params.image)) {
-    throw new Error(`Invalid Docker image reference "${params.image}".`);
-  }
   if (params.runtime) {
     out.push('--runtime', params.runtime);
   }
-  out.push('-v', `${params.workDir}:/workspace:rw`, '-w', '/workspace');
+  const containerCwd = params.cwd ? `/workspace/${params.cwd}` : '/workspace';
+  out.push('-v', `${params.workDir}:/workspace:rw`, '-w', containerCwd);
+
+  for (const mount of params.mounts ?? []) {
+    assertValidHostMountPath(mount.hostPath);
+    assertSafeMountTarget(mount.target);
+    const containerTarget = mount.target.startsWith('/') ? mount.target : `/workspace/${mount.target}`;
+    const mode = mount.readOnly === false ? 'rw' : 'ro';
+    out.push('-v', `${mount.hostPath}:${containerTarget}:${mode}`);
+  }
+
   for (const [key, value] of Object.entries(params.env ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       throw new Error(`Invalid runner environment variable name "${key}".`);
@@ -103,46 +223,124 @@ export function buildDockerRunArgs(params: {
   return out;
 }
 
-function walkFiles(
-  root: string,
-  prefix = '',
-  out = new Map<string, string>(),
-  budget = { usedBytes: 0 }
-): Map<string, string> {
-  for (const entry of readdirSync(root)) {
-    const full = join(root, entry);
+function snapshotDirectory(options: {
+  srcRoot: string;
+  destRoot: string;
+  excludeDirs: ReadonlySet<string>;
+  excludePatterns: readonly string[];
+  relativeMountTargets: ReadonlySet<string>;
+  baselineHashes: Map<string, string>;
+  prefix?: string;
+}): void {
+  const { srcRoot, destRoot, excludeDirs, excludePatterns, relativeMountTargets, baselineHashes, prefix = '' } = options;
+  for (const entry of readdirSync(srcRoot)) {
     const rel = prefix ? `${prefix}/${entry}` : entry;
-    const st = lstatSync(full);
+    if (relativeMountTargets.has(rel)) continue;
+    const srcFull = join(srcRoot, entry);
+    const st = lstatSync(srcFull);
     if (st.isSymbolicLink()) {
-      // Never follow symlinks created inside untrusted workspaces
+      // Never follow symlinks when snapshotting a host directory into an isolated workspace
       continue;
     }
     if (st.isDirectory()) {
-      walkFiles(full, rel, out, budget);
+      if (excludeDirs.has(entry)) continue;
+      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
+      snapshotDirectory({
+        srcRoot: srcFull,
+        destRoot,
+        excludeDirs,
+        excludePatterns,
+        relativeMountTargets,
+        baselineHashes,
+        prefix: rel,
+      });
     } else if (st.isFile()) {
-      if (st.size > MAX_PATCH_FILE_BYTES || budget.usedBytes + st.size > MAX_PATCH_TOTAL_BYTES) {
-        continue;
-      }
-      budget.usedBytes += st.size;
-      out.set(rel, readFileSync(full, 'utf8'));
+      if (isExcludedSecretFileName(rel)) continue;
+      if (excludePatterns.some((pat) => matchesSimplePattern(rel, pat))) continue;
+      const buf = readFileSync(srcFull);
+      const destFull = join(destRoot, rel);
+      mkdirSync(dirname(destFull), { recursive: true });
+      writeFileSync(destFull, buf);
+      baselineHashes.set(rel, sha256(buf));
     }
   }
-  return out;
 }
 
-function diffWorkspace(
-  before: Readonly<Record<string, string>>,
-  after: ReadonlyMap<string, string>
-): readonly RunnerFilePatch[] {
+function hasIgnoredSegment(
+  relPath: string,
+  ignoreDirs: ReadonlySet<string>,
+  relativeMountTargets: ReadonlySet<string>
+): boolean {
+  if (relativeMountTargets.has(relPath)) return true;
+  const parts = relPath.split('/');
+  let prefix = '';
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i]!;
+    prefix = prefix ? `${prefix}/${part}` : part;
+    if (relativeMountTargets.has(prefix)) return true;
+    if (i < parts.length - 1 && ignoreDirs.has(part)) return true;
+  }
+  return false;
+}
+
+function collectPatchDiff(options: {
+  workDir: string;
+  baselineHashes: ReadonlyMap<string, string>;
+  ignoreDirs: ReadonlySet<string>;
+  relativeMountTargets: ReadonlySet<string>;
+  maxPatchFileBytes: number;
+  maxPatchTotalBytes: number;
+}): { patches: readonly RunnerFilePatch[]; patchesTruncated: boolean } {
+  const { workDir, baselineHashes, ignoreDirs, relativeMountTargets, maxPatchFileBytes, maxPatchTotalBytes } = options;
   const patches: RunnerFilePatch[] = [];
-  for (const [path, content] of after) {
-    if (!Object.hasOwn(before, path)) patches.push({ path, kind: 'added', content });
-    else if (before[path] !== content) patches.push({ path, kind: 'modified', content });
+  const seenFiles = new Set<string>();
+  const budget = { usedBytes: 0, truncated: false };
+
+  const walk = (dir: string, prefix = ''): void => {
+    for (const entry of readdirSync(dir)) {
+      const rel = prefix ? `${prefix}/${entry}` : entry;
+      if (relativeMountTargets.has(rel)) continue;
+      const full = join(dir, entry);
+      const st = lstatSync(full);
+      if (st.isSymbolicLink()) {
+        // Never follow symlinks created inside untrusted workspaces
+        continue;
+      }
+      if (st.isDirectory()) {
+        if (ignoreDirs.has(entry)) continue;
+        walk(full, rel);
+      } else if (st.isFile()) {
+        seenFiles.add(rel);
+        const prevHash = baselineHashes.get(rel);
+        const buf = readFileSync(full);
+        const currHash = sha256(buf);
+        if (prevHash !== undefined && currHash === prevHash) {
+          continue;
+        }
+        if (buf.byteLength > maxPatchFileBytes || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
+          budget.truncated = true;
+          continue;
+        }
+        budget.usedBytes += buf.byteLength;
+        patches.push({
+          path: rel,
+          kind: prevHash === undefined ? 'added' : 'modified',
+          content: buf.toString('utf8'),
+        });
+      }
+    }
+  };
+
+  walk(workDir);
+
+  for (const rel of baselineHashes.keys()) {
+    if (!seenFiles.has(rel) && !hasIgnoredSegment(rel, ignoreDirs, relativeMountTargets)) {
+      patches.push({ path: rel, kind: 'deleted' });
+    }
   }
-  for (const path of Object.keys(before)) {
-    if (!after.has(path)) patches.push({ path, kind: 'deleted' });
-  }
-  return patches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  patches.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { patches, patchesTruncated: budget.truncated };
 }
 
 const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes }) =>
@@ -230,6 +428,16 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   const network = options.network ?? 'none';
   const runtime = options.runtime;
   const defaultImage = options.defaultImage ?? DEFAULT_IMAGE;
+  const allowedImages = options.allowedImages ? new Set(options.allowedImages) : undefined;
+  const memory = options.memory ?? DEFAULT_MEMORY;
+  const cpus = options.cpus ?? DEFAULT_CPUS;
+  const pidsLimit = options.pidsLimit ?? DEFAULT_PIDS_LIMIT;
+  const tmpfsSize = options.tmpfsSize ?? DEFAULT_TMPFS_SIZE;
+  const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
+  const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
+  const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
+  const allowWritableMounts = options.allowWritableMounts === true;
+  const configuredWorkspaces = options.workspaces ?? {};
   const execFn = options.execFn ?? defaultDockerExec;
 
   return {
@@ -237,21 +445,111 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
       if (typeof request.command !== 'string' || request.command.trim().length === 0) {
         throw new Error('Docker runner exec command must be a non-empty string.');
       }
+      if (request.workspace !== undefined && request.baseDir !== undefined) {
+        throw new Error('Runner exec request cannot specify both "workspace" and "baseDir".');
+      }
+      if (request.cwd !== undefined) {
+        assertSafeRelativePath(request.cwd);
+      }
+
       const files = request.files ?? {};
       for (const relPath of Object.keys(files)) {
         assertSafeRelativePath(relPath);
       }
 
-      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS));
+      const allowedRealRoots = resolveMountRoots(options.allowedMountRoots);
+
+      let wsSpec: RunnerWorkspaceSpec | undefined;
+      let effectiveBaseDir: string | undefined;
+      if (request.workspace !== undefined) {
+        assertSafeWorkspaceName(request.workspace);
+        wsSpec = configuredWorkspaces[request.workspace];
+        if (!wsSpec) {
+          throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
+            code: 'UNKNOWN_RUNNER_WORKSPACE',
+          });
+        }
+        effectiveBaseDir = resolveAllowedHostDir(wsSpec.baseDir, allowedRealRoots, false);
+      } else if (request.baseDir !== undefined) {
+        effectiveBaseDir = resolveAllowedHostDir(request.baseDir, allowedRealRoots, true);
+      }
+
+      const effectiveImage = request.image?.trim() || wsSpec?.image?.trim() || defaultImage;
+      assertSafeImageRef(effectiveImage, 'Docker');
+      if (allowedImages && !allowedImages.has(effectiveImage)) {
+        throw new Error(`Docker image "${effectiveImage}" is not on the allowedImages list.`);
+      }
+
+      const validatedMounts: RunnerMountSpec[] = [];
+      const relativeMountTargets = new Set<string>();
+      const seenTargets = new Set<string>();
+      const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
+        for (const m of list ?? []) {
+          assertSafeMountTarget(m.target);
+          const containerTarget = m.target.startsWith('/') ? m.target : `/workspace/${m.target}`;
+          if (seenTargets.has(containerTarget)) {
+            throw new Error(`Duplicate sandbox mount target "${m.target}".`);
+          }
+          seenTargets.add(containerTarget);
+          const readOnly = m.readOnly !== false;
+          if (!readOnly && !allowWritableMounts) {
+            throw new Error('Writable sandbox mounts require allowWritableMounts: true.');
+          }
+          const realHost = resolveAllowedHostDir(m.hostPath, allowedRealRoots, requireRootCheck);
+          validatedMounts.push({ hostPath: realHost, target: m.target, readOnly });
+          if (!m.target.startsWith('/')) {
+            relativeMountTargets.add(m.target);
+          }
+        }
+      };
+      registerMounts(wsSpec?.mounts, false);
+      registerMounts(request.mounts, true);
+
+      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTimeoutMs));
       const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
       const workDir = mkdtempSync(join(tmpdir(), 'nsym-docker-run-'));
       const startedMs = Date.now();
 
       try {
+        const baselineHashes = new Map<string, string>();
+        const excludeDirs = new Set<string>([
+          ...DEFAULT_EXCLUDE_DIRS,
+          ...(wsSpec?.excludeDirs ?? []),
+          ...(request.excludeDirs ?? []),
+        ]);
+        const excludePatterns = wsSpec?.excludePatterns ?? [];
+
+        if (effectiveBaseDir !== undefined) {
+          snapshotDirectory({
+            srcRoot: effectiveBaseDir,
+            destRoot: workDir,
+            excludeDirs,
+            excludePatterns,
+            relativeMountTargets,
+            baselineHashes,
+          });
+        }
+
         for (const [relPath, content] of Object.entries(files)) {
           const full = join(workDir, relPath);
           mkdirSync(dirname(full), { recursive: true });
-          writeFileSync(full, content, 'utf8');
+          const buf = Buffer.from(content, 'utf8');
+          writeFileSync(full, buf);
+          if (effectiveBaseDir === undefined) {
+            baselineHashes.set(relPath, sha256(buf));
+          }
+        }
+
+        for (const relTarget of relativeMountTargets) {
+          rmSync(join(workDir, relTarget), { recursive: true, force: true });
+          mkdirSync(join(workDir, relTarget), { recursive: true });
+        }
+
+        if (request.cwd !== undefined) {
+          const cwdPath = join(workDir, request.cwd);
+          if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
+            throw new Error(`Sandbox cwd "${request.cwd}" does not exist as a directory.`);
+          }
         }
 
         const containerName = `nsym-run-${process.pid}-${++containerSeq}`;
@@ -260,19 +558,43 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           network,
           containerName,
           ...(runtime !== undefined ? { runtime } : {}),
-          image: request.image?.trim() || defaultImage,
+          image: effectiveImage,
           command: request.command,
           args: request.args ?? [],
           env: request.env,
+          memory,
+          cpus,
+          pidsLimit,
+          tmpfsSize,
+          ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+          ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
         });
 
         const outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
-        const patches = request.extractPatch ? diffWorkspace(files, walkFiles(workDir)) : undefined;
+        const patchResult = request.extractPatch
+          ? collectPatchDiff({
+              workDir,
+              baselineHashes,
+              ignoreDirs: new Set([
+                ...DEFAULT_PATCH_IGNORE_DIRS,
+                ...excludeDirs,
+                ...(request.patchIgnoreDirs ?? []),
+              ]),
+              relativeMountTargets,
+              maxPatchFileBytes,
+              maxPatchTotalBytes,
+            })
+          : undefined;
 
         return {
           ...outcome,
           durationMs: Math.max(0, Date.now() - startedMs),
-          ...(patches !== undefined ? { patches } : {}),
+          ...(patchResult !== undefined
+            ? {
+                patches: patchResult.patches,
+                ...(patchResult.patchesTruncated ? { patchesTruncated: true } : {}),
+              }
+            : {}),
         };
       } finally {
         rmSync(workDir, { recursive: true, force: true });
@@ -290,6 +612,24 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
     return createDockerRunnerEngine({
       network: config.network as 'none' | 'bridge',
       ...(typeof config.runtime === 'string' ? { runtime: config.runtime } : {}),
+      ...(typeof config.defaultImage === 'string' ? { defaultImage: config.defaultImage } : {}),
+      ...(Array.isArray(config.allowedImages) ? { allowedImages: config.allowedImages as readonly string[] } : {}),
+      ...(typeof config.memory === 'string' ? { memory: config.memory } : {}),
+      ...(typeof config.cpus === 'number' ? { cpus: config.cpus } : {}),
+      ...(typeof config.pidsLimit === 'number' ? { pidsLimit: config.pidsLimit } : {}),
+      ...(typeof config.tmpfsSize === 'string' ? { tmpfsSize: config.tmpfsSize } : {}),
+      ...(typeof config.maxTimeoutMs === 'number' ? { maxTimeoutMs: config.maxTimeoutMs } : {}),
+      ...(typeof config.maxPatchFileBytes === 'number' ? { maxPatchFileBytes: config.maxPatchFileBytes } : {}),
+      ...(typeof config.maxPatchTotalBytes === 'number' ? { maxPatchTotalBytes: config.maxPatchTotalBytes } : {}),
+      ...(Array.isArray(config.allowedMountRoots)
+        ? { allowedMountRoots: config.allowedMountRoots as readonly string[] }
+        : {}),
+      ...(typeof config.allowWritableMounts === 'boolean'
+        ? { allowWritableMounts: config.allowWritableMounts }
+        : {}),
+      ...(config.workspaces && typeof config.workspaces === 'object' && !Array.isArray(config.workspaces)
+        ? { workspaces: config.workspaces as Readonly<Record<string, RunnerWorkspaceSpec>> }
+        : {}),
       ...(execFn ? { execFn } : {}),
     });
   },
