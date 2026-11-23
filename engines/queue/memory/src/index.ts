@@ -114,10 +114,12 @@ export class MemoryQueue implements QueueEngine {
 
   async fail<T>(lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>> {
     const job = this.held(lease);
-    const dead = job.attempts >= job.maxAttempts;
+    const requeue = options.requeue === true;
+    const dead = !requeue && job.attempts >= job.maxAttempts;
     const next = this.replace(job, {
       status: dead ? 'dead' : 'ready',
       lastError: options.error,
+      ...(requeue ? { attempts: Math.max(0, job.attempts - 1) } : {}),
       leasedBy: undefined,
       leaseExpiresAtMs: undefined,
       ...(dead ? {} : { availableAtMs: this.options.clock.nowMs() + (options.retryAfterMs ?? 0) }),
