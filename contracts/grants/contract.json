@@ -8,11 +8,15 @@
   "events": [
     {
       "type": "grant.issued",
-      "description": "Emitted when an execution grant is issued. Payload: { grantId, goalId? }."
+      "description": "Emitted when an execution grant is issued. Payload: { grantId, policyVersion, version, goalId?, goalRevision?, tools, effects }."
     },
     {
       "type": "grant.revoked",
-      "description": "Emitted when an execution grant is revoked. Payload: { grantId, reason? }."
+      "description": "Emitted when an execution grant is revoked. Payload: { grantId, policyVersion, version, reason?, goalId? }."
+    },
+    {
+      "type": "standing_seal.changed",
+      "description": "Emitted when a standing seal is issued or revoked. Payload: { sealId, action, workKind, policyVersion, tools, effects }."
     }
   ]
 }

@@ -13,6 +13,14 @@ export const GRANTS_CONTRACT: PortContract = {
 
 export const EVENT_GRANT_ISSUED = 'grant.issued' as const;
 export const EVENT_GRANT_REVOKED = 'grant.revoked' as const;
+/** contract review #5: issuing or revoking a standing seal is on the event log, as a grant is. */
+export const EVENT_STANDING_SEAL_CHANGED = 'standing_seal.changed' as const;
+
+/**
+ * A standing seal that would cover `commit`: refused. A commit is authorized by a person through a
+ * single-use grant an approval issues, never by a standing policy (contract review #5).
+ */
+export const CODE_STANDING_SEAL_COMMIT_FORBIDDEN = 'STANDING_SEAL_COMMIT_FORBIDDEN' as const;
 
 export const GRANTS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
 
@@ -60,24 +68,47 @@ export interface IssueGrantInput {
   expiresAtMs?: number;
 }
 
+/**
+ * A tenant-wide standing policy: while active (and the provider enforces seals), it authorizes the
+ * listed tools for the listed effects for any work of the tenant, without a per-call grant. It
+ * never covers `commit` (`CODE_STANDING_SEAL_COMMIT_FORBIDDEN`).
+ */
 export interface StandingSealRecord {
   readonly id: string;
   readonly tenantId: string;
+  /**
+   * What the seal is for, in the operator's words (for example `nightly-report`). A label for the
+   * people reading the record and the `standing_seal.changed` event: it does not narrow what the
+   * seal covers, which is `tools` x `effects` for the whole tenant.
+   */
   readonly workKind: string;
   readonly policyVersion: string;
   readonly tools: readonly string[];
+  /** Never contains `commit`. */
   readonly effects: readonly ActionEffectKind[];
   readonly active: boolean;
+  readonly createdBy?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
 export interface IssueStandingSealInput {
   id?: string;
+  /** A label; see `StandingSealRecord.workKind`. */
   workKind: string;
   policyVersion?: string;
   tools: readonly string[];
+  /** Default `['execute']`. `commit` is refused. */
   effects?: readonly ActionEffectKind[];
+}
+
+export interface StandingSealChangedPayload {
+  readonly sealId: string;
+  readonly action: 'issued' | 'revoked';
+  readonly workKind: string;
+  readonly policyVersion: string;
+  readonly tools: readonly string[];
+  readonly effects: readonly ActionEffectKind[];
 }
 
 export interface GrantIssuedPayload {
@@ -171,6 +202,41 @@ export function buildGrantsContractCases(
             revokedOnly.map((r) => r.id),
             [issued.id]
           );
+
+          // Another tenant cannot revoke this tenant's grant.
+          const other = await fixture.grants.issueGrant(fixture.ctx, { tools: ['crm.read'], effects: ['read'] });
+          await assert.rejects(fixture.grants.revokeGrant(fixture.otherTenantCtx, other.id, 'not yours'));
+          assert.equal((await fixture.grants.getGrant(fixture.ctx, other.id))?.status, 'active');
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'contract review #5: a standing seal never covers commit, and only its tenant revokes it',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          await assert.rejects(
+            fixture.grants.issueStandingSeal(fixture.ctx, {
+              workKind: 'nightly-report',
+              tools: ['crm.update', 'bank.pay'],
+              effects: ['execute', 'commit'],
+            }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_STANDING_SEAL_COMMIT_FORBIDDEN
+          );
+
+          const seal = await fixture.grants.issueStandingSeal(fixture.ctx, {
+            workKind: 'nightly-report',
+            tools: ['crm.update'],
+          });
+          assert.equal(seal.active, true);
+          assert.deepEqual(seal.effects, ['execute']);
+          assert.equal(seal.workKind, 'nightly-report');
+
+          await assert.rejects(fixture.grants.revokeStandingSeal(fixture.otherTenantCtx, seal.id));
+          const revoked = await fixture.grants.revokeStandingSeal(fixture.ctx, seal.id);
+          assert.equal(revoked.active, false);
         } finally {
           await fixture.cleanup?.();
         }
