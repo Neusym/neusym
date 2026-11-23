@@ -28,6 +28,75 @@ export interface EvalCompletedPayload {
   readonly regressed: number;
   /** Cases whose recorded baseline failed but that now pass. */
   readonly fixed: number;
+  readonly heldOut?: boolean;
+  readonly agentDefId?: string;
+  readonly manifestIds?: readonly string[];
+  readonly deterministicPassRate?: number;
+  readonly scoredPassRate?: number;
+  readonly costSummary?: EvalCostComparison;
+  readonly costRegressed?: boolean;
+}
+
+export type EvalScorerKind = 'exact' | 'token-overlap' | 'rule' | 'model-judge';
+
+export interface EvalScorerSpec {
+  readonly kind: EvalScorerKind;
+  readonly minScore?: number;
+  readonly requiredConcepts?: readonly string[];
+  readonly forbiddenConcepts?: readonly string[];
+  readonly judgeModel?: string;
+}
+
+export interface EvalScorerResult {
+  readonly kind: EvalScorerKind;
+  readonly passed: boolean;
+  readonly score: number;
+  readonly threshold: number;
+  readonly rationale: string;
+  readonly skipped?: 'cooldown' | 'no_model' | 'cost_cap';
+  readonly judgeCostUsd?: number;
+}
+
+export interface EvalCostComparison {
+  readonly baselineCostUsd: number;
+  readonly candidateCostUsd: number;
+  readonly costDeltaUsd: number;
+  readonly costRatio?: number;
+  readonly baselineTokens: number;
+  readonly candidateTokens: number;
+  readonly tokenDelta: number;
+  readonly tokenRatio?: number;
+  readonly baselineSteps: number;
+  readonly candidateSteps: number;
+  readonly stepDelta: number;
+  readonly moreExpensive: boolean;
+  readonly reasons: readonly string[];
+}
+
+export interface EvalCostPreview {
+  readonly suite: string;
+  readonly cases: number;
+  readonly repeats: number;
+  readonly totalReplays: number;
+  readonly estimatedReplayCostUsd: number;
+  readonly estimatedJudgeCalls: number;
+  readonly estimatedJudgeCostUsd: number;
+  readonly totalEstimatedCostUsd: number;
+}
+
+export interface ConfigureSuiteInput {
+  readonly heldOut?: boolean;
+  readonly description?: string;
+}
+
+export interface ImplicitSessionSignalResult {
+  readonly sessionId: string;
+  readonly signalsDetected: readonly {
+    readonly runId: string;
+    readonly reason: string;
+    readonly labels: readonly string[];
+  }[];
+  readonly recordedFeedbackIds: readonly string[];
 }
 
 /** Deterministic zero-LLM turn check outcome. */
@@ -66,6 +135,18 @@ export interface EvalExpectation {
    * final answer (by tool name/segment or explicit failure disclosure).
    */
   requireErrorsHandled?: boolean;
+  /** Expected reference correction text (e.g. from human feedback) scored by Tier 2 scorers. */
+  correction?: string;
+  /** Scoring rubric guidance for rule / model-judge answer scorers. */
+  rubric?: string;
+  /** Tier 2 answer scorer specification. */
+  scorer?: EvalScorerSpec;
+  /** Hard per-replay USD ceiling checked against `outcome.costUsd`. */
+  maxCostUsd?: number;
+  /** Maximum ratio of replay cost to baseline cost (when baseline > 0). */
+  maxCostRatio?: number;
+  /** Maximum ratio of replay tokens to baseline tokens (when baseline > 0). */
+  maxTokenRatio?: number;
 }
 
 /**
@@ -99,6 +180,12 @@ export interface EvalOutcome {
   haltCode?: string;
   output?: string;
   steps: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  costUsd?: number;
+  modelCalls?: number;
+  manifestId?: string;
+  agentDefId?: string;
 }
 
 export interface EvalCase {
@@ -124,6 +211,8 @@ export interface CaptureCaseInput {
   runId?: string;
   taskId?: string;
   name?: string;
+  /** Marks the suite as held-out so feedback auto-capture never pollutes it (only on creation or matching). */
+  heldOut?: boolean;
   /**
    * Overrides the default expectation, which is: end `completed`, and not with the recorded run's
    * halt code. Fields given here replace the default's.
@@ -136,6 +225,8 @@ export interface EvalAttempt {
   runId?: string;
   outcome: EvalOutcome;
   passed: boolean;
+  deterministicPassed?: boolean;
+  scorerResult?: EvalScorerResult;
   /** Each expectation the attempt missed. */
   failures: string[];
   /** Set when the replayed run threw (for example a failed model call); the attempt did not pass. */
@@ -157,6 +248,9 @@ export interface EvalCaseResult {
   /** Every attempt passed (pass^k). */
   passedAll: boolean;
   verdict: EvalVerdict;
+  deterministicPassRate?: number;
+  scoredPassRate?: number;
+  costComparison?: EvalCostComparison;
 }
 
 export interface EvalRunReport {
@@ -172,18 +266,36 @@ export interface EvalRunReport {
   passAllRate: number;
   fixed: number;
   regressed: number;
+  heldOut?: boolean;
+  agentDefId?: string;
+  manifestIds?: readonly string[];
+  deterministicPassRate?: number;
+  scoredPassRate?: number;
+  costSummary?: EvalCostComparison;
+  costRegressed?: boolean;
+  judgeCalls?: number;
+  judgeSkippedCooldown?: number;
+  judgeCostUsd?: number;
 }
 
 export interface EvalSuiteSummary {
   suite: string;
   cases: number;
   baselinePassed: number;
+  heldOut?: boolean;
+  description?: string;
   lastRun?: { id: string; passRate: number; passAllRate: number; regressed: number; fixed: number; finishedAt: string };
 }
 
 export interface RunSuiteOptions {
   /** Attempts per case (k in pass^k); default 1. */
   repeats?: number;
+  /** Pin replayed tasks to a specific registered agent definition version (e.g. candidate rollout). */
+  agentDefId?: string;
+  /** Ratio threshold for surfacing a more expensive candidate setup (defaults to kit config). */
+  costIncreaseThresholdRatio?: number;
+  /** Optional total USD cap across model-judge calls during this suite run. */
+  maxJudgeCostUsd?: number;
 }
 
 export interface EvalsPort {
@@ -212,6 +324,9 @@ export interface EvalsPort {
    * pruning never changes a suite; a pruned run can only be captured without its tool results.
    */
   pruneRecordings(ctx: RuntimeContext, options?: PruneRecordingsOptions): Promise<PruneRecordingsResult>;
+  configureSuite?(ctx: RuntimeContext, suite: string, input: ConfigureSuiteInput): Promise<EvalSuiteSummary>;
+  previewSuiteCost?(ctx: RuntimeContext, suite: string, options?: RunSuiteOptions): Promise<EvalCostPreview>;
+  scoreSessionSignals?(ctx: RuntimeContext, sessionId: string): Promise<ImplicitSessionSignalResult>;
 }
 
 export interface PruneRecordingsOptions {
