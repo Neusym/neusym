@@ -1,3 +1,9 @@
+import {
+  APPROVAL_SIGNAL_KIND,
+  APPROVALS_CONTRACT,
+  APPROVALS_PORT,
+  type ApprovalsPort,
+} from '@nsym/contract-approvals';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   EVENT_ACTION_COMPLETED,
@@ -128,7 +134,7 @@ function describeTool(tool: ToolDefinition): ToolDescriptor {
 export const toolGatewayKit: KitDefinition = {
   manifest: TOOL_GATEWAY_KIT,
   contracts: {
-    ports: [TOOLS_CONTRACT, SECRETS_CONTRACT],
+    ports: [TOOLS_CONTRACT, APPROVALS_CONTRACT, SECRETS_CONTRACT],
     points: TOOLS_POINTS,
     events: TOOLS_EVENTS,
   },
@@ -211,6 +217,40 @@ export const toolGatewayKit: KitDefinition = {
       },
     };
 
+    /**
+     * A commit that needs approval gets a request a person can decide, and the result names it as
+     * what to wait for. Only for commit tools (what approvals@1 decides), only for live work (a replay
+     * or a simulation never asks a person), and only when an approvals@1 provider is bound. A call
+     * refused again for the same reason gets the same request back (`ensureApproval`).
+     */
+    const withApprovalWait = async (
+      ctx: RuntimeContext,
+      tool: ToolDescriptor,
+      request: ToolInvocationRequest,
+      refused: ToolInvocationResult
+    ): Promise<ToolInvocationResult> => {
+      const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
+      if (!approvals || tool.effect !== 'commit' || (ctx.mode ?? 'live') !== 'live') return refused;
+      try {
+        const approval = await approvals.ensureApproval(ctx, {
+          toolName: tool.name,
+          args: request.args,
+          ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+          ...(request.goalId !== undefined ? { goalId: request.goalId } : {}),
+          ...(request.goalRevision !== undefined ? { goalRevision: request.goalRevision } : {}),
+        });
+        if (approval.status !== 'pending') return refused;
+        return { ...refused, wait: { kind: APPROVAL_SIGNAL_KIND, ref: approval.id } };
+      } catch (err) {
+        // The call still needs approval but has no request to wait on (its goal is no longer active,
+        // or it names a revision the goal has moved past): the refusal is final and says why.
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const raw = err instanceof Error ? err.message : String(err);
+        const why = secrets ? secrets.redactText(ctx, raw) : raw;
+        return { ...refused, reason: `${refused.reason ?? 'Approval required.'} No approval request could be opened: ${why}` };
+      }
+    };
+
     /** Validates, authorizes and executes one tool call; never publishes (see `invoke`). */
     const invokeTool = async (
       ctx: RuntimeContext,
@@ -256,12 +296,12 @@ export const toolGatewayKit: KitDefinition = {
           };
         }
         if (auth.decision === 'require_approval') {
-          return {
+          return withApprovalWait(ctx, tool, request, {
             status: 'require_approval',
             code: auth.code ?? 'APPROVAL_REQUIRED',
             reason: auth.reason,
             ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
-          };
+          });
         }
 
         // 3. Execute mediated through `action.execute` intercepts with short-lived credential lease
