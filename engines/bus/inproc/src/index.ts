@@ -272,6 +272,12 @@ export class InprocBus implements BusEngine {
 
   /** Delivers rounds until no consumer moves (or the round limit), skipping consumers that blocked. */
   private async deliver(tenantId: string, targets: readonly Consumer[], allConsumers: boolean): Promise<InprocDeliveryReport> {
+    // review #30: a drain with nothing to deliver never takes the fence, so an idle bus does not cut
+    // off another bus on the same store in the middle of its delivery.
+    if (!(await this.anyPending(tenantId, targets))) {
+      if (allConsumers) this.backlog.delete(tenantId);
+      return { delivered: 0, failed: 0, failures: [] };
+    }
     const claim = await this.claim(tenantId);
     let delivered = 0;
     const failures: BusDeliveryFailure[] = [];
@@ -427,6 +433,11 @@ export class InprocBus implements BusEngine {
           last = ev;
           advanced = true;
         }
+        // review #30: the cursor is saved after every handled event (a no-op after a dead letter,
+        // which the store already passed), so a bus that takes the tenant over repeats at most the
+        // event in flight, and two buses taking turns both make progress.
+        const unsavedAfterEvent = await save();
+        if (unsavedAfterEvent) return stop(unsavedAfterEvent);
       }
       const unsaved = await save();
       if (unsaved) return stop(unsaved);
@@ -435,13 +446,19 @@ export class InprocBus implements BusEngine {
     return { delivered, advanced, failures, blocked: false, yielded: false };
   }
 
+  /** Whether any of `consumers` has an event it listens to after its cursor (review #33: not just any event). */
   private async anyPending(tenantId: string, consumers: readonly Consumer[]): Promise<boolean> {
     for (const consumer of consumers) {
       const cursor = Math.max(
         await this.options.store.getCursor(tenantId, consumer.consumerId),
         await this.startSeqOf(consumer)
       );
-      const next = await this.options.store.readEvents({ tenantId, afterSeq: cursor, limit: 1 });
+      const next = await this.options.store.readEvents({
+        tenantId,
+        afterSeq: cursor,
+        limit: 1,
+        ...(consumer.eventTypes.has(EVENT_WILDCARD) ? {} : { types: [...consumer.eventTypes] }),
+      });
       if (next.length > 0) return true;
     }
     return false;

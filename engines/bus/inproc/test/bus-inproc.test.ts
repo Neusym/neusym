@@ -137,6 +137,93 @@ describe('@nsym/engine-bus-inproc (two processes on one SQLite file)', () => {
       assert.deepEqual(last.failures?.map((f) => [f.attempts, f.deadLettered]), [[2, true]]);
     }));
 
+  /** Two buses on two connections to one file, each with the consumers given. */
+  async function twoBuses(
+    subscribe: (bus: InprocBus, who: 'P1' | 'P2') => void,
+    body: (p: { stores: [SqliteStore, SqliteStore]; b1: InprocBus; b2: InprocBus }) => Promise<void>
+  ): Promise<void> {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-30-'));
+    const path = join(dir, 'state.db');
+    const clock = createClock();
+    const ids = createIds();
+    const stores: [SqliteStore, SqliteStore] = [createSqliteStore({ path, clock, ids }), createSqliteStore({ path, clock, ids })];
+    const b1 = createInprocBus({ store: stores[0], clock, ids });
+    const b2 = createInprocBus({ store: stores[1], clock, ids });
+    subscribe(b1, 'P1');
+    subscribe(b2, 'P2');
+    await b1.start();
+    await b2.start();
+    try {
+      await body({ stores, b1, b2 });
+    } finally {
+      for (const st of stores) await st.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+  const jobs = (n: number) =>
+    Array.from({ length: n }, (_, i) => ({ type: 'job', source: 'x', traceId: 'tr', payload: { i } }));
+
+  it('review #30: an idle drain in another process does not cut off a delivery in progress', async () => {
+    let other!: InprocBus;
+    const calls: number[] = [];
+    await twoBuses(
+      (bus, who) => {
+        if (who === 'P2') {
+          other = bus;
+          bus.subscribe({ consumerId: 'kit:idle', eventTypes: ['never'], handler: async () => undefined });
+          return;
+        }
+        bus.subscribe({
+          consumerId: 'kit:reactor',
+          eventTypes: ['job'],
+          handler: async (ev) => {
+            calls.push(ev.seq);
+            // Another process drains the tenant mid-delivery, with nothing of its own to deliver.
+            if (calls.length === 2) await other.drain('t1');
+          },
+        });
+      },
+      async ({ stores, b1 }) => {
+        await stores[0].commit({ tenantId: 't1', events: jobs(5) });
+        const report = await b1.drain('t1');
+        assert.equal(report.yielded, undefined);
+        assert.equal(report.delivered, 5);
+        assert.equal(calls.length, 5);
+      }
+    );
+  });
+
+  it('review #30: a takeover repeats at most the event in flight, and both processes make progress', async () => {
+    let p2!: InprocBus;
+    const calls: string[] = [];
+    await twoBuses(
+      (bus, who) => {
+        if (who === 'P2') p2 = bus;
+        bus.subscribe({
+          consumerId: 'kit:reactor',
+          eventTypes: ['job'],
+          handler: async (ev) => {
+            calls.push(`${who}:${ev.seq}`);
+            // P1, on its third event, is overtaken by P2, which delivers what is left.
+            if (who === 'P1' && calls.filter((c) => c.startsWith('P1')).length === 3) await p2.drain('t1');
+          },
+        });
+      },
+      async ({ stores, b1 }) => {
+        const { events } = await stores[0].commit({ tenantId: 't1', events: jobs(5) });
+        const report = await b1.drain('t1');
+        assert.equal(report.yielded, true);
+        const seqs = events.map((e) => e.seq);
+        // P1 handled 1-3 and saved 1-2; P2 took over at 3: only the event in flight ran twice.
+        assert.deepEqual(calls, [
+          `P1:${seqs[0]}`, `P1:${seqs[1]}`, `P1:${seqs[2]}`,
+          `P2:${seqs[2]}`, `P2:${seqs[3]}`, `P2:${seqs[4]}`,
+        ]);
+        assert.equal(await stores[0].getCursor('t1', 'kit:reactor'), seqs[4]);
+      }
+    );
+  });
+
   it('one process never cuts off its own deliveries: queued drains of a tenant each finish', async () => {
     const clock = createClock();
     const ids = createIds();
