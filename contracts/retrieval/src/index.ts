@@ -22,7 +22,7 @@ const EVENT_SCOPE_REVOKED = 'scope.revoked';
 export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
   id: 'Z11',
   description:
-    'A workspace binding retrieval@1 must bind scopes@1, an index@1 engine with "scope-filter", and listen to scope.revoked.',
+    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 engine with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated when ingestion@1 / lineage@1 are bound).',
   check(plan) {
     const provider = plan.portProviders.get(RETRIEVAL_PORT);
     if (!provider) return [];
@@ -54,13 +54,25 @@ export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
     }
 
     const retrievalKit = plan.kits.find((k) => k.provides.includes(RETRIEVAL_PORT));
-    if (retrievalKit && !retrievalKit.events.listens.includes(EVENT_SCOPE_REVOKED)) {
-      diags.push({
-        rule: 'Z11',
-        severity: 'error',
-        subject: retrievalKit.id,
-        message: `Kit "${retrievalKit.id}" providing ${RETRIEVAL_PORT} must listen to "${EVENT_SCOPE_REVOKED}" so revoked access purges cached hits (Z11).`,
-      });
+    if (retrievalKit) {
+      // review #19: every event that can make a cached hit stale must reach the cache: a revoked
+      // scope always, a changed source when ingestion@1 is bound, an invalidated derivation when
+      // lineage@1 is bound.
+      const required: [string, string, string | undefined][] = [
+        [EVENT_SCOPE_REVOKED, 'revoked access purges cached hits', undefined],
+        ['source.changed', 'changed or deleted sources purge cached hits', 'ingestion@1'],
+        ['derived.invalidated', 'invalidated derivations purge cached hits', 'lineage@1'],
+      ];
+      for (const [event, why, whenBound] of required) {
+        if (whenBound !== undefined && !plan.portProviders.has(whenBound)) continue;
+        if (retrievalKit.events.listens.includes(event)) continue;
+        diags.push({
+          rule: 'Z11',
+          severity: 'error',
+          subject: retrievalKit.id,
+          message: `Kit "${retrievalKit.id}" providing ${RETRIEVAL_PORT} must listen to "${event}" so ${why} (Z11).`,
+        });
+      }
     }
 
     return diags;
