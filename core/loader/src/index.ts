@@ -93,6 +93,11 @@ interface ParsedVersion {
   readonly prerelease: boolean;
 }
 
+/** A version with its `+build` metadata removed, which SemVer says takes no part in precedence. */
+function withoutBuildMetadata(version: string): string {
+  return version.trim().replace(/\+[0-9A-Za-z.-]+$/, '');
+}
+
 function parseSemver(version: string): ParsedVersion | undefined {
   const m = SEMVER_RE.exec(version.trim());
   if (!m) return undefined;
@@ -119,7 +124,8 @@ export function versionSatisfies(version: string, range: string): boolean {
   }
   const actual = parseSemver(version);
   if (!actual) return false;
-  if (!op || base.prerelease || actual.prerelease) return version.trim() === baseText;
+  // Exact matches ignore SemVer build metadata (`1.2.3+build.5` is 1.2.3, review #28).
+  if (!op || base.prerelease || actual.prerelease) return withoutBuildMetadata(version) === withoutBuildMetadata(baseText);
   if (compareVersions(actual, base) < 0) return false;
   if (op === '~') return actual.major === base.major && actual.minor === base.minor;
   // Caret: the left-most non-zero part must not change.
@@ -855,7 +861,14 @@ export async function instantiateEnginesFromProfile(
           const vaultKey = ref.slice(optional ? 'vault?:'.length : 'vault:'.length);
           if (portName === 'vault') {
             const val = bootstrapEnv[vaultKey];
-            if (val !== undefined && val.length > 0) resolvedSecrets[secretName] = val;
+            if (val !== undefined && val.length > 0) {
+              resolvedSecrets[secretName] = val;
+            } else if (!optional) {
+              // review #27: the vault engine's own required bootstrap secret fails boot when absent.
+              throw new Error(
+                `Engine "${def.manifest.id}" requires bootstrap secret "${vaultKey}" (${ref}), which is not set.`
+              );
+            }
           } else {
             const vaultInstance = instancesByVersionedPort.get('vault@1') as VaultLike | undefined;
             if (!vaultInstance) {
@@ -868,8 +881,8 @@ export async function instantiateEnginesFromProfile(
               const leased = await vaultInstance.lease(vaultKey, 300);
               resolvedSecrets[secretName] = leased.value;
             } catch (err) {
-              // `vault?:` tolerates only a missing key (the vault@1 contract reports one as "not found"
-              // / "missing", or with code VAULT_KEY_NOT_FOUND); a broken or misconfigured vault still fails boot.
+              // `vault?:` tolerates only a missing key (the vault@1 contract reports one with code
+              // VAULT_KEY_NOT_FOUND); a broken or misconfigured vault still fails boot.
               if (!optional || !isVaultKeyMissing(err)) throw err;
             }
           }
@@ -920,11 +933,16 @@ export async function instantiateEnginesFromProfile(
     // Clean up any already-created engines in reverse order if boot fails midway
     for (const portName of [...createdPorts].reverse()) {
       const inst = bound.get(portName)?.instance as EngineInstance | undefined;
+      // Best-effort cleanup on failed boot: a failed flush still closes the engine.
       try {
         await inst?.flush?.();
+      } catch {
+        // ignored
+      }
+      try {
         await inst?.close?.();
       } catch {
-        // Best-effort cleanup on failed boot
+        // ignored
       }
     }
     throw err;
@@ -933,12 +951,25 @@ export async function instantiateEnginesFromProfile(
   return {
     engines: bound,
     orderedPorts,
+    // review #22: one engine failing to flush or close never keeps the others (the store, closed
+    // last) open; every failure is reported together once all engines were asked to stop.
     async stop() {
+      const errors: unknown[] = [];
       for (const portName of [...orderedPorts].reverse()) {
         const inst = bound.get(portName)?.instance as EngineInstance | undefined;
-        await inst?.flush?.();
-        await inst?.close?.();
+        try {
+          await inst?.flush?.();
+        } catch (err) {
+          errors.push(err);
+        }
+        try {
+          await inst?.close?.();
+        } catch (err) {
+          errors.push(err);
+        }
       }
+      if (errors.length === 1) throw errors[0];
+      if (errors.length > 1) throw new AggregateError(errors, `${errors.length} engines failed to stop.`);
     },
   };
 }
@@ -997,9 +1028,11 @@ export async function loadEnginesFromProfile(
   });
 }
 
-/** Whether a vault lease failed only because the key is absent (see the vault@1 contract suite). */
+/**
+ * Whether a vault lease failed only because the key is absent: the vault@1 contract's
+ * VAULT_KEY_NOT_FOUND code, never a message that merely mentions "not found" or "missing" (a
+ * "token missing" auth failure or an HTTP 404 from the vault endpoint still fails boot, review #23).
+ */
 function isVaultKeyMissing(err: unknown): boolean {
-  if ((err as { code?: unknown } | null)?.code === 'VAULT_KEY_NOT_FOUND') return true;
-  const message = err instanceof Error ? err.message : String(err);
-  return /not found|missing/i.test(message);
+  return (err as { code?: unknown } | null)?.code === 'VAULT_KEY_NOT_FOUND';
 }

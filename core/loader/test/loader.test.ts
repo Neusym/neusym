@@ -369,4 +369,132 @@ export default {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  const fakeEngine = (
+    id: string,
+    port: string,
+    create: EngineDefinition['create'],
+    configSchema: EngineDefinition['manifest']['configSchema'] = { type: 'object', additionalProperties: false, properties: {} }
+  ): EngineDefinition => ({
+    manifest: { id, version: '0.1.0', port, profile: 'test', network: false, capabilities: [], requires: [], description: id, configSchema },
+    create,
+  });
+  const clock = { nowMs: () => 0, nowIso: () => '1970-01-01T00:00:00.000Z' };
+  const ids = { next: (p = 'id') => `${p}_1` };
+
+  it('review #28: exact versions ignore build metadata', () => {
+    assert.equal(versionSatisfies('1.2.3+build.5', '1.2.3'), true);
+    assert.equal(versionSatisfies('1.2.3', '1.2.3+build.9'), true);
+    assert.equal(versionSatisfies('1.2.3-rc.1+b', '1.2.3-rc.1'), true);
+    assert.equal(versionSatisfies('1.2.4+build.5', '1.2.3'), false);
+    assert.equal(versionSatisfies('1.2.3-rc.1', '1.2.3'), false);
+  });
+
+  it('review #22: stop() closes every engine even when one fails, and reports the failure', async () => {
+    const closed: string[] = [];
+    const loaded = await instantiateEnginesFromProfile({
+      profile: {
+        id: 'test',
+        version: '0.1.0',
+        description: 'test',
+        bindings: {
+          store: { driver: 'fake-store', config: {}, secrets: {} },
+          telemetry: { driver: 'bad-telemetry', config: {}, secrets: {} },
+        },
+      },
+      definitions: new Map([
+        ['store', fakeEngine('fake-store', 'store@1', () => ({ close: async () => void closed.push('store') }))],
+        [
+          'telemetry',
+          fakeEngine('bad-telemetry', 'telemetry@1', () => ({
+            flush: async () => {
+              throw new Error('flush failed');
+            },
+            close: async () => {
+              closed.push('telemetry');
+              throw new Error('close failed');
+            },
+          })),
+        ],
+      ]),
+      clock,
+      ids,
+    });
+    await assert.rejects(loaded.stop(), (err: unknown) => err instanceof AggregateError && err.errors.length === 2);
+    assert.deepEqual([...closed].sort(), ['store', 'telemetry']);
+  });
+
+  it("review #23/#27: vault failures that are not a missing key fail boot, as does the vault's own missing secret", async () => {
+    const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
+    // A vault that is misconfigured: its error mentions "missing" but is not VAULT_KEY_NOT_FOUND.
+    const brokenVault = fakeEngine('broken-vault', 'vault@1', () => ({
+      lease: async () => {
+        throw new Error('Vault token missing');
+      },
+      redact: (t: string) => t,
+    }), vaultSchema);
+    const model = fakeEngine('fake-model', 'model@1', () => ({}));
+    await assert.rejects(
+      instantiateEnginesFromProfile({
+        profile: {
+          id: 'test',
+          version: '0.1.0',
+          description: 'test',
+          bindings: {
+            vault: { driver: 'broken-vault', config: {}, secrets: {} },
+            model: { driver: 'fake-model', config: {}, secrets: { apiKey: 'vault?:MODEL_API_KEY' } },
+          },
+        },
+        definitions: new Map([
+          ['vault', brokenVault],
+          ['model', model],
+        ]),
+        clock,
+        ids,
+      }),
+      /Vault token missing/
+    );
+    // A missing key with the contract's code is still tolerated for `vault?:`.
+    const emptyVault = fakeEngine('empty-vault', 'vault@1', () => ({
+      lease: async () => {
+        throw Object.assign(new Error('nope'), { code: 'VAULT_KEY_NOT_FOUND' });
+      },
+      redact: (t: string) => t,
+    }), vaultSchema);
+    const ok = await instantiateEnginesFromProfile({
+      profile: {
+        id: 'test',
+        version: '0.1.0',
+        description: 'test',
+        bindings: {
+          vault: { driver: 'empty-vault', config: {}, secrets: {} },
+          model: { driver: 'fake-model', config: {}, secrets: { apiKey: 'vault?:MODEL_API_KEY' } },
+        },
+      },
+      definitions: new Map([
+        ['vault', emptyVault],
+        ['model', model],
+      ]),
+      clock,
+      ids,
+    });
+    await ok.stop();
+
+    // #27: the vault engine's own required bootstrap secret, when absent, fails boot.
+    await assert.rejects(
+      instantiateEnginesFromProfile({
+        profile: {
+          id: 'test',
+          version: '0.1.0',
+          description: 'test',
+          bindings: { vault: { driver: 'empty-vault', config: {}, secrets: { token: 'vault:VAULT_TOKEN' } } },
+        },
+        definitions: new Map([['vault', emptyVault]]),
+        bootstrapSecrets: {},
+        clock,
+        ids,
+      }),
+      /VAULT_TOKEN/
+    );
+  });
 });
