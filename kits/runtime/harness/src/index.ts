@@ -317,7 +317,7 @@ export const harnessKit: KitDefinition = {
       const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
       // The scope `budget` charges this task to (the same one its step guard checks).
-      const budgetScopeId = budgetScopeFor({ goalId: task.goalId, taskId: task.id })!;
+      const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id })!;
 
       const resumed = readState(run.checkpoint);
       if (!resumed) {
@@ -438,10 +438,11 @@ export const harnessKit: KitDefinition = {
                 toolName: tc.toolName,
                 args: tc.args,
                 goalId: task.goalId,
+                ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                 tainted,
                 callId: tc.id,
               });
-          if (result.status === 'require_approval' && result.wait !== undefined) {
+          if ((result.status === 'require_approval' || result.status === 'ok') && result.wait !== undefined) {
             const wait = { kind: result.wait.kind, ref: result.wait.ref };
             pendingTurn = { calls, next: i, wait };
             await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
@@ -632,6 +633,7 @@ export const harnessKit: KitDefinition = {
                   taskId: task.id,
                   runId: run.id,
                   goalId: task.goalId,
+                  ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                   modelId: model.id,
                   inputTokens: spent?.inputTokens ?? 0,
                   outputTokens: spent?.outputTokens ?? 0,
@@ -674,6 +676,7 @@ export const harnessKit: KitDefinition = {
                 taskId: task.id,
                 runId: run.id,
                 goalId: task.goalId,
+                ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                 modelId: response.modelId,
                 inputTokens: response.usage.inputTokens,
                 outputTokens: response.usage.outputTokens,
@@ -721,6 +724,7 @@ export const harnessKit: KitDefinition = {
         const stepInput: HarnessStepInput = {
           taskId: task.id,
           goalId: task.goalId,
+          ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
           step,
         };
         const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepInput);
@@ -896,6 +900,7 @@ export const harnessKit: KitDefinition = {
             const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, {
               taskId: task.id,
               goalId: task.goalId,
+              ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
               step,
             });
             if (stepGuard.decision !== 'allow') {

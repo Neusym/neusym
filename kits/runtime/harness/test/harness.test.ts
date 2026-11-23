@@ -69,6 +69,8 @@ function createStubs(
         status: 'queued',
         prompt: input.prompt,
         contextItems: input.contextItems ?? [],
+        ...(input.goalId ? { goalId: input.goalId } : {}),
+        ...(input.scopeId ? { scopeId: input.scopeId } : {}),
         ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
         createdAt: ctx.nowIso(),
         updatedAt: ctx.nowIso(),
@@ -929,6 +931,102 @@ describe('@nsym/kit-harness (standalone)', () => {
     const messages = model.getCalls()[0]!.request.messages;
     assert.deepEqual(messages.at(-1), { role: 'user', content: 'Summarise the report.' });
     assert.ok(!messages.some((m) => m.content.includes(SPOOF)), JSON.stringify(messages));
+    await h.stop();
+  });
+
+  it('parks on an ok tool wait signal, resumes with resolved output, and threads scopeId across guards, tools, and model.called', async () => {
+    const stubs = createStubs();
+    let resolved = false;
+    const seenToolRequests: { scopeId?: string; callId?: string }[] = [];
+    const seenStepInputs: { scopeId?: string }[] = [];
+    const tools: ToolsPort = {
+      registerTool() {},
+      listTools: () => [
+        {
+          name: 'delegate_work',
+          description: 'Delegate',
+          effect: 'draft',
+          inputSchema: { type: 'object', properties: { topic: { type: 'string' } } },
+        },
+      ],
+      getTool: (name) => tools.listTools().find((t) => t.name === name),
+      async invoke(_ctx, req) {
+        seenToolRequests.push({ scopeId: req.scopeId, callId: req.callId });
+        if (!resolved) {
+          return {
+            status: 'ok',
+            data: { status: 'waiting', delegationId: 'del-1' },
+            untrusted: false,
+            wait: { kind: 'delegation', ref: 'del-1' },
+          };
+        }
+        return {
+          status: 'ok',
+          data: { status: 'completed', delegationId: 'del-1', output: 'child result' },
+          untrusted: false,
+        };
+      },
+    };
+    const scopeSpyKit: KitDefinition = {
+      manifest: {
+        id: 'scope-spy',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'spy', phase: 'budget' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create: () => ({
+        guards: {
+          spy: (_gctx, input: { scopeId?: string }) => {
+            seenStepInputs.push({ scopeId: input.scopeId });
+            return { decision: 'allow' };
+          },
+        },
+      }),
+    };
+    const { h, ctx, model } = await bootHarness(
+      stubs,
+      [
+        { toolCalls: [{ id: 'c1', toolName: 'delegate_work', args: { topic: 'audit' } }] },
+        { text: 'Combined child result.' },
+      ],
+      { stubPorts: { [TOOLS_PORT]: tools }, extraKits: [scopeSpyKit] }
+    );
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Run audit', scopeId: 'parent-scope' });
+    const parked = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.equal(parked.status, 'waiting');
+    assert.deepEqual(parked.waitingFor, { kind: 'delegation', ref: 'del-1' });
+    assert.equal(model.getCalls().length, 1);
+
+    resolved = true;
+    const stored = (await stubs.tasksPort.getTask(ctx, task.id))!;
+    (stored as { signal?: unknown }).signal = { kind: 'delegation', ref: 'del-1', outcome: 'completed', resolutionId: 'res-1' };
+    const done = await stubs.resumeTask(ctx, task.id);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.output, 'Combined child result.');
+    assert.deepEqual(seenToolRequests, [
+      { scopeId: 'parent-scope', callId: 'c1' },
+      { scopeId: 'parent-scope', callId: 'c1' },
+    ]);
+    assert.deepEqual(seenStepInputs, [
+      { scopeId: 'parent-scope' },
+      { scopeId: 'parent-scope' },
+    ]);
+    await h.kernel.drainEvents('t1');
+    const modelEvents = (await h.store.readEvents({ tenantId: 't1' }))
+      .filter((e) => e.type === EVENT_MODEL_CALLED)
+      .map((e) => e.payload as ModelCalledPayload);
+    assert.equal(modelEvents.length, 2);
+    assert.deepEqual(modelEvents.map((e) => e.scopeId), ['parent-scope', 'parent-scope']);
+    assert.equal(stubs.completions[0]!.finalCheckpoint?.tainted, false);
+    assert.deepEqual(stubs.completions[0]!.evidenceIds, ['c1']);
     await h.stop();
   });
 });
