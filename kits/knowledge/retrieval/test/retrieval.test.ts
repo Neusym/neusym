@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
+import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
 import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
@@ -80,11 +80,11 @@ function collectorKit(): KitDefinition {
     create: (handles) => ({
       collectors: {
         kw: async (ctx, input: RetrievalSearchInput) => {
-          const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
           const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
           const actorScopes = ctx.actorId ? await scopes.listActorScopes(ctx, ctx.actorId) : [];
           const activeScopeIds = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
-          const hits = await index.search({
+          const hits = await index.search(ctx, {
             tenantId: ctx.tenantId,
             query: input.query,
             limit: input.limit,
