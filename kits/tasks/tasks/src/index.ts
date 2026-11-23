@@ -34,6 +34,8 @@ import {
   type CompleteTaskResult,
   type CreateTaskInput,
   type OutputReleaseInput,
+  type PruneTasksOptions,
+  type PruneTasksResult,
   type RunCheckpoint,
   type RunRecord,
   type SignalResolvedPayload,
@@ -103,6 +105,29 @@ export const HALT_BUDGET_EXCEEDED = `${BUDGET_HALT_CODE_PREFIX}EXCEEDED`;
 
 /** Statuses of work that has not started or is parked: what the kill switch and budgets halt here. */
 const PENDING_STATUSES: readonly TaskStatus[] = ['queued', 'waiting', 'reconciling'];
+/** Non-terminal statuses that retention pruning must never remove. */
+const ACTIVE_STATUSES: readonly TaskStatus[] = ['queued', 'running', 'waiting', 'reconciling'];
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function resolvePruneCutoff(ctx: RuntimeContext, options: PruneTasksOptions): string {
+  if (options.beforeIso !== undefined && options.olderThanDays !== undefined) {
+    throw new Error('pruneTasks accepts either olderThanDays or beforeIso, not both.');
+  }
+  if (options.beforeIso !== undefined) {
+    const parsed = Date.parse(options.beforeIso);
+    if (!Number.isFinite(parsed)) {
+      throw new Error(`Invalid beforeIso timestamp: "${options.beforeIso}".`);
+    }
+    return new Date(parsed).toISOString();
+  }
+  if (options.olderThanDays !== undefined) {
+    if (typeof options.olderThanDays !== 'number' || !Number.isFinite(options.olderThanDays) || options.olderThanDays < 0) {
+      throw new Error(`olderThanDays must be a non-negative finite number, got ${options.olderThanDays}.`);
+    }
+    return new Date(ctx.nowMs() - options.olderThanDays * DAY_MS).toISOString();
+  }
+  throw new Error('pruneTasks requires either olderThanDays or beforeIso.');
+}
 
 const runFenceScope = (runId: string): string => `run:${runId}`;
 
@@ -863,6 +888,48 @@ export const tasksKit: KitDefinition = {
         const execution = executeRun(ctx, taskId).finally(() => inFlight.delete(key));
         inFlight.set(key, execution);
         return execution;
+      },
+
+      async pruneTasks(ctx, options): Promise<PruneTasksResult> {
+        const before = resolvePruneCutoff(ctx, options);
+        const store = handles.storeFor(ctx);
+        let keptTasks = 0;
+        for (const status of ACTIVE_STATUSES) {
+          const docs = await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] });
+          keptTasks += docs.length;
+        }
+        let removedTasks = 0;
+        let removedRuns = 0;
+        for (const status of TERMINAL_TASK_STATUSES) {
+          const docs = await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] });
+          for (const taskDoc of docs) {
+            if ((taskDoc.data.updatedAt ?? '') >= before) {
+              keptTasks++;
+              continue;
+            }
+            const runs = await store.query<RunRecord>('runs', { index: 'by_task', values: [taskDoc.id] });
+            const writes: WriteOp[] = [
+              { kind: 'delete', collection: 'tasks', id: taskDoc.id, expectedVersion: taskDoc.version },
+              ...runs.map(
+                (runDoc): WriteOp => ({
+                  kind: 'delete',
+                  collection: 'runs',
+                  id: runDoc.id,
+                  expectedVersion: runDoc.version,
+                })
+              ),
+            ];
+            try {
+              await store.commit({ writes });
+              removedTasks++;
+              removedRuns += runs.length;
+            } catch (err) {
+              if (!isCasConflict(err)) throw err;
+              keptTasks++;
+            }
+          }
+        }
+        return { before, removedTasks, removedRuns, keptTasks };
       },
     };
 

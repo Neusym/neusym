@@ -452,4 +452,60 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
     assert.equal(halted.haltCode, 'KILL_SWITCH_ACTIVE');
     await h.stop();
   });
+
+  it('pruneTasks deletes old terminal tasks and their runs/checkpoints per tenant while preserving active and recent tasks', async () => {
+    const { h, ctx, tasks } = await bootWithSignaler();
+    const otherCtx = h.kernel.createContext({ tenantId: 't2' });
+    tasks.registerExecutor(async (runCtx, task, run) => {
+      await tasks.saveCheckpoint(runCtx, run.id, { step: 1, tainted: false, executorState: { msg: 'done' } });
+      const done = await tasks.completeTask(runCtx, task.id, { output: `ok:${task.prompt}` });
+      return done.task;
+    });
+
+    // Old completed task (with run/checkpoint), old failed task, old active queued task, old active running task, and another tenant's old completed task
+    const oldCompleted = await tasks.createTask(ctx, { prompt: 'old completed' });
+    await tasks.runTask(ctx, oldCompleted.id);
+    const oldRun = await tasks.getLatestRunForTask(ctx, oldCompleted.id);
+    assert.ok(oldRun);
+
+    const oldFailed = await tasks.createTask(ctx, { prompt: 'old failed' });
+    await tasks.transitionTask(ctx, oldFailed.id, 'failed', { haltCode: 'BOOM' });
+
+    const oldQueued = await tasks.createTask(ctx, { prompt: 'old still queued' });
+    const oldRunning = await tasks.createTask(ctx, { prompt: 'old still running' });
+    await tasks.transitionTask(ctx, oldRunning.id, 'running');
+
+    const otherTenantDone = await tasks.createTask(otherCtx, { prompt: 't2 completed' });
+    await tasks.runTask(otherCtx, otherTenantDone.id);
+
+    // Advance 10 days; create a recent completed task
+    h.clock.advance(10 * 24 * 60 * 60 * 1000);
+    const recentCompleted = await tasks.createTask(ctx, { prompt: 'recent completed' });
+    await tasks.runTask(ctx, recentCompleted.id);
+
+    const res = await tasks.pruneTasks!(ctx, { olderThanDays: 5 });
+    assert.equal(res.removedTasks, 2);
+    assert.equal(res.removedRuns, 1);
+    assert.equal(res.keptTasks, 3); // oldQueued, oldRunning, recentCompleted
+
+    // Pruned tasks and runs are gone
+    assert.equal(await tasks.getTask(ctx, oldCompleted.id), undefined);
+    assert.equal(await tasks.getRun(ctx, oldRun.id), undefined);
+    assert.equal(await tasks.getTask(ctx, oldFailed.id), undefined);
+
+    // Active and recent tasks are untouched
+    assert.equal((await tasks.getTask(ctx, oldQueued.id))?.status, 'queued');
+    assert.equal((await tasks.getTask(ctx, oldRunning.id))?.status, 'running');
+    assert.equal((await tasks.getTask(ctx, recentCompleted.id))?.status, 'completed');
+
+    // Other tenant's completed task is untouched
+    assert.equal((await tasks.getTask(otherCtx, otherTenantDone.id))?.status, 'completed');
+
+    // Invalid cutoff inputs are rejected
+    await assert.rejects(() => tasks.pruneTasks!(ctx, {}), /requires either/);
+    await assert.rejects(() => tasks.pruneTasks!(ctx, { olderThanDays: -1 }), /non-negative/);
+    await assert.rejects(() => tasks.pruneTasks!(ctx, { beforeIso: 'not-a-date' }), /Invalid beforeIso/);
+    await assert.rejects(() => tasks.pruneTasks!(ctx, { olderThanDays: 1, beforeIso: ctx.nowIso() }), /not both/);
+    await h.stop();
+  });
 });
