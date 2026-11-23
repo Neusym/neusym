@@ -51,6 +51,9 @@
       "path": "../../contracts/workers"
     },
     {
+      "path": "../../contracts/workspace-ui"
+    },
+    {
       "path": "../../engines/identity/local-token"
     }
   ],

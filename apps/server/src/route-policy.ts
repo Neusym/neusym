@@ -17,7 +17,9 @@ export interface ServerRoutePolicy {
     | 'operations.reconcile'
     | 'audit.list'
     | 'audit.verify'
-    | 'waiting.list';
+    | 'waiting.list'
+    | 'workspace.snapshot'
+    | 'workspace.run';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
   readonly segments: readonly string[];
@@ -108,6 +110,22 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   { id: 'audit.verify', method: 'GET', segments: ['audit', 'verify'], auth: 'bearer', access: 'read', port: 'audit@1' },
   { id: 'audit.list', method: 'GET', segments: ['audit'], auth: 'bearer', access: 'read', port: 'audit@1' },
   { id: 'waiting.list', method: 'GET', segments: ['waiting'], auth: 'bearer', access: 'read' },
+  {
+    id: 'workspace.snapshot',
+    method: 'GET',
+    segments: ['workspace'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'workspace-ui@1',
+  },
+  {
+    id: 'workspace.run',
+    method: 'GET',
+    segments: ['workspace', 'runs', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'workspace-ui@1',
+  },
 ]);
 
 /** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
@@ -137,6 +155,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'PAYLOAD_TOO_LARGE',
   'PORT_UNAVAILABLE',
   'RESTORE_MODE_BLOCKED',
+  'RUN_NOT_FOUND',
   'SELF_APPROVAL_FORBIDDEN',
   'SESSION_OWNER_MISMATCH',
   'TASK_ACTOR_MISMATCH',

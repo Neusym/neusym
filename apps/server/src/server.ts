@@ -18,6 +18,7 @@ import {
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
+import { WORKSPACE_UI_PORT, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
 import type { Kernel } from '@nsym/kernel';
 import {
   isValidSessionId,
@@ -650,6 +651,42 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const ctx = makeContext(principal, req);
         const snapshot = await collectWaitingSnapshot(kernel, ctx);
         sendJson(res, 200, snapshot);
+        return;
+      }
+
+      case 'workspace.snapshot': {
+        const ui = kernel.getPort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+        if (!ui) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKSPACE_UI_PORT}" is not loaded.`);
+        }
+        const ctx = makeContext(principal, req);
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
+        const snapshot = await ui.getWorkspaceSnapshot(ctx, limit !== undefined ? { limit } : undefined);
+        if (parsedUrl.searchParams.get('format') === 'html') {
+          const html = await ui.renderSnapshotHtml(ctx, snapshot);
+          res.writeHead(200, {
+            'content-type': 'text/html; charset=utf-8',
+            'content-length': Buffer.byteLength(html, 'utf8'),
+          });
+          res.end(html);
+          return;
+        }
+        sendJson(res, 200, snapshot);
+        return;
+      }
+
+      case 'workspace.run': {
+        const ui = kernel.getPort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+        if (!ui) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKSPACE_UI_PORT}" is not loaded.`);
+        }
+        const ctx = makeContext(principal, req);
+        const view = await ui.getRunView(ctx, params.id!);
+        if (!view) {
+          throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${params.id}" was not found.`);
+        }
+        sendJson(res, 200, view);
         return;
       }
 

@@ -447,4 +447,124 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
+
+  it('serves read-only workspace cockpit routes (GET /workspace, ?format=html, GET /workspace/runs/:id) and 503 when unplugged', async () => {
+    const wsUnplugged = createTempCommitWorkspace();
+    const openedUnplugged = await openServerWorkspace(wsUnplugged, { fallbackRoot: repoRoot });
+    const srvUnplugged = createOperatorServer({
+      kernel: openedUnplugged.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator'] } },
+      clock: openedUnplugged.clock,
+      ids: openedUnplugged.ids,
+    });
+    try {
+      const { url } = await srvUnplugged.listen(0, '127.0.0.1');
+      const unavail = await fetch(`${url}/workspace`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(unavail.status, 503);
+      const errBody = (await unavail.json()) as { error: string };
+      assert.equal(errBody.error, 'PORT_UNAVAILABLE');
+    } finally {
+      await srvUnplugged.close();
+      await openedUnplugged.close();
+      rmSync(wsUnplugged, { recursive: true, force: true });
+    }
+
+    const wsWithUi = mkdtempSync(join(tmpdir(), 'nsym-server-ui-'));
+    writeFileSync(
+      join(wsWithUi, 'workspace.json'),
+      JSON.stringify(
+        {
+          level: 'review',
+          profile: 'test',
+          kits: [
+            '@nsym/kit-intake@0.1.0',
+            '@nsym/kit-tasks@0.1.0',
+            '@nsym/kit-harness@0.1.0',
+            '@nsym/kit-tool-gateway@0.1.0',
+            '@nsym/kit-secrets@0.1.0',
+            '@nsym/kit-budget@0.1.0',
+            '@nsym/kit-tenancy@0.1.0',
+            '@nsym/kit-injection-guard@0.1.0',
+            '@nsym/kit-observability@0.1.0',
+            '@nsym/kit-diagnostics@0.1.0',
+            '@nsym/kit-workspace-ui@0.1.0',
+          ],
+          grants: { systemStore: ['tenancy'] },
+        },
+        null,
+        2
+      )
+    );
+
+    const ws = await openServerWorkspace(wsWithUi, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'cockpit ok' }] }, vault: { env: {} } },
+    });
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: { 'tok-op': { tenantId: 'tenant-a', actorId: 'op', roles: ['operator'] } },
+      clock: ws.clock,
+      ids: ws.ids,
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const created = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: 'Bearer tok-op' },
+        body: JSON.stringify({ prompt: 'Inspect deployment <safe>' }),
+      });
+      assert.equal(created.status, 201);
+      const { task } = (await created.json()) as { task: { id: string } };
+
+      const ran = await fetch(`${url}/tasks/${task.id}/run`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(ran.status, 200);
+      const runRes = (await ran.json()) as { task: { activeRunId: string; status: string } };
+      assert.equal(runRes.task.status, 'completed');
+
+      const snapResp = await fetch(`${url}/workspace`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(snapResp.status, 200);
+      const snap = (await snapResp.json()) as {
+        counts: { tasks: number; runs: number };
+        tasks: { id: string }[];
+      };
+      assert.equal(snap.counts.tasks, 1);
+      assert.equal(snap.counts.runs, 1);
+      assert.equal(snap.tasks[0]?.id, task.id);
+
+      const htmlResp = await fetch(`${url}/workspace?format=html`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(htmlResp.status, 200);
+      assert.match(htmlResp.headers.get('content-type') ?? '', /^text\/html/);
+      const html = await htmlResp.text();
+      assert.ok(html.includes('Inspect deployment &lt;safe&gt;'));
+
+      const runResp = await fetch(`${url}/workspace/runs/${runRes.task.activeRunId}`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(runResp.status, 200);
+      const runView = (await runResp.json()) as { runId: string; spans: unknown[]; activity: unknown[] };
+      assert.equal(runView.runId, runRes.task.activeRunId);
+      assert.ok(runView.spans.length >= 1);
+      assert.ok(runView.activity.length >= 1);
+
+      const missingRun = await fetch(`${url}/workspace/runs/nonexistent-run`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(missingRun.status, 404);
+      const missingJson = (await missingRun.json()) as { error: string };
+      assert.equal(missingJson.error, 'RUN_NOT_FOUND');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsWithUi, { recursive: true, force: true });
+    }
+  });
 });
