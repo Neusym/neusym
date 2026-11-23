@@ -318,6 +318,7 @@ export const tasksKit: KitDefinition = {
         ...(updated.activeRunId !== undefined ? { runId: updated.activeRunId } : {}),
         haltCode: updated.haltCode,
         ...(updated.goalId !== undefined ? { goalId: updated.goalId } : {}),
+        ...(updated.scopeId !== undefined ? { scopeId: updated.scopeId } : {}),
       };
       await store.commit({
         writes,
@@ -463,6 +464,7 @@ export const tasksKit: KitDefinition = {
                       runId,
                       status: 'running',
                       ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+                      ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                     } satisfies TaskChangedPayload,
                   },
                 ],
@@ -493,6 +495,7 @@ export const tasksKit: KitDefinition = {
           runId,
           status: 'running',
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+          ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
         };
         await store.commit({
           writes: [
@@ -560,6 +563,7 @@ export const tasksKit: KitDefinition = {
           prompt: input.prompt,
           contextItems: input.contextItems ? [...input.contextItems] : [],
           goalId: input.goalId,
+          ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
@@ -573,6 +577,7 @@ export const tasksKit: KitDefinition = {
           taskId: id,
           status: task.status,
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+          ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
         };
         await handles.storeFor(ctx).commit({
           writes: [
@@ -997,7 +1002,12 @@ export const tasksKit: KitDefinition = {
             ctx,
             HALT_BUDGET_EXCEEDED,
             `The budget of scope "${exceeded.scopeId}" is spent.`,
-            (task) => budgetScopeFor({ ...(task.goalId !== undefined ? { goalId: task.goalId } : {}), taskId: task.id }) === exceeded.scopeId
+            (task) =>
+              budgetScopeFor({
+                ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+                ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+                taskId: task.id,
+              }) === exceeded.scopeId
           );
         },
       },
