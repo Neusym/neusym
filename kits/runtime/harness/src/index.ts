@@ -117,6 +117,24 @@ export interface RunManifest {
 /** Marks the resume state this kit keeps in `RunCheckpoint.executorState`. */
 const STATE_FORMAT = 'harness/1';
 
+/** One tool call of a model turn, as the model proposed it. */
+interface TurnCall {
+  readonly id: string;
+  readonly toolName: string;
+  readonly args: Record<string, unknown>;
+  readonly argsParseError?: string;
+}
+
+/**
+ * A model turn whose tool calls stopped at one that waits on a signal (a commit action's approval).
+ * Calls before `next` are answered in the conversation; the call at `next` and those after it are not.
+ */
+interface PendingTurn {
+  readonly calls: readonly TurnCall[];
+  readonly next: number;
+  readonly wait: { readonly kind: string; readonly ref: string };
+}
+
 /** What the harness needs to resume a run: the conversation so far and the steps' tool-call signatures. */
 interface HarnessState {
   readonly format: typeof STATE_FORMAT;
@@ -125,7 +143,24 @@ interface HarnessState {
   readonly appliedSignalKey?: string;
   /** Consecutive `TOKENS_RESERVED` requeues at `step` (cleared once a step's guards pass). */
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
+  /** The turn the run parked in, waiting on one of its calls; the run resumes it before anything else. */
+  readonly pendingTurn?: PendingTurn;
 }
+
+const isPendingTurn = (value: unknown): value is PendingTurn => {
+  const turn = value as Partial<PendingTurn> | null;
+  return (
+    turn !== null &&
+    typeof turn === 'object' &&
+    Array.isArray(turn.calls) &&
+    typeof turn.next === 'number' &&
+    Number.isInteger(turn.next) &&
+    turn.next >= 0 &&
+    turn.next < turn.calls.length &&
+    typeof turn.wait?.kind === 'string' &&
+    typeof turn.wait.ref === 'string'
+  );
+};
 
 /**
  * The harness state in a checkpoint, a fresh one for a run that has not started, or `undefined` when
@@ -140,7 +175,17 @@ function readState(checkpoint: RunCheckpoint): HarnessState | undefined {
   if (state.format !== STATE_FORMAT || !Array.isArray(state.messages) || !Array.isArray(state.toolCallSignatures)) {
     return undefined;
   }
+  if (state.pendingTurn !== undefined && !isPendingTurn(state.pendingTurn)) return undefined;
   return state as unknown as HarnessState;
+}
+
+/** Names one signal resolution, so each is delivered into a run once. */
+function signalKeyOf(signal: NonNullable<TaskRecord['signal']>): string {
+  // A resolution id tells a second resolution of the same kind and ref (even with the same outcome
+  // and resolver) from the first.
+  return signal.resolutionId !== undefined
+    ? `resolution:${signal.resolutionId}`
+    : `${signal.kind}:${signal.ref}:${signal.outcome ?? ''}:${signal.resolvedBy ?? ''}`;
 }
 
 /** Retain only explicitly declared scalar facts. Missing or unsupported values leave the observation unverified. */
@@ -287,6 +332,7 @@ export const harnessKit: KitDefinition = {
       const toolCallSignatures: string[] = [...resumed.toolCallSignatures];
       let appliedSignalKey: string | undefined = resumed.appliedSignalKey;
       let tokenRequeues = resumed.tokenRequeues;
+      let pendingTurn: PendingTurn | undefined = resumed.pendingTurn;
       let tainted = run.checkpoint.tainted;
       const observations: ToolObservation[] = [...(run.checkpoint.observations ?? [])];
 
@@ -297,6 +343,7 @@ export const harnessKit: KitDefinition = {
           toolCallSignatures: [...toolCallSignatures],
           ...(appliedSignalKey !== undefined ? { appliedSignalKey } : {}),
           ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
+          ...(pendingTurn !== undefined ? { pendingTurn } : {}),
         };
         return {
           step,
@@ -304,6 +351,107 @@ export const harnessKit: KitDefinition = {
           observations: [...observations],
           executorState: state as unknown as Readonly<Record<string, unknown>>,
         };
+      };
+
+      /**
+       * Answers one tool call in the conversation with its result, filtered through the `context.build`
+       * filters only (redact secrets, strip cross-tenant data, mark taint), and records the observation.
+       * Collectors do not run here: their items are step-0 context.
+       */
+      const answerCall = async (stepCtx: RuntimeContext, tc: TurnCall, result: ToolInvocationResult): Promise<void> => {
+        if (result.untrusted === true) tainted = true;
+
+        // `toolResult` tells the filters this one item is the gateway's result for this call.
+        const toolSource = toolContextSource(tc.toolName);
+        const toolItem: ContextItem = {
+          id: tc.id,
+          source: toolSource,
+          tenantId: stepCtx.tenantId,
+          kind: CONTEXT_KIND_TOOL_OUTPUT,
+          content: result,
+          tainted: result.untrusted === true,
+        };
+        const toolBuildInput: ContextBuildInput = {
+          taskId: task.id,
+          goalId: task.goalId,
+          toolResult: { callId: tc.id, toolName: tc.toolName },
+        };
+        const evidenceFields = tools.getTool(tc.toolName)?.dataContract?.evidenceFields;
+        const sourceEvidence = result.status === 'ok' && result.untrusted === false
+          ? selectEvidence(evidenceFields, result.data)
+          : undefined;
+        const filteredToolItems = await handles.runContextFilters(
+          POINT_CONTEXT_BUILD,
+          stepCtx,
+          toolBuildInput,
+          [toolItem]
+        );
+        // Only the item that answers this call may stand in for its result. If a filter dropped it,
+        // the model is told so; it never receives some other item under this call's id.
+        const survived = filteredToolItems.find(
+          (fi) => fi.id === tc.id && fi.kind === CONTEXT_KIND_TOOL_OUTPUT && fi.source === toolSource
+        );
+        if (survived?.tainted) tainted = true;
+
+        messages.push({
+          role: 'tool',
+          toolCallId: tc.id,
+          name: tc.toolName,
+          content: JSON.stringify(survived ? survived.content : { status: 'filtered' }),
+        });
+        const visible = survived?.content as Partial<ToolInvocationResult> | undefined;
+        const visibleEvidence = sourceEvidence && visible?.status === 'ok' && visible.untrusted === false &&
+          survived?.tenantId === stepCtx.tenantId && !survived.tainted
+          ? selectEvidence(evidenceFields, visible.data)
+          : undefined;
+        const matchesSource = visibleEvidence !== undefined && stableJson(visibleEvidence) === stableJson(sourceEvidence);
+        observations.push({
+          ...(matchesSource ? { evidence: visibleEvidence } : {}),
+          id: tc.id,
+          toolName: tc.toolName,
+          status: survived ? result.status : 'filtered',
+          ...(result.code ? { code: result.code } : {}),
+          ...(result.fetchedAtMs !== undefined ? { fetchedAtMs: result.fetchedAtMs } : {}),
+          untrusted: result.untrusted === true || survived?.tainted === true,
+          step,
+        });
+      };
+
+      /**
+       * Invokes and answers a turn's tool calls in order, from `from`. A call whose result names
+       * something to wait for (`wait`: an approval a person decides) parks the run there: the turn is
+       * kept in the checkpoint and the task waits for that signal. Resuming invokes that call again and
+       * goes on with the calls after it. Returns the task when the run parked, else nothing.
+       */
+      const answerCalls = async (
+        span: ActiveSpan,
+        calls: readonly TurnCall[],
+        from: number
+      ): Promise<TaskRecord | undefined> => {
+        const stepCtx = span.ctx;
+        for (let i = from; i < calls.length; i++) {
+          const tc = calls[i]!;
+          // Arguments the model engine could not parse are answered as invalid, never executed.
+          const result: ToolInvocationResult = tc.argsParseError !== undefined
+            ? { status: 'invalid_args', code: 'INVALID_TOOL_ARGS', reason: tc.argsParseError }
+            : await tools.invoke(stepCtx, {
+                toolName: tc.toolName,
+                args: tc.args,
+                goalId: task.goalId,
+                tainted,
+                callId: tc.id,
+              });
+          if (result.status === 'require_approval' && result.wait !== undefined) {
+            const wait = { kind: result.wait.kind, ref: result.wait.ref };
+            pendingTurn = { calls, next: i, wait };
+            await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
+            span.setAttributes({ outcome: 'waiting', waitKind: wait.kind, waitRef: wait.ref });
+            return tasks.transitionTask(stepCtx, task.id, 'waiting', { waitingFor: wait });
+          }
+          await answerCall(stepCtx, tc, result);
+        }
+        pendingTurn = undefined;
+        return undefined;
       };
 
       const toolDescriptors = tools.listTools();
@@ -367,13 +515,35 @@ export const harnessKit: KitDefinition = {
         await tasks.saveCheckpoint(ctx, run.id, snapshot());
       }
 
-      // Deliver each signal resolution into the conversation once. A resolution id tells a second
-      // resolution of the same kind and ref (even with the same outcome and resolver) from the first.
+      // A run that parked mid-turn on a call that waits (a commit action's approval) finishes that turn
+      // first, before anything else enters the conversation: a model API takes nothing between a turn's
+      // tool calls and their results. The waiting call is invoked again, so its guards decide now with
+      // the resolution on record, and its result answers it. The signal that ended the wait is answered
+      // by that result, so it is not delivered again as a separate untrusted note.
+      if (pendingTurn !== undefined) {
+        const turn = pendingTurn;
+        if (task.signal && task.signal.kind === turn.wait.kind && task.signal.ref === turn.wait.ref) {
+          appliedSignalKey = signalKeyOf(task.signal);
+        }
+        const parked = await handles.withSpan(
+          ctx,
+          STEP_SPAN,
+          async (span): Promise<TaskRecord | undefined> => {
+            const again = await answerCalls(span, turn.calls, turn.next);
+            if (again) return again;
+            step++;
+            await tasks.saveCheckpoint(span.ctx, run.id, snapshot());
+            span.setAttributes({ outcome: 'tool_calls' });
+            return undefined;
+          },
+          { step, resumed: true }
+        );
+        if (parked) return parked;
+      }
+
+      // Deliver each signal resolution into the conversation once.
       if (task.signal) {
-        const signalKey =
-          task.signal.resolutionId !== undefined
-            ? `resolution:${task.signal.resolutionId}`
-            : `${task.signal.kind}:${task.signal.ref}:${task.signal.outcome ?? ''}:${task.signal.resolvedBy ?? ''}`;
+        const signalKey = signalKeyOf(task.signal);
         if (appliedSignalKey !== signalKey) {
           const detail = task.signal.outcome !== undefined ? `: ${task.signal.outcome}` : '.';
           const resolver = task.signal.resolvedBy !== undefined ? ` (by ${task.signal.resolvedBy})` : '';
@@ -633,77 +803,14 @@ export const harnessKit: KitDefinition = {
             toolCalls: response.toolCalls.map((tc) => ({ id: tc.id, toolName: tc.toolName, args: tc.args })),
           });
 
-          for (const tc of response.toolCalls) {
-            // Arguments the model engine could not parse are answered as invalid, never executed.
-            const result: ToolInvocationResult = tc.argsParseError
-              ? { status: 'invalid_args', code: 'INVALID_TOOL_ARGS', reason: tc.argsParseError }
-              : await tools.invoke(stepCtx, {
-                  toolName: tc.toolName,
-                  args: tc.args,
-                  goalId: task.goalId,
-                  tainted,
-                  callId: tc.id,
-                });
-
-            if (result.untrusted === true) tainted = true;
-
-            // Filter the tool output through the `context.build` filters only (redact secrets, strip
-            // cross-tenant data, mark taint). Collectors do not run here: their items are step-0 context.
-            // `toolResult` tells the filters this one item is the gateway's result for this call.
-            const toolSource = toolContextSource(tc.toolName);
-            const toolItem: ContextItem = {
-              id: tc.id,
-              source: toolSource,
-              tenantId: stepCtx.tenantId,
-              kind: CONTEXT_KIND_TOOL_OUTPUT,
-              content: result,
-              tainted: result.untrusted === true,
-            };
-            const toolBuildInput: ContextBuildInput = {
-              taskId: task.id,
-              goalId: task.goalId,
-              toolResult: { callId: tc.id, toolName: tc.toolName },
-            };
-            const evidenceFields = tools.getTool(tc.toolName)?.dataContract?.evidenceFields;
-            const sourceEvidence = result.status === 'ok' && result.untrusted === false
-              ? selectEvidence(evidenceFields, result.data)
-              : undefined;
-            const filteredToolItems = await handles.runContextFilters(
-              POINT_CONTEXT_BUILD,
-              stepCtx,
-              toolBuildInput,
-              [toolItem]
-            );
-            // Only the item that answers this call may stand in for its result. If a filter dropped it,
-            // the model is told so; it never receives some other item under this call's id.
-            const survived = filteredToolItems.find(
-              (fi) => fi.id === tc.id && fi.kind === CONTEXT_KIND_TOOL_OUTPUT && fi.source === toolSource
-            );
-            if (survived?.tainted) tainted = true;
-
-            messages.push({
-              role: 'tool',
-              toolCallId: tc.id,
-              name: tc.toolName,
-              content: JSON.stringify(survived ? survived.content : { status: 'filtered' }),
-            });
-            const visible = survived?.content as Partial<ToolInvocationResult> | undefined;
-            const visibleEvidence = sourceEvidence && visible?.status === 'ok' && visible.untrusted === false &&
-              survived?.tenantId === stepCtx.tenantId && !survived.tainted
-              ? selectEvidence(evidenceFields, visible.data)
-              : undefined;
-            const matchesSource = visibleEvidence !== undefined && stableJson(visibleEvidence) === stableJson(sourceEvidence);
-            observations.push({
-              ...(matchesSource ? { evidence: visibleEvidence } : {}),
-              id: tc.id,
-              toolName: tc.toolName,
-              status: survived ? result.status : 'filtered',
-              ...(result.code ? { code: result.code } : {}),
-              ...(result.fetchedAtMs !== undefined ? { fetchedAtMs: result.fetchedAtMs } : {}),
-              untrusted: result.untrusted === true || survived?.tainted === true,
-              step,
-            });
-          }
+          const calls: TurnCall[] = response.toolCalls.map((tc) => ({
+            id: tc.id,
+            toolName: tc.toolName,
+            args: tc.args,
+            ...(tc.argsParseError !== undefined ? { argsParseError: tc.argsParseError } : {}),
+          }));
+          const parked = await answerCalls(span, calls, 0);
+          if (parked) return parked;
 
           step++;
           await tasks.saveCheckpoint(stepCtx, run.id, snapshot());

@@ -818,6 +818,102 @@ describe('@nsym/kit-harness (standalone)', () => {
     await h.stop();
   });
 
+  it('parks the run on a tool call that waits, and resumes that turn with the call\'s own result', async () => {
+    const stubs = createStubs();
+    // `pay` waits on an approval until `approved` is set; every other call answers at once.
+    const invoked: string[] = [];
+    let approved = false;
+    let waitRef = 'apr-1';
+    const tools: ToolsPort = {
+      ...stubs.toolsPort,
+      async invoke(_ctx, request) {
+        invoked.push(`${request.toolName}:${request.callId}`);
+        if (request.toolName === 'pay' && !approved) {
+          return { status: 'require_approval', code: 'APPROVAL_REQUIRED', wait: { kind: 'approval', ref: waitRef } };
+        }
+        return { status: 'ok', data: { tool: request.toolName, args: request.args }, untrusted: false };
+      },
+    };
+    const { h, ctx, model } = await bootHarness(
+      stubs,
+      [
+        {
+          toolCalls: [
+            { id: 'c1', toolName: 'ping', args: { n: 1 } },
+            { id: 'c2', toolName: 'pay', args: { amount: 5 } },
+            { id: 'c3', toolName: 'ping', args: { n: 3 } },
+          ],
+        },
+        { text: 'Paid and checked.' },
+      ],
+      { stubPorts: { [TOOLS_PORT]: tools } }
+    );
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Pay the invoice' });
+    const runId = `run-${task.id}`;
+    const setSignal = async (ref: string, resolutionId: string) => {
+      const stored = (await stubs.tasksPort.getTask(ctx, task.id))!;
+      (stored as { signal?: unknown }).signal = { kind: 'approval', ref, outcome: 'approved', resolvedBy: 'bob', resolutionId };
+    };
+
+    // 1. The turn stops at the call that waits: the task waits on its approval, the calls after it
+    //    are not invoked yet, and the model is not asked again.
+    const parked = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.equal(parked.status, 'waiting');
+    assert.deepEqual(parked.waitingFor, { kind: 'approval', ref: 'apr-1' });
+    assert.deepEqual(invoked, ['ping:c1', 'pay:c2']);
+    assert.equal(model.getCalls().length, 1);
+    const atPark = stubs.runsMap.get(runId)!.checkpoint;
+    assert.equal(atPark.step, 0);
+    assert.deepEqual(atPark.observations?.map((o) => o.id), ['c1']);
+    assert.equal(harnessMessages(atPark).at(-1)?.role, 'tool');
+
+    // 2. Woken while the call still waits (on a new request): it parks again, still without the model.
+    waitRef = 'apr-2';
+    await setSignal('apr-1', 'ev-1');
+    const again = await stubs.resumeTask(ctx, task.id);
+    assert.equal(again.status, 'waiting');
+    assert.deepEqual(again.waitingFor, { kind: 'approval', ref: 'apr-2' });
+    assert.deepEqual(invoked, ['ping:c1', 'pay:c2', 'pay:c2']);
+    assert.equal(model.getCalls().length, 1);
+
+    // 3. Approved: the waiting call runs again and answers itself, then the rest of the turn runs.
+    approved = true;
+    await setSignal('apr-2', 'ev-2');
+    const done = await stubs.resumeTask(ctx, task.id);
+    assert.equal(done.status, 'completed');
+    assert.equal(done.output, 'Paid and checked.');
+    assert.deepEqual(invoked, ['ping:c1', 'pay:c2', 'pay:c2', 'pay:c2', 'ping:c3']);
+
+    // The model saw its turn answered call by call, in order, and no separate signal note: the
+    // approved call's own result carries the outcome, so the run stays untainted and may still write.
+    const sent = model.getCalls()[1]!.request.messages;
+    const turnAt = sent.findIndex((m) => m.role === 'assistant' && (m.toolCalls?.length ?? 0) === 3);
+    assert.deepEqual(
+      sent.slice(turnAt + 1, turnAt + 4).map((m) => [m.role, m.toolCallId]),
+      [['tool', 'c1'], ['tool', 'c2'], ['tool', 'c3']]
+    );
+    assert.equal(sent.filter((m) => m.content.includes('[signal:approval:')).length, 0);
+    assert.deepEqual(stubs.completions[0]!.evidenceIds, ['c1', 'c2', 'c3']);
+    assert.equal(stubs.completions[0]!.finalCheckpoint?.tainted, false);
+    const state = stubs.completions[0]!.finalCheckpoint?.executorState as { pendingTurn?: unknown } | undefined;
+    assert.equal(state?.pendingTurn, undefined);
+    await h.stop();
+  });
+
+  it('answers a require_approval that names nothing to wait for like any other result', async () => {
+    const stubs = createStubs({ status: 'require_approval', code: 'APPROVAL_REQUIRED', reason: 'needs a person' });
+    const { h, ctx, model } = await bootHarness(stubs, [
+      { toolCalls: [{ id: 'c1', toolName: 'ping', args: {} }] },
+      { text: 'Could not pay without approval.' },
+    ]);
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Pay' });
+    const done = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.equal(done.status, 'completed');
+    const toolMessage = model.getCalls()[1]!.request.messages.find((m) => m.role === 'tool');
+    assert.match(toolMessage!.content, /require_approval/);
+    await h.stop();
+  });
+
   it('never lets a context item stand in for the task prompt', async () => {
     const stubs = createStubs();
     const { h, ctx, model } = await bootHarness(stubs, [{ text: 'ok' }]);
