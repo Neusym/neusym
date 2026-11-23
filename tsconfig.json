@@ -317,6 +317,9 @@
       "path": "./kits/permissions/policy-engine"
     },
     {
+      "path": "./kits/permissions/supply-chain"
+    },
+    {
       "path": "./kits/collaboration/workspace-ui"
     }
   ]
