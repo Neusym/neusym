@@ -7,15 +7,18 @@ import {
 } from '@nsym/contract-approvals';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
 import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@nsym/contract-tools';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
+import memoryQueueEngine from '@nsym/engine-queue-memory';
 import cliNotifierEngine from '@nsym/engine-notifier-cli';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
@@ -29,6 +32,7 @@ import completionGateKit from '@nsym/kit-completion-gate';
 import diagnosticsKit from '@nsym/kit-diagnostics';
 import goalsKit from '@nsym/kit-goals';
 import operationJournalKit from '@nsym/kit-operation-journal';
+import schedulerKit from '@nsym/kit-scheduler';
 import validatorsKit from '@nsym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
@@ -58,6 +62,8 @@ async function bootCommitWorkspace(opts?: {
   turns?: readonly ScriptedTurn[];
   omitNotifier?: boolean;
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  /** Loads the scheduler (with a queue engine and its contextIssuer grant), so approvals expire on time. */
+  scheduler?: boolean;
 }) {
   const engineDefinitions = new Map<string, EngineDefinition>([
     ['store', memoryStoreEngine],
@@ -70,13 +76,16 @@ async function bootCommitWorkspace(opts?: {
   if (!opts?.omitNotifier) {
     engineDefinitions.set('notifier', cliNotifierEngine);
   }
+  if (opts?.scheduler) {
+    engineDefinitions.set('queue', memoryQueueEngine);
+  }
 
   return createBaseplateHarness({
     level: 'commit',
-    kits: opts?.kits ?? createCommitKits(),
+    kits: [...(opts?.kits ?? createCommitKits()), ...(opts?.scheduler ? [schedulerKit] : [])],
     engineDefinitions,
     levelRules: PLATFORM_LEVEL_RULES,
-    grants: { systemStore: ['tenancy'] },
+    grants: { systemStore: ['tenancy'], ...(opts?.scheduler ? { contextIssuer: ['scheduler'] } : {}) },
     ...(opts?.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
     runtimeOverrides: {
       model: { turns: opts?.turns ?? [] },
@@ -584,6 +593,80 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal(result.status, 'denied');
       assert.equal(result.code, 'APPROVAL_REJECTED');
       assert.deepEqual(done.evidenceIds, ['call-read']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a payment nobody decides expires on time: the run wakes, is told it expired, and pays nothing', async () => {
+    const h = await bootCommitWorkspace({
+      scheduler: true,
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      turns: [
+        {
+          toolCalls: [
+            { id: 'call-read', toolName: 'invoice.read', args: { invoiceId: 'INV-8' } },
+            { id: 'call-pay', toolName: 'bank.send_payment', args: { to: 'acme', amount: 640 } },
+          ],
+        },
+        { text: 'Nobody approved the payment in time, so nothing was paid.' },
+      ],
+    });
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const scheduler = h.kernel.requirePort<SchedulerPort>(SCHEDULER_PORT);
+      const timers = h.kernel.requirePort<TimersPort>(TIMERS_PORT);
+      const model = h.kernel.requirePort<ScriptedModel>('model@1');
+      const payments = registerPayments(tools);
+      tools.registerTool({
+        name: 'invoice.read',
+        description: 'Read an invoice',
+        effect: 'read',
+        inputSchema: {
+          type: 'object',
+          required: ['invoiceId'],
+          additionalProperties: false,
+          properties: { invoiceId: { type: 'string', minLength: 1 } },
+        },
+        execute: (args) => ({ untrusted: false, data: { invoiceId: args.invoiceId, vendor: 'acme', amount: 640 } }),
+      });
+
+      // 1. The payment waits on an approval that expires in 72 hours, with a timer to expire it.
+      const task = await tasks.createTask(agentCtx, { prompt: 'Pay the acme invoice INV-8.' });
+      const parked = await tasks.runTask(agentCtx, task.id);
+      assert.equal(parked.status, 'waiting');
+      const approvalId = parked.waitingFor!.ref;
+      const approval = await approvals.getApproval(agentCtx, approvalId);
+      assert.equal(approval?.expiresAtMs, agentCtx.nowMs() + 72 * 3_600_000);
+      const expiryTimer = await scheduler.getTimer(agentCtx, `approval-expiry:${approvalId}`);
+      assert.equal(expiryTimer?.status, 'scheduled');
+      assert.equal(expiryTimer?.dueAtMs, approval?.expiresAtMs);
+
+      // 2. Nothing happens before its time.
+      h.clock.advance(72 * 3_600_000 - 1);
+      assert.equal((await timers.fireDue()).leased, 0);
+      assert.equal((await approvals.getApproval(agentCtx, approvalId))?.status, 'pending');
+
+      // 3. On time the timer fires, the approval expires, and the task waiting on it wakes.
+      h.clock.advance(1);
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => o.outcome), ['fired']);
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal((await approvals.getApproval(agentCtx, approvalId))?.status, 'expired');
+      const woken = await tasks.getTask(agentCtx, task.id);
+      assert.equal(woken?.status, 'queued');
+      assert.equal(woken?.signal?.outcome, 'expired');
+
+      // 4. The resumed run is told its payment's approval expired; nothing is paid or asked again.
+      const done = await tasks.runTask(agentCtx, task.id);
+      assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+      assert.equal(done.output, 'Nobody approved the payment in time, so nothing was paid.');
+      assert.equal(payments.count(), 0);
+      const answer = model.getCalls()[1]!.request.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call-pay');
+      assert.equal((JSON.parse(answer!.content) as { code: string }).code, 'APPROVAL_EXPIRED');
+      assert.equal((await approvals.listApprovals(agentCtx, { status: 'pending' })).length, 0);
     } finally {
       await h.stop();
     }
