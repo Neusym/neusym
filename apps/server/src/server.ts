@@ -125,6 +125,11 @@ export function signWebhookPayload(
   rawBody: string,
   binding?: { readonly source?: string; readonly eventId?: string }
 ): string {
+  // review #37: fields are joined with ".", so a source or event id holding one would let a signed
+  // request be re-split (part of the body moved into the event id) and replayed under a new id.
+  if (binding?.source?.includes('.') || binding?.eventId?.includes('.')) {
+    throw new Error('Webhook source and event id must not contain ".".');
+  }
   const prefix =
     binding?.source !== undefined || binding?.eventId !== undefined
       ? `${binding.source ?? ''}.${String(timestampMs)}.${binding.eventId ?? ''}`
@@ -381,6 +386,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
     if (!eventId) {
       throw new HttpError(400, 'MISSING_EVENT_ID', 'Missing required X-Nsym-Event-Id header.');
+    }
+    // review #37: the signed string joins source, timestamp and event id with "."; none may hold one.
+    if (eventId.includes('.') || source.includes('.')) {
+      throw new HttpError(400, 'INVALID_WEBHOOK_EVENT_ID', 'Webhook source and X-Nsym-Event-Id must not contain ".".');
     }
 
     const rawBody = await readRawBody(req, maxBodyBytes);
