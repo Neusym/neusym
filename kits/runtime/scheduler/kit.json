@@ -2,27 +2,18 @@
   "id": "scheduler",
   "version": "0.1.0",
   "needs": {
-    "minLevel": "review",
-    "capabilities": {
-      "store@1": [
-        "durable",
-        "fencing"
-      ]
-    }
+    "minLevel": "review"
   },
   "provides": [
-    "scheduler@1"
+    "scheduler@1",
+    "timers@1"
   ],
   "requires": [
-    "tasks@1",
-    "queue@1",
-    "identity@1"
+    "queue@1"
   ],
-  "optional": [
-    "budget@1"
-  ],
+  "optional": [],
   "requests": {
-    "systemStore": true
+    "contextIssuer": true
   },
   "owns": [
     "timer"
@@ -32,9 +23,21 @@
       "name": "timers",
       "indexes": [
         {
-          "name": "by_due_at",
+          "name": "by_tenant",
           "fields": [
-            "dueAt"
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
           ]
         }
       ]
@@ -52,9 +55,29 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "allowSelfContinue": {
-        "type": "boolean",
-        "default": false
+      "fireBatchSize": {
+        "description": "Due timers one fireDue call takes at most, when the host names no limit.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 100
+      },
+      "leaseMs": {
+        "description": "How long a fireDue call holds a due timer before another call may take it over.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 30000
+      },
+      "maxAttempts": {
+        "description": "Failed attempts to fire a timer before its job is given up (the timer then stays scheduled).",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
+      },
+      "retryAfterMs": {
+        "description": "Wait before a timer whose firing failed is tried again.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 1000
       }
     }
   }

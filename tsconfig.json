@@ -158,6 +158,9 @@
       "path": "./kits/runtime/worker-pool"
     },
     {
+      "path": "./kits/runtime/scheduler"
+    },
+    {
       "path": "./contracts/blobs"
     },
     {
