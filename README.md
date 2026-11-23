@@ -1,7 +1,7 @@
 # neusym — Modular Neuro-Symbolic System
 
-> **Status: M0 Baseplate + M1 (`review`) + M1.5–M1.8 (learning loop, event backbone, event-started agents, sessions & capture) + M2 (`draft`) + M3 (`execute`) + M4 (`commit`) + M5 (Isolation & Domain Packs) + M6 (Team, Waits & Goals) + M7 (Safe Releases) + M8 (Knowledge, UI & Governance) + M10+ Catalog Extensions (`memory-consolidation`, `knowledge-graph`, `search-graph`, `simulation`) implemented and verified — all 5 authority levels, 41 built kits, all 35 / 35 catalog scenarios, and all 3 / 3 platform proofs complete.**
-> Core runtime (`@nsym/sdk` with pure FIPS 180-4 SHA-256, `@nsym/kernel`, `@nsym/loader`, `@nsym/testkit`), 43 built contracts (40 port contracts with reusable contract test suites and `Z9–Z14` rules, `@nsym/contract-levels`, and `@nsym/contract-points` + `@nsym/contract-events`, out of 44 total), 17 built engine drivers (out of 29 across 12 engine ports), 41 built kits (out of 53 across 9 sections, 0 unbuilt designed kits left, each with standalone isolation tests), `@nsym/profiles`, both apps (`@nsym/cli` and `@nsym/server`), `@nsym/example-connector-demo`, and acceptance/unplug/swap/platform-proof suites (`35 / 35` catalog scenarios proven + `event-agents` end-to-end proof + all 3 platform proofs: `external-pack-zero-core-change`, `isolated-execution-proof`, and `human-agent-workspace-view`) are implemented and verified. Remaining M9 self-host engines and 12 unbuilt optional/shelved kits keep verified manifest scaffolds until needed. Stored data from before 2026-11-22 (old `halted_*` statuses, old harness checkpoints) is not migrated: delete older development databases (`store-sqlite` itself upgrades its schema to v4 in place).
+> **Status: M0 Baseplate through M9 (`self-host` multi-process profile) + M10+ Catalog Extensions (`memory-consolidation`, `knowledge-graph`, `search-graph`, `simulation`, `proposals`, `model-router`) implemented and verified — all 5 authority levels, 43 built kits, 28 built engines (all 11 `self-host` drivers), all 35 / 35 catalog scenarios, all 3 / 3 platform proofs, and multi-process `self-host` parity complete.**
+> Core runtime (`@nsym/sdk` with pure FIPS 180-4 SHA-256, `@nsym/kernel`, `@nsym/loader`, `@nsym/testkit`), 45 built contracts (42 port contracts with reusable contract test suites and `Z9–Z14` rules, `@nsym/contract-levels`, and `@nsym/contract-points` + `@nsym/contract-events`, out of 46 total), 28 built engine drivers (out of 30 across 12 engine ports, including all 11 drivers wired in `profiles/self-host.profile.json` plus `model-ai-sdk`), 43 built kits (out of 54 across 9 sections, 0 unbuilt designed kits left, each with standalone isolation tests), `@nsym/profiles`, both apps (`@nsym/cli` and `@nsym/server` with closed-policy routes for tasks, approvals, operations, audit, proposals, releases, evals, diagnostics, memory, kill-switch, workspace UI, and per-tenant retention pruning), `@nsym/example-connector-demo`, and acceptance/unplug/swap/platform-proof/self-host-smoke suites (`35 / 35` catalog scenarios proven + `event-agents` + `self-host-profile-smoke` + all 3 platform proofs) are implemented and verified. Remaining 10 optional kits, 1 shelved kit (`outbox`), and 2 optional engine drivers (`embedding-openai-compat`, `runner-firecracker`) keep verified manifest scaffolds until needed. Stored data from before 2026-11-22 (old `halted_*` statuses, old harness checkpoints) is not migrated: delete older development databases (`store-sqlite` itself upgrades its schema to v5 in place).
 
 Neusym is a domain-agnostic, modular neuro-symbolic platform built from **kits**: a thin core, explicit contracts (ports, extension points, events), swappable engines, kits organized into nine sections and loaded purely by package name, and external product packs/connectors. A workspace explicitly declares its authority `level` (`empty | review | draft | execute | commit`) and the kit packages it loads; the kernel enforces each level's required **sockets** (ports, authorities, and named extension-point phases)—never fixed kit ids.
 
@@ -10,9 +10,9 @@ Neusym is a domain-agnostic, modular neuro-symbolic platform built from **kits**
 ```text
 neusym/
 ├── core/        sdk · kernel · loader · testkit  thin runtime; names no kit or product
-├── contracts/   <port>/ · points/ · events/    36 contract packages (names, types, phases, capabilities, rules, suites)
-├── engines/     <port>/<driver>/               29 drivers across 12 unified engine ports (default EngineDefinition export)
-├── kits/        <section>/<kit-id>/            53 kits (one package per kit) sorted into 9 sections:
+├── contracts/   <port>/ · points/ · events/    46 contract packages (45 built: names, types, phases, capabilities, rules, suites)
+├── engines/     <port>/<driver>/               30 drivers (28 built) across 12 unified engine ports (default EngineDefinition export)
+├── kits/        <section>/<kit-id>/            54 kits (43 built, one package per kit) sorted into 9 sections:
 │                                               runtime · tasks · knowledge · model · reasoning
 │                                               permissions · tools · collaboration · assurance
 │                  kit.json                     ports, own collections, points/phases, events, authorityFor, configSchema
@@ -54,6 +54,9 @@ nsym events <dir> --failures               # deliveries that failed or were set 
 nsym feedback <dir> <runId> down --correction "item-1 is degraded"
 nsym eval capture <dir> --suite core --run <runId> --expect-includes degraded
 nsym eval run <dir> core --repeats 3       # replay: pass rate, pass^k, fixed and regressed cases
+nsym proposals draft <dir> assistant --as ops-1
+nsym releases evaluate <dir> <releaseId> --suite held-gate && nsym releases promote <dir> <releaseId> --as ops-1
+nsym retention prune <dir> --days 30       # prune old terminal tasks, feedback, recordings & events (keeps summaries & audit)
 ```
 
 The demo workspace runs offline on the `test` profile with a scripted model: `nsym run examples/demo-product "Inspect item-1" --model-turns <turns.json>`.
