@@ -29,6 +29,8 @@ export interface PlannedEngine {
  * - `{ arg, field }`: argument `arg` is an object (absent: `{}`) whose `field` must be the context's
  *   tenant, and is set to it when absent (so a filter never reaches across tenants);
  * - `{ arg, field, each: true }`: argument `arg` is an array, and every element's `field` is bound so;
+ * - `{ ctx }`: the member already takes the caller's context, at argument `ctx` (a model call, say);
+ *   its shape is unchanged, and the kernel checks that context like `storeFor`'s;
  * - `"none"`: the member takes no tenant, but is still called context-first;
  * - `"platform"`: the member crosses tenants by design (leasing queued work); only kits granted
  *   `contextIssuer`, which already act for every tenant, get it.
@@ -36,7 +38,8 @@ export interface PlannedEngine {
 export type TenantBinding =
   | 'none'
   | 'platform'
-  | { readonly arg: number; readonly field?: string; readonly each?: boolean };
+  | { readonly arg: number; readonly field?: string; readonly each?: boolean }
+  | { readonly ctx: number };
 
 export interface PortContract {
   readonly port: string;

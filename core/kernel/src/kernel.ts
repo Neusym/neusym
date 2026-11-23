@@ -130,7 +130,7 @@ const ENGINE_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'fl
  */
 /** Binds `tenantId` into `args` as `binding` says, or refuses a call naming another tenant (review #2). */
 function bindTenant(port: string, member: string, binding: TenantBinding, args: unknown[], tenantId: string): void {
-  if (binding === 'none' || binding === 'platform') return;
+  if (binding === 'none' || binding === 'platform' || 'ctx' in binding) return;
   const refuse = (named: unknown): StoreError =>
     new StoreError(
       'CONTEXT_TENANT_MISMATCH',
@@ -1161,6 +1161,14 @@ export class Kernel {
     const facadeKey = binding === undefined ? port : `${port}\u0000${platform ? 'platform' : 'tenant'}`;
     let facade = this.engineFacades.get(facadeKey);
     if (!facade) {
+      // review #2, phase 3: an engine reaches kits only tenant-bound and context-first.
+      if (binding === undefined) {
+        throw new StoreError(
+          'PORT_TENANT_BINDING_UNDECLARED',
+          `Engine port "${port}" declares no "tenantBinding" in its contract, so kits cannot be handed it: say for each member how it binds the caller's tenant (see docs/design/engine-tenant-facades.md).`,
+          { port }
+        );
+      }
       const members = contract?.members;
       if (members === undefined) {
         throw new StoreError(
@@ -1179,6 +1187,13 @@ export class Kernel {
           : (member, method) => {
               const b = Object.hasOwn(binding, member) ? binding[member] : undefined;
               if (b === undefined || (b === 'platform' && !platform)) return undefined;
+              if (typeof b === 'object' && 'ctx' in b) {
+                // The member takes the caller's context itself: checked in place, shape unchanged.
+                return (...args: unknown[]) => {
+                  args[b.ctx] = this.checkedContext(args[b.ctx] as RuntimeContext, kitId);
+                  return method(...args);
+                };
+              }
               // review #2: context-first; the context is checked like storeFor's, then its tenant bound.
               return (ctx: unknown, ...args: unknown[]) => {
                 const checked = this.checkedContext(ctx as RuntimeContext, kitId);
