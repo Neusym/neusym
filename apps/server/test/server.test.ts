@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -7,9 +7,11 @@ import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const demoDir = resolve(repoRoot, 'examples/demo-product');
 
 function createTempCommitWorkspace(): string {
   const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ws-'));
@@ -296,6 +298,50 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     } finally {
       await srv.close();
       await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('applies connectorConfigs and rejects unknown connector ids or invalid connector config on boot', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-conn-'));
+    try {
+      cpSync(demoDir, wsDir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(wsDir, 'workspace.json');
+      const baseWs = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'connector-demo': { simulateStaleData: true } } }, null, 2)
+      );
+      const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
+      try {
+        const ctx = ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op' });
+        const tools = ws.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const res = await tools.invoke(ctx, { toolName: 'demo_inspect', args: { itemId: 'item-1' } });
+        assert.equal(res.status, 'quarantined');
+        assert.equal(res.code, 'STALE_CONNECTOR_PAYLOAD');
+      } finally {
+        await ws.close();
+      }
+
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'missing-conn': {} } }, null, 2)
+      );
+      await assert.rejects(
+        () => openServerWorkspace(wsDir, { fallbackRoot: repoRoot }),
+        /Config supplied for connector "missing-conn"/
+      );
+
+      writeFileSync(
+        wsPath,
+        JSON.stringify({ ...baseWs, connectorConfigs: { 'connector-demo': { badKey: 123 } } }, null, 2)
+      );
+      await assert.rejects(
+        () => openServerWorkspace(wsDir, { fallbackRoot: repoRoot }),
+        /unknown config key/i
+      );
+    } finally {
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
