@@ -16,6 +16,14 @@ export const EVENT_MEMORY_CHANGED = 'memory.changed' as const;
 export const MEMORY_CLAIM_NOT_FOUND = 'MEMORY_CLAIM_NOT_FOUND' as const;
 
 /**
+ * The `index@1` document id a memory@1 provider uses for a claim. Consumers that cache search hits
+ * map a `memory.changed` or `derived.invalidated` claim id to the hit they cached with it.
+ */
+export function memoryIndexDocId(claimId: string): string {
+  return `mem:${claimId}`;
+}
+
+/**
  * Z14 — Guard & policy isolation from learned/candidate memory:
  * Learned or candidate memory claims (`memory@1`, `episode` / `preference` / `fact` claims) may
  * shape prompts and plans via collectors, but MUST NEVER feed any safety guard decision
