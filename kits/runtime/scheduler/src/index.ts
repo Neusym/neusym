@@ -1,4 +1,10 @@
-import { QUEUE_CONTRACT, QUEUE_PORT, type JobLease, type QueueEngine } from '@nsym/contract-queue';
+import {
+  PLATFORM_CONTEXT_TENANT,
+  QUEUE_CONTRACT,
+  QUEUE_PORT,
+  type JobLease,
+  type QueuePlatformKitPort,
+} from '@nsym/contract-queue';
 import {
   SCHEDULER_CONTRACT,
   SCHEDULER_PORT,
@@ -74,11 +80,13 @@ export const schedulerKit: KitDefinition = {
     if (!issueContext) {
       throw new Error('scheduler fires timers under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
     }
-    const queue = handles.requirePort<QueueEngine>(QUEUE_PORT);
+    // review #2: context-first and tenant-bound; `lease`, `complete` and `fail` cross tenants and are
+    // there for this kit only because it holds `contextIssuer`.
+    const queue = handles.requirePort<QueuePlatformKitPort>(QUEUE_PORT);
 
     /** Puts the timer's job on the queue. Idempotent: the queue keeps one open job per timer id. */
     const ensureJob = async (ctx: RuntimeContext, timer: TimerRecord): Promise<void> => {
-      await queue.enqueue<TimerJobPayload>({
+      await queue.enqueue<TimerJobPayload>(ctx, {
         tenantId: timer.tenantId,
         queue: TIMER_QUEUE,
         key: timer.id,
@@ -203,16 +211,17 @@ export const schedulerKit: KitDefinition = {
     /**
      * Fires one leased timer in its own tenant: the record turns `fired` and its `signal.resolved` is
      * committed with that change, then the job is done. A timer that is no longer scheduled (cancelled,
-     * fired by an earlier attempt, gone) is let go.
+     * fired by an earlier attempt, gone) is let go. The job is answered under `sweep`, the context
+     * its lease was taken with.
      */
-    const fireOne = async (lease: JobLease<TimerJobPayload>): Promise<FireOutcome> => {
+    const fireOne = async (sweep: RuntimeContext, lease: JobLease<TimerJobPayload>): Promise<FireOutcome> => {
       const tenantId = lease.job.tenantId;
       const timerId = typeof lease.job.payload?.timerId === 'string' ? lease.job.payload.timerId : lease.job.key;
       try {
         const lookup = issueContext({ tenantId });
         const doc = await handles.storeFor(lookup).get<StoredTimer>(TIMERS_COLLECTION, timerId);
         if (!doc || doc.data.status !== 'scheduled') {
-          await queue.complete(lease);
+          await queue.complete(sweep, lease);
           return { tenantId, timerId, outcome: 'skipped' };
         }
         // A firing is the clock, not a person: it acts for no actor, continues the trace the timer
@@ -242,26 +251,29 @@ export const schedulerKit: KitDefinition = {
           ],
           events: [{ type: EVENT_SIGNAL_RESOLVED, source: SCHEDULER_KIT.id, traceId: fireCtx.traceId, payload }],
         });
-        await queue.complete(lease).catch(() => undefined);
+        await queue.complete(sweep, lease).catch(() => undefined);
         return { tenantId, timerId, outcome: 'fired' };
       } catch (err) {
         // Cancelled in between (a CAS conflict), a store refusal, a lost lease: try again later. The
         // next attempt reads the timer again and fires it only if it is still scheduled.
         const error = err instanceof Error ? err.message : String(err);
-        await queue.fail(lease, { error, retryAfterMs: isCasConflict(err) ? 0 : retryAfterMs }).catch(() => undefined);
+        await queue.fail(sweep, lease, { error, retryAfterMs: isCasConflict(err) ? 0 : retryAfterMs }).catch(() => undefined);
         return { tenantId, timerId, outcome: 'retry', error };
       }
     };
 
     const timers: TimersPort = {
       async fireDue(options?: FireDueOptions): Promise<FireReport> {
-        const leases = await queue.lease<TimerJobPayload>(TIMER_QUEUE, {
+        // The host calls this with no context, and the lease takes due timers of every tenant: the
+        // kernel issues the sweep a context of the platform's own, which acts for no tenant.
+        const sweep = issueContext({ tenantId: PLATFORM_CONTEXT_TENANT });
+        const leases = await queue.lease<TimerJobPayload>(sweep, TIMER_QUEUE, {
           workerId: options?.workerId ?? handles.ids.next('timer-firer'),
           limit: options?.limit ?? fireBatchSize,
           leaseMs,
         });
         const outcomes: FireOutcome[] = [];
-        for (const lease of leases) outcomes.push(await fireOne(lease));
+        for (const lease of leases) outcomes.push(await fireOne(sweep, lease));
         return { leased: leases.length, outcomes };
       },
     };
