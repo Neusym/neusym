@@ -27,6 +27,12 @@
       "path": "../contracts/executor"
     },
     {
+      "path": "../contracts/model"
+    },
+    {
+      "path": "../contracts/model-router"
+    },
+    {
       "path": "../contracts/budget"
     },
     {
@@ -58,6 +64,12 @@
     },
     {
       "path": "../engines/model/scripted"
+    },
+    {
+      "path": "../engines/model/ai-sdk"
+    },
+    {
+      "path": "../kits/model/model-router"
     },
     {
       "path": "../engines/store/memory"
@@ -238,6 +250,12 @@
     },
     {
       "path": "../kits/assurance/release-manager"
+    },
+    {
+      "path": "../contracts/proposals"
+    },
+    {
+      "path": "../kits/assurance/proposals"
     },
     {
       "path": "../contracts/index"
