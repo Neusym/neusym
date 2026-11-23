@@ -339,5 +339,4 @@ export interface SystemStoreView {
   acquireFence(tenantId: string, scope: string): Promise<number>;
   getFenceEpoch(tenantId: string, scope: string): Promise<number>;
   getRecoveryMode(): Promise<RecoveryMode>;
-  setRecoveryMode(mode: RecoveryMode): Promise<void>;
 }
