@@ -176,6 +176,9 @@
       "path": "./engines/blobs/fs"
     },
     {
+      "path": "./engines/blobs/s3"
+    },
+    {
       "path": "./kits/tasks/goals"
     },
     {
