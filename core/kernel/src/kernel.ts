@@ -175,9 +175,11 @@ function methodFacade(
 /**
  * What a kit gets for another kit's port (review #1): a frozen object whose methods are the provider's,
  * bound to it, and whose other members read through to it. A consumer cannot replace a method (an
- * authorization check, say) on the object every other kit shares.
+ * authorization check, say) on the object every other kit shares. Each call's first argument goes
+ * through `latch` (review #4): a context the caller narrowed reaches the provider bound to that
+ * narrowing, so the provider cannot widen it back.
  */
-function kitPortFacade(instance: unknown): unknown {
+function kitPortFacade(instance: unknown, latch: (arg: unknown) => unknown): unknown {
   if (instance === null || typeof instance !== 'object') return instance;
   const facade: Record<PropertyKey, unknown> = {};
   const seen = new Set<PropertyKey>();
@@ -187,8 +189,9 @@ function kitPortFacade(instance: unknown): unknown {
       seen.add(key);
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
+        const method = (value as (...args: unknown[]) => unknown).bind(instance);
         Object.defineProperty(facade, key, {
-          value: (value as (...args: unknown[]) => unknown).bind(instance),
+          value: (...args: unknown[]) => (args.length > 0 ? method(latch(args[0]), ...args.slice(1)) : method()),
           enumerable: true,
           writable: false,
           configurable: false,
@@ -1075,6 +1078,16 @@ export class Kernel {
     return snapshot;
   }
 
+  /**
+   * A kernel-issued context handed to another kit's port, checked and with any narrowing of its mode
+   * or capture latched onto its binding (review #4). Anything else (a `@hostSetup` or
+   * `@platformScope` method's first argument) passes through untouched.
+   */
+  private latchedContext(arg: unknown, port: string): unknown {
+    if (arg === null || typeof arg !== 'object' || !(CONTEXT_BINDING in arg)) return arg;
+    return this.checkedContext(arg as unknown as RuntimeContext, `caller of ${port}`);
+  }
+
   /** What kits get for `port`: a kit's port as a frozen facade, an engine as a method-only facade. */
   private kitPort<T>(port: string): T | undefined {
     const value = this.ports.get(port);
@@ -1082,7 +1095,7 @@ export class Kernel {
     if (!this.enginePorts.has(port)) {
       let facade = this.kitFacades.get(port);
       if (facade === undefined) {
-        facade = kitPortFacade(value);
+        facade = kitPortFacade(value, (arg) => this.latchedContext(arg, port));
         this.kitFacades.set(port, facade);
       }
       return facade as T;
