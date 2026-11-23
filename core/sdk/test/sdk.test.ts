@@ -7,6 +7,7 @@ import {
   isEffectAllowedAtLevel,
   levelContractRules,
   phaseSocketKey,
+  compareText,
   hmacSha256Hex,
   REDACTED,
   redactSecrets,
@@ -247,5 +248,11 @@ describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
     for (const [key, message] of cases) {
       assert.equal(hmacSha256Hex(key, message), createHmac('sha256', key).update(message, 'utf8').digest('hex'));
     }
+  });
+
+  it('review #7: compareText orders strings the same on every host, whatever its locale', () => {
+    // localeCompare would put "a" before "B" (and Estonian puts "z" after "s"); code-unit order does not depend on it.
+    assert.deepEqual(['b', 'a', 'B', 'ä', 'z', 's'].sort(compareText), ['B', 'a', 'b', 's', 'z', 'ä']);
+    assert.equal(compareText('kit-a', 'kit-a'), 0);
   });
 });

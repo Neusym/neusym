@@ -59,6 +59,14 @@ export function collectStrings(value: unknown, out: string[] = [], seen = new We
   return out;
 }
 
+/**
+ * Orders two strings by their UTF-16 code units, the same on every host (review #7: `localeCompare`
+ * depends on the host's locale, so stage order and sorted ids could differ between machines).
+ */
+export function compareText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /** What a redacted secret is replaced with. */
 export const REDACTED = '[REDACTED]';
 
