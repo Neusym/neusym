@@ -15,6 +15,8 @@ import {
   type EventTenantScan,
   type FenceCheck,
   type ListDeliveryFailuresOptions,
+  type PruneEventsOptions,
+  type PruneEventsResult,
   type QueryByIndex,
   type ReadEventsOptions,
   type RecordDeliveryFailureOptions,
@@ -672,10 +674,22 @@ export class SqliteStore implements StoreEngine {
     return rows.map(eventOf);
   }
 
+  private currentEventHead(): number {
+    const row = this.db
+      .prepare(
+        `SELECT MAX(
+           COALESCE((SELECT MAX(seq) FROM events), 0),
+           COALESCE((SELECT seq FROM sqlite_sequence WHERE name = 'events'), 0)
+         ) AS head`
+      )
+      .get() as { head: number };
+    return Number(row.head ?? 0);
+  }
+
   async scanEventTenants(afterSeq: number): Promise<EventTenantScan> {
     // Head first, then the tenants up to it: a commit landing in between is left for the next scan.
-    const head = this.db.prepare(`SELECT COALESCE(MAX(seq), 0) AS head FROM events`).get() as { head: number };
-    const headSeq = Number(head.head);
+    // Includes sqlite_sequence so pruning all events never rewinds the log's head (§7 #16).
+    const headSeq = this.currentEventHead();
     const rows = this.db
       .prepare(`SELECT DISTINCT tenant_id FROM events WHERE seq > ? AND seq <= ? ORDER BY tenant_id`)
       .all(afterSeq, headSeq) as Array<{ tenant_id: string }>;
@@ -683,19 +697,20 @@ export class SqliteStore implements StoreEngine {
   }
 
   async registerConsumer(consumerId: string, startAt: ConsumerStartAt): Promise<number> {
+    const headSeq = this.currentEventHead();
     this.db
       .prepare(
         `INSERT INTO event_consumers (consumer_id, start_seq, registered_at)
          VALUES (
            ?,
            CASE WHEN ? = 'latest' AND NOT EXISTS (SELECT 1 FROM event_cursors WHERE consumer_id = ?)
-                THEN (SELECT COALESCE(MAX(seq), 0) FROM events)
+                THEN ?
                 ELSE 0 END,
            ?
          )
          ON CONFLICT (consumer_id) DO NOTHING`
       )
-      .run(consumerId, startAt, consumerId, this.options.clock.nowIso());
+      .run(consumerId, startAt, consumerId, headSeq, this.options.clock.nowIso());
     const row = this.db
       .prepare(`SELECT start_seq FROM event_consumers WHERE consumer_id = ?`)
       .get(consumerId) as { start_seq: number };
@@ -819,6 +834,61 @@ export class SqliteStore implements StoreEngine {
     this.db
       .prepare(`DELETE FROM event_delivery_failures WHERE tenant_id = ? AND consumer_id = ? AND seq = ?`)
       .run(tenantId, consumerId, seq);
+  }
+
+  async pruneEvents(tenantId: string, options: PruneEventsOptions): Promise<PruneEventsResult> {
+    this.assertTenant(tenantId);
+    if (!options.beforeIso || typeof options.beforeIso !== 'string') {
+      throw new Error('pruneEvents requires a non-empty beforeIso timestamp.');
+    }
+    if (options.beforeSeq !== undefined && (!Number.isInteger(options.beforeSeq) || options.beforeSeq < 0)) {
+      throw new Error(`pruneEvents beforeSeq must be a non-negative integer, got ${options.beforeSeq}.`);
+    }
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const consumerRow = this.db
+        .prepare(
+          `SELECT MIN(MAX(COALESCE(ec.last_seq, 0), c.start_seq)) AS min_pos, COUNT(*) AS cnt
+           FROM event_consumers c
+           LEFT JOIN event_cursors ec ON ec.tenant_id = ? AND ec.consumer_id = c.consumer_id`
+        )
+        .get(tenantId) as { min_pos: number | null; cnt: number };
+      let upToSeq: number | undefined = options.beforeSeq;
+      if (Number(consumerRow.cnt) > 0 && consumerRow.min_pos !== null) {
+        const minPos = Number(consumerRow.min_pos);
+        upToSeq = upToSeq === undefined ? minPos : Math.min(upToSeq, minPos);
+      }
+
+      const params: Array<string | number> = [tenantId, options.beforeIso];
+      let seqClause = '';
+      if (upToSeq !== undefined) {
+        seqClause = ' AND seq <= ?';
+        params.push(upToSeq);
+      }
+      params.push(tenantId);
+
+      const del = this.db
+        .prepare(
+          `DELETE FROM events
+           WHERE tenant_id = ?
+             AND occurred_at < ?${seqClause}
+             AND seq NOT IN (SELECT seq FROM event_delivery_failures WHERE tenant_id = ?)`
+        )
+        .run(...params);
+      const keptRow = this.db
+        .prepare(`SELECT COUNT(*) AS cnt FROM events WHERE tenant_id = ?`)
+        .get(tenantId) as { cnt: number };
+      this.db.exec('COMMIT');
+      return {
+        tenantId,
+        removed: Number(del.changes),
+        kept: Number(keptRow.cnt),
+        ...(upToSeq !== undefined ? { upToSeq } : {}),
+      };
+    } catch (err) {
+      this.safeRollback();
+      throw err;
+    }
   }
 
   private upsertCursor(tenantId: string, consumerId: string, lastSeq: number): void {
