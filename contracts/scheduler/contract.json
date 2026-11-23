@@ -4,7 +4,7 @@
   "rules": [
     "Z10"
   ],
-  "hasContractSuite": false,
-  "description": "Durable timers, cron triggers, and budgeted self-continuation (Z10 requires budget).",
+  "hasContractSuite": true,
+  "description": "Durable one-shot timers: a timer that comes due fires once, as a signal.resolved of kind timer (Z10: a workspace that binds it binds budget@1).",
   "capabilities": []
 }

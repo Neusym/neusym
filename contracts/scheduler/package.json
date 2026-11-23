@@ -2,11 +2,17 @@
   "name": "@nsym/contract-scheduler",
   "version": "0.1.0",
   "type": "module",
-  "description": "Durable timers, cron triggers, and budgeted self-continuation (Z10 requires budget).",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Durable one-shot timers: a timer that comes due fires once, as a signal.resolved of kind timer (Z10: a workspace that binds it binds budget@1).",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  },
-  "exports": {
-    "./contract.json": "./contract.json"
   }
 }

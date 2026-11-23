@@ -149,6 +149,9 @@
       "path": "./contracts/workers"
     },
     {
+      "path": "./contracts/scheduler"
+    },
+    {
       "path": "./kits/runtime/worker-pool"
     },
     {

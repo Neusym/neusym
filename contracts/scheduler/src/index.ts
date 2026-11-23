@@ -1,0 +1,203 @@
+import assert from 'node:assert/strict';
+import type { CompositionDiagnostic, CompositionRule, PortContract, RuntimeContext } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const SCHEDULER_PORT = 'scheduler@1' as const;
+
+/** The `signal.resolved` kind a timer publishes when it fires; its `ref` is the timer id. */
+export const TIMER_SIGNAL_KIND = 'timer' as const;
+/** The `signal.resolved` outcome of a timer that fired. */
+export const TIMER_FIRED = 'fired' as const;
+
+/** The port whose provider Z10 requires next to a scheduler (named here, so this contract imports no other). */
+const BUDGET_PORT = 'budget@1';
+
+/**
+ * Z10: a workspace that binds `scheduler@1` binds `budget@1` too. A timer resumes or starts work that
+ * no caller is waiting on, so that work must always spend under a limit the budget enforces.
+ */
+export const Z10_SCHEDULER_NEEDS_BUDGET: CompositionRule = {
+  id: 'Z10',
+  description: 'A workspace that binds scheduler@1 must bind budget@1, so work a timer resumes spends under a limit.',
+  check(plan) {
+    const scheduler = plan.portProviders.get(SCHEDULER_PORT);
+    if (scheduler === undefined || plan.portProviders.has(BUDGET_PORT)) return [];
+    const diag: CompositionDiagnostic = {
+      rule: 'Z10',
+      severity: 'error',
+      subject: scheduler,
+      message: `Kit "${scheduler}" provides ${SCHEDULER_PORT}, which resumes work no caller waits on: load a ${BUDGET_PORT} provider so that work spends under a limit.`,
+    };
+    return [diag];
+  },
+};
+
+/** The rules this contract declares in `contract.json` (`rules`), for loaders that read them by package. */
+export const CONTRACT_RULES: readonly CompositionRule[] = [Z10_SCHEDULER_NEEDS_BUDGET];
+
+export const SCHEDULER_CONTRACT: PortContract = {
+  port: SCHEDULER_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  rules: CONTRACT_RULES,
+  description: contractJson.description,
+};
+
+/**
+ * - `scheduled`: waiting for its time.
+ * - `fired`: went off; its `signal.resolved` is on the log. Never changes again.
+ * - `cancelled`: will never fire. Never changes again.
+ */
+export type TimerStatus = 'scheduled' | 'fired' | 'cancelled';
+
+export interface TimerRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly status: TimerStatus;
+  /** When the timer is due (epoch milliseconds). It fires on the first host tick at or after this time. */
+  readonly dueAtMs: number;
+  /** The task the firing is for: its `signal.resolved` names the task, so only that task wakes. */
+  readonly taskId?: string;
+  /** What the timer is for (for example `approval-expiry`), for whoever lists timers. */
+  readonly purpose?: string;
+  /** The actor that scheduled it. */
+  readonly createdBy?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly firedAt?: string;
+  readonly cancelledAt?: string;
+}
+
+export interface ScheduleTimerInput {
+  /**
+   * An id the caller chooses, unique in the tenant (default a new id). Scheduling an id that already
+   * exists returns that timer unchanged, so a caller can schedule "its" timer more than once safely.
+   */
+  readonly id?: string;
+  /** When it is due (epoch milliseconds). Give this or `delayMs`, not both. */
+  readonly dueAtMs?: number;
+  /** Due this many milliseconds from now. Give this or `dueAtMs`, not both. */
+  readonly delayMs?: number;
+  readonly taskId?: string;
+  readonly purpose?: string;
+}
+
+export interface ListTimersFilter {
+  readonly status?: TimerStatus;
+  readonly taskId?: string;
+}
+
+/**
+ * `scheduler@1`: durable one-shot timers. A timer that comes due fires once: it is marked `fired` and
+ * a `signal.resolved` of kind `TIMER_SIGNAL_KIND` (ref: the timer id, outcome `TIMER_FIRED`, and the
+ * timer's `taskId`) is committed with that change. A task parked on `{ kind: 'timer', ref }` wakes
+ * then, and any kit may react to the signal. Timers fire when the host calls `timers@1` `fireDue`.
+ */
+export interface SchedulerPort {
+  /** Refuses a time that is not a finite number, or both or neither of `dueAtMs` and `delayMs`. */
+  scheduleTimer(ctx: RuntimeContext, input: ScheduleTimerInput): Promise<TimerRecord>;
+  /** Cancels a scheduled timer. A timer that already fired or was cancelled is returned unchanged. */
+  cancelTimer(ctx: RuntimeContext, timerId: string): Promise<TimerRecord | undefined>;
+  getTimer(ctx: RuntimeContext, timerId: string): Promise<TimerRecord | undefined>;
+  listTimers(ctx: RuntimeContext, filter?: ListTimersFilter): Promise<readonly TimerRecord[]>;
+}
+
+/** A `signal.resolved` payload as the fixture reads it back from a tenant's event log. */
+export interface ObservedSignal {
+  readonly kind: string;
+  readonly ref: string;
+  readonly taskId?: string;
+  readonly outcome?: string;
+}
+
+export interface SchedulerContractFixture {
+  scheduler: SchedulerPort;
+  ctx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  /** Moves the workspace clock forward. */
+  advance(ms: number): void;
+  /** Fires every due timer (the host's `timers@1` `fireDue`) and returns how many fired. */
+  fireDue(): Promise<number>;
+  /** The `signal.resolved` payloads on a tenant's event log, in order. */
+  signals(tenantId: string): Promise<readonly ObservedSignal[]>;
+  cleanup?: () => Promise<void> | void;
+}
+
+export interface SchedulerContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildSchedulerContractCases(
+  createFixture: () => Promise<SchedulerContractFixture> | SchedulerContractFixture
+): readonly SchedulerContractCase[] {
+  const withFixture = async (body: (f: SchedulerContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'fires a timer once when it comes due, with its signal.resolved committed alongside',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, advance, fireDue, signals }) => {
+          const timer = await scheduler.scheduleTimer(ctx, { delayMs: 1000, taskId: 'task-1', purpose: 'test' });
+          assert.equal(timer.status, 'scheduled');
+          assert.equal(timer.dueAtMs, ctx.nowMs() + 1000);
+
+          assert.equal(await fireDue(), 0, 'not due yet');
+          advance(1000);
+          assert.equal(await fireDue(), 1);
+          assert.equal(await fireDue(), 0, 'a timer fires once');
+
+          assert.equal((await scheduler.getTimer(ctx, timer.id))?.status, 'fired');
+          assert.deepEqual(await signals(ctx.tenantId), [
+            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-1', outcome: TIMER_FIRED },
+          ]);
+        }),
+    },
+    {
+      name: 'never fires a cancelled timer, and leaves a fired one as it is',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, advance, fireDue, signals }) => {
+          const cancelled = await scheduler.scheduleTimer(ctx, { delayMs: 500 });
+          const kept = await scheduler.scheduleTimer(ctx, { delayMs: 500 });
+          assert.equal((await scheduler.cancelTimer(ctx, cancelled.id))?.status, 'cancelled');
+          advance(500);
+          assert.equal(await fireDue(), 1);
+          assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref), [kept.id]);
+          assert.equal((await scheduler.cancelTimer(ctx, kept.id))?.status, 'fired');
+          assert.equal(await scheduler.cancelTimer(ctx, 'no-such-timer'), undefined);
+        }),
+    },
+    {
+      name: 'keeps one timer per id, refuses a malformed time, and keeps tenants apart',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, otherTenantCtx, advance, fireDue, signals }) => {
+          const first = await scheduler.scheduleTimer(ctx, { id: 'expire:1', delayMs: 100 });
+          const again = await scheduler.scheduleTimer(ctx, { id: 'expire:1', delayMs: 9999 });
+          assert.equal(again.id, first.id);
+          assert.equal(again.dueAtMs, first.dueAtMs);
+          await assert.rejects(() => scheduler.scheduleTimer(ctx, {}));
+          await assert.rejects(() => scheduler.scheduleTimer(ctx, { dueAtMs: ctx.nowMs(), delayMs: 1 }));
+          await assert.rejects(() => scheduler.scheduleTimer(ctx, { dueAtMs: Number.NaN }));
+
+          // The same id in another tenant is another timer, and neither tenant sees the other's.
+          const foreign = await scheduler.scheduleTimer(otherTenantCtx, { id: 'expire:1', delayMs: 100 });
+          assert.equal(foreign.tenantId, otherTenantCtx.tenantId);
+          assert.equal((await scheduler.listTimers(ctx)).length, 1);
+          assert.equal(await scheduler.cancelTimer(otherTenantCtx, 'unknown'), undefined);
+
+          advance(100);
+          assert.equal(await fireDue(), 2);
+          assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref), ['expire:1']);
+          assert.deepEqual((await signals(otherTenantCtx.tenantId)).map((s) => s.ref), ['expire:1']);
+          assert.deepEqual((await scheduler.listTimers(ctx, { status: 'fired' })).map((t) => t.id), ['expire:1']);
+        }),
+    },
+  ];
+}
