@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
-import { INDEX_CONTRACT } from '@nsym/contract-index';
+import { INDEX_CONTRACT, isDocumentVisibleToScope } from '@nsym/contract-index';
 import {
   EVENT_SOURCE_CHANGED,
   INGESTION_EVENTS,
@@ -55,6 +55,20 @@ function isCasConflict(err: unknown): boolean {
   return err instanceof StoreError && err.code === 'CAS_CONFLICT';
 }
 const STATS_DOC_ID = '__stats__' as const;
+
+const stringList = (value: unknown): string[] | undefined =>
+  Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : undefined;
+
+/** The scope groups a hit carries: its own, or those of the index document it came from. */
+const scopeGroupsOf = (meta: Record<string, unknown>): string[][] | undefined => {
+  const nested = meta.metadata as Record<string, unknown> | undefined;
+  const raw = Array.isArray(meta.requiredScopeSets)
+    ? meta.requiredScopeSets
+    : nested && typeof nested === 'object' && Array.isArray(nested.requiredScopeSets)
+      ? nested.requiredScopeSets
+      : undefined;
+  return raw?.map((group) => stringList(group) ?? []);
+};
 const DEFAULT_LIMIT = 20;
 
 /**
@@ -298,6 +312,20 @@ export const retrievalKit: KitDefinition = {
         for (const item of collected) {
           if (item.tenantId !== ctx.tenantId) continue;
           const meta = item.meta ?? {};
+          // Z12 in depth: every retriever filters by the caller's scopes, and so does retrieval, so a
+          // retriever that forgets to never hands a caller a hit its scopes do not admit.
+          if (
+            !isDocumentVisibleToScope(
+              {
+                allowedScopes: stringList(meta.allowedScopes),
+                allowedActors: stringList(meta.allowedActors),
+                requiredScopeSets: scopeGroupsOf(meta),
+              },
+              { ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}), activeScopeIds, revoked: false }
+            )
+          ) {
+            continue;
+          }
           const score = typeof meta.score === 'number' && Number.isFinite(meta.score) ? meta.score : 1;
           const sourceId = typeof meta.sourceId === 'string' ? meta.sourceId : undefined;
           const title = typeof meta.title === 'string' ? meta.title : undefined;

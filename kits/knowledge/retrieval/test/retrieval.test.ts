@@ -354,6 +354,62 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
     }
   });
 
+  it('Z12 in depth: a hit a retriever returns despite its scopes never reaches the caller', async () => {
+    // A retriever that forgets the caller's scopes.
+    const leaky: KitDefinition = {
+      manifest: {
+        id: 'stub-leaky-retriever',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        // Z12 makes it declare scopes@1; it just never asks.
+        requires: ['scopes@1'],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_RETRIEVAL_SEARCH, kind: 'collect', stage: 'leaky', phase: 'retrieve' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: [...RETRIEVAL_POINTS] },
+      create: () => ({
+        collectors: {
+          leaky: async (ctx) => [
+            { id: 'hr-1', source: 'leaky', tenantId: ctx.tenantId, kind: 'chunk', content: 'salary bands', tainted: true, meta: { allowedScopes: ['sc:hr'] } },
+            {
+              id: 'joint-1',
+              source: 'leaky',
+              tenantId: ctx.tenantId,
+              kind: 'kg_summary',
+              content: 'joint summary',
+              tainted: true,
+              meta: { metadata: { requiredScopeSets: [['sc:eng'], ['sc:hr']] } },
+            },
+            { id: 'mine-1', source: 'leaky', tenantId: ctx.tenantId, kind: 'chunk', content: 'private', tainted: true, meta: { allowedActors: ['bob'] } },
+            { id: 'open-1', source: 'leaky', tenantId: ctx.tenantId, kind: 'chunk', content: 'open', tainted: true },
+          ],
+        },
+      }),
+    };
+    const scopes = fakeScopes();
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [leaky],
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const alice = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      await scopes.grantScope(alice, { id: 'sc:eng', tenantId: 'tenant-a', actorId: 'alice' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const res = await retrieval.search(alice, { query: 'anything' });
+      assert.deepEqual(res.hits.map((hit) => hit.id), ['open-1']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #73: unverified memory stays out of context, including documents indexed before the candidate flag', async () => {
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
