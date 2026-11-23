@@ -587,7 +587,7 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
   });
 
   it('Rule 2: hands a kit only declared ports, no raw bus, rejects undeclared instance exports, and creates providers first', async () => {
-    const thing = { hello: 'world' };
+    const thing = { hello: 'world', allow: (): boolean => false };
     const provider: KitDefinition = {
       manifest: testManifest({ id: 'p-provider', provides: ['thing@1'] }),
       create: () => ({ ports: { 'thing@1': thing } }),
@@ -604,7 +604,19 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
       },
     };
     const ok = await bootTestUnit([consumer, provider]);
-    assert.equal(received, thing);
+    // review #1: the consumer gets a frozen facade of the provider's port, not the shared object.
+    const port = received as { hello: string; allow: () => boolean };
+    assert.notEqual(received, thing);
+    assert.equal(port.hello, 'world');
+    assert.equal(port.allow(), false);
+    assert.throws(() => {
+      (port as { allow: () => boolean }).allow = () => true;
+    }, TypeError);
+    assert.throws(() => {
+      (port as { hello: string }).hello = 'hijacked';
+    }, TypeError);
+    assert.equal(thing.allow(), false);
+    assert.equal(thing.hello, 'world');
     assert.equal(hasBusHandle, false);
     await ok.harness.stop();
 
