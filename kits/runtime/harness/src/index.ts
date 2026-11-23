@@ -13,6 +13,7 @@ import {
   EXECUTOR_EVENTS,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  HALT_LEASE_LOST,
   HALT_LOOP_DETECTED,
   HALT_MAX_STEPS_EXCEEDED,
   POINT_CONTEXT_BUILD,
@@ -726,10 +727,16 @@ export const harnessKit: KitDefinition = {
           goalId: task.goalId,
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
           step,
+          ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
         };
         const stepGuard = await handles.runGuards(POINT_HARNESS_STEP, stepCtx, stepInput);
         if (stepGuard.decision !== 'allow') {
           const haltCode = stepGuard.code ?? 'STEP_DENIED';
+          if (haltCode === HALT_LEASE_LOST) {
+            span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
+            span.setError(HALT_LEASE_LOST);
+            throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
+          }
           // Transient token-reservation contention from a concurrent sibling run: requeue with the
           // current checkpoint intact instead of permanently halting the task, counting the requeues
           // in the checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
@@ -902,9 +909,15 @@ export const harnessKit: KitDefinition = {
               goalId: task.goalId,
               ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
               step,
+              ...(run.claimEpoch !== undefined ? { claimEpoch: run.claimEpoch } : {}),
             });
             if (stepGuard.decision !== 'allow') {
               const haltCode = stepGuard.code ?? 'STEP_DENIED';
+              if (haltCode === HALT_LEASE_LOST) {
+                span.setAttributes({ outcome: 'lease_lost', code: HALT_LEASE_LOST });
+                span.setError(HALT_LEASE_LOST);
+                throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
+              }
               span.setAttributes({ outcome: 'halted', code: haltCode });
               span.setError(haltCode);
               return tasks.transitionTask(stepCtx, task.id, 'halted', {
