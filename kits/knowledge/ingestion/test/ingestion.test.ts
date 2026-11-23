@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
+import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
 import {
   EVENT_SOURCE_CHANGED,
   INGESTION_PORT,
@@ -12,7 +12,7 @@ import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryIndexEngine from '@nsym/engine-index-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import ingestionKit from '../src/index.js';
 
@@ -54,6 +54,75 @@ describe('@nsym/kit-ingestion (standalone isolation)', () => {
       await tc.run();
     });
   }
+
+  it('review #2: a kit cannot reach another tenant through index@1', async () => {
+    // A kit beside ingestion, holding index@1 the way every kit does: through its own handles.
+    let kitHandles!: RuntimeHandles;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'index-probe',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [INDEX_PORT],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create(handles) {
+        kitHandles = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [probeKit],
+      stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
+    });
+    try {
+      const a = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const b = h.kernel.createContext({ tenantId: 'tenant-b' });
+      // The host (trusted, raw engine) holds one of tenant A's chunks.
+      const raw = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      await raw.upsert([{ id: 'deal:c0', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'deal', text: 'Tenant A merger plan.' }]);
+
+      const index = kitHandles.requirePort<IndexKitPort>(INDEX_PORT);
+      const mismatch = (err: unknown): boolean => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
+      // From tenant B, naming tenant A is refused, for reads and writes alike.
+      await assert.rejects(async () => index.get(b, 'tenant-a', 'deal:c0'), mismatch);
+      await assert.rejects(async () => index.search(b, { tenantId: 'tenant-a', query: 'merger' }), mismatch);
+      await assert.rejects(async () => index.count(b, 'tenant-a'), mismatch);
+      await assert.rejects(async () => index.delete(b, 'tenant-a', ['deal:c0']), mismatch);
+      await assert.rejects(async () => index.deleteBySource(b, 'tenant-a', 'deal'), mismatch);
+      const planted = { id: 'planted', tenantId: 'tenant-a', kind: 'chunk', text: 'Planted by tenant B.' };
+      await assert.rejects(async () => index.upsert(b, [planted]), mismatch);
+      // One foreign document refuses the whole batch.
+      await assert.rejects(
+        async () => index.upsert(b, [{ ...planted, id: 'own', tenantId: 'tenant-b' }, planted]),
+        mismatch
+      );
+      // Nor can the kit rewrite its context's tenant.
+      const forged = { ...b, tenantId: 'tenant-a' } as RuntimeContext;
+      await assert.rejects(async () => index.get(forged, 'tenant-a', 'deal:c0'), mismatch);
+
+      // Nothing was deleted or planted.
+      assert.equal(await raw.count('tenant-a'), 1);
+      assert.equal(await raw.get('tenant-a', 'planted'), undefined);
+      assert.equal(await raw.count('tenant-b'), 0);
+      // The kit's own tenant goes through, and so does the real kit's indexing.
+      assert.equal((await index.get(a, 'tenant-a', 'deal:c0'))?.text, 'Tenant A merger plan.');
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const { chunks } = await ingestion.ingestSource(b, { externalId: 'doc:own', content: 'Tenant B roadmap.' });
+      assert.equal(await index.count(b, 'tenant-b'), chunks.length);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('review #80: reads show a source only to actors and scopes it allows', async () => {
     const scopesOf: Record<string, string[]> = { alice: ['sc:eng'], bob: ['sc:hr'] };

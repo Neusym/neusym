@@ -1,4 +1,4 @@
-import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexEngine } from '@nsym/contract-index';
+import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexKitPort } from '@nsym/contract-index';
 import {
   EVENT_SOURCE_CHANGED,
   INGESTION_CONTRACT,
@@ -86,8 +86,8 @@ export const ingestionKit: KitDefinition = {
       doc: SourceDocRecord,
       chunks: readonly SourceChunkRecord[]
     ): Promise<SourceDocRecord> => {
-      const index = handles.requirePort<IndexEngine>(INDEX_PORT);
-      await index.deleteBySource(ctx.tenantId, doc.id);
+      const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+      await index.deleteBySource(ctx, ctx.tenantId, doc.id);
       if (chunks.length > 0) {
         const indexDocs: IndexDocument[] = chunks.map((ch) => ({
           id: ch.id,
@@ -106,7 +106,7 @@ export const ingestionKit: KitDefinition = {
           },
           updatedAt: doc.updatedAt,
         }));
-        await index.upsert(indexDocs);
+        await index.upsert(ctx, indexDocs);
       }
       const store = handles.storeFor(ctx);
       const stored = await store.get<SourceDocRecord>(DOCS_COLLECTION, doc.id);
@@ -158,7 +158,6 @@ export const ingestionKit: KitDefinition = {
         }
 
         const store = handles.storeFor(ctx);
-        const index = handles.requirePort<IndexEngine>(INDEX_PORT);
         const existingMatches = await store.query<SourceDocRecord>(DOCS_COLLECTION, {
           index: 'by_external_id',
           values: [externalId],
@@ -284,10 +283,10 @@ export const ingestionKit: KitDefinition = {
       async deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult> {
         await assertActorNotRevoked(ctx);
         const store = handles.storeFor(ctx);
-        const index = handles.requirePort<IndexEngine>(INDEX_PORT);
+        const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
         const existingStored = await store.get<SourceDocRecord>(DOCS_COLLECTION, sourceId);
         if (!existingStored || existingStored.data.status === 'deleted') {
-          await index.deleteBySource(ctx.tenantId, sourceId);
+          await index.deleteBySource(ctx, ctx.tenantId, sourceId);
           return { deleted: false, sourceId, removedChunks: 0 };
         }
 
@@ -342,7 +341,7 @@ export const ingestionKit: KitDefinition = {
           ],
         });
 
-        await index.deleteBySource(ctx.tenantId, sourceId);
+        await index.deleteBySource(ctx, ctx.tenantId, sourceId);
         return { deleted: true, sourceId, removedChunks: oldChunks.length };
       },
 
