@@ -16,12 +16,14 @@
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-evals": "^0.1.0",
     "@nsym/contract-executor": "^0.1.0",
+    "@nsym/contract-model": "^0.1.0",
     "@nsym/contract-secrets": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
     "@nsym/testkit": "^0.1.0",
+    "@nsym/engine-model-scripted": "^0.1.0",
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/engine-bus-inproc": "^0.1.0"
   }

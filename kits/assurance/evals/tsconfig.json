@@ -18,6 +18,9 @@
       "path": "../../../contracts/executor"
     },
     {
+      "path": "../../../contracts/model"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {
@@ -28,6 +31,9 @@
     },
     {
       "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/model/scripted"
     },
     {
       "path": "../../../engines/store/memory"

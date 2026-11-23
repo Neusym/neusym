@@ -11,7 +11,9 @@
     "tasks@1"
   ],
   "optional": [
-    "secrets@1"
+    "secrets@1",
+    "diagnostics@1",
+    "model@1"
   ],
   "owns": [
     "eval_suite",
@@ -134,6 +136,35 @@
         "type": "integer",
         "minimum": 0,
         "default": 30
+      },
+      "judgeCooldownMs": {
+        "description": "Minimum interval per case between repeated model-judge evaluations.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "maxJudgeCallsPerRun": {
+        "description": "Maximum number of model-judge calls permitted in a single eval suite run.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 100
+      },
+      "judgeEstimatedCostPerCallUsd": {
+        "description": "Estimated USD cost per model-judge invocation for previewSuiteCost.",
+        "type": "number",
+        "minimum": 0,
+        "default": 0.002
+      },
+      "costRegressionRatio": {
+        "description": "Default candidate/baseline cost or token ratio above which cost increases are flagged.",
+        "type": "number",
+        "minimum": 1,
+        "default": 1.2
+      },
+      "autoCaptureScorerFeedback": {
+        "description": "When false (default), implicit scorer feedback does not feed autoCaptureSuite unless a person or enabled policy backs it.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

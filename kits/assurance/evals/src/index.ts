@@ -1,22 +1,35 @@
-import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@nsym/contract-diagnostics';
+import {
+  DIAGNOSTICS_CONTRACT,
+  DIAGNOSTICS_EVENTS,
+  DIAGNOSTICS_PORT,
+  EVENT_FEEDBACK_RECORDED,
+  type DiagnosticsPort,
+  type FeedbackRecordedPayload,
+} from '@nsym/contract-diagnostics';
 import {
   EVAL_CAPTURE_NOT_ALLOWED,
   EVALS_CONTRACT,
   EVALS_EVENTS,
   EVALS_PORT,
   EVENT_EVAL_COMPLETED,
-  type EvalCompletedPayload,
   type CaptureCaseInput,
+  type ConfigureSuiteInput,
   type EvalAttempt,
   type EvalCase,
   type EvalCaseResult,
+  type EvalCompletedPayload,
+  type EvalCostComparison,
+  type EvalCostPreview,
   type EvalExpectation,
   type EvalOutcome,
   type EvalRunReport,
+  type EvalScorerResult,
   type EvalsPort,
   type EvalSuiteSummary,
   type EvalVerdict,
+  type ImplicitSessionSignalResult,
   type RecordedToolCall,
+  type RunSuiteOptions,
 } from '@nsym/contract-evals';
 import {
   CONTEXT_KIND_TOOL_OUTPUT,
@@ -25,6 +38,7 @@ import {
   toolContextSource,
   type ContextBuildInput,
 } from '@nsym/contract-executor';
+import { MODEL_CONTRACT, MODEL_PORT, type ModelEngine } from '@nsym/contract-model';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   isTerminalTaskStatus,
@@ -44,6 +58,7 @@ import {
   captureAllows,
   captureOf,
   narrowestCapture,
+  stableHash,
   stableJson,
   StoreError,
   type ContextItem,
@@ -52,6 +67,15 @@ import {
   type RuntimeContext,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import {
+  compareEvalCosts,
+  evaluateAnswerScorer,
+  scoreExact,
+  scoreRule,
+  scoreTokenOverlap,
+  scoreWithModelJudge,
+  type ModelJudgeInput,
+} from './scorers.js';
 import {
   checkErrorsHandled,
   checkGroundedNumbers,
@@ -64,9 +88,16 @@ import {
 export {
   checkErrorsHandled,
   checkGroundedNumbers,
+  compareEvalCosts,
+  evaluateAnswerScorer,
   extractNumericClaims,
   flattenSourceText,
   runDeterministicTurnChecks,
+  scoreExact,
+  scoreRule,
+  scoreTokenOverlap,
+  scoreWithModelJudge,
+  type ModelJudgeInput,
   type TurnCheckInput,
 };
 
@@ -92,6 +123,8 @@ interface StoredSuite {
   suite: string;
   cases: number;
   baselinePassed: number;
+  heldOut?: boolean;
+  description?: string;
   lastRun?: EvalSuiteSummary['lastRun'];
   createdAt: string;
 }
@@ -139,6 +172,7 @@ export interface ScoreOutcomeContext {
   readonly prompt?: string;
   readonly contextItems?: readonly ContextItem[];
   readonly recordedTools?: readonly RecordedToolCall[];
+  readonly baseline?: EvalOutcome;
 }
 
 /** Each expectation the outcome misses, in a sentence. Empty means the outcome passes. */
@@ -163,6 +197,35 @@ export function scoreOutcome(
   }
   if (expect.maxSteps !== undefined && outcome.steps > expect.maxSteps) {
     failures.push(`took ${outcome.steps} steps, at most ${expect.maxSteps} allowed`);
+  }
+  if (expect.maxCostUsd !== undefined && outcome.costUsd !== undefined && outcome.costUsd > expect.maxCostUsd) {
+    failures.push(`cost $${outcome.costUsd} exceeds maxCostUsd $${expect.maxCostUsd}`);
+  }
+  if (
+    expect.maxCostRatio !== undefined &&
+    context?.baseline?.costUsd !== undefined &&
+    context.baseline.costUsd > 0 &&
+    outcome.costUsd !== undefined &&
+    outcome.costUsd / context.baseline.costUsd > expect.maxCostRatio
+  ) {
+    failures.push(`cost ratio ${round(outcome.costUsd / context.baseline.costUsd)}x exceeds maxCostRatio ${expect.maxCostRatio}x`);
+  }
+  const baseTokens =
+    context?.baseline !== undefined && (context.baseline.inputTokens !== undefined || context.baseline.outputTokens !== undefined)
+      ? (context.baseline.inputTokens ?? 0) + (context.baseline.outputTokens ?? 0)
+      : undefined;
+  const candTokens =
+    outcome.inputTokens !== undefined || outcome.outputTokens !== undefined
+      ? (outcome.inputTokens ?? 0) + (outcome.outputTokens ?? 0)
+      : undefined;
+  if (
+    expect.maxTokenRatio !== undefined &&
+    baseTokens !== undefined &&
+    baseTokens > 0 &&
+    candTokens !== undefined &&
+    candTokens / baseTokens > expect.maxTokenRatio
+  ) {
+    failures.push(`token ratio ${round(candTokens / baseTokens)}x exceeds maxTokenRatio ${expect.maxTokenRatio}x`);
   }
   if (expect.requireGroundedNumbers !== undefined && expect.requireGroundedNumbers !== false) {
     const minRatio = typeof expect.requireGroundedNumbers === 'number' ? expect.requireGroundedNumbers : undefined;
@@ -197,18 +260,30 @@ function outcomeOf(task: TaskRecord, run: RunRecord | undefined): EvalOutcome {
       : task.structuredOutput !== undefined
         ? JSON.stringify(task.structuredOutput)
         : task.output;
+  const cp = run?.checkpoint;
+  const usage = cp?.usage;
   return {
     status: task.status,
     ...(task.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
     ...(output !== undefined ? { output } : {}),
-    steps: run?.checkpoint.step ?? 0,
+    steps: cp?.step ?? 0,
+    ...(usage !== undefined
+      ? {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          costUsd: usage.costUsd,
+          modelCalls: usage.modelCalls,
+        }
+      : {}),
+    ...(cp?.manifestId !== undefined ? { manifestId: cp.manifestId } : {}),
+    ...(cp?.agentDefId !== undefined ? { agentDefId: cp.agentDefId } : {}),
   };
 }
 
 export const evalsKit: KitDefinition = {
   manifest: EVALS_KIT,
   contracts: {
-    ports: [EVALS_CONTRACT, TASKS_CONTRACT, SECRETS_CONTRACT],
+    ports: [EVALS_CONTRACT, TASKS_CONTRACT, SECRETS_CONTRACT, DIAGNOSTICS_CONTRACT, MODEL_CONTRACT],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
     events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS],
   },
@@ -221,6 +296,12 @@ export const evalsKit: KitDefinition = {
     const liveReadsOnMiss = config.liveReadsOnMiss as boolean;
     const recordLiveCalls = config.recordLiveCalls as boolean;
     const recordingRetentionDays = config.recordingRetentionDays as number;
+    const judgeCooldownMs = config.judgeCooldownMs as number;
+    const maxJudgeCallsPerRun = config.maxJudgeCallsPerRun as number;
+    const judgeEstimatedCostPerCallUsd = config.judgeEstimatedCostPerCallUsd as number;
+    const costRegressionRatio = config.costRegressionRatio as number;
+    const autoCaptureScorerFeedback = config.autoCaptureScorerFeedback as boolean;
+    const judgeCache = new Map<string, { atMs: number; answerHash: string; result: EvalScorerResult }>();
 
     const redact = (ctx: RuntimeContext, text: string): string => {
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
@@ -347,17 +428,29 @@ export const evalsKit: KitDefinition = {
         ...input.expect,
       });
       const recordedTools = await recordedToolCalls(ctx, run.id);
-      const baselinePassed = scoreOutcome(expect, baseline, { prompt, contextItems, recordedTools }).length === 0;
+      const baselineDetFailures = scoreOutcome(expect, baseline, { prompt, contextItems, recordedTools });
+      let baselineScorerOk = true;
+      if (expect.scorer?.kind !== 'model-judge' && (expect.scorer !== undefined || expect.correction !== undefined)) {
+        const scorerRes = await evaluateAnswerScorer(ctx, { prompt, answer: baseline.output ?? '', expect });
+        if (scorerRes) baselineScorerOk = scorerRes.passed;
+      }
+      const baselinePassed = baselineDetFailures.length === 0 && baselineScorerOk;
       const id = `case:${input.suite}:${run.id}`;
       const store = handles.storeFor(ctx);
 
       for (let attempt = 1; ; attempt++) {
         const suiteDoc = await store.get<StoredSuite>(SUITES, input.suite);
+        if (suiteDoc && input.heldOut !== undefined && Boolean(suiteDoc.data.heldOut) !== input.heldOut) {
+          throw new Error(
+            `Suite "${input.suite}" already exists with heldOut=${Boolean(suiteDoc.data.heldOut)}; use configureSuite to change it.`
+          );
+        }
         const suite: StoredSuite = suiteDoc?.data ?? {
           kind: SUITE_KIND,
           suite: input.suite,
           cases: 0,
           baselinePassed: 0,
+          ...(input.heldOut === true ? { heldOut: true } : {}),
           createdAt: ctx.nowIso(),
         };
         const evalCase: EvalCase = {
@@ -406,12 +499,26 @@ export const evalsKit: KitDefinition = {
       }
     };
 
+    interface SuiteRunState {
+      readonly agentDefId?: string;
+      readonly maxJudgeCostUsd?: number;
+      judgeCallsUsed: number;
+      judgeCostUsed: number;
+      judgeSkippedCooldown: number;
+    }
+
     /** Replays one case once, as a new shadow task bound to the case's recording. */
-    const replay = async (shadow: RuntimeContext, evalCase: EvalCase, evalRunId: string): Promise<EvalAttempt> => {
+    const replay = async (
+      shadow: RuntimeContext,
+      evalCase: EvalCase,
+      evalRunId: string,
+      state: SuiteRunState
+    ): Promise<EvalAttempt> => {
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
       const task = await tasks.createTask(shadow, {
         prompt: evalCase.input.prompt,
         contextItems: evalCase.input.contextItems,
+        ...(state.agentDefId !== undefined ? { agentDefId: state.agentDefId } : {}),
         ...(evalCase.input.outputSchema !== undefined ? { outputSchema: evalCase.input.outputSchema } : {}),
       });
       const binding: EvalBinding = { taskId: task.id, caseId: evalCase.id, evalRunId };
@@ -446,31 +553,251 @@ export const evalsKit: KitDefinition = {
         prompt: evalCase.input.prompt,
         contextItems: evalCase.input.contextItems,
         recordedTools: evalCase.recordedTools,
+        baseline: evalCase.baseline,
       });
+      const deterministicPassed = failures.length === 0 && error === undefined;
+
+      let scorerResult: EvalScorerResult | undefined;
+      const needsScorer = evalCase.expect.scorer !== undefined || evalCase.expect.correction !== undefined;
+      if (needsScorer && error === undefined) {
+        const spec = evalCase.expect.scorer;
+        if (spec?.kind === 'model-judge') {
+          const threshold = spec.minScore ?? 0.85;
+          if (!deterministicPassed) {
+            scorerResult = {
+              kind: 'model-judge',
+              passed: false,
+              score: 0,
+              threshold,
+              rationale: 'Skipped model judge because deterministic checks failed.',
+            };
+          } else if (
+            state.judgeCallsUsed >= maxJudgeCallsPerRun ||
+            (state.maxJudgeCostUsd !== undefined && state.judgeCostUsed >= state.maxJudgeCostUsd)
+          ) {
+            scorerResult = {
+              kind: 'model-judge',
+              passed: false,
+              score: 0,
+              threshold,
+              rationale: 'Judge call cap or maxJudgeCostUsd budget reached.',
+              skipped: 'cost_cap',
+            };
+          } else {
+            const cacheKey = `${shadow.tenantId}:${evalCase.id}`;
+            const answerHash = stableHash(outcome.output ?? '');
+            const cached = judgeCache.get(cacheKey);
+            if (judgeCooldownMs > 0 && cached && shadow.nowMs() - cached.atMs < judgeCooldownMs) {
+              state.judgeSkippedCooldown++;
+              scorerResult =
+                cached.answerHash === answerHash
+                  ? { ...cached.result, skipped: 'cooldown', judgeCostUsd: 0 }
+                  : {
+                      kind: 'model-judge',
+                      passed: false,
+                      score: 0,
+                      threshold,
+                      rationale: 'Skipped model judge due to per-case cooldown.',
+                      skipped: 'cooldown',
+                      judgeCostUsd: 0,
+                    };
+            } else {
+              const model = handles.getPort<ModelEngine>(MODEL_PORT);
+              scorerResult = await evaluateAnswerScorer(
+                shadow,
+                { prompt: evalCase.input.prompt, answer: outcome.output ?? '', expect: evalCase.expect },
+                model
+              );
+              if (scorerResult && scorerResult.skipped !== 'no_model') {
+                state.judgeCallsUsed++;
+                state.judgeCostUsed += scorerResult.judgeCostUsd ?? 0;
+                if (judgeCooldownMs > 0) {
+                  judgeCache.set(cacheKey, { atMs: shadow.nowMs(), answerHash, result: scorerResult });
+                }
+              }
+            }
+          }
+        } else {
+          scorerResult = await evaluateAnswerScorer(shadow, {
+            prompt: evalCase.input.prompt,
+            answer: outcome.output ?? '',
+            expect: evalCase.expect,
+          });
+        }
+        if (scorerResult && !scorerResult.passed) {
+          failures.push(`scorer (${scorerResult.kind}): ${scorerResult.rationale}`);
+        }
+      }
+
+      const passed = deterministicPassed && (scorerResult?.passed ?? true);
       return {
         taskId: task.id,
         ...(run !== undefined ? { runId: run.id } : {}),
         outcome,
-        passed: failures.length === 0 && error === undefined,
+        passed,
+        deterministicPassed,
+        ...(scorerResult !== undefined ? { scorerResult } : {}),
         failures,
         ...(error !== undefined ? { error } : {}),
       };
     };
+
+    const toSuiteSummary = (data: StoredSuite): EvalSuiteSummary => ({
+      suite: data.suite,
+      cases: data.cases,
+      baselinePassed: data.baselinePassed,
+      ...(data.heldOut !== undefined ? { heldOut: data.heldOut } : {}),
+      ...(data.description !== undefined ? { description: data.description } : {}),
+      ...(data.lastRun !== undefined ? { lastRun: data.lastRun } : {}),
+    });
 
     const port: EvalsPort = {
       captureCase,
 
       async listSuites(ctx) {
         const docs = await handles.storeFor(ctx).query<StoredSuite>(SUITES, { index: 'by_kind', values: [SUITE_KIND] });
-        return docs.map(({ data }) => ({
-          suite: data.suite,
-          cases: data.cases,
-          baselinePassed: data.baselinePassed,
-          ...(data.lastRun !== undefined ? { lastRun: data.lastRun } : {}),
-        }));
+        return docs.map(({ data }) => toSuiteSummary(data));
       },
 
       listCases,
+
+      async configureSuite(ctx, suite, input: ConfigureSuiteInput) {
+        if (!SUITE_NAME.test(suite)) {
+          throw new Error(`Suite name "${suite}" must be 1-64 letters, digits, ".", "_" or "-".`);
+        }
+        const store = handles.storeFor(ctx);
+        for (let attempt = 1; ; attempt++) {
+          const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
+          const current: StoredSuite = suiteDoc?.data ?? {
+            kind: SUITE_KIND,
+            suite,
+            cases: 0,
+            baselinePassed: 0,
+            createdAt: ctx.nowIso(),
+          };
+          const next: StoredSuite = {
+            ...current,
+            ...(input.heldOut !== undefined ? { heldOut: input.heldOut } : {}),
+            ...(input.description !== undefined ? { description: redactValue(ctx, input.description) } : {}),
+          };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: SUITES,
+                  id: suite,
+                  data: next as unknown as Record<string, unknown>,
+                  expectedVersion: suiteDoc?.version ?? 0,
+                },
+              ],
+            });
+            return toSuiteSummary(next);
+          } catch (err) {
+            if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+          }
+        }
+      },
+
+      async previewSuiteCost(ctx, suite, options = {}): Promise<EvalCostPreview> {
+        const cases = await listCases(ctx, suite);
+        if (cases.length === 0) throw new Error(`Suite "${suite}" has no cases.`);
+        const rawRepeats = options.repeats ?? 1;
+        if (typeof rawRepeats !== 'number' || !Number.isFinite(rawRepeats) || rawRepeats < 1) {
+          throw new Error(`previewSuiteCost repeats must be a positive finite number, got ${rawRepeats}.`);
+        }
+        const repeats = Math.min(Math.max(1, Math.floor(rawRepeats)), maxRepeats);
+        const totalReplays = cases.length * repeats;
+        const estimatedReplayCostUsd = round(cases.reduce((sum, c) => sum + (c.baseline.costUsd ?? 0), 0) * repeats);
+        const judgeCases = cases.filter((c) => c.expect.scorer?.kind === 'model-judge').length;
+        const estimatedJudgeCalls = Math.min(judgeCases * repeats, maxJudgeCallsPerRun);
+        const estimatedJudgeCostUsd = round(estimatedJudgeCalls * judgeEstimatedCostPerCallUsd);
+        return {
+          suite,
+          cases: cases.length,
+          repeats,
+          totalReplays,
+          estimatedReplayCostUsd,
+          estimatedJudgeCalls,
+          estimatedJudgeCostUsd,
+          totalEstimatedCostUsd: round(estimatedReplayCostUsd + estimatedJudgeCostUsd),
+        };
+      },
+
+      async scoreSessionSignals(ctx, sessionId): Promise<ImplicitSessionSignalResult> {
+        const diagnostics = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) {
+          throw new Error('scoreSessionSignals requires diagnostics@1.');
+        }
+        const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+        const session = await diagnostics.getSession(ctx, sessionId);
+        if (!session) {
+          return { sessionId, signalsDetected: [], recordedFeedbackIds: [] };
+        }
+        const summaries = (
+          await Promise.all(session.runIds.map((id) => diagnostics.getRun(ctx, id)))
+        )
+          .filter((s): s is NonNullable<typeof s> => s !== undefined)
+          .sort((a, b) => a.firstEventAt.localeCompare(b.firstEventAt));
+
+        const seenPrompts = new Map<string, string>();
+        const detectedMap = new Map<string, { runId: string; reasons: string[]; labels: Set<string> }>();
+        const addSignal = (runId: string, reason: string, labels: readonly string[]) => {
+          let entry = detectedMap.get(runId);
+          if (!entry) {
+            entry = { runId, reasons: [], labels: new Set(['implicit']) };
+            detectedMap.set(runId, entry);
+          }
+          if (!entry.reasons.includes(reason)) entry.reasons.push(reason);
+          for (const l of labels) entry.labels.add(l);
+        };
+
+        for (const summary of summaries) {
+          if (summary.status === 'failed' || summary.status === 'blocked_output' || summary.status === 'halted') {
+            addSignal(
+              summary.runId,
+              `Run ended "${summary.status}"${summary.haltCode ? ` (${summary.haltCode})` : ''}.`,
+              [summary.category]
+            );
+          }
+          if (summary.taskId) {
+            const task = await tasks.getTask(ctx, summary.taskId);
+            if (task) {
+              const norm = task.prompt.trim().toLowerCase().replace(/\s+/g, ' ');
+              const earlierRunId = seenPrompts.get(norm);
+              if (earlierRunId !== undefined && earlierRunId !== summary.runId) {
+                addSignal(
+                  earlierRunId,
+                  'Prompt was repeated later in the same session.',
+                  ['re-asked-question']
+                );
+              }
+              seenPrompts.set(norm, summary.runId);
+            }
+          }
+        }
+
+        const signalsDetected: Array<{ runId: string; reason: string; labels: readonly string[] }> = [];
+        const recordedFeedbackIds: string[] = [];
+        for (const entry of detectedMap.values()) {
+          const existingFeedback = await diagnostics.listFeedback(ctx, entry.runId);
+          if (existingFeedback.some((fb) => fb.source === 'scorer' && fb.labels.includes('implicit'))) {
+            continue;
+          }
+          const reason = entry.reasons.join(' ');
+          const labels = [...entry.labels];
+          const rec = await diagnostics.recordFeedback(ctx, {
+            runId: entry.runId,
+            rating: 'down',
+            source: 'scorer',
+            comment: reason,
+            labels,
+          });
+          signalsDetected.push({ runId: entry.runId, reason, labels });
+          recordedFeedbackIds.push(rec.id);
+        }
+        return { sessionId, signalsDetected, recordedFeedbackIds };
+      },
 
       async runSuite(ctx, suite, options = {}) {
         const cases = await listCases(ctx, suite);
@@ -479,6 +806,10 @@ export const evalsKit: KitDefinition = {
         if (typeof rawRepeats !== 'number' || !Number.isFinite(rawRepeats) || rawRepeats < 1) {
           throw new Error(`runSuite repeats must be a positive finite number, got ${rawRepeats}.`);
         }
+        const ratioThreshold = options.costIncreaseThresholdRatio ?? costRegressionRatio;
+        if (typeof ratioThreshold !== 'number' || !Number.isFinite(ratioThreshold) || ratioThreshold < 1) {
+          throw new Error(`costIncreaseThresholdRatio must be >= 1, got ${ratioThreshold}.`);
+        }
         const repeats = Math.min(Math.max(1, Math.floor(rawRepeats)), maxRepeats);
         const evalRunId = ctx.nextId('evalrun');
         const startedAt = ctx.nowIso();
@@ -486,12 +817,30 @@ export const evalsKit: KitDefinition = {
         // the replay commits says it was a shadow run (diagnostics leaves those out of live reports).
         const shadow: RuntimeContext = { ...ctx, mode: 'shadow' };
 
+        const store = handles.storeFor(ctx);
+        const suiteDocInitial = await store.get<StoredSuite>(SUITES, suite);
+        const heldOut = suiteDocInitial?.data.heldOut === true;
+        const runState: SuiteRunState = {
+          ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(options.maxJudgeCostUsd !== undefined ? { maxJudgeCostUsd: options.maxJudgeCostUsd } : {}),
+          judgeCallsUsed: 0,
+          judgeCostUsed: 0,
+          judgeSkippedCooldown: 0,
+        };
+
         const results: EvalCaseResult[] = [];
         for (const evalCase of cases) {
           const attempts: EvalAttempt[] = [];
-          for (let i = 0; i < repeats; i++) attempts.push(await replay(shadow, evalCase, evalRunId));
+          for (let i = 0; i < repeats; i++) attempts.push(await replay(shadow, evalCase, evalRunId, runState));
           const passed = attempts.filter((a) => a.passed).length;
           const passedAll = passed === attempts.length;
+          const detPassed = attempts.filter((a) => a.deterministicPassed !== false).length;
+          const scoredAttempts = attempts.filter((a) => a.scorerResult !== undefined);
+          const costComparison = compareEvalCosts(
+            attempts.map(() => evalCase.baseline),
+            attempts.map((a) => a.outcome),
+            ratioThreshold
+          );
           results.push({
             caseId: evalCase.id,
             name: evalCase.name,
@@ -500,11 +849,42 @@ export const evalsKit: KitDefinition = {
             passRate: round(passed / attempts.length),
             passedAll,
             verdict: verdictOf(evalCase.baselinePassed, passedAll),
+            deterministicPassRate: round(detPassed / attempts.length),
+            ...(scoredAttempts.length > 0
+              ? {
+                  scoredPassRate: round(
+                    scoredAttempts.filter((a) => a.scorerResult!.passed).length / scoredAttempts.length
+                  ),
+                }
+              : {}),
+            costComparison,
           });
         }
 
-        const attemptCount = results.reduce((n, r) => n + r.attempts.length, 0);
-        const passedAttempts = results.reduce((n, r) => n + r.attempts.filter((a) => a.passed).length, 0);
+        const allAttempts = results.flatMap((r) => r.attempts);
+        const attemptCount = allAttempts.length;
+        const passedAttempts = allAttempts.filter((a) => a.passed).length;
+        const detPassedAttempts = allAttempts.filter((a) => a.deterministicPassed !== false).length;
+        const allScoredAttempts = allAttempts.filter((a) => a.scorerResult !== undefined);
+        const deterministicPassRate = round(detPassedAttempts / attemptCount);
+        const scoredPassRate =
+          allScoredAttempts.length > 0
+            ? round(allScoredAttempts.filter((a) => a.scorerResult!.passed).length / allScoredAttempts.length)
+            : undefined;
+        const costSummary = compareEvalCosts(
+          cases.map((c) => c.baseline),
+          allAttempts.map((a) => a.outcome),
+          ratioThreshold
+        );
+        const costRegressed = costSummary.moreExpensive || results.some((r) => r.costComparison?.moreExpensive === true);
+        const manifestIds = [
+          ...new Set(
+            allAttempts
+              .map((a) => a.outcome.manifestId)
+              .filter((m): m is string => typeof m === 'string' && m.length > 0)
+          ),
+        ];
+
         const report: EvalRunReport = {
           id: evalRunId,
           suite,
@@ -516,7 +896,22 @@ export const evalsKit: KitDefinition = {
           passAllRate: round(results.filter((r) => r.passedAll).length / results.length),
           fixed: results.filter((r) => r.verdict === 'fixed').length,
           regressed: results.filter((r) => r.verdict === 'regressed').length,
+          heldOut,
+          ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(manifestIds.length > 0 ? { manifestIds } : {}),
+          deterministicPassRate,
+          ...(scoredPassRate !== undefined ? { scoredPassRate } : {}),
+          costSummary,
+          costRegressed,
+          judgeCalls: runState.judgeCallsUsed,
+          judgeSkippedCooldown: runState.judgeSkippedCooldown,
+          judgeCostUsd: round(runState.judgeCostUsed),
         };
+        const hasCostMetrics =
+          costSummary.baselineCostUsd > 0 ||
+          costSummary.candidateCostUsd > 0 ||
+          costSummary.baselineTokens > 0 ||
+          costSummary.candidateTokens > 0;
         const payload: EvalCompletedPayload = {
           evalRunId,
           suite,
@@ -525,9 +920,13 @@ export const evalsKit: KitDefinition = {
           passAllRate: report.passAllRate,
           regressed: report.regressed,
           fixed: report.fixed,
+          ...(heldOut ? { heldOut: true } : {}),
+          ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(manifestIds.length > 0 ? { manifestIds } : {}),
+          ...(scoredPassRate !== undefined ? { deterministicPassRate, scoredPassRate } : {}),
+          ...((hasCostMetrics || costRegressed) ? { costSummary, costRegressed } : {}),
         };
 
-        const store = handles.storeFor(ctx);
         for (let attempt = 1; ; attempt++) {
           const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
           if (!suiteDoc) throw new Error(`Suite "${suite}" disappeared during its run.`);
@@ -734,6 +1133,10 @@ export const evalsKit: KitDefinition = {
           if (!captureAllows(captureOf(ctx), 'content')) return;
           const p = (ev.payload ?? {}) as Partial<FeedbackRecordedPayload>;
           if (p.rating !== 'down' || p.runId === undefined) return;
+          if (p.source === 'scorer' && !autoCaptureScorerFeedback) return;
+          // Held-out suites must never be polluted by continuous auto-capture from production feedback.
+          const targetSuite = await handles.storeFor(ctx).get<StoredSuite>(SUITES, autoCaptureSuite);
+          if (targetSuite?.data.heldOut === true) return;
           try {
             // A run rated down may still have completed: the answer a person rejected must not come
             // back, so the recorded baseline fails its own case and a replay passes only by changing it.
@@ -746,11 +1149,28 @@ export const evalsKit: KitDefinition = {
                 : task?.structuredOutput !== undefined
                   ? JSON.stringify(task.structuredOutput)
                   : undefined;
+            let correction: string | undefined;
+            if (p.hasCorrection) {
+              const diagnostics = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+              if (diagnostics) {
+                const records = await diagnostics.listFeedback(ctx, p.runId);
+                const match = p.feedbackId ? records.find((r) => r.id === p.feedbackId) : records.at(-1);
+                if (match?.correction !== undefined && match.correction.trim().length > 0) {
+                  correction = match.correction;
+                }
+              }
+            }
+            const expect: EvalExpectation = {
+              ...(rejected !== undefined && rejected.trim() !== '' ? { outputExcludes: [rejected] } : {}),
+              ...(correction !== undefined
+                ? { correction, scorer: { kind: 'token-overlap', minScore: 0.7 } }
+                : {}),
+            };
             await captureCase(ctx, {
               suite: autoCaptureSuite,
               runId: p.runId,
               ...(p.feedbackId !== undefined ? { name: `rated down (${p.feedbackId})` } : {}),
-              ...(rejected !== undefined && rejected.trim() !== '' ? { expect: { outputExcludes: [rejected] } } : {}),
+              ...(Object.keys(expect).length > 0 ? { expect } : {}),
             });
           } catch (err) {
             const code = (err as { code?: unknown }).code;
