@@ -23,5 +23,5 @@
       }
     }
   },
-  "description": "Local full-text index engine (FTS5-capable Node or local FTS driver)."
+  "description": "Durable local full-text index engine backed by node:sqlite WAL inverted index."
 }

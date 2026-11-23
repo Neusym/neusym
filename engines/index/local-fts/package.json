@@ -2,12 +2,18 @@
   "name": "@nsym/engine-index-local-fts",
   "version": "0.1.0",
   "type": "module",
-  "description": "Local full-text index engine (FTS5-capable Node or local FTS driver).",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "description": "Durable local full-text index engine backed by node:sqlite WAL inverted index.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-index": "^0.1.0"
   },
   "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
     "./engine.json": "./engine.json"
   }
 }

@@ -270,6 +270,9 @@
     },
     {
       "path": "./contracts/index"
+    },
+    {
+      "path": "./engines/index/local-fts"
     }
   ]
 }
