@@ -36,6 +36,15 @@ export const ontologyKit: KitDefinition = {
           if (terms.length === 0) return { decision: 'abstain' };
           const content = input?.content;
           if (!content || typeof content !== 'object' || Array.isArray(content)) {
+            // review #81: under strict typing a fact must be content that can declare its type.
+            // Episodes and preferences are free-form by nature and pass.
+            if (strictEntityTypes && (input?.kind ?? 'fact') === 'fact') {
+              return {
+                decision: 'deny',
+                code: 'ONTOLOGY_MISSING_TERM',
+                reason: `Fact claim "${input?.claimId}" must be an object declaring an ontology entityType or term.`,
+              };
+            }
             return { decision: 'abstain' };
           }
           const rec = content as Record<string, unknown>;

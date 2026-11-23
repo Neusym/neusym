@@ -58,6 +58,19 @@ describe('@nsym/kit-ontology (standalone isolation)', () => {
       assert.equal(badStatus.decision, 'deny');
       assert.equal(badStatus.code, 'ONTOLOGY_INVALID_STATUS');
 
+      // review #81: strict typing refuses a fact whose content cannot declare a type at all.
+      for (const content of ['a plain string', 42, ['WO']]) {
+        const untyped = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, { claimId: 'c-raw', source: 'run-1', content });
+        assert.equal(untyped.code, 'ONTOLOGY_MISSING_TERM', JSON.stringify(content));
+        const fact = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, { claimId: 'c-raw', kind: 'fact', source: 'run-1', content });
+        assert.equal(fact.code, 'ONTOLOGY_MISSING_TERM', JSON.stringify(content));
+      }
+      // Free-form episodes and preferences pass.
+      for (const kind of ['episode', 'preference'] as const) {
+        const freeForm = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, { claimId: 'c-ep', kind, source: 'run-1', content: 'Ran the check.' });
+        assert.equal(freeForm.decision, 'allow', kind);
+      }
+
       const valid = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
         claimId: 'c4',
         source: 'run-1',
