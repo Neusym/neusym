@@ -334,6 +334,36 @@ export function buildIndexContractCases(
         }),
     },
     {
+      name: 'scores from the documents the caller can see, so hidden documents never shift a score (review #41)',
+      run: () =>
+        withFixture(async ({ index }) => {
+          const reader: IndexScopeFilter = { actorId: 'reader', activeScopeIds: [], revoked: false };
+          await index.upsert([
+            { id: 'pub-1', tenantId: 'tenant-a', kind: 'chunk', text: 'merger timeline for the quarter' },
+            { id: 'pub-2', tenantId: 'tenant-a', kind: 'chunk', text: 'office move schedule' },
+          ]);
+          const before = await index.search({ tenantId: 'tenant-a', query: 'merger', scope: reader });
+          assert.equal(before.length, 1);
+
+          // A document the reader cannot see, full of the query term, must not change the reader's score.
+          await index.upsert([
+            {
+              id: 'secret-1',
+              tenantId: 'tenant-a',
+              kind: 'chunk',
+              text: 'merger merger merger acquisition target merger',
+              allowedScopes: ['sc:deal-room'],
+            },
+          ]);
+          const after = await index.search({ tenantId: 'tenant-a', query: 'merger', scope: reader });
+          assert.deepEqual(
+            after.map((h) => h.id),
+            ['pub-1']
+          );
+          assert.equal(after[0]!.score, before[0]!.score);
+        }),
+    },
+    {
       name: 'enforces fail-closed scope-filter (revoked, allowedScopes, requiredScopeSets, allowedActors)',
       run: () =>
         withFixture(async ({ index }) => {
