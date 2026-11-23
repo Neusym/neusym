@@ -1,5 +1,6 @@
 import {
   MODEL_CONTRACT,
+  type ModelDescriptor,
   type ModelEngine,
   type ModelPrices,
   type ModelRequest,
@@ -18,12 +19,17 @@ export type ScriptedTurn =
 /** What the scripted model says its tokens cost: the same for every model, or per model id. */
 export type ScriptedPrices = ModelPrices | ((modelId: string | undefined) => ModelPrices | undefined);
 
+/** Optional model metadata returned by `describeModel`. */
+export type ScriptedDescriptors = ModelDescriptor | ((modelId: string | undefined) => ModelDescriptor | undefined);
+
 export interface ScriptedModelOptions {
   modelId?: string;
   turns?: readonly ScriptedTurn[];
   defaultUsage?: ModelUsage;
   /** Answers `pricing` (scripted turns still say their own `usage`); without it prices are unknown. */
   prices?: ScriptedPrices;
+  /** Answers `describeModel`; without it descriptor is `undefined`. */
+  descriptors?: ScriptedDescriptors;
 }
 
 const DEFAULT_USAGE: ModelUsage = {
@@ -51,6 +57,7 @@ export class ScriptedModel implements ModelEngine {
   private readonly queue: ScriptedTurn[];
   private readonly history: RecordedModelCall[] = [];
   private readonly prices: ScriptedPrices | undefined;
+  private readonly descriptors: ScriptedDescriptors | undefined;
   private calls = 0;
 
   constructor(options: ScriptedModelOptions = {}) {
@@ -58,11 +65,17 @@ export class ScriptedModel implements ModelEngine {
     this.defaultUsage = options.defaultUsage ?? DEFAULT_USAGE;
     this.queue = [...(options.turns ?? [])];
     this.prices = options.prices;
+    this.descriptors = options.descriptors;
   }
 
   async pricing(_ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined> {
     const prices = typeof this.prices === 'function' ? this.prices(modelId) : this.prices;
     return prices === undefined ? undefined : { ...prices };
+  }
+
+  async describeModel(_ctx: RuntimeContext, modelId?: string): Promise<ModelDescriptor | undefined> {
+    const desc = typeof this.descriptors === 'function' ? this.descriptors(modelId) : this.descriptors;
+    return desc === undefined ? undefined : structuredClone(desc);
   }
 
   enqueue(...turns: ScriptedTurn[]): void {
@@ -97,9 +110,11 @@ export class ScriptedModel implements ModelEngine {
       };
     }
 
+    // AbortSignal is not structured-cloneable; omit it when recording call history.
+    const { signal: _signal, ...cloneableRequest } = request;
     this.history.push({
       callIndex,
-      request: structuredClone(request),
+      request: structuredClone(cloneableRequest),
       tenantId: ctx.tenantId,
       traceId: ctx.traceId,
       response: structuredClone(response),
@@ -122,6 +137,7 @@ export const scriptedModelEngine: EngineDefinition<ScriptedModel> = {
       turns: env.runtime?.turns as readonly ScriptedTurn[] | undefined,
       defaultUsage: env.runtime?.defaultUsage as ModelUsage | undefined,
       prices: env.runtime?.prices as ScriptedPrices | undefined,
+      descriptors: env.runtime?.descriptors as ScriptedDescriptors | undefined,
     });
   },
 };

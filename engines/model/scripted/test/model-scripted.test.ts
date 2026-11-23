@@ -61,4 +61,24 @@ describe('@nsym/engine-model-scripted (contract suite)', () => {
       /exhausted/i
     );
   });
+
+  it('handles non-cloneable AbortSignal on requests and supports describeModel', async () => {
+    const ac = new AbortController();
+    const model = createScriptedModel({
+      turns: [{ text: 'ok' }],
+      descriptors: {
+        modelId: 'scripted-v1',
+        provider: 'scripted',
+        contextWindow: 32_000,
+        capabilities: { supportsToolsWithJsonSchema: false },
+      },
+    });
+    const ctx = makeCtx();
+    const res = await model.propose({ messages: [{ role: 'user', content: 'hi' }], signal: ac.signal }, ctx);
+    assert.equal(res.text, 'ok');
+    assert.equal(model.getCalls().length, 1);
+    const desc = await model.describeModel(ctx);
+    assert.equal(desc?.contextWindow, 32_000);
+    assert.equal(desc?.capabilities?.supportsToolsWithJsonSchema, false);
+  });
 });
