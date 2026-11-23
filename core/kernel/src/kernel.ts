@@ -221,8 +221,14 @@ export const DEFAULT_DELIVERY_RETRY: Readonly<Required<DeliveryRetryOptions>> = 
 function leftWorkBehind(report: BusDeliveryReport | undefined, threw: boolean): boolean {
   if (threw) return true;
   if (!report) return false;
-  // A failure that was not dead-lettered holds its consumer on that event until it is retried.
-  return report.roundLimitReached === true || (report.failures ?? []).some((f) => !f.deadLettered);
+  // A failure that was not dead-lettered holds its consumer on that event until it is retried. A
+  // delivery that yielded to another bus on the same store is retried too (review #30): if that bus
+  // stops, nothing else would deliver the tenant's events.
+  return (
+    report.roundLimitReached === true ||
+    report.yielded === true ||
+    (report.failures ?? []).some((f) => !f.deadLettered)
+  );
 }
 
 function resolveDeliveryRetry(retry: DeliveryRetryOptions | undefined): Required<DeliveryRetryOptions> {
