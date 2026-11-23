@@ -87,4 +87,48 @@ describe('@nsym/kit-action-gate (standalone isolation & grants@1 contract)', () 
       await h.stop();
     }
   });
+
+  it('holds a commit with no usable grant for approval, and still denies one whose grant was revoked', async () => {
+    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const pay = { toolName: 'bank.send_payment', effect: 'commit' as const, args: { to: 'acme', amount: 120 } };
+
+      // No grant yet: an approval issues it, so the action waits instead of being denied.
+      const noGrant = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay);
+      assert.equal(noGrant.decision, 'require_approval');
+      assert.equal(noGrant.code, 'GRANT_REQUIRED');
+
+      // The single-use grant an approval issues allows the call once; after that a new approval is needed.
+      const grant = await grants.issueGrant(ctx, {
+        policyVersion: 'approval-v1',
+        actorId: 'agent-1',
+        tools: ['bank.send_payment'],
+        effects: ['commit'],
+        maxUses: 1,
+      });
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay)).decision, 'allow');
+      const spent = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay);
+      assert.equal(spent.decision, 'require_approval');
+      assert.equal(spent.code, 'GRANT_EXPIRED');
+
+      // A revoked grant is a decision against the action, not a missing approval.
+      const refund = { toolName: 'bank.refund', effect: 'commit' as const, args: { to: 'acme', amount: 40 } };
+      const refundGrant = await grants.issueGrant(ctx, {
+        policyVersion: 'approval-v1',
+        actorId: 'agent-1',
+        tools: ['bank.refund'],
+        effects: ['commit'],
+        maxUses: 1,
+      });
+      await grants.revokeGrant(ctx, refundGrant.id, 'approval went stale');
+      const revoked = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, refund);
+      assert.equal(revoked.decision, 'deny');
+      assert.equal(revoked.code, 'GRANT_REVOKED');
+      assert.ok(grant.id !== refundGrant.id);
+    } finally {
+      await h.stop();
+    }
+  });
 });

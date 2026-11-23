@@ -379,6 +379,20 @@ export const actionGateKit: KitDefinition = {
             }
           }
 
+          // A commit is authorized by a person: its grant is the single-use one an approval issues. With
+          // no grant to use yet (none, or only spent or expired ones), the action waits for an approval
+          // instead of being denied for a grant nothing else can issue. A revoked grant, or one bound to
+          // a goal that is no longer active or was revised, still denies.
+          if (proposal.effect === 'commit' && !sawRevoked && !sawInactiveGoal && !sawStaleGoal) {
+            return {
+              decision: 'require_approval',
+              code: sawExpiredOrUsed ? 'GRANT_EXPIRED' : 'GRANT_REQUIRED',
+              reason: sawExpiredOrUsed
+                ? `Grant "${sawExpiredOrUsed.id}" for commit action "${proposal.toolName}" is spent or expired; a new approval issues the next one.`
+                : `Commit action "${proposal.toolName}" needs an approval, which issues its single-use grant.`,
+            };
+          }
+
           if (sawInactiveGoal) {
             return {
               decision: 'deny',
