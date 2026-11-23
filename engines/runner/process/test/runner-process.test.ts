@@ -163,4 +163,30 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('review #36/#43: oversized files are truncated without being read, and non-finite limits fall back', async () => {
+    const runner = createProcessRunnerEngine({ testOnly: true, maxPatchFileBytes: 16 });
+    const res = await runner.exec({
+      command: process.execPath,
+      args: [
+        '-e',
+        // A sparse file past what readFileSync can load, a changed oversized file, and a small one.
+        'const fs=require("node:fs"); fs.writeFileSync("huge.bin",""); fs.truncateSync("huge.bin", 2**31+1);' +
+          ' fs.writeFileSync("edited.txt","z".repeat(64)); fs.writeFileSync("small.txt","ok");' +
+          ' process.stdout.write("x".repeat(300000));',
+      ],
+      files: { 'kept.txt': 'x'.repeat(64), 'edited.txt': 'y'.repeat(64) },
+      extractPatch: true,
+      maxOutputBytes: Number.NaN,
+    });
+    assert.equal(res.exitCode, 0);
+    assert.deepEqual(
+      res.patches?.map((p) => `${p.kind}:${p.path}`),
+      ['added:small.txt']
+    );
+    assert.equal(res.patchesTruncated, true);
+    // NaN no longer disables the output bound.
+    assert.equal(res.stdoutTruncated, true);
+    assert.ok(res.stdout.length < 300000);
+  });
 });

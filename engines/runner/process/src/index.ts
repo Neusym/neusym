@@ -1,16 +1,22 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  closeSync,
+  constants as fsConstants,
   existsSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readdirSync,
   readFileSync,
+  readSync,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
+  type Stats,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
@@ -48,6 +54,10 @@ export interface ProcessRunnerOptions {
   maxPatchTotalBytes?: number;
   allowedMountRoots?: readonly string[];
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
 }
 
 function sha256(buf: Buffer): string {
@@ -165,6 +175,47 @@ function hasIgnoredSegment(
   return false;
 }
 
+/** Files larger than this are never hashed for patch extraction; a change to one is reported as truncated. */
+const MAX_PATCH_HASH_SCAN_BYTES = 268_435_456;
+const PATCH_HASH_CHUNK_BYTES = 1_048_576;
+
+/**
+ * Reads a workspace file that `lstat` reported as `st`, for patch extraction. It never follows a
+ * symlink swapped in after the `lstat` (O_NOFOLLOW, then the same device and inode), and never
+ * loads more than `maxBytes`: a larger file is hashed in chunks (up to MAX_PATCH_HASH_SCAN_BYTES)
+ * so an unchanged one is still recognised. Returns `undefined` when the path no longer names that
+ * file; `hash` is absent when the file is too large to hash.
+ */
+function readPatchFile(
+  full: string,
+  st: Stats,
+  maxBytes: number
+): { readonly hash?: string; readonly content?: Buffer } | undefined {
+  let fd: number;
+  try {
+    fd = openSync(full, fsConstants.O_RDONLY | (fsConstants.O_NOFOLLOW ?? 0));
+  } catch {
+    return undefined;
+  }
+  try {
+    const fst = fstatSync(fd);
+    if (!fst.isFile() || fst.ino !== st.ino || fst.dev !== st.dev) return undefined;
+    if (fst.size <= maxBytes) {
+      const content = readFileSync(fd);
+      return content.byteLength <= maxBytes ? { hash: sha256(content), content } : { hash: sha256(content) };
+    }
+    if (fst.size > MAX_PATCH_HASH_SCAN_BYTES) return {};
+    const hash = createHash('sha256');
+    const chunk = Buffer.allocUnsafe(PATCH_HASH_CHUNK_BYTES);
+    for (let n = readSync(fd, chunk, 0, chunk.length, null); n > 0; n = readSync(fd, chunk, 0, chunk.length, null)) {
+      hash.update(chunk.subarray(0, n));
+    }
+    return { hash: hash.digest('hex') };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function collectPatchDiff(options: {
   workDir: string;
   baselineHashes: ReadonlyMap<string, string>;
@@ -194,12 +245,17 @@ function collectPatchDiff(options: {
       } else if (st.isFile()) {
         seenFiles.add(rel);
         const prevHash = baselineHashes.get(rel);
-        const buf = readFileSync(full);
-        const currHash = sha256(buf);
-        if (prevHash !== undefined && currHash === prevHash) {
+        // A new file over the per-file limit is never read (review #36).
+        if (prevHash === undefined && st.size > maxPatchFileBytes) {
+          budget.truncated = true;
           continue;
         }
-        if (buf.byteLength > maxPatchFileBytes || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
+        const read = readPatchFile(full, st, maxPatchFileBytes);
+        if (read?.hash !== undefined && prevHash !== undefined && read.hash === prevHash) {
+          continue;
+        }
+        const buf = read?.content;
+        if (buf === undefined || budget.usedBytes + buf.byteLength > maxPatchTotalBytes) {
           budget.truncated = true;
           continue;
         }
@@ -289,8 +345,12 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
       registerMounts(wsSpec?.mounts, false);
       registerMounts(request.mounts, true);
 
-      const timeoutMs = Math.max(1, Math.min(request.timeoutMs ?? DEFAULT_TIMEOUT_MS, maxTimeoutMs));
-      const maxOutputBytes = Math.max(0, request.maxOutputBytes ?? DEFAULT_MAX_OUTPUT_BYTES);
+      // A non-finite limit (NaN, Infinity) falls back to the default instead of disabling it (review #43).
+      const timeoutMs = Math.max(
+        1,
+        Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+      );
+      const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
       const workDir = mkdtempSync(join(tmpdir(), 'nsym-proc-run-'));
       const startedMs = Date.now();
 
@@ -428,7 +488,10 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           });
         });
 
-        const patchResult = request.extractPatch
+        // A timed-out run's workspace is not trusted for patches: descendants of the killed child
+        // may still be writing to it (review #35, #38).
+        const patchResult =
+          request.extractPatch && !outcome.timedOut
           ? collectPatchDiff({
               workDir,
               baselineHashes,
