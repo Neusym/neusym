@@ -27,13 +27,16 @@ import diagnosticsKit from '@nsym/kit-diagnostics';
 import goalsKit from '@nsym/kit-goals';
 import operationJournalKit from '@nsym/kit-operation-journal';
 import validatorsKit from '@nsym/kit-validators';
-import type { EngineDefinition } from '@nsym/sdk';
+import rulesKit from '@nsym/kit-rules';
+import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
 import { createBaseplateHarness } from '@nsym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 const SECRET = 'payout-token-4f9c2e';
 
-async function bootCommit() {
+async function bootCommit(
+  opts: { kits?: readonly KitDefinition[]; kitConfigs?: Readonly<Record<string, Record<string, unknown>>> } = {}
+) {
   const h = await createBaseplateHarness({
     level: 'commit',
     kits: [
@@ -47,7 +50,9 @@ async function bootCommit() {
       operationJournalKit,
       auditLedgerKit,
       approvalsKit,
+      ...(opts.kits ?? []),
     ],
+    ...(opts.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
     engineDefinitions: new Map<string, EngineDefinition>([
       ['store', memoryStoreEngine],
       ['bus', inprocBusEngine],
@@ -177,6 +182,52 @@ describe('Review 2026-11-23 · approval and grant binding (Lane E)', () => {
       const stale = await tools.invoke(ctx, { ...call, goalRevision: 1 });
       assert.equal(stale.status, 'denied');
       assert.equal(sent.length, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #60: a rules-kit require_approval is satisfied once a person approves the call', async () => {
+    const { h, tools, sent, approvals, agent, approver } = await bootCommit({
+      kits: [rulesKit],
+      kitConfigs: {
+        rules: {
+          tables: [
+            {
+              id: 'payouts',
+              domain: 'finance',
+              rules: [
+                {
+                  id: 'large-payout',
+                  point: 'action.authorize',
+                  decision: 'require_approval',
+                  code: 'LARGE_PAYOUT',
+                  reason: 'Payouts over 100 need a person.',
+                  when: { toolName: 'payout.send', argGt: { amount: 100 } },
+                },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const ctx = agent('task-1');
+      const call = { toolName: 'payout.send', args: { amount: 500 } };
+      const approvalId = approvalIdOf(await tools.invoke(ctx, call));
+      await approvals.decideApproval(approver, approvalId, { decision: 'approved' });
+
+      const done = await tools.invoke(ctx, call);
+      assert.equal(done.status, 'ok', `approved call did not run: ${done.status} ${done.code}`);
+      assert.equal(sent.length, 1);
+      // The approval was single-use: the next large payout asks again.
+      const again = await tools.invoke(ctx, call);
+      assert.equal(again.status, 'require_approval');
+      assert.notEqual(again.wait?.ref, approvalId);
+      assert.equal(
+        (await approvals.listApprovals(approver, { taskId: 'task-1' })).filter((a) => a.status === 'pending').length,
+        1
+      );
     } finally {
       await h.stop();
     }
