@@ -71,9 +71,10 @@ export interface ReleaseRecord {
   readonly description?: string;
   readonly gate?: ReleaseGateVerdict;
   /**
-   * The suite and criteria this release is judged by, recorded when it is first evaluated. Later
-   * evaluations of other suites never overwrite its verdict, and re-judging uses these criteria
-   * rather than the workspace defaults.
+   * The suite and criteria this release is judged by, pinned by `evaluateRelease`. Runs of other
+   * suites never overwrite its verdict, re-judging uses these criteria rather than the workspace
+   * defaults, and `promote` criteria only adjust them. Until they are pinned, an `eval.completed`
+   * run of the release's definition may block it but never unblock it.
    */
   readonly gateCriteria?: ReleaseGateCriteria;
   readonly previousReleaseId?: string;
