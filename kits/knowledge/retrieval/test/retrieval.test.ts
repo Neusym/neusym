@@ -107,6 +107,7 @@ function collectorKit(): KitDefinition {
               score: h.score,
               ...(h.sourceId ? { sourceId: h.sourceId } : {}),
               ...(h.allowedScopes ? { allowedScopes: h.allowedScopes } : {}),
+              ...(h.metadata ? { metadata: h.metadata } : {}),
             },
           }));
         },
@@ -333,6 +334,41 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
       assert.equal((await retrieval.getCacheStats(ctx)).entries, 3);
       assert.equal((await retrieval.search(ctx, { query: 'delta' })).fromCache, true);
       assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).fromCache, false);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('review #73: unverified memory stays out of context, including documents indexed before the candidate flag', async () => {
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const doc = (id: string, metadata: Record<string, unknown>) => ({
+        id,
+        tenantId: 'tenant-a',
+        kind: 'memory',
+        text: 'deploy freeze policy',
+        metadata,
+      });
+      await index.upsert([
+        doc('mem:verified', { claimStatus: 'verified', candidate: false }),
+        doc('mem:flagged', { claimStatus: 'candidate', candidate: true }),
+        doc('mem:legacy', { claimStatus: 'candidate' }),
+        doc('mem:invalidated', { claimStatus: 'invalidated' }),
+      ]);
+      const items = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {
+        taskId: 't-1',
+        runId: 'r-1',
+        step: 0,
+        query: 'deploy freeze policy',
+      });
+      assert.deepEqual(items.map((i) => i.id), ['ret:mem:verified']);
     } finally {
       await h.stop();
     }

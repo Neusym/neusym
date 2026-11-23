@@ -58,16 +58,23 @@ const STATS_DOC_ID = '__stats__' as const;
 const DEFAULT_LIMIT = 20;
 
 /**
- * Whether a hit is unverified candidate memory: its retriever's metadata, or the index document's
- * metadata it carries (`metadata.metadata`), sets `candidate: true`.
+ * Whether a hit is unverified candidate memory, as its retriever's metadata or the index document's
+ * metadata it carries (`metadata.metadata`) says: `candidate: true`, `candidateOnly: true`, or a
+ * `claimStatus` other than "verified". The last covers memory documents indexed before the
+ * `candidate` flag existed.
  */
 function isCandidateHit(hit: RetrievalHit): boolean {
+  const says = (meta: unknown): boolean => {
+    if (typeof meta !== 'object' || meta === null) return false;
+    const m = meta as { candidate?: unknown; candidateOnly?: unknown; claimStatus?: unknown };
+    return (
+      m.candidate === true ||
+      m.candidateOnly === true ||
+      (typeof m.claimStatus === 'string' && m.claimStatus !== 'verified')
+    );
+  };
   const meta = hit.metadata ?? {};
-  const nested = meta.metadata;
-  return (
-    meta.candidate === true ||
-    (typeof nested === 'object' && nested !== null && (nested as { candidate?: unknown }).candidate === true)
-  );
+  return says(meta) || says(meta.metadata);
 }
 
 interface CacheEntryDoc {
