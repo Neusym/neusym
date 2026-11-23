@@ -376,6 +376,32 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     }
   });
 
+  it('contract review #1: an empty goalId or scopeId does not switch the budget off', async () => {
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { defaultLimits: { maxSteps: 1 } },
+    });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const run = { ...h.kernel.createContext({ tenantId: 't1' }), taskId: 't-blank', runId: 'r-blank' };
+      const step = (n: number, over: Record<string, unknown>) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, run, { taskId: 't-blank', step: n, ...over });
+
+      // A blank goal id falls through to the task's own scope, which defaultLimits caps.
+      assert.equal((await step(0, { goalId: '' })).decision, 'allow');
+      assert.equal((await step(1, { goalId: '' })).code, 'BUDGET_STEPS_EXCEEDED');
+      assert.equal((await budget.getScopeBudget(run, 't-blank'))?.usedSteps, 1);
+
+      // A blank goal id in front of a budgeted explicit scope charges that scope.
+      await budget.setScopeBudget(run, 'S', { maxSteps: 1 });
+      assert.equal((await step(0, { goalId: '', scopeId: 'S' })).decision, 'allow');
+      assert.equal((await step(1, { goalId: '', scopeId: 'S' })).code, 'BUDGET_STEPS_EXCEEDED');
+      assert.equal((await budget.getScopeBudget(run, 'S'))?.usedSteps, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #63: maxTokensPerCall caps each call on a budgeted scope that has no maxTokens', async () => {
     const h = await bootKitInIsolation(budgetKit, {
       engineDefinitions: engines(),

@@ -3,6 +3,7 @@ import {
   BUDGET_EVENTS,
   BUDGET_PORT,
   budgetScopeFor,
+  countableModelUsage,
   EVENT_BUDGET_EXCEEDED,
   EVENT_KILL_SWITCH_CHANGED,
   HALT_TOKENS_RESERVED,
@@ -189,14 +190,16 @@ export const budgetKit: KitDefinition = {
       settleRunId?: string
     ): Promise<BudgetLedger | undefined> => {
       const store = handles.storeFor(ctx);
+      // contract review #2: only finite non-negative usage counts, so no figure lowers the ledger.
+      const counted = countableModelUsage(usage);
       for (let attempt = 1; ; attempt++) {
         const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
         if (!doc) return undefined;
         const next: BudgetLedger = withReservations(
           {
             ...doc.data,
-            usedTokens: doc.data.usedTokens + (usage.inputTokens ?? 0) + (usage.outputTokens ?? 0),
-            usedCostUsd: doc.data.usedCostUsd + (usage.costUsd ?? 0),
+            usedTokens: doc.data.usedTokens + counted.inputTokens + counted.outputTokens,
+            usedCostUsd: doc.data.usedCostUsd + counted.costUsd,
           },
           withoutReservation(doc.data.reservations, settleRunId)
         );
