@@ -44,6 +44,7 @@ import {
   captureAllows,
   captureOf,
   narrowestCapture,
+  stableHash,
   StoreError,
   type CaptureLevel,
   type EventInput,
@@ -520,8 +521,16 @@ export const diagnosticsKit: KitDefinition = {
           const withheld = keepText
             ? []
             : (['comment', 'correction'] as const).filter((field) => input[field] !== undefined);
+          // review #94: with a dedupeKey the id is fixed per run and key, so a second (or concurrent)
+          // recording finds the first instead of adding a duplicate.
+          const feedbackId =
+            input.dedupeKey !== undefined ? `fb_${stableHash([run.runId, input.dedupeKey])}` : ctx.nextId('fb');
+          if (input.dedupeKey !== undefined) {
+            const prior = await handles.storeFor(ctx).get<FeedbackRecord>(FEEDBACK, feedbackId);
+            if (prior) return prior.data;
+          }
           const record: FeedbackRecord = {
-            id: ctx.nextId('fb'),
+            id: feedbackId,
             runId: run.runId,
             ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
             ...(run.sessionId !== undefined ? { sessionId: run.sessionId } : {}),
@@ -682,7 +691,10 @@ export const diagnosticsKit: KitDefinition = {
                 };
                 return;
               }
+              // review #93: the run recovered; an earlier transient model error no longer decides its
+              // category (modelErrors still counts it).
               s.interrupted = false;
+              delete s.lastModelError;
             },
             session: (s) => {
               s.modelCalls++;

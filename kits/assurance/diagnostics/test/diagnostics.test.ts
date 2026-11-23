@@ -281,6 +281,30 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
     assert.equal(byModel.rows.find((r) => r.key === 'm-cheap')?.costUsd, 0.1);
     assert.equal(byModel.rows.find((r) => r.key === 'm-big')?.costUsd, 0.9);
 
+    // review #93: a run that recovered from a transient model error is not a model error when it
+    // later gives up for another reason, and a completed run is not grouped under that error.
+    const recoveredCtx = { ...base, traceId: 'tr-rec', taskId: 'task-rec', runId: 'run-rec' };
+    await publish(recoveredCtx, [
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-rec', taskId: 'task-rec', modelId: 'm', status: 'error', errorCode: 'MODEL_TIMEOUT' } },
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-rec', taskId: 'task-rec', modelId: 'm', inputTokens: 5, outputTokens: 5, costUsd: 0 } },
+      { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-rec', runId: 'run-rec', status: 'failed', haltCode: 'RETRIES_EXHAUSTED' } },
+    ]);
+    const recovered = await diagnostics.getRun(base, 'run-rec');
+    assert.equal(recovered?.category, 'other');
+    assert.equal(recovered?.lastModelError, undefined);
+    assert.equal(recovered?.modelErrors, 1);
+
+    // review #94: feedback recorded with a dedupeKey is recorded once, even when two calls race.
+    const raced = await Promise.all([
+      diagnostics.recordFeedback(base, { runId: 'run-multi', rating: 'down', source: 'scorer', labels: ['implicit'], dedupeKey: 'implicit-session-signal' }),
+      diagnostics.recordFeedback(base, { runId: 'run-multi', rating: 'down', source: 'scorer', labels: ['implicit'], dedupeKey: 'implicit-session-signal' }),
+    ]);
+    assert.equal(raced[0].id, raced[1].id);
+    assert.equal(
+      (await diagnostics.listFeedback(base, 'run-multi')).filter((f) => f.labels.includes('implicit')).length,
+      1
+    );
+
     // Feedback is refused when capture is 'none'
     const noneCtx = h.kernel.createContext({ tenantId: 't1', capture: 'none' });
     await assert.rejects(() => diagnostics.recordFeedback(noneCtx, { runId: 'run-multi', rating: 'down' }), /capture is "none"/);
