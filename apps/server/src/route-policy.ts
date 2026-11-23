@@ -20,7 +20,36 @@ export interface ServerRoutePolicy {
     | 'audit.anchor'
     | 'waiting.list'
     | 'workspace.snapshot'
-    | 'workspace.run';
+    | 'workspace.run'
+    | 'proposals.list'
+    | 'proposals.get'
+    | 'proposals.draft'
+    | 'proposals.reject'
+    | 'releases.list'
+    | 'releases.active'
+    | 'releases.get'
+    | 'releases.create'
+    | 'releases.rollback'
+    | 'releases.evaluate'
+    | 'releases.promote'
+    | 'releases.revoke'
+    | 'evals.suites.list'
+    | 'evals.cases.list'
+    | 'evals.capture'
+    | 'evals.suites.run'
+    | 'evals.runs.get'
+    | 'diagnostics.runs.list'
+    | 'diagnostics.runs.get'
+    | 'diagnostics.reports.get'
+    | 'diagnostics.feedback.create'
+    | 'diagnostics.sessions.list'
+    | 'diagnostics.sessions.get'
+    | 'memory.claims.list'
+    | 'memory.claims.get'
+    | 'memory.claims.verify'
+    | 'memory.claims.invalidate'
+    | 'budget.kill_switch.get'
+    | 'budget.kill_switch.set';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
   readonly segments: readonly string[];
@@ -128,6 +157,256 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'read',
     port: 'workspace-ui@1',
   },
+  // proposals@1
+  {
+    id: 'proposals.list',
+    method: 'GET',
+    segments: ['proposals'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'proposals@1',
+  },
+  {
+    id: 'proposals.get',
+    method: 'GET',
+    segments: ['proposals', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'proposals@1',
+  },
+  {
+    id: 'proposals.draft',
+    method: 'POST',
+    segments: ['proposals', 'draft'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'proposals@1',
+  },
+  {
+    id: 'proposals.reject',
+    method: 'POST',
+    segments: ['proposals', ':id', 'reject'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'proposals@1',
+  },
+  // releases@1 (`active` and `rollback` declared before `:id` so static segments win unambiguously)
+  {
+    id: 'releases.list',
+    method: 'GET',
+    segments: ['releases'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.active',
+    method: 'GET',
+    segments: ['releases', 'active'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.get',
+    method: 'GET',
+    segments: ['releases', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.create',
+    method: 'POST',
+    segments: ['releases'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.rollback',
+    method: 'POST',
+    segments: ['releases', 'rollback'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.evaluate',
+    method: 'POST',
+    segments: ['releases', ':id', 'evaluate'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.promote',
+    method: 'POST',
+    segments: ['releases', ':id', 'promote'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  {
+    id: 'releases.revoke',
+    method: 'POST',
+    segments: ['releases', ':id', 'revoke'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'releases@1',
+  },
+  // evals@1
+  {
+    id: 'evals.suites.list',
+    method: 'GET',
+    segments: ['evals', 'suites'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.cases.list',
+    method: 'GET',
+    segments: ['evals', 'suites', ':suite', 'cases'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.capture',
+    method: 'POST',
+    segments: ['evals', 'capture'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.suites.run',
+    method: 'POST',
+    segments: ['evals', 'suites', ':suite', 'run'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.runs.get',
+    method: 'GET',
+    segments: ['evals', 'runs', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'evals@1',
+  },
+  // diagnostics@1
+  {
+    id: 'diagnostics.runs.list',
+    method: 'GET',
+    segments: ['diagnostics', 'runs'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.runs.get',
+    method: 'GET',
+    segments: ['diagnostics', 'runs', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.reports.get',
+    method: 'GET',
+    segments: ['diagnostics', 'reports'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.feedback.create',
+    method: 'POST',
+    segments: ['diagnostics', 'feedback'],
+    auth: 'bearer',
+    access: 'write',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.sessions.list',
+    method: 'GET',
+    segments: ['diagnostics', 'sessions'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.sessions.get',
+    method: 'GET',
+    segments: ['diagnostics', 'sessions', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  // memory@1
+  {
+    id: 'memory.claims.list',
+    method: 'GET',
+    segments: ['memory', 'claims'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'memory@1',
+  },
+  {
+    id: 'memory.claims.get',
+    method: 'GET',
+    segments: ['memory', 'claims', ':id'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'memory@1',
+  },
+  {
+    id: 'memory.claims.verify',
+    method: 'POST',
+    segments: ['memory', 'claims', ':id', 'verify'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'memory@1',
+  },
+  {
+    id: 'memory.claims.invalidate',
+    method: 'POST',
+    segments: ['memory', 'claims', ':id', 'invalidate'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'memory@1',
+  },
+  // budget@1
+  {
+    id: 'budget.kill_switch.get',
+    method: 'GET',
+    segments: ['budget', 'kill-switch'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'budget@1',
+  },
+  {
+    id: 'budget.kill_switch.set',
+    method: 'POST',
+    segments: ['budget', 'kill-switch'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'budget@1',
+  },
 ]);
 
 /** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
@@ -139,6 +418,9 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'APPROVAL_TARGET_STATE_CHANGED',
   'AUDIT_CHAIN_INVALID',
   'CAS_CONFLICT',
+  'EVAL_AGENT_DEF_MISMATCH',
+  'EVAL_GATE_REQUIRED',
+  'EVAL_RUN_NOT_FOUND',
   'FORBIDDEN',
   'GOAL_NOT_FOUND',
   'INTAKE_REJECTED',
@@ -147,21 +429,49 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_APPROVAL_REQUEST',
   'INVALID_CAPTURE',
   'INVALID_DECISION',
+  'INVALID_EVAL_CAPTURE',
+  'INVALID_FEEDBACK',
   'INVALID_JSON',
+  'INVALID_KILL_SWITCH',
+  'INVALID_PROPOSAL',
   'INVALID_RECONCILE_STATUS',
+  'INVALID_RELEASE',
+  'INVALID_REPORT_GROUPING',
   'INVALID_SESSION_ID',
   'INVALID_TASK',
   'INVALID_URL',
   'INVALID_WEBHOOK_EVENT_ID',
+  'MEMORY_CLAIM_NOT_FOUND',
   'MISSING_EVENT_ID',
   'NOT_FOUND',
   'OPERATION_ALREADY_TERMINAL',
   'OPERATION_NOT_FOUND',
   'PAYLOAD_TOO_LARGE',
   'PORT_UNAVAILABLE',
+  'PROPOSAL_CAPTURE_NOT_ALLOWED',
+  'PROPOSAL_CLAIM_LOST',
+  'PROPOSAL_CLOSED',
+  'PROPOSAL_DRAFT_CONTAINS_SECRET',
+  'PROPOSAL_DRAFT_INVALID',
+  'PROPOSAL_DRAFT_TOO_LONG',
+  'PROPOSAL_DRAFT_TRUNCATED',
+  'PROPOSAL_DRAFT_UNCHANGED',
+  'PROPOSAL_EXECUTOR_UNSUPPORTED',
+  'PROPOSAL_HELD_OUT_SUITE_REQUIRED',
+  'PROPOSAL_INPUT_TOO_LARGE',
+  'PROPOSAL_MODE_NOT_LIVE',
+  'PROPOSAL_NO_ACTIVE_DEFINITION',
+  'PROPOSAL_NO_CORRECTIONS',
+  'PROPOSAL_NOT_FOUND',
+  'PROPOSAL_RELEASE_REVOKED',
+  'PROPOSAL_SUPERSEDED',
+  'RELEASE_GATE_BLOCKED',
+  'RELEASE_NOT_FOUND',
   'RESTORE_MODE_BLOCKED',
+  'ROLLBACK_TARGET_INELIGIBLE',
   'RUN_NOT_FOUND',
   'SELF_APPROVAL_FORBIDDEN',
+  'SESSION_NOT_FOUND',
   'SESSION_OWNER_MISMATCH',
   'TASK_ACTOR_MISMATCH',
   'TASK_NOT_FOUND',

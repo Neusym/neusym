@@ -7,14 +7,44 @@ import {
   type DecideApprovalInput,
 } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import {
+  DIAGNOSTICS_PORT,
+  FEEDBACK_SOURCES,
+  REPORT_GROUPINGS,
+  RUN_CATEGORIES,
+  type DiagnosticsPort,
+  type FeedbackSource,
+  type ReportGrouping,
+  type RunCategory,
+} from '@nsym/contract-diagnostics';
+import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import {
+  MEMORY_PORT,
+  type MemoryClaimKind,
+  type MemoryClaimStatus,
+  type MemoryPort,
+} from '@nsym/contract-memory';
 import {
   OPERATIONS_PORT,
   type OperationStatus,
   type OperationsPort,
   type ReconcileOperationInput,
 } from '@nsym/contract-operations';
+import {
+  PROPOSALS_PORT,
+  PROPOSAL_STATES,
+  type ProposalState,
+  type ProposalsPort,
+} from '@nsym/contract-proposals';
+import {
+  RELEASES_PORT,
+  type ReleaseGateCriteria,
+  type ReleaseState,
+  type ReleasesPort,
+} from '@nsym/contract-releases';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
@@ -208,7 +238,10 @@ export function mapDomainError(err: unknown): HttpError {
       return new HttpError(403, code, msg);
     case 'APPROVAL_NOT_FOUND':
     case 'GOAL_NOT_FOUND':
+    case 'MEMORY_CLAIM_NOT_FOUND':
     case 'OPERATION_NOT_FOUND':
+    case 'PROPOSAL_NOT_FOUND':
+    case 'RELEASE_NOT_FOUND':
     case 'TASK_NOT_FOUND':
       return new HttpError(404, code, msg);
     case 'APPROVAL_STALE':
@@ -216,13 +249,33 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'CAS_CONFLICT':
+    case 'EVAL_GATE_REQUIRED':
     case 'OPERATION_ALREADY_TERMINAL':
+    case 'PROPOSAL_CLAIM_LOST':
+    case 'PROPOSAL_CLOSED':
+    case 'PROPOSAL_RELEASE_REVOKED':
+    case 'PROPOSAL_SUPERSEDED':
+    case 'RELEASE_GATE_BLOCKED':
     case 'RESTORE_MODE_BLOCKED':
+    case 'ROLLBACK_TARGET_INELIGIBLE':
     case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
+    case 'EVAL_AGENT_DEF_MISMATCH':
     case 'INVALID_DECISION':
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_RECONCILE_STATUS':
+    case 'PROPOSAL_CAPTURE_NOT_ALLOWED':
+    case 'PROPOSAL_DRAFT_CONTAINS_SECRET':
+    case 'PROPOSAL_DRAFT_INVALID':
+    case 'PROPOSAL_DRAFT_TOO_LONG':
+    case 'PROPOSAL_DRAFT_TRUNCATED':
+    case 'PROPOSAL_DRAFT_UNCHANGED':
+    case 'PROPOSAL_EXECUTOR_UNSUPPORTED':
+    case 'PROPOSAL_HELD_OUT_SUITE_REQUIRED':
+    case 'PROPOSAL_INPUT_TOO_LARGE':
+    case 'PROPOSAL_MODE_NOT_LIVE':
+    case 'PROPOSAL_NO_ACTIVE_DEFINITION':
+    case 'PROPOSAL_NO_CORRECTIONS':
       return new HttpError(400, code, msg);
     default:
       // review #26: only the domain codes above reach the client. Anything else, such as a Node
@@ -786,6 +839,451 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${params.id}" was not found.`);
         }
         sendJson(res, 200, view);
+        return;
+      }
+
+      // proposals@1
+      case 'proposals.list': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" is not loaded.`);
+        const agentDefName = parsedUrl.searchParams.get('agentDefName');
+        const stateRaw = parsedUrl.searchParams.get('state');
+        if (stateRaw !== null && !PROPOSAL_STATES.includes(stateRaw as ProposalState)) {
+          throw new HttpError(400, 'INVALID_PROPOSAL', `Invalid proposal state "${stateRaw}".`);
+        }
+        const list = await proposals.listProposals(makeContext(principal, req), {
+          ...(agentDefName ? { agentDefName } : {}),
+          ...(stateRaw ? { state: stateRaw as ProposalState } : {}),
+        });
+        sendJson(res, 200, { proposals: list });
+        return;
+      }
+
+      case 'proposals.get': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" is not loaded.`);
+        const proposal = await proposals.getProposal(makeContext(principal, req), params.id!);
+        if (!proposal) throw new HttpError(404, 'PROPOSAL_NOT_FOUND', `Proposal "${params.id}" was not found.`);
+        sendJson(res, 200, { proposal });
+        return;
+      }
+
+      case 'proposals.draft': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.agentDefName !== 'string' || body.agentDefName.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_PROPOSAL', 'agentDefName must be a non-empty string.');
+        }
+        const maxRuns =
+          typeof body.maxRuns === 'number' && Number.isInteger(body.maxRuns) && body.maxRuns > 0
+            ? body.maxRuns
+            : undefined;
+        const proposal = await proposals.draftProposal(makeContext(principal, req), {
+          agentDefName: body.agentDefName.trim(),
+          ...(maxRuns !== undefined ? { maxRuns } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { proposal });
+        return;
+      }
+
+      case 'proposals.reject': {
+        const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
+        if (!proposals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PROPOSALS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_PROPOSAL', 'Rejection reason must be a non-empty string.');
+        }
+        const proposal = await proposals.rejectProposal(makeContext(principal, req), {
+          proposalId: params.id!,
+          reason: body.reason.trim(),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { proposal });
+        return;
+      }
+
+      // releases@1
+      case 'releases.list': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name');
+        const stateRaw = parsedUrl.searchParams.get('state');
+        const validStates: readonly ReleaseState[] = [
+          'candidate',
+          'active',
+          'blocked',
+          'superseded',
+          'rolled_back',
+          'revoked',
+        ];
+        if (stateRaw !== null && !validStates.includes(stateRaw as ReleaseState)) {
+          throw new HttpError(400, 'INVALID_RELEASE', `Invalid release state "${stateRaw}".`);
+        }
+        const list = await releases.listReleases(makeContext(principal, req), {
+          ...(name ? { name } : {}),
+          ...(stateRaw ? { state: stateRaw as ReleaseState } : {}),
+        });
+        sendJson(res, 200, { releases: list });
+        return;
+      }
+
+      case 'releases.active': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name') ?? undefined;
+        const release = await releases.getActiveRelease(makeContext(principal, req), name);
+        sendJson(res, 200, { release: release ?? null });
+        return;
+      }
+
+      case 'releases.get': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const release = await releases.getRelease(makeContext(principal, req), params.id!);
+        if (!release) throw new HttpError(404, 'RELEASE_NOT_FOUND', `Release "${params.id}" was not found.`);
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.create': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.agentDefId !== 'string' || body.agentDefId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'agentDefId must be a non-empty string.');
+        }
+        const release = await releases.createCandidate(makeContext(principal, req), {
+          agentDefId: body.agentDefId.trim(),
+          ...(typeof body.name === 'string' && body.name.trim().length > 0 ? { name: body.name.trim() } : {}),
+          ...(typeof body.minCompatibleVersion === 'number' && Number.isInteger(body.minCompatibleVersion)
+            ? { minCompatibleVersion: body.minCompatibleVersion }
+            : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { release });
+        return;
+      }
+
+      case 'releases.rollback': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const release = await releases.rollback(makeContext(principal, req), {
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+          ...(typeof body.toReleaseId === 'string' ? { toReleaseId: body.toReleaseId } : {}),
+          ...(typeof body.reason === 'string' ? { reason: body.reason } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.evaluate': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.suite !== 'string' || body.suite.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'suite must be a non-empty string.');
+        }
+        const release = await releases.evaluateRelease(makeContext(principal, req), {
+          releaseId: params.id!,
+          suite: body.suite.trim(),
+          ...(typeof body.repeats === 'number' && Number.isInteger(body.repeats) && body.repeats > 0
+            ? { repeats: body.repeats }
+            : {}),
+          ...(body.criteria && typeof body.criteria === 'object' && !Array.isArray(body.criteria)
+            ? { criteria: body.criteria as ReleaseGateCriteria }
+            : {}),
+          ...(typeof body.maxJudgeCostUsd === 'number' && Number.isFinite(body.maxJudgeCostUsd)
+            ? { maxJudgeCostUsd: body.maxJudgeCostUsd }
+            : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.promote': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const release = await releases.promote(makeContext(principal, req), {
+          releaseId: params.id!,
+          ...(typeof body.evalRunId === 'string' ? { evalRunId: body.evalRunId } : {}),
+          ...(body.criteria && typeof body.criteria === 'object' && !Array.isArray(body.criteria)
+            ? { criteria: body.criteria as ReleaseGateCriteria }
+            : {}),
+          ...(body.allowCostIncrease === true ? { allowCostIncrease: true } : {}),
+          ...(body.bootstrap === true ? { bootstrap: true } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      case 'releases.revoke': {
+        const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
+        if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'Revoke reason must be a non-empty string.');
+        }
+        const release = await releases.revokeRelease(makeContext(principal, req), {
+          releaseId: params.id!,
+          reason: body.reason.trim(),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { release });
+        return;
+      }
+
+      // evals@1
+      case 'evals.suites.list': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+        const suites = await evals.listSuites(makeContext(principal, req));
+        sendJson(res, 200, { suites });
+        return;
+      }
+
+      case 'evals.cases.list': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+        const cases = await evals.listCases(makeContext(principal, req), params.suite!);
+        sendJson(res, 200, { cases });
+        return;
+      }
+
+      case 'evals.capture': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.suite !== 'string' || body.suite.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_EVAL_CAPTURE', 'suite must be a non-empty string.');
+        }
+        if (typeof body.runId !== 'string' && typeof body.taskId !== 'string') {
+          throw new HttpError(400, 'INVALID_EVAL_CAPTURE', 'Either runId or taskId is required.');
+        }
+        const evalCase = await evals.captureCase(makeContext(principal, req), {
+          suite: body.suite.trim(),
+          ...(typeof body.runId === 'string' ? { runId: body.runId } : {}),
+          ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+          ...(body.heldOut === true ? { heldOut: true } : {}),
+          ...(body.expect && typeof body.expect === 'object' && !Array.isArray(body.expect)
+            ? { expect: body.expect as EvalExpectation }
+            : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { evalCase });
+        return;
+      }
+
+      case 'evals.suites.run': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const report = await evals.runSuite(makeContext(principal, req), params.suite!, {
+          ...(typeof body.repeats === 'number' && Number.isInteger(body.repeats) && body.repeats > 0
+            ? { repeats: body.repeats }
+            : {}),
+          ...(typeof body.agentDefId === 'string' ? { agentDefId: body.agentDefId } : {}),
+          ...(typeof body.maxJudgeCostUsd === 'number' && Number.isFinite(body.maxJudgeCostUsd)
+            ? { maxJudgeCostUsd: body.maxJudgeCostUsd }
+            : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { report });
+        return;
+      }
+
+      case 'evals.runs.get': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
+        const report = await evals.getReport(makeContext(principal, req), params.id!);
+        if (!report) throw new HttpError(404, 'EVAL_RUN_NOT_FOUND', `Eval run "${params.id}" was not found.`);
+        sendJson(res, 200, { report });
+        return;
+      }
+
+      // diagnostics@1
+      case 'diagnostics.runs.list': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const status = parsedUrl.searchParams.get('status') ?? undefined;
+        const category = parsedUrl.searchParams.get('category') ?? undefined;
+        const feedback = parsedUrl.searchParams.get('feedback') ?? undefined;
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const includeShadow = parsedUrl.searchParams.get('includeShadow') === 'true';
+        const runs = await diagnostics.listRuns(makeContext(principal, req), {
+          ...(status ? { status } : {}),
+          ...(category && RUN_CATEGORIES.includes(category as RunCategory)
+            ? { category: category as RunCategory }
+            : {}),
+          ...(feedback === 'up' || feedback === 'down' ? { feedback } : {}),
+          ...(limitRaw && /^\d+$/.test(limitRaw) ? { limit: Number(limitRaw) } : {}),
+          includeShadow,
+        });
+        sendJson(res, 200, { runs });
+        return;
+      }
+
+      case 'diagnostics.runs.get': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const ctx = makeContext(principal, req);
+        const summary = await diagnostics.getRun(ctx, params.id!);
+        if (!summary) throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${params.id}" was not found.`);
+        const feedback = await diagnostics.listFeedback(ctx, params.id!);
+        sendJson(res, 200, { summary, feedback });
+        return;
+      }
+
+      case 'diagnostics.reports.get': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const by = parsedUrl.searchParams.get('by') ?? 'category';
+        if (!REPORT_GROUPINGS.includes(by as ReportGrouping)) {
+          throw new HttpError(400, 'INVALID_REPORT_GROUPING', `Invalid report grouping "${by}".`);
+        }
+        const includeShadow = parsedUrl.searchParams.get('includeShadow') === 'true';
+        const report = await diagnostics.report(makeContext(principal, req), by as ReportGrouping, { includeShadow });
+        sendJson(res, 200, { report });
+        return;
+      }
+
+      case 'diagnostics.feedback.create': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.rating !== 'up' && body.rating !== 'down') {
+          throw new HttpError(400, 'INVALID_FEEDBACK', 'Feedback rating must be "up" or "down".');
+        }
+        if (typeof body.runId !== 'string' && typeof body.taskId !== 'string') {
+          throw new HttpError(400, 'INVALID_FEEDBACK', 'Either runId or taskId is required.');
+        }
+        const source = typeof body.source === 'string' ? body.source : 'person';
+        if (!FEEDBACK_SOURCES.includes(source as FeedbackSource)) {
+          throw new HttpError(400, 'INVALID_FEEDBACK', `Invalid feedback source "${source}".`);
+        }
+        const labels = Array.isArray(body.labels)
+          ? body.labels.filter((l): l is string => typeof l === 'string')
+          : undefined;
+        const record = await diagnostics.recordFeedback(makeContext(principal, req), {
+          ...(typeof body.runId === 'string' ? { runId: body.runId } : {}),
+          ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+          rating: body.rating,
+          ...(typeof body.comment === 'string' ? { comment: body.comment } : {}),
+          ...(typeof body.correction === 'string' ? { correction: body.correction } : {}),
+          ...(labels !== undefined ? { labels } : {}),
+          source: source as FeedbackSource,
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { feedback: record });
+        return;
+      }
+
+      case 'diagnostics.sessions.list': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const sessions = await diagnostics.listSessions(
+          makeContext(principal, req),
+          limitRaw && /^\d+$/.test(limitRaw) ? { limit: Number(limitRaw) } : {}
+        );
+        sendJson(res, 200, { sessions });
+        return;
+      }
+
+      case 'diagnostics.sessions.get': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" is not loaded.`);
+        const session = await diagnostics.getSession(makeContext(principal, req), params.id!);
+        if (!session) throw new HttpError(404, 'SESSION_NOT_FOUND', `Session "${params.id}" was not found.`);
+        sendJson(res, 200, { session });
+        return;
+      }
+
+      // memory@1
+      case 'memory.claims.list': {
+        const memory = kernel.getPort<MemoryPort>(MEMORY_PORT);
+        if (!memory) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${MEMORY_PORT}" is not loaded.`);
+        const query = parsedUrl.searchParams.get('query') ?? undefined;
+        const sourceId = parsedUrl.searchParams.get('sourceId') ?? undefined;
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const kinds = parsedUrl.searchParams
+          .getAll('kind')
+          .filter((k): k is MemoryClaimKind => k === 'fact' || k === 'episode' || k === 'preference');
+        const statuses = parsedUrl.searchParams
+          .getAll('status')
+          .filter((s): s is MemoryClaimStatus => s === 'candidate' || s === 'verified' || s === 'invalidated');
+        const claims = await memory.queryClaims(makeContext(principal, req), {
+          ...(query !== undefined ? { query } : {}),
+          ...(kinds.length > 0 ? { kinds } : {}),
+          ...(statuses.length > 0 ? { statuses } : {}),
+          ...(sourceId !== undefined ? { sourceId } : {}),
+          ...(limitRaw && /^\d+$/.test(limitRaw) ? { limit: Number(limitRaw) } : {}),
+        });
+        sendJson(res, 200, { claims });
+        return;
+      }
+
+      case 'memory.claims.get': {
+        const memory = kernel.getPort<MemoryPort>(MEMORY_PORT);
+        if (!memory) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${MEMORY_PORT}" is not loaded.`);
+        const claim = await memory.getClaim(makeContext(principal, req), params.id!);
+        if (!claim) throw new HttpError(404, 'MEMORY_CLAIM_NOT_FOUND', `Memory claim "${params.id}" was not found.`);
+        sendJson(res, 200, { claim });
+        return;
+      }
+
+      case 'memory.claims.verify': {
+        const memory = kernel.getPort<MemoryPort>(MEMORY_PORT);
+        if (!memory) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${MEMORY_PORT}" is not loaded.`);
+        const claim = await memory.verifyClaim(makeContext(principal, req), params.id!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { claim });
+        return;
+      }
+
+      case 'memory.claims.invalidate': {
+        const memory = kernel.getPort<MemoryPort>(MEMORY_PORT);
+        if (!memory) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${MEMORY_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        const claim = await memory.invalidateClaim(makeContext(principal, req), params.id!, reason);
+        await kernel.settleEvents();
+        sendJson(res, 200, { claim });
+        return;
+      }
+
+      // budget@1
+      case 'budget.kill_switch.get': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
+        const enabled = await budget.isKillSwitchEnabled(makeContext(principal, req));
+        sendJson(res, 200, { tenantId: principal.tenantId, enabled });
+        return;
+      }
+
+      case 'budget.kill_switch.set': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.enabled !== 'boolean') {
+          throw new HttpError(400, 'INVALID_KILL_SWITCH', 'Field "enabled" must be a boolean.');
+        }
+        const reason = typeof body.reason === 'string' ? body.reason : undefined;
+        await budget.setKillSwitch(makeContext(principal, req), body.enabled, reason);
+        await kernel.settleEvents();
+        sendJson(res, 200, {
+          tenantId: principal.tenantId,
+          enabled: body.enabled,
+          ...(reason !== undefined ? { reason } : {}),
+        });
         return;
       }
 
