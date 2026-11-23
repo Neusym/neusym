@@ -40,6 +40,13 @@
         "type": "object"
       }
     },
+    "connectorConfigs": {
+      "description": "Per-connector config overrides keyed by connector id. Unknown connector ids or unknown keys stop plan and boot.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object"
+      }
+    },
     "bindingOverrides": {
       "type": "object"
     },
