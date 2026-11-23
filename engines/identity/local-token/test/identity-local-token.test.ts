@@ -24,6 +24,9 @@ describe('@nsym/engine-identity-local-token (identity@1 contract + secrets wirin
           tenantId: 't1',
           actorId: 'webhook-actor',
         },
+        // Same secret as hook-a, another tenant: only the signed source tells their deliveries apart.
+        'hook-b': { secret: 'whsec-123', tenantId: 't2' },
+        'hook-c': { secret: 'whsec-456', tenantId: 't3' },
       },
       webhookReplayWindowMs: 300_000,
       clock,
@@ -39,6 +42,11 @@ describe('@nsym/engine-identity-local-token (identity@1 contract + secrets wirin
       webhookSource: 'hook-a',
       signWebhook: (timestampMs, eventId, rawBody, source = 'hook-a') =>
         signLocalWebhookPayload('whsec-123', timestampMs, rawBody, { source, eventId }),
+      sameSecretWebhookSource: 'hook-b',
+      otherSecretWebhookSource: 'hook-c',
+      signWebhookWithOtherSecret: (timestampMs, eventId, rawBody, source = 'hook-a') =>
+        signLocalWebhookPayload('whsec-456', timestampMs, rawBody, { source, eventId }),
+      webhookReplayWindowMs: 300_000,
       nowMs: () => clock.nowMs(),
       advanceMs: (ms) => {
         clock.advance(ms);

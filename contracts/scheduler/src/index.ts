@@ -190,13 +190,115 @@ export function buildSchedulerContractCases(
           const foreign = await scheduler.scheduleTimer(otherTenantCtx, { id: 'expire:1', delayMs: 100 });
           assert.equal(foreign.tenantId, otherTenantCtx.tenantId);
           assert.equal((await scheduler.listTimers(ctx)).length, 1);
-          assert.equal(await scheduler.cancelTimer(otherTenantCtx, 'unknown'), undefined);
+          // review #15: read by the shared id, each tenant gets its own (this used to cancel an id no
+          // tenant had, which nothing could fail; cross-tenant cancel is its own case below).
+          assert.equal((await scheduler.getTimer(otherTenantCtx, 'expire:1'))?.tenantId, otherTenantCtx.tenantId);
+          assert.equal((await scheduler.getTimer(ctx, 'expire:1'))?.tenantId, ctx.tenantId);
 
           advance(100);
           assert.equal(await fireDue(), 2);
           assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref), ['expire:1']);
           assert.deepEqual((await signals(otherTenantCtx.tenantId)).map((s) => s.ref), ['expire:1']);
           assert.deepEqual((await scheduler.listTimers(ctx, { status: 'fired' })).map((t) => t.id), ['expire:1']);
+        }),
+    },
+    {
+      name: 'review #15: a timer cannot be read, listed or cancelled from another tenant, and still fires in its own',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, otherTenantCtx, advance, fireDue, signals }) => {
+          const mine = await scheduler.scheduleTimer(ctx, { id: 'only-in-a', delayMs: 100, taskId: 'task-a' });
+          // The other tenant has timers of its own, so an empty answer there is about the tenant, not
+          // an empty store; one shares an id with this tenant's.
+          const theirs = await scheduler.scheduleTimer(otherTenantCtx, { id: 'only-in-b', delayMs: 100, taskId: 'task-b' });
+          const sharedMine = await scheduler.scheduleTimer(ctx, { id: 'shared', delayMs: 100 });
+          const sharedTheirs = await scheduler.scheduleTimer(otherTenantCtx, { id: 'shared', delayMs: 100 });
+          assert.equal(sharedTheirs.tenantId, otherTenantCtx.tenantId);
+
+          // The owner reads and lists its timer, so the misses below are not a provider that finds nothing.
+          assert.equal((await scheduler.getTimer(ctx, mine.id))?.status, 'scheduled');
+          assert.deepEqual((await scheduler.listTimers(ctx, { taskId: 'task-a' })).map((t) => t.id), [mine.id]);
+
+          assert.equal(await scheduler.getTimer(otherTenantCtx, mine.id), undefined);
+          assert.deepEqual((await scheduler.listTimers(otherTenantCtx)).map((t) => t.id).sort(), [theirs.id, 'shared'].sort());
+          assert.deepEqual(
+            (await scheduler.listTimers(otherTenantCtx, { status: 'scheduled' })).map((t) => t.id).sort(),
+            [theirs.id, 'shared'].sort()
+          );
+          assert.deepEqual(await scheduler.listTimers(otherTenantCtx, { taskId: 'task-a' }), []);
+
+          // Cancelling from the other tenant finds nothing and changes nothing; cancelling the other
+          // tenant's own timer of the same id leaves this tenant's alone.
+          assert.equal(await scheduler.cancelTimer(otherTenantCtx, mine.id), undefined);
+          assert.equal((await scheduler.cancelTimer(otherTenantCtx, 'shared'))?.status, 'cancelled');
+          assert.equal((await scheduler.getTimer(ctx, mine.id))?.status, 'scheduled');
+          assert.equal((await scheduler.getTimer(ctx, sharedMine.id))?.status, 'scheduled');
+
+          advance(100);
+          assert.equal(await fireDue(), 3);
+          assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref).sort(), [mine.id, 'shared'].sort());
+          assert.deepEqual((await signals(otherTenantCtx.tenantId)).map((s) => s.ref), [theirs.id]);
+          assert.equal((await scheduler.getTimer(ctx, mine.id))?.status, 'fired');
+          assert.equal((await scheduler.getTimer(otherTenantCtx, 'shared'))?.status, 'cancelled');
+
+          // Fired, it is still not the other tenant's to read or list.
+          assert.equal(await scheduler.getTimer(otherTenantCtx, mine.id), undefined);
+          assert.deepEqual((await scheduler.listTimers(otherTenantCtx, { status: 'fired' })).map((t) => t.id), [theirs.id]);
+        }),
+    },
+    {
+      name: 'review #15: a cancelled timer never fires: not when it was already due, not on later calls, not when scheduled again',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, advance, fireDue, signals }) => {
+          const timer = await scheduler.scheduleTimer(ctx, { id: 'cancel-me', delayMs: 100, taskId: 'task-c' });
+          // Due at the same time and not cancelled: it fires, so fireDue does fire due timers here.
+          const kept = await scheduler.scheduleTimer(ctx, { id: 'keep-me', delayMs: 100 });
+
+          // Due but not fired yet: a timer fires on the host's next tick, so until then it is still
+          // scheduled, and cancelling it means it never fires.
+          advance(100);
+          assert.equal((await scheduler.cancelTimer(ctx, timer.id))?.status, 'cancelled');
+          assert.equal(await fireDue(), 1);
+
+          // Scheduling its id again returns it unchanged: a cancelled id is not armed again.
+          assert.equal((await scheduler.scheduleTimer(ctx, { id: timer.id, delayMs: 100 })).status, 'cancelled');
+          assert.equal((await scheduler.cancelTimer(ctx, timer.id))?.status, 'cancelled');
+
+          // Later calls, past any lease or retry delay a provider might use, fire nothing.
+          for (const ms of [100, 60_000, 3_600_000, 86_400_000]) {
+            advance(ms);
+            assert.equal(await fireDue(), 0, `a cancelled timer fired ${ms} ms later`);
+          }
+          assert.equal((await scheduler.getTimer(ctx, timer.id))?.status, 'cancelled');
+          assert.deepEqual((await scheduler.listTimers(ctx, { status: 'cancelled' })).map((t) => t.id), [timer.id]);
+          assert.deepEqual((await signals(ctx.tenantId)).map((s) => s.ref), [kept.id]);
+        }),
+    },
+    {
+      name: 'review #15: a timer fires once, and not again on any later fireDue',
+      run: () =>
+        withFixture(async ({ scheduler, ctx, advance, fireDue, signals }) => {
+          const timer = await scheduler.scheduleTimer(ctx, { delayMs: 1000, taskId: 'task-once' });
+          advance(1000);
+          assert.equal(await fireDue(), 1);
+          const fired = await scheduler.getTimer(ctx, timer.id);
+          assert.equal(fired?.status, 'fired');
+
+          // An immediate second call proves little (the first call may still hold the timer): later
+          // calls, past any lease or retry delay a provider might use, find nothing to fire.
+          for (const ms of [1, 60_000, 3_600_000, 86_400_000]) {
+            advance(ms);
+            assert.equal(await fireDue(), 0, `fired again ${ms} ms later`);
+          }
+
+          // Scheduling its id again returns it unchanged, and does not arm it again.
+          assert.deepEqual(await scheduler.scheduleTimer(ctx, { id: timer.id, delayMs: 10 }), fired);
+          advance(10);
+          assert.equal(await fireDue(), 0);
+
+          assert.deepEqual(await signals(ctx.tenantId), [
+            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-once', outcome: TIMER_FIRED },
+          ]);
+          assert.deepEqual(await scheduler.getTimer(ctx, timer.id), fired, 'a fired timer never changes again');
         }),
     },
   ];

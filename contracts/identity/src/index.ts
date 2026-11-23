@@ -46,7 +46,19 @@ export interface IdentityContractFixture {
   validToken: string;
   expectedPrincipal: IdentityPrincipal;
   webhookSource: string;
+  /** Signs a delivery under `webhookSource`'s secret, binding `source` (default `webhookSource`). */
   signWebhook: (timestampMs: number, eventId: string, rawBody: string, source?: string) => string;
+  /**
+   * Another known source, for another tenant, registered with the same secret as `webhookSource`:
+   * only the source bound into the signed text tells a delivery for one from a delivery for the other.
+   */
+  sameSecretWebhookSource: string;
+  /** Another known source, registered with a secret of its own. */
+  otherSecretWebhookSource: string;
+  /** Signs like `signWebhook`, but under `otherSecretWebhookSource`'s secret. */
+  signWebhookWithOtherSecret: (timestampMs: number, eventId: string, rawBody: string, source?: string) => string;
+  /** A delivery whose timestamp is further than this from now, earlier or later, is refused. */
+  webhookReplayWindowMs: number;
   nowMs: () => number;
   advanceMs: (ms: number) => void;
   cleanup?: () => Promise<void> | void;
@@ -154,6 +166,169 @@ export function buildIdentityContractCases(
           });
           assert.equal(stale.valid, false);
           assert.equal(stale.code, 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW');
+        }),
+    },
+    {
+      name: 'review #15: refuses every token one character away from a valid one, and a missing one',
+      run: () =>
+        withFixture(async ({ identity, validToken, expectedPrincipal }) => {
+          // The valid token verifies, so each refusal below is down to the one character changed.
+          const ok = await identity.verifyBearer(validToken);
+          assert.equal(ok.authenticated, true);
+          assert.deepEqual(ok.principal, expectedPrincipal);
+
+          const refused = async (token: string, what: string): Promise<void> => {
+            const result = await identity.verifyBearer(token);
+            assert.equal(result.authenticated, false, `${what}: ${JSON.stringify(token)} verified`);
+            assert.equal(result.code, 'UNAUTHORIZED', what);
+          };
+
+          // A provider that compares only the length, a prefix, a suffix, some of the positions, or
+          // ignores case, accepts one of these.
+          for (let i = 0; i < validToken.length; i++) {
+            const ch = validToken.charAt(i);
+            const at = (c: string): string => validToken.slice(0, i) + c + validToken.slice(i + 1);
+            await refused(at(ch === 'x' ? 'y' : 'x'), `character ${i} replaced`);
+            const otherCase = ch === ch.toUpperCase() ? ch.toLowerCase() : ch.toUpperCase();
+            if (otherCase !== ch) await refused(at(otherCase), `character ${i} in the other case`);
+          }
+          await refused(validToken.slice(0, -1), 'last character dropped');
+          await refused(validToken.slice(1), 'first character dropped');
+          await refused(`${validToken}x`, 'one character appended');
+          await refused(`x${validToken}`, 'one character prepended');
+
+          // A request without a token reaches the provider as '' or as no value at all. Both are a
+          // refusal, not a thrown error: an error there turns a missing header into a server error.
+          await refused('', 'empty');
+          await refused(undefined as unknown as string, 'undefined');
+          await refused(null as unknown as string, 'null');
+        }),
+    },
+    {
+      name: 'review #15: refuses a webhook when its body, event id, timestamp, source, or any part of its signature changes',
+      run: () =>
+        withFixture(async ({ identity, webhookSource, sameSecretWebhookSource, signWebhook, nowMs }) => {
+          const ts = nowMs();
+          const body = JSON.stringify({ event: 'sync', id: '1' });
+          let n = 0;
+          // Each check presents a copy of a genuine delivery with one thing changed and the signature
+          // kept, then the genuine delivery. That one must still verify: the refusal came from the
+          // change, not from a used-up event id, and a forgery cannot burn the id of a real delivery.
+          const changedThenGenuine = async (
+            change: (genuine: WebhookVerifyInput) => WebhookVerifyInput,
+            what: string
+          ): Promise<void> => {
+            const eventId = `ev-bind-${++n}`;
+            const genuine: WebhookVerifyInput = {
+              source: webhookSource,
+              timestampMs: ts,
+              eventId,
+              rawBody: body,
+              signature: signWebhook(ts, eventId, body, webhookSource),
+            };
+            const changed = await identity.verifyWebhook(change(genuine));
+            assert.equal(changed.valid, false, `${what}: verified under the original signature`);
+            assert.equal(changed.code, 'INVALID_SIGNATURE', what);
+            assert.equal((await identity.verifyWebhook(genuine)).valid, true, `${what}: the genuine delivery was refused`);
+          };
+
+          await changedThenGenuine((d) => ({ ...d, rawBody: JSON.stringify({ event: 'sync', id: '2' }) }), 'body changed');
+          await changedThenGenuine((d) => ({ ...d, rawBody: `${d.rawBody} ` }), 'one byte appended to the body');
+          await changedThenGenuine((d) => ({ ...d, eventId: `${d.eventId}x` }), 'event id changed');
+          // Moved by 1 ms, so still inside any window: only the signature can refuse it.
+          await changedThenGenuine((d) => ({ ...d, timestampMs: ts - 1 }), 'timestamp changed');
+          await changedThenGenuine((d) => ({ ...d, source: sameSecretWebhookSource }), 'source changed');
+
+          // That source is known and shares the secret: its own deliveries verify, so the refusal above
+          // is down to the source bound into the signature (unbound, a delivery for one source would
+          // verify as the other's, for the other tenant).
+          const sameSecret = await identity.verifyWebhook({
+            source: sameSecretWebhookSource,
+            timestampMs: ts,
+            eventId: 'ev-same-secret',
+            rawBody: body,
+            signature: signWebhook(ts, 'ev-same-secret', body, sameSecretWebhookSource),
+          });
+          assert.equal(sameSecret.valid, true);
+
+          // The signature must match whole: a provider that compares only part of it (a prefix, the
+          // length) accepts one of these.
+          const signature = signWebhook(ts, 'ev-sig', body, webhookSource);
+          const sigChanges: [string, string][] = [];
+          for (let i = 0; i < signature.length; i++) {
+            const c = signature.charAt(i) === '0' ? '1' : '0';
+            sigChanges.push([signature.slice(0, i) + c + signature.slice(i + 1), `signature character ${i} replaced`]);
+          }
+          sigChanges.push([signature.slice(0, -1), 'signature truncated by one']);
+          sigChanges.push([signature.slice(0, Math.floor(signature.length / 2)), 'signature truncated by half']);
+          sigChanges.push([`${signature}0`, 'one character appended to the signature']);
+          sigChanges.push(['', 'empty signature']);
+          for (const [changed, what] of sigChanges) {
+            const result = await identity.verifyWebhook({ source: webhookSource, timestampMs: ts, eventId: 'ev-sig', rawBody: body, signature: changed });
+            assert.equal(result.valid, false, `${what}: verified`);
+            assert.equal(result.code, 'INVALID_SIGNATURE', what);
+          }
+          assert.equal(
+            (await identity.verifyWebhook({ source: webhookSource, timestampMs: ts, eventId: 'ev-sig', rawBody: body, signature })).valid,
+            true
+          );
+        }),
+    },
+    {
+      name: "review #15: refuses a webhook signed with another source's secret, either way",
+      run: () =>
+        withFixture(async ({ identity, webhookSource, otherSecretWebhookSource, signWebhook, signWebhookWithOtherSecret, nowMs }) => {
+          const ts = nowMs();
+          const body = JSON.stringify({ event: 'sync', id: '1' });
+          const deliver = (source: string, eventId: string, signature: string) =>
+            identity.verifyWebhook({ source, timestampMs: ts, eventId, rawBody: body, signature });
+
+          // The other secret makes well-formed signatures: the source it belongs to accepts them.
+          const own = await deliver(otherSecretWebhookSource, 'ev-key-1', signWebhookWithOtherSecret(ts, 'ev-key-1', body, otherSecretWebhookSource));
+          assert.equal(own.valid, true);
+
+          // Under the other source's secret, a delivery for webhookSource is refused (a provider that
+          // tries every secret it knows accepts it) ...
+          const foreignKey = await deliver(webhookSource, 'ev-key-2', signWebhookWithOtherSecret(ts, 'ev-key-2', body, webhookSource));
+          assert.equal(foreignKey.valid, false);
+          assert.equal(foreignKey.code, 'INVALID_SIGNATURE');
+          // ... and so is the reverse (a provider that checks every source under one secret accepts it).
+          const reverse = await deliver(otherSecretWebhookSource, 'ev-key-3', signWebhook(ts, 'ev-key-3', body, otherSecretWebhookSource));
+          assert.equal(reverse.valid, false);
+          assert.equal(reverse.code, 'INVALID_SIGNATURE');
+
+          // Signed under its own secret, the refused delivery verifies.
+          assert.equal((await deliver(webhookSource, 'ev-key-2', signWebhook(ts, 'ev-key-2', body, webhookSource))).valid, true);
+        }),
+    },
+    {
+      name: 'review #15: refuses a webhook whose timestamp is outside the window, earlier or later',
+      run: () =>
+        withFixture(async ({ identity, webhookSource, signWebhook, nowMs, webhookReplayWindowMs }) => {
+          const now = nowMs();
+          const body = JSON.stringify({ event: 'sync', id: '1' });
+          const deliver = (timestampMs: number, eventId: string) =>
+            identity.verifyWebhook({
+              source: webhookSource,
+              timestampMs,
+              eventId,
+              rawBody: body,
+              signature: signWebhook(timestampMs, eventId, body, webhookSource),
+            });
+
+          // Half a window old verifies, so the window is as wide as stated and the refusals below are
+          // down to the timestamp.
+          assert.equal((await deliver(now - Math.floor(webhookReplayWindowMs / 2), 'ev-window-inside')).valid, true);
+
+          const earlier = await deliver(now - webhookReplayWindowMs - 1, 'ev-window-earlier');
+          assert.equal(earlier.valid, false);
+          assert.equal(earlier.code, 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW');
+
+          // Dated ahead, a delivery would stay fresh after its event id leaves the replay record, so it
+          // could be delivered again: it is refused too.
+          const later = await deliver(now + webhookReplayWindowMs + 1, 'ev-window-later');
+          assert.equal(later.valid, false);
+          assert.equal(later.code, 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW');
         }),
     },
   ];
