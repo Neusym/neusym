@@ -341,4 +341,53 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     assert.deepEqual(Object.keys((await budget.getScopeBudget(base, 'shared-scope'))!.reservations ?? {}), []);
     await h.stop();
   });
+
+  it('enforces kill switch and existing limits in shadow/simulation modes without mutating live ledgers', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const live = h.kernel.createContext({ tenantId: 't1', mode: 'live' });
+    await budget.setScopeBudget(live, 'scope-s', { maxSteps: 2, maxActions: 2, maxTokens: 100, maxCostUsd: 1 });
+
+    const shadowRun = { ...live, mode: 'shadow' as const, taskId: 'task-s', runId: 'run-s' };
+    const simRun = { ...live, mode: 'simulation' as const, taskId: 'task-sim', runId: 'run-sim' };
+
+    assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, shadowRun, { taskId: 'task-s', scopeId: 'scope-s', step: 0 })).decision, 'allow');
+    assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, simRun, { toolName: 'read_item', effect: 'read', args: {}, scopeId: 'scope-s' })).decision, 'allow');
+    assert.equal(await budget.recordModelUsage(shadowRun, 'scope-s', { inputTokens: 40, outputTokens: 20, costUsd: 0.25 }, 'k-shadow'), undefined);
+
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_MODEL_CALLED,
+          source: 'harness',
+          mode: 'shadow',
+          traceId: live.traceId,
+          payload: { scopeId: 'scope-s', modelId: 'm', inputTokens: 50, outputTokens: 50, costUsd: 0.5, usageKey: 'k-shadow-ev' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+
+    const unchanged = (await budget.getScopeBudget(live, 'scope-s'))!;
+    assert.equal(unchanged.usedSteps, 0);
+    assert.equal(unchanged.usedActions, 0);
+    assert.equal(unchanged.usedTokens, 0);
+    assert.equal(unchanged.usedCostUsd, 0);
+    assert.equal(unchanged.reservations, undefined);
+
+    // Exhausted limits and kill switch still block shadow/simulation runs.
+    await budget.setKillSwitch(live, true, 'halt');
+    const killed = await h.kernel.runGuards(POINT_HARNESS_STEP, shadowRun, { taskId: 'task-s', scopeId: 'scope-s', step: 0 });
+    assert.equal(killed.decision, 'deny');
+    assert.equal(killed.code, 'KILL_SWITCH_ACTIVE');
+    await budget.setKillSwitch(live, false);
+
+    await budget.recordModelUsage(live, 'scope-s', { inputTokens: 80, outputTokens: 20, costUsd: 0.5 }, 'k-live');
+    const exhausted = await h.kernel.runGuards(POINT_HARNESS_STEP, shadowRun, { taskId: 'task-s', scopeId: 'scope-s', step: 0 });
+    assert.equal(exhausted.decision, 'deny');
+    assert.equal(exhausted.code, 'BUDGET_TOKENS_EXCEEDED');
+
+    await h.stop();
+  });
 });

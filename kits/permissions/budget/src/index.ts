@@ -262,7 +262,7 @@ export const budgetKit: KitDefinition = {
       },
 
       async recordModelUsage(ctx, scopeId, usage, usageKey) {
-        if (scopeId === KILL_SWITCH_DOC_ID) return undefined;
+        if (scopeId === KILL_SWITCH_DOC_ID || (ctx.mode ?? 'live') !== 'live') return undefined;
         return chargeUsage(ctx, scopeId, usage, usageDedupeKey(usageKey), ctx.runId);
       },
 
@@ -313,6 +313,10 @@ export const budgetKit: KitDefinition = {
               code: 'BUDGET_COST_EXCEEDED',
               reason: `Scope "${scopeId}" reached maxCostUsd (${l.limits.maxCostUsd}).`,
             };
+          }
+
+          if ((ctx.mode ?? 'live') !== 'live') {
+            return { decision: 'abstain' };
           }
 
           // The step's model call may spend what the scope has neither used nor reserved for other
@@ -398,6 +402,10 @@ export const budgetKit: KitDefinition = {
             };
           }
 
+          if ((ctx.mode ?? 'live') !== 'live') {
+            return { decision: 'abstain' };
+          }
+
           const updated: BudgetLedger = { ...l, usedActions: l.usedActions + 1 };
           const actionsHitLimit =
             l.limits.maxActions !== undefined && l.usedActions < l.limits.maxActions && updated.usedActions >= l.limits.maxActions;
@@ -463,6 +471,7 @@ export const budgetKit: KitDefinition = {
       },
       events: {
         [EVENT_MODEL_CALLED]: async (ev, ctx) => {
+          if ((ev.mode ?? 'live') !== 'live') return;
           const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
           // Failed calls that spent zero tokens and zero cost do not mutate the ledger.
           if (p.status === 'error' && (p.inputTokens ?? 0) === 0 && (p.outputTokens ?? 0) === 0 && (p.costUsd ?? 0) === 0) {
