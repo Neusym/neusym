@@ -351,4 +351,27 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     await runner.exec({ command: 'node', maxOutputBytes: Number.NaN, timeoutMs: Number.NaN });
     assert.ok(seen.every((n) => Number.isFinite(n) && n > 0), `limits passed: ${seen.join(', ')}`);
   });
+
+  it('review #40: runs as the host user by default, so workspace files stay deletable', async () => {
+    const argsFor = async (user?: string) => {
+      let captured: readonly string[] = [];
+      await createDockerRunnerEngine({
+        ...(user !== undefined ? { user } : {}),
+        execFn: async (dockerArgs) => {
+          captured = dockerArgs;
+          return ok();
+        },
+      }).exec({ command: 'node' });
+      const at = captured.indexOf('--user');
+      return at >= 0 ? captured[at + 1] : undefined;
+    };
+    const hostUser =
+      typeof process.getuid === 'function' && typeof process.getgid === 'function'
+        ? `${process.getuid()}:${process.getgid()}`
+        : undefined;
+    assert.equal(await argsFor(), hostUser);
+    assert.equal(await argsFor('image'), undefined);
+    assert.equal(await argsFor('1234:5678'), '1234:5678');
+    await assert.rejects(argsFor('root; rm -rf /'), /Invalid Docker user/);
+  });
 });

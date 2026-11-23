@@ -86,6 +86,12 @@ export interface DockerRunnerOptions {
   allowedMountRoots?: readonly string[];
   allowWritableMounts?: boolean;
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
+  /**
+   * Who the command runs as (review #40): "host" (default) runs it as this process's uid:gid so files
+   * it writes into the bind-mounted workspace stay deletable by the host; "image" keeps the image's
+   * user; or an explicit "<uid>[:<gid>]".
+   */
+  user?: string;
   /** Optional test injection replacing the `docker` CLI subprocess call. */
   execFn?: DockerExecFn;
 }
@@ -168,6 +174,8 @@ export function buildDockerRunArgs(params: {
   tmpfsSize?: string;
   cwd?: string;
   mounts?: readonly RunnerMountSpec[];
+  /** `--user` value ("<uid>[:<gid>]"); omitted, the image's user runs the command. */
+  user?: string;
 }): readonly string[] {
   const memory = params.memory ?? DEFAULT_MEMORY;
   const cpus = params.cpus ?? DEFAULT_CPUS;
@@ -213,6 +221,12 @@ export function buildDockerRunArgs(params: {
   ];
   if (params.runtime) {
     out.push('--runtime', params.runtime);
+  }
+  if (params.user !== undefined) {
+    if (!/^\d+(:\d+)?$/.test(params.user)) {
+      throw new Error(`Invalid Docker user "${params.user}" (expected "<uid>[:<gid>]").`);
+    }
+    out.push('--user', params.user);
   }
   const containerCwd = params.cwd ? `/workspace/${params.cwd}` : '/workspace';
   out.push('-v', `${params.workDir}:/workspace:rw`, '-w', containerCwd);
@@ -511,6 +525,15 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   const allowWritableMounts = options.allowWritableMounts === true;
   const configuredWorkspaces = options.workspaces ?? {};
   const execFn = options.execFn ?? defaultDockerExec;
+  const userOption = options.user ?? 'host';
+  const runAs =
+    userOption === 'image'
+      ? undefined
+      : userOption === 'host'
+        ? typeof process.getuid === 'function' && typeof process.getgid === 'function'
+          ? `${process.getuid()}:${process.getgid()}`
+          : undefined
+        : userOption;
 
   return {
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
@@ -644,6 +667,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           tmpfsSize,
           ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
           ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
+          ...(runAs !== undefined ? { user: runAs } : {}),
         });
 
         const outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
@@ -698,6 +722,7 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(typeof config.pidsLimit === 'number' ? { pidsLimit: config.pidsLimit } : {}),
       ...(typeof config.tmpfsSize === 'string' ? { tmpfsSize: config.tmpfsSize } : {}),
       ...(typeof config.maxTimeoutMs === 'number' ? { maxTimeoutMs: config.maxTimeoutMs } : {}),
+      ...(typeof config.user === 'string' ? { user: config.user } : {}),
       ...(typeof config.maxPatchFileBytes === 'number' ? { maxPatchFileBytes: config.maxPatchFileBytes } : {}),
       ...(typeof config.maxPatchTotalBytes === 'number' ? { maxPatchTotalBytes: config.maxPatchTotalBytes } : {}),
       ...(Array.isArray(config.allowedMountRoots)
