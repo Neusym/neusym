@@ -658,6 +658,10 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       const woken = await tasks.getTask(agentCtx, task.id);
       assert.equal(woken?.status, 'queued');
       assert.equal(woken?.signal?.outcome, 'expired');
+      // The inbox says so too, next to the request it announced, so nobody looks for one that is gone.
+      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const expiredNotices = await notifier.listNotices({ tenantId: 'tenant-a', kind: 'approval_expired' });
+      assert.deepEqual(expiredNotices.map((n) => [n.ref, n.taskId]), [[approvalId, task.id]]);
 
       // 4. The resumed run is told its payment's approval expired; nothing is paid or asked again.
       const done = await tasks.runTask(agentCtx, task.id);
