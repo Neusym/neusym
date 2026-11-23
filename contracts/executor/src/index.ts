@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import type { RunRecord, TaskRecord } from '@nsym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -57,6 +57,73 @@ export interface HarnessStepInput {
   readonly scopeId?: string;
   readonly step: number;
   readonly claimEpoch?: number;
+  readonly manifestId?: string;
+  readonly agentDefId?: string;
+  readonly agentDefVersion?: number;
+  readonly releaseId?: string;
+}
+
+export interface AgentDefRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly instructions: string;
+  readonly model?: string;
+  readonly toolAllowlist?: readonly string[];
+  readonly maxSteps?: number;
+  readonly temperature?: number;
+  readonly specHash: string;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export interface RegisterAgentDefInput {
+  readonly name?: string;
+  readonly instructions: string;
+  readonly model?: string;
+  readonly toolAllowlist?: readonly string[];
+  readonly maxSteps?: number;
+  readonly temperature?: number;
+}
+
+export interface ActivateAgentDefInput {
+  readonly agentDefId: string;
+  readonly releaseId?: string;
+  readonly setAsDefault?: boolean;
+}
+
+export interface ActiveAgentDefPointer {
+  readonly name: string;
+  readonly agentDefId: string;
+  readonly version: number;
+  readonly releaseId?: string;
+  readonly activatedAt: string;
+  readonly activatedBy?: string;
+}
+
+export interface RunManifestRecord {
+  runId: string;
+  taskId: string;
+  /**
+   * Same id = same deployment (level, kit and engine versions), harness version, model engine, tool
+   * set (with descriptions and schemas), output schema and loop limits.
+   */
+  manifestId: string;
+  /** The workspace's level and every loaded kit and bound engine, by version. */
+  deployment: DeploymentInfo;
+  harnessVersion: string;
+  modelEngine: string;
+  config: { maxSteps: number; loopRepeatThreshold: number };
+  tools: readonly { name: string; effect: string; specHash: string }[];
+  outputSchemaHash?: string;
+  agentDefId?: string;
+  agentDefName?: string;
+  agentDefVersion?: number;
+  agentDefHash?: string;
+  releaseId?: string;
+  createdAt: string;
+  /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
+  resumedUnder?: readonly string[];
 }
 
 export interface ModelCalledPayload {
@@ -85,6 +152,8 @@ export interface ModelCalledPayload {
   readonly argsParseErrors?: number;
   /** The run manifest the call ran under (same id = same model engine, tools, schema and loop config). */
   readonly manifestId?: string;
+  readonly agentDefId?: string;
+  readonly releaseId?: string;
   readonly errorCode?: string;
   /** The failure message, with leased secrets redacted and cut to a bounded length. */
   readonly errorMessage?: string;
@@ -109,6 +178,12 @@ export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
  */
 export interface ExecutorPort {
   executeTask(ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord>;
+  registerAgentDef?(ctx: RuntimeContext, input: RegisterAgentDefInput): Promise<AgentDefRecord>;
+  getAgentDef?(ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined>;
+  listAgentDefs?(ctx: RuntimeContext, name?: string): Promise<readonly AgentDefRecord[]>;
+  setActiveAgentDef?(ctx: RuntimeContext, input: ActivateAgentDefInput): Promise<ActiveAgentDefPointer>;
+  getActiveAgentDef?(ctx: RuntimeContext, name?: string): Promise<ActiveAgentDefPointer | undefined>;
+  getRunManifest?(ctx: RuntimeContext, runId: string): Promise<RunManifestRecord | undefined>;
 }
 
 export interface ExecutorContractFixture {
