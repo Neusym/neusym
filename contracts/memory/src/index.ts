@@ -87,6 +87,7 @@ export interface MemoryAdmitInput {
   readonly kind?: MemoryClaimKind;
   readonly sourceId?: string;
   readonly allowedScopes?: readonly string[];
+  readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly actorId?: string;
   readonly recalledClaimIds?: readonly string[];
 }
@@ -110,7 +111,14 @@ export interface MemoryClaimRecord {
   readonly runId?: string;
   readonly actorId?: string;
   readonly scope: MemoryClaimScope;
+  /** Any-of scopes: the reader needs at least one of them active. */
   readonly allowedScopes?: readonly string[];
+  /**
+   * All-of scope groups: the reader needs at least one active scope from EVERY group. Derived
+   * claims (consolidations) carry one group per contributing claim, so they are never readable by
+   * someone who could not read every source.
+   */
+  readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly recalledClaimIds?: readonly string[];
   readonly derivedFromClaimIds?: readonly string[];
   readonly createdAt: string;
@@ -130,6 +138,8 @@ export interface AdmitClaimInput {
   readonly sourceId?: string;
   readonly scope?: MemoryClaimScope;
   readonly allowedScopes?: readonly string[];
+  /** All-of scope groups; see `MemoryClaimRecord.requiredScopeSets`. */
+  readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly recalledClaimIds?: readonly string[];
   readonly derivedFromClaimIds?: readonly string[];
 }
