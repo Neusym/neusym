@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
-  stableHash,
+  sha256Hex,
+  stableJson,
   type ActionEffectKind,
   type EventContract,
   type PortContract,
@@ -66,9 +67,13 @@ export interface ListOperationsFilter {
   taskId?: string;
 }
 
-/** Deterministic canonical parameter digest for idempotency & parameter-mismatch detection. */
+/**
+ * Deterministic canonical parameter digest for idempotency & parameter-mismatch detection: SHA-256
+ * of the stable JSON, like approval and grant digests (review #17: a 53-bit non-cryptographic hash
+ * let two different calls collide on one op key's journal record).
+ */
 export function operationParamsHash(toolName: string, args: Readonly<Record<string, unknown>>): string {
-  return stableHash({ toolName, args });
+  return sha256Hex(stableJson({ toolName, args }));
 }
 
 export interface OperationsPort {
