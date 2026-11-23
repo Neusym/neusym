@@ -378,6 +378,9 @@ export const operationJournalKit: KitDefinition = {
             }
             throw err;
           }
+          // A record created again after an earlier one was dropped continues its version (store@1,
+          // review #32), so the version is read back rather than assumed to be 1.
+          preparedVersion = (await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId))?.version ?? preparedVersion;
 
           // 3. Execute external action and persist CONFIRMED, REJECTED, or UNKNOWN outcome
           //    Redact any echoed leased secrets BEFORE persisting results or errors to the store.
