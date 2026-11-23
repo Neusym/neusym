@@ -6,7 +6,9 @@
   },
   "provides": [],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "approvals@1"
+  ],
   "owns": [
     "rule_table"
   ],

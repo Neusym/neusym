@@ -1,4 +1,10 @@
 import {
+  APPROVALS_CONTRACT,
+  APPROVALS_PORT,
+  approvalParamsHash,
+  type ApprovalsPort,
+} from '@nsym/contract-approvals';
+import {
   INTAKE_POINTS,
   POINT_TRIGGER_ADMIT,
   type TriggerAdmitInput,
@@ -13,7 +19,7 @@ import {
   TOOLS_POINTS,
   type ActionAuthorizeInput,
 } from '@nsym/contract-tools';
-import type { GuardVote, KitDefinition, KitManifest } from '@nsym/sdk';
+import type { GuardVote, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RULES_KIT: KitManifest = kitJson as KitManifest;
@@ -102,9 +108,10 @@ function matchesCompletionRule(when: DeclarativeRuleCondition | undefined, input
 export const rulesKit: KitDefinition = {
   manifest: RULES_KIT,
   contracts: {
+    ports: [APPROVALS_CONTRACT],
     points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
   },
-  create(_handles, config) {
+  create(handles, config) {
     const tables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
     const rulesFor = (point: string): readonly DeclarativeRule[] =>
       tables.flatMap((t) => t.rules.filter((r) => r.point === point));
@@ -137,12 +144,44 @@ export const rulesKit: KitDefinition = {
       return approvalVote ?? { decision: 'abstain' };
     };
 
+    /**
+     * review #60: whether a person already approved exactly this commit call and the approval is
+     * still unused, so a rule asking for approval is satisfied (approvals@1's guard consumes it).
+     * Without this the rule asked again on every retry and the call never ran.
+     */
+    const isApprovedCall = async (ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
+      const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
+      if (!approvals || proposal.effect !== 'commit') return false;
+      const paramsHash = approvalParamsHash(proposal.toolName, proposal.args ?? {});
+      const nowMs = ctx.nowMs();
+      const approved = await approvals.listApprovals(ctx, {
+        status: 'approved',
+        ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+      });
+      return approved.some(
+        (a) =>
+          a.toolName === proposal.toolName &&
+          a.paramsHash === paramsHash &&
+          (a.usedCount ?? 0) === 0 &&
+          (a.expiresAtMs === undefined || nowMs < a.expiresAtMs) &&
+          (a.goalId === undefined || a.goalId === proposal.goalId) &&
+          (a.opKey === undefined || a.opKey === proposal.opKey) &&
+          (a.taskId === undefined || a.taskId === ctx.taskId) &&
+          (a.requestedBy === undefined || a.requestedBy === ctx.actorId)
+      );
+    };
+
     return {
       guards: {
         'admission-rules': (_evalCtx, input: TriggerAdmitInput) =>
           evaluate(POINT_TRIGGER_ADMIT, input, matchesTriggerRule),
-        'action-rules': (_evalCtx, proposal: ActionAuthorizeInput) =>
-          evaluate(POINT_ACTION_AUTHORIZE, proposal, matchesActionRule),
+        'action-rules': async ({ ctx }, proposal: ActionAuthorizeInput) => {
+          const vote = evaluate(POINT_ACTION_AUTHORIZE, proposal, matchesActionRule);
+          if (vote.decision === 'require_approval' && (await isApprovedCall(ctx, proposal))) {
+            return { decision: 'abstain' };
+          }
+          return vote;
+        },
         'completion-rules': (_evalCtx, input: TaskCompleteInput) =>
           evaluate(POINT_TASK_COMPLETE, input, matchesCompletionRule),
       },

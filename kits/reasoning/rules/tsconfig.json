@@ -9,6 +9,9 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/approvals"
+    },
+    {
       "path": "../../../contracts/intake"
     },
     {
