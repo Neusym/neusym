@@ -13,5 +13,6 @@
     "lease",
     "revoke",
     "redact"
-  ]
+  ],
+  "readMembers": ["redact"]
 }
