@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EngineInstance, KitEnginePort, PortContract, RuntimeContext, TenantBinding } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INDEX_PORT = 'index@1' as const;
@@ -10,6 +10,7 @@ export const INDEX_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
+  tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
   description: contractJson.description,
 };
 
@@ -105,6 +106,13 @@ export interface IndexEngine extends EngineInstance {
   search(query: IndexSearchQuery): Promise<readonly IndexSearchHit[]> | readonly IndexSearchHit[];
   count(tenantId: string, filter?: IndexCountFilter): Promise<number> | number;
 }
+
+/**
+ * `index@1` as kits get it (review #2): every member takes the caller's context first, and the
+ * kernel refuses a call whose tenant id (positional, `search`'s `tenantId`, or any upserted
+ * document's `tenantId`) is not the context's. The host keeps the raw `IndexEngine`.
+ */
+export type IndexKitPort = KitEnginePort<IndexEngine>;
 
 const TOKEN_RE = /[\p{L}\p{N}]+/gu;
 const BM25_K1 = 1.2;

@@ -19,5 +19,13 @@
     "search",
     "count"
   ],
-  "readMembers": ["get", "search", "count"]
+  "readMembers": ["get", "search", "count"],
+  "tenantBinding": {
+    "upsert": { "arg": 0, "field": "tenantId", "each": true },
+    "delete": { "arg": 0 },
+    "deleteBySource": { "arg": 0 },
+    "get": { "arg": 0 },
+    "search": { "arg": 0, "field": "tenantId" },
+    "count": { "arg": 0 }
+  }
 }
