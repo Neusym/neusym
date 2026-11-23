@@ -204,10 +204,14 @@ export const approvalsKit: KitDefinition = {
             : undefined;
 
         const id = input.id?.trim() || handles.ids.next('apr');
-        const paramsHash = approvalParamsHash(toolName, safeArgs);
+        // review #64: the call is identified by its real arguments, the same digest action-gate
+        // checks the issued grant against, so a call whose arguments hold a leased secret can still
+        // use its approval, and two different secret values never share one. Only the stored and
+        // displayed copy (`args`) is redacted.
+        const paramsHash = approvalParamsHash(toolName, input.args);
         const bindingHash = approvalBindingHash({
           toolName,
-          args: safeArgs,
+          args: input.args,
           goalId: input.goalId,
           goalRevision,
           targetStateHash: input.targetStateHash,
@@ -469,6 +473,7 @@ export const approvalsKit: KitDefinition = {
             ...(existing.goalRevision !== undefined ? { goalRevision: existing.goalRevision } : {}),
             paramsHash: existing.paramsHash,
             ...(existing.opKey !== undefined ? { opKey: existing.opKey } : {}),
+            ...(existing.taskId !== undefined ? { taskId: existing.taskId } : {}),
             tools: [existing.toolName],
             effects: ['commit'],
             maxUses: 1,
@@ -581,11 +586,8 @@ export const approvalsKit: KitDefinition = {
             return { decision: 'abstain' };
           }
 
-          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
-          const safeArgs = secrets
-            ? (secrets.redactValue(ctx, proposal.args) as Readonly<Record<string, unknown>>)
-            : proposal.args;
-          const paramsHash = approvalParamsHash(proposal.toolName, safeArgs);
+          // review #64: matched by the real arguments' digest, as the approval recorded it.
+          const paramsHash = approvalParamsHash(proposal.toolName, proposal.args ?? {});
 
           const docs = await store.query<ApprovalRecord>(APPROVALS_COLLECTION, {
             index: 'by_params',
@@ -598,10 +600,23 @@ export const approvalsKit: KitDefinition = {
             if (a.goalId !== undefined && a.goalId !== proposal.goalId) return false;
             if (a.opKey !== undefined && a.opKey !== proposal.opKey) return false;
             if (a.requestedBy !== undefined && ctx.actorId !== undefined && a.requestedBy !== ctx.actorId) return false;
+            // review #58: an approval asked for one task's call is never spent by another task.
+            if (a.taskId !== undefined && a.taskId !== ctx.taskId) return false;
             return true;
           });
 
           const goals = handles.getPort<GoalsPort>(GOALS_PORT);
+          // review #61: the revision a call is for: the one it names, else the goal's live revision.
+          // Approvals bound to another revision (gone stale when the goal was revised) do not answer
+          // this call, so it asks for a new approval instead of being denied for the old one.
+          const liveRevisions = new Map<string, number | undefined>();
+          const revisionFor = async (goalId: string): Promise<number | undefined> => {
+            if (proposal.goalRevision !== undefined) return proposal.goalRevision;
+            if (!liveRevisions.has(goalId)) {
+              liveRevisions.set(goalId, goals ? (await goals.getGoal(ctx, goalId))?.revision : undefined);
+            }
+            return liveRevisions.get(goalId);
+          };
           const nowMs = ctx.nowMs();
           let sawPending: ApprovalRecord | undefined;
           let sawStale: ApprovalRecord | undefined;
@@ -610,6 +625,10 @@ export const approvalsKit: KitDefinition = {
 
           for (const doc of candidateDocs) {
             const a = doc.data;
+            if (a.goalId !== undefined && a.goalRevision !== undefined) {
+              const callRevision = await revisionFor(a.goalId);
+              if (callRevision !== undefined && callRevision !== a.goalRevision) continue;
+            }
             if (a.status === 'stale') {
               sawStale = a;
               continue;
