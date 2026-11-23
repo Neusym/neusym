@@ -92,6 +92,9 @@
       "path": "./engines/model/ai-sdk"
     },
     {
+      "path": "./kits/model/model-router"
+    },
+    {
       "path": "./engines/telemetry/memory"
     },
     {
