@@ -248,6 +248,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
   const webhooks = options.webhooks ?? {};
+  // review #37: the signed string joins source, timestamp and event id with ".", so every request to
+  // a source named with one is refused. Such a configuration is refused at startup instead.
+  for (const source of Object.keys(webhooks)) {
+    if (source.length === 0 || source.includes('.') || source.includes('/')) {
+      throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
+    }
+  }
 
   // Pre-hashed bearer tokens for constant-time auth checks (reject empty tokens)
   const tokenEntries = Object.entries(options.tokens ?? {})

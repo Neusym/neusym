@@ -607,6 +607,17 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
 
+  it('review #37: a webhook source that no signed request could reach is refused at startup', () => {
+    const kernel = {} as Parameters<typeof createOperatorServer>[0]['kernel'];
+    for (const source of ['github.prod', '', 'a/b']) {
+      assert.throws(
+        () => createOperatorServer({ kernel, webhooks: { [source]: { secret: 's', tenantId: 't1', producerToken: 'p' } } }),
+        /must be a non-empty path segment/,
+        `source "${source}"`
+      );
+    }
+  });
+
   it('review #21: a failed request never unbinds a session another request already used', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, {
