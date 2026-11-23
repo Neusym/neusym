@@ -56,6 +56,7 @@ export interface HarnessStepInput {
   readonly goalId?: string;
   readonly scopeId?: string;
   readonly step: number;
+  readonly claimEpoch?: number;
 }
 
 export interface ModelCalledPayload {
@@ -95,6 +96,8 @@ export interface ModelCalledPayload {
  */
 export const HALT_LOOP_DETECTED = 'LOOP_DETECTED' as const;
 export const HALT_MAX_STEPS_EXCEEDED = 'MAX_STEPS_EXCEEDED' as const;
+/** Another worker took over the run's claim or its queue lease expired; stop without halting the task. */
+export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
 
 /**
  * Runs or resumes one run of a task and returns the task as it stands afterwards. `tasks@1` calls it
