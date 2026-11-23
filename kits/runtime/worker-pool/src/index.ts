@@ -1,4 +1,11 @@
-import { QUEUE_CONTRACT, QUEUE_PORT, type JobLease, type QueueEngine, type QueueJob } from '@nsym/contract-queue';
+import {
+  PLATFORM_CONTEXT_TENANT,
+  QUEUE_CONTRACT,
+  QUEUE_PORT,
+  type JobLease,
+  type QueueJob,
+  type QueuePlatformKitPort,
+} from '@nsym/contract-queue';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   EVENT_TASK_CHANGED,
@@ -85,7 +92,10 @@ export const workerPoolKit: KitDefinition = {
     if (!issueContext) {
       throw new Error('worker-pool runs queued tasks under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
     }
-    const queue = handles.requirePort<QueueEngine>(QUEUE_PORT);
+    // review #2: context-first and tenant-bound. `lease`, `heartbeat`, `complete`, `fail` and
+    // `listAllJobs` cross tenants and are there for this kit only because it holds `contextIssuer`;
+    // it calls them under the context of its sweep (`runPending`), which acts for no tenant.
+    const queue = handles.requirePort<QueuePlatformKitPort>(QUEUE_PORT);
     const tasks = (): TasksPort => handles.requirePort<TasksPort>(TASKS_PORT);
     const redact = (ctx: RuntimeContext | undefined, text: string): string => {
       if (!ctx) return text;
@@ -145,28 +155,28 @@ export const workerPoolKit: KitDefinition = {
      * keeps this job: it is given back (`fail` with the requeue marker) to be leased after the
      * backoff, never completed and enqueued anew, so there is no moment with the task queued and no
      * job behind it. A job with no attempts left dies instead, and `failAbandoned` gives the task a
-     * fresh one.
+     * fresh one. The job is answered under `sweep`; a fresh job is enqueued under `ctx`, the job tenant's.
      */
-    const finish = async (held: JobLease<TaskJobPayload>, ctx: RuntimeContext): Promise<void> => {
+    const finish = async (sweep: RuntimeContext, held: JobLease<TaskJobPayload>, ctx: RuntimeContext): Promise<void> => {
       const { taskId } = held.job.payload;
       const after = await tasks().getTask(ctx, taskId);
       if (after?.status === 'queued') {
         // review #47: a requeue is not a failed attempt; giving the job back keeps its attempts.
-        await queue.fail(held, {
+        await queue.fail(sweep, held, {
           error: `${REQUEUE_MARKER}${after.haltCode ?? 'woken while its job was leased'}`,
           retryAfterMs: requeueDelay(after),
           requeue: true,
         });
         return;
       }
-      await queue.complete(held);
+      await queue.complete(sweep, held);
       // review #44: a wake that landed after the read above was deduplicated against this job,
       // which is now complete. Read again: a task queued now has no job behind it, so it gets one
       // (a wake after the completion already has its own job, and this enqueue folds into it).
       const now = await tasks().getTask(ctx, taskId);
       if (now?.status === 'queued') {
         const tenantId = held.job.tenantId;
-        await queue.enqueue({
+        await queue.enqueue(ctx, {
           tenantId,
           queue: TASK_QUEUE,
           key: taskId,
@@ -208,8 +218,8 @@ export const workerPoolKit: KitDefinition = {
       return origin;
     };
 
-    /** Runs one leased task; never throws (every way it can end is an outcome). */
-    const runJob = async (lease: JobLease<TaskJobPayload>): Promise<WorkOutcome> => {
+    /** Runs one leased task; never throws (every way it can end is an outcome). The job is answered under `sweep`. */
+    const runJob = async (sweep: RuntimeContext, lease: JobLease<TaskJobPayload>): Promise<WorkOutcome> => {
       const { taskId } = lease.job.payload;
       const origin = takeOrigin(lease.job.tenantId, taskId, lease.job.payload.origin);
       const base = { tenantId: lease.job.tenantId, taskId, jobId: lease.job.id, attempt: lease.job.attempts };
@@ -225,7 +235,7 @@ export const workerPoolKit: KitDefinition = {
       const heartbeat = setInterval(() => {
         if (heartbeatStopped || heartbeatInFlight) return;
         heartbeatInFlight = queue
-          .heartbeat(held, leaseMs)
+          .heartbeat(sweep, held, leaseMs)
           .then(
             (renewed) => {
               held = renewed;
@@ -253,7 +263,7 @@ export const workerPoolKit: KitDefinition = {
         // Finished, gone, or waiting (a signal queues it again): nothing to run now.
         if (!task || settled(task)) {
           await stopHeartbeat();
-          await finish(held, lookup);
+          await finish(sweep, held, lookup);
           return { ...base, outcome: 'skipped' };
         }
         activeRunId = task.activeRunId;
@@ -273,31 +283,31 @@ export const workerPoolKit: KitDefinition = {
             // run's fence: the run is theirs. The job is settled, not failed: failing it would lease
             // it again and take the fence back, or, on its last attempt, leave a dead job that
             // `failAbandoned` would fail the task for, killing the live run.
-            await finish(held, ctx);
+            await finish(sweep, held, ctx);
             return { ...base, outcome: 'skipped', error };
           }
           if (isNonRetryable(err)) {
             // A provider decision (e.g. 4xx client error or content filter) will not succeed on
             // retry: settle the lease immediately and fail the task so metered budgets are not burned.
-            await queue.complete(held);
+            await queue.complete(sweep, held);
             const latest = await tasks().getTask(ctx, taskId).catch(() => undefined);
             if (settled(latest)) return { ...base, outcome: 'skipped', error };
             await giveUp(ctx, taskId, error, latest?.activeRunId ?? activeRunId, codeOf(err) ?? 'NON_RETRYABLE_ERROR');
             return { ...base, outcome: 'gave_up', error };
           }
           if (lastAttempt) {
-            await queue.fail(held, { error });
+            await queue.fail(sweep, held, { error });
             const latest = await tasks().getTask(ctx, taskId).catch(() => undefined);
             if (settled(latest)) return { ...base, outcome: 'skipped', error };
             await giveUp(ctx, taskId, error, latest?.activeRunId ?? activeRunId);
             return { ...base, outcome: 'gave_up', error };
           }
-          await queue.fail(held, { error, retryAfterMs });
+          await queue.fail(sweep, held, { error, retryAfterMs });
           return { ...base, outcome: 'retry', error };
         }
         // Outside the run's try: a failure answering the job is the worker's own, not the run's.
         await stopHeartbeat();
-        await finish(held, ctx);
+        await finish(sweep, held, ctx);
         return { ...base, outcome: final.status };
       } catch (err) {
         await stopHeartbeat();
@@ -310,6 +320,7 @@ export const workerPoolKit: KitDefinition = {
         const queuedAgain = latest?.status === 'queued';
         try {
           await queue.fail(
+            sweep,
             held,
             queuedAgain
               ? { error: `${REQUEUE_MARKER}${error}`, retryAfterMs: requeueDelay(latest) }
@@ -356,16 +367,17 @@ export const workerPoolKit: KitDefinition = {
      * Settles the tasks of jobs that died without a worker answering them: a worker that crashed (or
      * stalled past its lease) on the job's last attempt leaves the job `dead` when the next lease
      * finds it expired, and the task `running` or `queued` with nothing left to run it; that task is
-     * failed. A job that died while given back for a requeue gets a fresh job instead.
+     * failed. A job that died while given back for a requeue gets a fresh job instead. The dead job's
+     * tenant is known only from the job, so this lists every tenant's (`listAllJobs`, under `sweep`).
      */
-    const failAbandoned = async (): Promise<void> => {
-      const dead = (await queue.listJobs<TaskJobPayload>(TASK_QUEUE, { status: 'dead' })).filter(
+    const failAbandoned = async (sweep: RuntimeContext): Promise<void> => {
+      const dead = (await queue.listAllJobs<TaskJobPayload>(sweep, TASK_QUEUE, { status: 'dead' })).filter(
         (job) => !settledDeadJobs.has(job.id)
       );
       if (dead.length === 0) return;
       const openKeys = new Set<string>();
       for (const status of ['ready', 'leased'] as const) {
-        for (const job of await queue.listJobs(TASK_QUEUE, { status })) openKeys.add(`${job.tenantId}\u0000${job.key}`);
+        for (const job of await queue.listAllJobs(sweep, TASK_QUEUE, { status })) openKeys.add(`${job.tenantId}\u0000${job.key}`);
       }
       for (const job of dead) {
         const { taskId } = job.payload;
@@ -379,7 +391,7 @@ export const workerPoolKit: KitDefinition = {
                 // Not a failure: the task still wants running. Until this enqueue succeeds the dead
                 // job stays unsettled and is looked at again on the next call.
                 const origin = takeOrigin(job.tenantId, taskId, job.payload.origin);
-                await queue.enqueue({
+                await queue.enqueue(lookup, {
                   tenantId: job.tenantId,
                   queue: TASK_QUEUE,
                   key: taskId,
@@ -406,14 +418,17 @@ export const workerPoolKit: KitDefinition = {
 
     const workers: WorkersPort = {
       async runPending(options: RunPendingOptions = {}): Promise<WorkReport> {
-        const leases = await queue.lease<TaskJobPayload>(TASK_QUEUE, {
+        // The host calls this with no context, and the lease takes queued tasks of every tenant: the
+        // kernel issues the sweep a context of the platform's own, which acts for no tenant.
+        const sweep = issueContext({ tenantId: PLATFORM_CONTEXT_TENANT });
+        const leases = await queue.lease<TaskJobPayload>(sweep, TASK_QUEUE, {
           workerId: options.workerId ?? handles.ids.next('worker'),
           limit: options.limit ?? concurrency,
           leaseMs,
         });
-        const outcomes = await Promise.all(leases.map(runJob));
+        const outcomes = await Promise.all(leases.map((lease) => runJob(sweep, lease)));
         // After leasing, which is when expired jobs on their last attempt are marked dead.
-        await failAbandoned();
+        await failAbandoned(sweep);
         return { leased: leases.length, outcomes };
       },
     };
@@ -421,7 +436,7 @@ export const workerPoolKit: KitDefinition = {
     return {
       ports: { [WORKERS_PORT]: workers },
       events: {
-        [EVENT_TASK_CHANGED]: async (ev) => {
+        [EVENT_TASK_CHANGED]: async (ev, ctx) => {
           const changed = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
           if (changed.status !== 'queued' || typeof changed.taskId !== 'string') return;
           // Replays and simulations run where they were started (evals runs its shadow tasks itself).
@@ -431,7 +446,7 @@ export const workerPoolKit: KitDefinition = {
           // One open job per task: a repeated delivery finds the job already queued; keep the latest
           // waking origin so `finish` uses it if the task re-enqueues after an in-flight lease ends.
           // A task requeued on a transient refusal (it carries a `haltCode`) never runs again at once.
-          const enq = await queue.enqueue({
+          const enq = await queue.enqueue(ctx, {
             tenantId: ev.tenantId,
             queue: TASK_QUEUE,
             key: changed.taskId,

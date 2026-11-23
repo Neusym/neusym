@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import {
+  PLATFORM_CONTEXT_TENANT,
+  QUEUE_CONTRACT,
+  QUEUE_PORT,
+  type QueueEngine,
+  type QueueKitPort,
+  type QueuePlatformKitPort,
+} from '@nsym/contract-queue';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TASK_QUEUE, WORKERS_PORT, type TaskJobPayload, type WorkersPort } from '@nsym/contract-workers';
@@ -69,6 +76,32 @@ function resolverKit(capture: (h: RuntimeHandles) => void): KitDefinition {
       events: { publishes: [EVENT_SIGNAL_RESOLVED], listens: [] },
       configSchema: EMPTY_CONFIG_SCHEMA,
     },
+    create(handles) {
+      capture(handles);
+      return {};
+    },
+  };
+}
+
+/** Requires `queue@1` and hands its handles out; `issuer` asks for `contextIssuer`. */
+function queueProbeKit(id: string, capture: (h: RuntimeHandles) => void, issuer = false): KitDefinition {
+  return {
+    manifest: {
+      id,
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: [QUEUE_PORT],
+      optional: [],
+      ...(issuer ? { requests: { contextIssuer: true } } : {}),
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { ports: [QUEUE_CONTRACT] },
     create(handles) {
       capture(handles);
       return {};
@@ -164,6 +197,62 @@ function answering(tasks: TasksPort, seen: RuntimeContext[]) {
 }
 
 describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)', () => {
+  it("review #2: a kit reaches only its own tenant's jobs; only a contextIssuer kit gets the cross-tenant members", async () => {
+    let tenantKit!: RuntimeHandles;
+    let issuerKit!: RuntimeHandles;
+    const h = await createBaseplateHarness({
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+      ]),
+      kits: [
+        tasksKit,
+        workerPoolKit,
+        queueProbeKit('tenant-probe', (x) => (tenantKit = x)),
+        queueProbeKit('issuer-probe', (x) => (issuerKit = x), true),
+      ],
+      grants: { contextIssuer: ['worker-pool', 'issuer-probe'] },
+      levelRules: [],
+    });
+    try {
+      const raw = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      const port = tenantKit.requirePort<QueueKitPort>(QUEUE_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1' });
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
+      const theirs = (await raw.enqueue({ tenantId: 't2', queue: 'probe', key: 'k', payload: {} })).job;
+      const mine = (await port.enqueue(t1, { tenantId: 't1', queue: 'probe', key: 'k', payload: {} })).job;
+
+      // Another tenant's jobs can be neither made, read nor listed.
+      assert.throws(() => port.enqueue(t1, { tenantId: 't2', queue: 'probe', key: 'x', payload: {} }), mismatch);
+      assert.throws(() => port.getJob(t1, 't2', theirs.id), mismatch);
+      assert.throws(() => port.listJobs(t1, 'probe', { tenantId: 't2' }), mismatch);
+      assert.throws(() => port.listJobs({ ...t1, tenantId: 't2' }, 'probe', { tenantId: 't2' }), mismatch);
+      assert.equal(await port.getJob(t1, 't1', theirs.id), undefined);
+      // A listing naming no tenant lists the context's.
+      assert.deepEqual((await port.listJobs(t1, 'probe')).map((j) => j.id), [mine.id]);
+      assert.deepEqual((await raw.listJobs('probe')).map((j) => j.tenantId), ['t2', 't1']);
+
+      // Leasing, answering and sweeping cross tenants: not on a kit without contextIssuer.
+      for (const member of ['lease', 'heartbeat', 'complete', 'fail', 'listAllJobs']) {
+        assert.equal((port as unknown as Record<string, unknown>)[member], undefined, member);
+      }
+      // A kit with it gets them, under a context the kernel issued; its listJobs is still one tenant's.
+      const platform = issuerKit.requirePort<QueuePlatformKitPort>(QUEUE_PORT);
+      const sweep = issuerKit.issueContext!({ tenantId: PLATFORM_CONTEXT_TENANT });
+      assert.deepEqual((await platform.listAllJobs(sweep, 'probe')).map((j) => j.tenantId), ['t2', 't1']);
+      assert.throws(() => platform.listJobs(sweep, 'probe', { tenantId: 't1' }), mismatch);
+      assert.throws(
+        () => platform.lease({ tenantId: PLATFORM_CONTEXT_TENANT } as RuntimeContext, 'probe', { workerId: 'w' }),
+        (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_NOT_ISSUED'
+      );
+      assert.equal((await platform.lease(sweep, 'probe', { workerId: 'w', limit: 2 })).length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('queues a task when it is created and runs it as the same actor, in the same trace', async () => {
     const { h, tasks, workers, queue } = await boot();
     const seen: RuntimeContext[] = [];
