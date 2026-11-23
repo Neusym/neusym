@@ -76,7 +76,7 @@
         "default": 900
       },
       "maxTokensPerCall": {
-        "description": "Maximum output tokens reserved by one step when a scope has a maxTokens budget (0 means uncapped: reserve all remaining tokens). This is a hard per-call output ceiling: a reply that reaches it ends with finishReason length and fails the task with MODEL_OUTPUT_TRUNCATED.",
+        "description": "Maximum output tokens one step's model call may produce on a budgeted scope (0 means uncapped: on a scope with maxTokens, reserve all remaining tokens). This is a hard per-call output ceiling, with or without maxTokens: a reply that reaches it ends with finishReason length and fails the task with MODEL_OUTPUT_TRUNCATED.",
         "type": "integer",
         "minimum": 0,
         "default": 0

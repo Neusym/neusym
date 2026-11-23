@@ -341,6 +341,19 @@ export const budgetKit: KitDefinition = {
             }
             const reserve = maxTokensPerCall > 0 ? Math.min(available, maxTokensPerCall) : available;
             reservations = { ...live, [ctx.runId]: { tokens: reserve, step: input?.step ?? 0, reservedAtMs: nowMs } };
+          } else if (maxTokensPerCall > 0 && ctx.runId !== undefined) {
+            // review #63: maxTokensPerCall is a per-call output ceiling on every budgeted scope, not
+            // only on one with maxTokens. The reservation carries it to the executor.
+            const nowMs = ctx.nowMs();
+            const live = Object.fromEntries(
+              Object.entries(l.reservations ?? {}).filter(
+                ([runId, r]) => runId !== ctx.runId && nowMs - r.reservedAtMs < reservationTtlMs
+              )
+            );
+            reservations = {
+              ...live,
+              [ctx.runId]: { tokens: maxTokensPerCall, step: input?.step ?? 0, reservedAtMs: nowMs },
+            };
           }
 
           const updated: BudgetLedger = withReservations({ ...l, usedSteps: l.usedSteps + 1 }, reservations);

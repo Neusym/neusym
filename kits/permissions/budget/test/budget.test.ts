@@ -187,6 +187,27 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     await h.stop();
   });
 
+  it('review #63: maxTokensPerCall caps each call on a budgeted scope that has no maxTokens', async () => {
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { maxTokensPerCall: 300 },
+    });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const run = { ...base, taskId: 't-steps', runId: 'r-steps' };
+      await budget.setScopeBudget(base, 't-steps', { maxSteps: 5 });
+      assert.equal((await h.kernel.runGuards(POINT_HARNESS_STEP, run, { taskId: 't-steps', step: 0 })).decision, 'allow');
+      const ledger = (await budget.getScopeBudget(base, 't-steps'))!;
+      assert.equal(modelCallAllowance(ledger, 'r-steps', 0), 300);
+      // Recording the call frees the reservation, as with a maxTokens scope.
+      await budget.recordModelUsage(run, 't-steps', { inputTokens: 10, outputTokens: 120, costUsd: 0 }, 'k-1');
+      assert.equal((await budget.getScopeBudget(base, 't-steps'))?.reservations, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('supports maxTokensPerCall slices for concurrent runs, validates limits, emits budget.exceeded on steps/actions, and skips 0-usage errors', async () => {
     const h = await bootKitInIsolation(budgetKit, {
       engineDefinitions: engines(),
