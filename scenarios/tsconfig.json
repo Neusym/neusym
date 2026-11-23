@@ -232,6 +232,12 @@
     },
     {
       "path": "../kits/tasks/planner"
+    },
+    {
+      "path": "../contracts/releases"
+    },
+    {
+      "path": "../kits/assurance/release-manager"
     }
   ],
   "include": [
