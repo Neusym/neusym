@@ -1,4 +1,5 @@
 import {
+  assertNoticeTenantId,
   NOTIFIER_CONTRACT,
   type ListNoticesFilter,
   type NoticeInput,
@@ -21,10 +22,21 @@ export function createCliNotifierEngine(options: CliNotifierOptions = {}): Notif
   let seq = 0;
   const nowIso = (): string => (options.clock ? options.clock.nowIso() : new Date().toISOString());
   const nextId = (): string => (options.ids ? options.ids.next('ntc') : `ntc_${++seq}`);
-  const inbox = new Map<string, NoticeRecord>();
+  // Notices are kept per tenant (review #2): a notice id is unique only within its tenant, and
+  // listing or acknowledging never looks outside the tenant the call names.
+  const inbox = new Map<string, Map<string, NoticeRecord>>();
+  const inboxOf = (tenantId: string): Map<string, NoticeRecord> => {
+    let notices = inbox.get(tenantId);
+    if (!notices) {
+      notices = new Map();
+      inbox.set(tenantId, notices);
+    }
+    return notices;
+  };
 
   return {
     async notify(input: NoticeInput): Promise<NoticeRecord> {
+      assertNoticeTenantId(input?.tenantId, 'notify');
       const id = input.id?.trim() || nextId();
       const record: NoticeRecord = {
         id,
@@ -39,24 +51,26 @@ export function createCliNotifierEngine(options: CliNotifierOptions = {}): Notif
         acknowledged: false,
         createdAt: nowIso(),
       };
-      inbox.set(id, record);
+      inboxOf(input.tenantId).set(id, record);
       options.writeLine?.(`[${record.kind}] (${record.tenantId}) ${record.ref}: ${record.title} — ${record.summary}`);
       return record;
     },
 
-    async listNotices(filter?: ListNoticesFilter): Promise<readonly NoticeRecord[]> {
-      return [...inbox.values()].filter((n) => {
-        if (filter?.tenantId !== undefined && n.tenantId !== filter.tenantId) return false;
-        if (filter?.acknowledged !== undefined && n.acknowledged !== filter.acknowledged) return false;
-        if (filter?.kind !== undefined && n.kind !== filter.kind) return false;
+    async listNotices(filter: ListNoticesFilter): Promise<readonly NoticeRecord[]> {
+      assertNoticeTenantId(filter?.tenantId, 'listNotices');
+      return [...(inbox.get(filter.tenantId)?.values() ?? [])].filter((n) => {
+        if (filter.acknowledged !== undefined && n.acknowledged !== filter.acknowledged) return false;
+        if (filter.kind !== undefined && n.kind !== filter.kind) return false;
         return true;
       });
     },
 
-    async acknowledge(noticeId: string): Promise<boolean> {
-      const existing = inbox.get(noticeId);
-      if (!existing || existing.acknowledged) return false;
-      inbox.set(noticeId, {
+    async acknowledge(tenantId: string, noticeId: string): Promise<boolean> {
+      assertNoticeTenantId(tenantId, 'acknowledge');
+      const notices = inbox.get(tenantId);
+      const existing = notices?.get(noticeId);
+      if (!notices || !existing || existing.acknowledged) return false;
+      notices.set(noticeId, {
         ...existing,
         acknowledged: true,
         acknowledgedAt: nowIso(),

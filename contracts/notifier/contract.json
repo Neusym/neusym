@@ -14,5 +14,10 @@
     "listNotices",
     "acknowledge"
   ],
-  "readMembers": ["listNotices"]
+  "readMembers": ["listNotices"],
+  "tenantBinding": {
+    "notify": { "arg": 0, "field": "tenantId" },
+    "listNotices": { "arg": 0, "field": "tenantId" },
+    "acknowledge": { "arg": 0 }
+  }
 }

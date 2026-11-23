@@ -9,7 +9,7 @@ import {
   type SaveArtifactInput,
   type SaveArtifactResult,
 } from '@nsym/contract-artifacts';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import {
@@ -56,7 +56,7 @@ export const artifactsKit: KitDefinition = {
     ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
   },
   create(handles) {
-    const blobs = handles.requirePort<BlobsEngine>(BLOBS_PORT);
+    const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
 
     const artifactsPort: ArtifactsPort = {
       async saveArtifact(ctx: RuntimeContext, input: SaveArtifactInput): Promise<SaveArtifactResult> {
@@ -90,6 +90,8 @@ export const artifactsKit: KitDefinition = {
             : undefined;
 
         const storedBlob = await blobs.put(
+          ctx,
+          ctx.tenantId,
           safeContent,
           input.contentType !== undefined ? { contentType: input.contentType } : undefined
         );
@@ -184,7 +186,7 @@ export const artifactsKit: KitDefinition = {
       async getArtifactContent(ctx: RuntimeContext, id: string): Promise<ArtifactWithContent | undefined> {
         const artifact = await artifactsPort.getArtifact(ctx, id);
         if (!artifact) return undefined;
-        const blob = await blobs.get(artifact.sha256);
+        const blob = await blobs.get(ctx, ctx.tenantId, artifact.sha256);
         if (!blob) return undefined;
         return {
           artifact,

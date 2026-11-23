@@ -6,13 +6,13 @@ import {
   type ApprovalsPort,
 } from '@nsym/contract-approvals';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@nsym/contract-grants';
-import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine, type NotifierKitPort } from '@nsym/contract-notifier';
 import { EVENT_SIGNAL_RESOLVED } from '@nsym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import cliNotifierEngine from '@nsym/engine-notifier-cli';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import approvalsKit from '../src/index.js';
 
@@ -231,6 +231,78 @@ describe('@nsym/kit-approvals (standalone isolation & approvals@1 contract)', ()
         expiresAtMs: requester.nowMs() + 5,
       });
       assert.equal(named.expiresAtMs, requester.nowMs() + 5);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("review #2: a kit cannot reach another tenant's notices through its notifier@1 port", async () => {
+    // A second kit holding notifier@1, the way approvals does: what its port lets it do is what any kit can do.
+    let probe!: RuntimeHandles;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'notice-probe',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [NOTIFIER_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [NOTIFIER_CONTRACT] },
+      create(handles) {
+        probe = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+      extraKits: [probeKit],
+    });
+    try {
+      const tenantA = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const tenantB = h.kernel.createContext({ tenantId: 'tenant-b', actorId: 'agent-2' });
+      // Tenant A's approval request notifies through the approvals kit's own bound port.
+      const pending = await h.kernel
+        .requirePort<ApprovalsPort>(APPROVALS_PORT)
+        .requestApproval(tenantA, { toolName: 'bank.wire', args: { amount: 1000 } });
+      const host = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const [noticeA] = await host.listNotices({ tenantId: 'tenant-a' });
+      assert.equal(noticeA?.ref, pending.id);
+
+      const port = probe.requirePort<NotifierKitPort>(NOTIFIER_PORT);
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
+      // Naming tenant A from a tenant B context is refused before the engine is called.
+      await assert.rejects(async () => port.listNotices(tenantB, { tenantId: 'tenant-a' }), mismatch);
+      await assert.rejects(async () => port.acknowledge(tenantB, 'tenant-a', noticeA!.id), mismatch);
+      await assert.rejects(
+        async () =>
+          port.notify(tenantB, { tenantId: 'tenant-a', kind: 'escalation', ref: 'x', title: 'spoof', summary: 'spoof' }),
+        mismatch
+      );
+      // A copy of the context retargeted at tenant A is refused too.
+      await assert.rejects(async () => port.listNotices({ ...tenantB, tenantId: 'tenant-a' }, { tenantId: 'tenant-a' }), mismatch);
+
+      // Within its own tenant, tenant B sees no notice of tenant A's and cannot acknowledge one by its id.
+      assert.deepEqual(await port.listNotices(tenantB, { tenantId: 'tenant-b' }), []);
+      assert.equal(await port.acknowledge(tenantB, 'tenant-b', noticeA!.id), false);
+      // A filter that names no tenant is the context's tenant's.
+      assert.deepEqual(await port.listNotices(tenantB, {} as { tenantId: string }), []);
+      assert.deepEqual(
+        (await port.listNotices(tenantA, {} as { tenantId: string })).map((n) => n.id),
+        [noticeA!.id]
+      );
+
+      // Tenant A's notice is untouched; tenant A itself can acknowledge it.
+      assert.equal((await host.listNotices({ tenantId: 'tenant-a', acknowledged: false })).length, 1);
+      assert.equal(await port.acknowledge(tenantA, 'tenant-a', noticeA!.id), true);
     } finally {
       await h.stop();
     }

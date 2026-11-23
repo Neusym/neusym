@@ -15,5 +15,11 @@
     "has",
     "delete"
   ],
-  "readMembers": ["get", "has"]
+  "readMembers": ["get", "has"],
+  "tenantBinding": {
+    "put": { "arg": 0 },
+    "get": { "arg": 0 },
+    "has": { "arg": 0 },
+    "delete": { "arg": 0 }
+  }
 }

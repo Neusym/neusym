@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  assertBlobTenantId,
   BLOBS_CONTRACT,
   isValidSha256,
   type BlobObject,
@@ -21,12 +22,21 @@ const DEFAULT_TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
 const DEFAULT_BINARY_CONTENT_TYPE = 'application/octet-stream';
 
 export function createMemoryBlobsEngine(): BlobsEngine {
-  const blobs = new Map<string, StoredBlob>();
+  // One content-addressed space per tenant (review #2): dedupe, has, get and delete never look
+  // outside the tenant the call names.
+  const tenants = new Map<string, Map<string, StoredBlob>>();
+  const blobsOf = (tenantId: string): Map<string, StoredBlob> | undefined => tenants.get(tenantId);
 
   return {
-    async put(data: Uint8Array | string, options?: BlobPutOptions): Promise<BlobPutResult> {
+    async put(tenantId: string, data: Uint8Array | string, options?: BlobPutOptions): Promise<BlobPutResult> {
+      assertBlobTenantId(tenantId, 'put');
       const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : Uint8Array.from(data);
       const sha256 = createHash('sha256').update(bytes).digest('hex');
+      let blobs = blobsOf(tenantId);
+      if (!blobs) {
+        blobs = new Map();
+        tenants.set(tenantId, blobs);
+      }
       const existing = blobs.get(sha256);
       if (existing) {
         return {
@@ -47,9 +57,10 @@ export function createMemoryBlobsEngine(): BlobsEngine {
       };
     },
 
-    async get(sha256: string): Promise<BlobObject | undefined> {
+    async get(tenantId: string, sha256: string): Promise<BlobObject | undefined> {
+      assertBlobTenantId(tenantId, 'get');
       if (!isValidSha256(sha256)) return undefined;
-      const entry = blobs.get(sha256);
+      const entry = blobsOf(tenantId)?.get(sha256);
       if (!entry) return undefined;
       return {
         sha256,
@@ -59,18 +70,20 @@ export function createMemoryBlobsEngine(): BlobsEngine {
       };
     },
 
-    async has(sha256: string): Promise<boolean> {
+    async has(tenantId: string, sha256: string): Promise<boolean> {
+      assertBlobTenantId(tenantId, 'has');
       if (!isValidSha256(sha256)) return false;
-      return blobs.has(sha256);
+      return blobsOf(tenantId)?.has(sha256) ?? false;
     },
 
-    async delete(sha256: string): Promise<boolean> {
+    async delete(tenantId: string, sha256: string): Promise<boolean> {
+      assertBlobTenantId(tenantId, 'delete');
       if (!isValidSha256(sha256)) return false;
-      return blobs.delete(sha256);
+      return blobsOf(tenantId)?.delete(sha256) ?? false;
     },
 
     async close(): Promise<void> {
-      blobs.clear();
+      tenants.clear();
     },
   };
 }

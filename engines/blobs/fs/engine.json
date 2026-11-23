@@ -19,8 +19,13 @@
       "rootDir": {
         "type": "string",
         "minLength": 1
+      },
+      "legacyTenantId": {
+        "type": "string",
+        "minLength": 1,
+        "description": "Tenant that owns blobs stored before blobs@1 became tenant-scoped; they move into its directory on start."
       }
     }
   },
-  "description": "Local filesystem SHA-256 content-addressed blob directory."
+  "description": "Local filesystem SHA-256 content-addressed blob directory, one subdirectory per tenant."
 }

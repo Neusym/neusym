@@ -61,9 +61,11 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
       const patchSha = res.data?.patchBlobSha256 as string;
       assert.ok(outSha && patchSha);
 
-      const fullOut = await blobs.get(outSha);
+      // Spilled under the calling tenant only.
+      const fullOut = await blobs.get('tenant-a', outSha);
       assert.equal(new TextDecoder().decode(fullOut?.data), 'A'.repeat(100));
-      const fullPatch = await blobs.get(patchSha);
+      assert.equal(await blobs.has('tenant-b', outSha), false);
+      const fullPatch = await blobs.get('tenant-a', patchSha);
       const parsedPatch = JSON.parse(new TextDecoder().decode(fullPatch?.data)) as { path: string; content: string }[];
       assert.equal(parsedPatch[0]?.path, 'patch.txt');
       assert.equal(parsedPatch[0]?.content, 'updated');

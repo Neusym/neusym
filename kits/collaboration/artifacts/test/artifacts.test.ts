@@ -5,12 +5,13 @@ import {
   buildArtifactsContractCases,
   type ArtifactsPort,
 } from '@nsym/contract-artifacts';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine, type BlobsKitPort } from '@nsym/contract-blobs';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import artifactsKit from '../src/index.js';
 
@@ -116,6 +117,72 @@ describe('@nsym/kit-artifacts (standalone isolation & artifacts@1 contract)', ()
       assert.equal(v2.artifact.version, 2);
       assert.equal(v2.artifact.kind, 'evidence');
       assert.equal(v2.artifact.sha256, v1.artifact.sha256);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("review #2: a kit cannot reach another tenant's blobs through its blobs@1 port, even by digest", async () => {
+    // A second kit holding blobs@1, the way artifacts does: what its port lets it do is what any kit can do.
+    let probe!: RuntimeHandles;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'blob-probe',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [BLOBS_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [BLOBS_CONTRACT] },
+      create(handles) {
+        probe = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(artifactsKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [probeKit],
+    });
+    try {
+      const tenantA = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const tenantB = h.kernel.createContext({ tenantId: 'tenant-b' });
+      // Tenant A's artifact is stored through the artifacts kit's own bound port.
+      const saved = await h.kernel
+        .requirePort<ArtifactsPort>(ARTIFACTS_PORT)
+        .saveArtifact(tenantA, { key: 'reports/q3.md', content: 'tenant A quarterly numbers' });
+      const digest = saved.artifact.sha256;
+      const host = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+      assert.equal(await host.has('tenant-a', digest), true);
+
+      const port = probe.requirePort<BlobsKitPort>(BLOBS_PORT);
+      const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
+      // Naming tenant A from a tenant B context is refused before the engine is called.
+      await assert.rejects(async () => port.get(tenantB, 'tenant-a', digest), mismatch);
+      await assert.rejects(async () => port.has(tenantB, 'tenant-a', digest), mismatch);
+      await assert.rejects(async () => port.delete(tenantB, 'tenant-a', digest), mismatch);
+      await assert.rejects(async () => port.put(tenantB, 'tenant-a', 'planted'), mismatch);
+      // A copy of the context retargeted at tenant A is refused too.
+      await assert.rejects(async () => port.get({ ...tenantB, tenantId: 'tenant-a' }, 'tenant-a', digest), mismatch);
+
+      // Within its own tenant, tenant B does not find tenant A's blob by its digest, cannot delete it,
+      // and putting the same content does not reveal that tenant A holds it.
+      assert.equal(await port.get(tenantB, 'tenant-b', digest), undefined);
+      assert.equal(await port.has(tenantB, 'tenant-b', digest), false);
+      assert.equal(await port.delete(tenantB, 'tenant-b', digest), false);
+      assert.equal((await port.put(tenantB, 'tenant-b', 'tenant A quarterly numbers')).created, true);
+
+      // Tenant A's content is untouched.
+      const content = await h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT).getArtifactContent(tenantA, saved.artifact.id);
+      assert.equal(content?.text, 'tenant A quarterly numbers');
+      assert.equal(await port.has(tenantA, 'tenant-a', digest), true);
     } finally {
       await h.stop();
     }

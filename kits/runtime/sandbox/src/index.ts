@@ -1,4 +1,4 @@
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
 import {
   RUNNER_CONTRACT,
   RUNNER_PORT,
@@ -35,7 +35,7 @@ export const sandboxKit: KitDefinition = {
   },
   create(handles, config) {
     const runner = handles.requirePort<RunnerEngine>(RUNNER_PORT);
-    const blobs = handles.requirePort<BlobsEngine>(BLOBS_PORT);
+    const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
     const maxExecInlineBytes = config.maxExecInlineBytes as number;
     const maxTimeoutMs = config.maxTimeoutMs as number;
     const defaultTimeoutMs = Math.min(config.defaultTimeoutMs as number, maxTimeoutMs);
@@ -165,11 +165,15 @@ export const sandboxKit: KitDefinition = {
 
             let stdoutBlobSha256: string | undefined;
             if (inlineOut.truncated || result.stdoutTruncated) {
-              stdoutBlobSha256 = (await blobs.put(safeStdout, { contentType: 'text/plain; charset=utf-8' })).sha256;
+              stdoutBlobSha256 = (
+                await blobs.put(env.ctx, env.ctx.tenantId, safeStdout, { contentType: 'text/plain; charset=utf-8' })
+              ).sha256;
             }
             let stderrBlobSha256: string | undefined;
             if (inlineErr.truncated || result.stderrTruncated) {
-              stderrBlobSha256 = (await blobs.put(safeStderr, { contentType: 'text/plain; charset=utf-8' })).sha256;
+              stderrBlobSha256 = (
+                await blobs.put(env.ctx, env.ctx.tenantId, safeStderr, { contentType: 'text/plain; charset=utf-8' })
+              ).sha256;
             }
 
             let patchBlobSha256: string | undefined;
@@ -180,7 +184,7 @@ export const sandboxKit: KitDefinition = {
                 ...(p.content !== undefined && secrets ? { content: secrets.redactText(env.ctx, p.content) } : {}),
               }));
               patchBlobSha256 = (
-                await blobs.put(JSON.stringify(safePatches), { contentType: 'application/json' })
+                await blobs.put(env.ctx, env.ctx.tenantId, JSON.stringify(safePatches), { contentType: 'application/json' })
               ).sha256;
               patchPaths = safePatches.map((p) => p.path);
             }

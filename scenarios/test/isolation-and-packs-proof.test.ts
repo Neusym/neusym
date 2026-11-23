@@ -313,7 +313,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       assert.ok(sbxData.data.stdout.includes('host=NONE'));
       assert.ok(!sbxData.data.stdout.includes(leakedSecret));
       assert.ok(sbxData.data.stdoutBlobSha256);
-      const blob = await blobs.get(sbxData.data.stdoutBlobSha256!);
+      const blob = await blobs.get('tenant-a', sbxData.data.stdoutBlobSha256!);
       const fullBlobText = new TextDecoder().decode(blob?.data);
       assert.ok(fullBlobText.includes('host=NONE'));
       assert.ok(!fullBlobText.includes(leakedSecret), 'overflow blob must never store raw leased secret');
@@ -517,7 +517,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
         // Extracted patch blob contains ONLY modified src/lib.js (never unchanged README.md)
         const patchSha = sbxRes.data?.patchBlobSha256 as string;
         assert.ok(patchSha);
-        const blob = await blobs.get(patchSha);
+        const blob = await blobs.get('tenant-a', patchSha);
         const patches = JSON.parse(new TextDecoder().decode(blob?.data)) as { path: string; kind: string; content?: string }[];
         assert.deepEqual(patches, [{ path: 'src/lib.js', kind: 'modified', content: 'exports.value = 2;\n' }]);
       } finally {

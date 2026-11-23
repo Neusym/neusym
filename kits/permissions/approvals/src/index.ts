@@ -20,7 +20,7 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import { GRANTS_CONTRACT, GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, TASKS_EVENTS, type SignalResolvedPayload } from '@nsym/contract-tasks';
@@ -93,7 +93,7 @@ export const approvalsKit: KitDefinition = {
     ): Promise<ApprovalRecord | undefined> => {
       const store = handles.storeFor(ctx);
       const grants = handles.requirePort<GrantsPort>(GRANTS_PORT);
-      const notifier = handles.getPort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
 
       for (let attempt = 0; attempt < 5; attempt++) {
         const existing = await store.get<ApprovalRecord>(APPROVALS_COLLECTION, approvalId);
@@ -142,7 +142,7 @@ export const approvalsKit: KitDefinition = {
           }
           if (notifier) {
             await notifier
-              .notify({
+              .notify(ctx, {
                 tenantId: ctx.tenantId,
                 kind: 'approval_stale',
                 ref: approvalId,
@@ -250,7 +250,7 @@ export const approvalsKit: KitDefinition = {
 
     /** Stores a pending request built by `buildRequest` and tells the inbox about it. */
     const openRequest = async (ctx: RuntimeContext, record: ApprovalRecord): Promise<ApprovalRecord> => {
-        const notifier = handles.getPort<NotifierEngine>(NOTIFIER_PORT);
+        const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -265,7 +265,7 @@ export const approvalsKit: KitDefinition = {
 
         if (notifier) {
           await notifier
-            .notify({
+            .notify(ctx, {
               tenantId: ctx.tenantId,
               kind: 'approval_requested',
               ref: record.id,

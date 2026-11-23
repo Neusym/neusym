@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, PortContract } from '@nsym/sdk';
+import { StoreError, type EngineInstance, type KitEnginePort, type PortContract, type TenantBinding } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const NOTIFIER_PORT = 'notifier@1' as const;
@@ -10,6 +10,7 @@ export const NOTIFIER_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
+  tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
   description: contractJson.description,
 };
 
@@ -47,15 +48,36 @@ export interface NoticeRecord {
 }
 
 export interface ListNoticesFilter {
-  tenantId?: string;
+  /** The one tenant whose notices are listed: a listing never spans tenants (review #2). */
+  tenantId: string;
   acknowledged?: boolean;
   kind?: NoticeKind;
 }
 
+/**
+ * Notices are tenant-scoped (review #2): every call names its tenant, a notice id is unique only
+ * within its tenant, and no call reads or changes another tenant's notice.
+ */
 export interface NotifierEngine extends EngineInstance {
   notify(input: NoticeInput): Promise<NoticeRecord>;
-  listNotices(filter?: ListNoticesFilter): Promise<readonly NoticeRecord[]>;
-  acknowledge(noticeId: string): Promise<boolean>;
+  /** Lists one tenant's notices; rejects with `TENANT_REQUIRED` when the filter names no tenant. */
+  listNotices(filter: ListNoticesFilter): Promise<readonly NoticeRecord[]>;
+  /** Acknowledges `tenantId`'s notice `noticeId`; false when that tenant has no such unacknowledged notice. */
+  acknowledge(tenantId: string, noticeId: string): Promise<boolean>;
+}
+
+/**
+ * `notifier@1` as kits get it (review #2): every member takes the caller's context first, and the
+ * kernel refuses a call naming another tenant (`notify`'s and `listNotices`' `tenantId`, or
+ * `acknowledge`'s tenant id) with `CONTEXT_TENANT_MISMATCH`. The host keeps the raw `NotifierEngine`.
+ */
+export type NotifierKitPort = KitEnginePort<Omit<NotifierEngine, keyof EngineInstance>>;
+
+/** Engines refuse a call that names no tenant, so a notice is never stored or read unscoped. */
+export function assertNoticeTenantId(tenantId: unknown, member: string): asserts tenantId is string {
+  if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
+    throw new StoreError('TENANT_REQUIRED', `notifier@1 ${member}() requires a non-empty tenantId.`, { member });
+  }
 }
 
 export interface NotifierContractFixture {
@@ -103,9 +125,9 @@ export function buildNotifierContractCases(
             [n1.id]
           );
 
-          assert.equal(await fixture.notifier.acknowledge(n1.id), true);
-          assert.equal(await fixture.notifier.acknowledge(n1.id), false);
-          assert.equal(await fixture.notifier.acknowledge('non-existent'), false);
+          assert.equal(await fixture.notifier.acknowledge('tenant-a', n1.id), true);
+          assert.equal(await fixture.notifier.acknowledge('tenant-a', n1.id), false);
+          assert.equal(await fixture.notifier.acknowledge('tenant-a', 'non-existent'), false);
 
           const unackedA = await fixture.notifier.listNotices({ tenantId: 'tenant-a', acknowledged: false });
           assert.equal(unackedA.length, 0);
@@ -118,6 +140,71 @@ export function buildNotifierContractCases(
           assert.deepEqual(
             unackedB.map((n) => n.id),
             [n2.id]
+          );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: "review #2: tenant B cannot acknowledge or list tenant A's notice",
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const noticeA = await fixture.notifier.notify({
+            tenantId: 'tenant-a',
+            kind: 'approval_requested',
+            ref: 'apr-a',
+            title: 'Tenant A approval',
+            summary: 'Only tenant A may see this',
+          });
+          const noticeB = await fixture.notifier.notify({
+            tenantId: 'tenant-b',
+            kind: 'approval_requested',
+            ref: 'apr-b',
+            title: 'Tenant B approval',
+            summary: 'Tenant B notice',
+          });
+
+          // Tenant B's listings never include tenant A's notice, whatever else the filter says.
+          assert.deepEqual(
+            (await fixture.notifier.listNotices({ tenantId: 'tenant-b' })).map((n) => n.id),
+            [noticeB.id]
+          );
+          assert.deepEqual(
+            (await fixture.notifier.listNotices({ tenantId: 'tenant-b', acknowledged: false, kind: 'approval_requested' })).map(
+              (n) => n.id
+            ),
+            [noticeB.id]
+          );
+
+          // Tenant B cannot acknowledge tenant A's notice by its id; it stays pending for tenant A.
+          assert.equal(await fixture.notifier.acknowledge('tenant-b', noticeA.id), false);
+          assert.deepEqual(
+            (await fixture.notifier.listNotices({ tenantId: 'tenant-a', acknowledged: false })).map((n) => n.id),
+            [noticeA.id]
+          );
+          assert.equal(await fixture.notifier.acknowledge('tenant-a', noticeA.id), true);
+
+          // A notice id is unique only within its tenant: the same id in two tenants names two notices.
+          await fixture.notifier.notify({ id: 'shared', tenantId: 'tenant-a', kind: 'escalation', ref: 'x', title: 'A', summary: 'a' });
+          await fixture.notifier.notify({ id: 'shared', tenantId: 'tenant-b', kind: 'escalation', ref: 'y', title: 'B', summary: 'b' });
+          assert.equal(await fixture.notifier.acknowledge('tenant-b', 'shared'), true);
+          const sharedA = (await fixture.notifier.listNotices({ tenantId: 'tenant-a', kind: 'escalation' })).find(
+            (n) => n.id === 'shared'
+          );
+          assert.equal(sharedA?.title, 'A');
+          assert.equal(sharedA?.acknowledged, false);
+
+          // A call that names no tenant is refused rather than reaching every tenant.
+          const tenantRequired = (err: unknown) => (err as { code?: unknown }).code === 'TENANT_REQUIRED';
+          await assert.rejects(async () => fixture.notifier.listNotices({} as ListNoticesFilter), tenantRequired);
+          await assert.rejects(async () => fixture.notifier.listNotices(undefined as unknown as ListNoticesFilter), tenantRequired);
+          await assert.rejects(async () => fixture.notifier.acknowledge('', noticeA.id), tenantRequired);
+          await assert.rejects(
+            async () =>
+              fixture.notifier.notify({ tenantId: '', kind: 'escalation', ref: 'z', title: 'none', summary: 'none' }),
+            tenantRequired
           );
         } finally {
           await fixture.cleanup?.();
