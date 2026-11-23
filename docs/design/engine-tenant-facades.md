@@ -1,6 +1,6 @@
 # Tenant-bound engine facades for kits (review #2)
 
-Status: decided. Phase 1 (kernel and SDK) is done; the engines follow one commit at a time.
+Status: phase 1 (kernel and SDK) and phase 2 for every tenant-bearing engine (index, queue, telemetry, notifier, blobs) are done. Left: the tenant-free engines (`runner@1`, `model@1`, `vault@1`) and phase 3.
 
 ## Problem
 
@@ -51,7 +51,7 @@ Each engine contract declares, per member, how the tenant is bound:
 - `{ "arg": n, "field": "f" }`: an object argument (absent counts as `{}`) whose field `f` must be the context's tenant and is set to it when absent. This covers filters (`listNotices`, `listJobs`): a kit can never list across tenants.
 - `{ "arg": n, "field": "f", "each": true }`: an array argument, every element bound that way.
 - `"none"`: tenant-free (`model.propose`, `runner.exec`, `identity.verify*`, `vault.redact`). Called as `method(ctx, ...args)` all the same, so every kit-facing engine call carries a context.
-- `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`). Only kits granted `contextIssuer` get these members. Those kits (worker-pool, scheduler) already act for every tenant, so no new grant is needed. Every other kit's facade omits them.
+- `"platform"`: crosses tenants by design (`queue.lease`, `heartbeat`, `complete`, `fail`, and `listAllJobs`, added for worker-pool's sweep of jobs whose worker died). Only kits granted `contextIssuer` get these members. Those kits (worker-pool, scheduler) already act for every tenant, so no new grant is needed. Every other kit's facade omits them.
 
 The SDK's `KitEnginePort<T>` type turns an engine interface into its context-first kit-facing form.
 
@@ -59,10 +59,10 @@ A member with no binding is left off the kit facade (fail closed), as a member m
 
 ### API changes needed first
 
-Two engines cannot be bound with their current methods. Both change in place, since the platform has not shipped @1 externally:
+Two engines cannot be bound with their current methods. Both change in place (done), since the platform has not shipped @1 externally:
 
 - `notifier@1`: `acknowledge(noticeId)` becomes `acknowledge(tenantId, noticeId)`, and `listNotices` requires a tenant in its filter.
-- `blobs@1`: storage becomes tenant-scoped: `put(tenantId, data, options)`, `get(tenantId, sha256)`, `has`, `delete`. Dedupe and existence checks then stay within a tenant.
+- `blobs@1`: storage becomes tenant-scoped: `put(tenantId, data, options)`, `get(tenantId, sha256)`, `has`, `delete`. Dedupe and existence checks then stay within a tenant. `blobs-fs` refuses to start over blobs from before (`BLOBS_LEGACY_UNSCOPED`) until `legacyTenantId` names their owner, then moves them there once.
 
 ## Phases
 
