@@ -69,6 +69,9 @@ function renderClaimText(claim: Pick<MemoryClaimRecord, 'title' | 'content' | 'k
   return parts.join('\n');
 }
 
+/** What the audit export shows in place of a claim the reader may not read. */
+const WITHHELD_TEXT = '_(withheld: not readable by this context)_';
+
 /**
  * Whether `ctx` may read `claim`. Fails closed: an actor-scoped claim is visible only to its owner,
  * so a context with no actor (a timer, a system task) never sees anyone's private claims.
@@ -294,16 +297,26 @@ export const memoryKit: KitDefinition = {
           }
         }
 
+        // Episodes and preferences ALWAYS enter as candidates; facts use kit config (default 'candidate').
+        const initialStatus: MemoryClaimStatus =
+          input.kind === 'episode' || input.kind === 'preference' ? 'candidate' : defaultClaimStatus;
+        const resolvedScope = input.scope ?? (input.kind === 'preference' && ctx.actorId ? 'actor' : 'tenant');
+
+        // contract review #9: a memory.admit guard sees everything that is stored and can reach
+        // context: the title as well as the content, the scope, and what the claim derives from.
         const admitInput: MemoryAdmitInput = {
           claimId,
+          ...(input.title !== undefined ? { title: input.title } : {}),
           content: input.content,
           source: input.source,
           kind: input.kind,
+          scope: resolvedScope,
           ...(input.sourceId !== undefined ? { sourceId: input.sourceId } : {}),
           ...(input.allowedScopes !== undefined ? { allowedScopes: input.allowedScopes } : {}),
           ...(requiredScopeSets !== undefined ? { requiredScopeSets } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(recalled.length > 0 ? { recalledClaimIds: recalled } : {}),
+          ...(derivedFrom.length > 0 ? { derivedFromClaimIds: derivedFrom } : {}),
         };
 
         const guardRes = await handles.runGuards(POINT_MEMORY_ADMIT, ctx, admitInput);
@@ -317,11 +330,6 @@ export const memoryKit: KitDefinition = {
         }
 
         const now = ctx.nowIso();
-        // Episodes and preferences ALWAYS enter as candidates; facts use kit config (default 'candidate').
-        const initialStatus: MemoryClaimStatus =
-          input.kind === 'episode' || input.kind === 'preference' ? 'candidate' : defaultClaimStatus;
-        const resolvedScope = input.scope ?? (input.kind === 'preference' && ctx.actorId ? 'actor' : 'tenant');
-
         const claim: MemoryClaimRecord = {
           id: claimId,
           tenantId: ctx.tenantId,
@@ -510,9 +518,17 @@ export const memoryKit: KitDefinition = {
           index: 'by_tenant',
           values: [ctx.tenantId],
         });
+        const scope = await resolveScope(ctx);
         const claims = docs.map((d) => d.data).sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
         const lines: string[] = [`# Memory Audit Mirror (${ctx.tenantId})`, ''];
         for (const c of claims) {
+          // contract review #4: every claim is listed, but only what the reader may read is shown;
+          // another actor's private claim or a scope-restricted one keeps its title, content and
+          // source withheld, as invalidateClaim already does.
+          if (!isClaimVisible(c, ctx, scope)) {
+            lines.push(`- [${c.status}] (${c.kind}) \`${c.id}\`: ${WITHHELD_TEXT}`);
+            continue;
+          }
           const rendered = renderClaimText(c).replace(/\s+/g, ' ').trim();
           lines.push(`- [${c.status}] (${c.kind}) \`${c.id}\`: ${rendered} _(source: ${c.source})_`);
         }

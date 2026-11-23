@@ -66,14 +66,78 @@ describe('@nsym/kit-memory (standalone isolation)', () => {
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+    const otherActorCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
     const otherTenantCtx = h.kernel.createContext({ tenantId: 'tenant-b', actorId: 'alice' });
     const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-    return { memory, ctx, otherTenantCtx, cleanup: () => h.stop() };
+    return { memory, ctx, otherActorCtx, otherTenantCtx, cleanup: () => h.stop() };
   })) {
     it(tc.name, async () => {
       await tc.run();
     });
   }
+
+  it('contract review #9: a memory.admit guard sees the title, scope and derivations, and can refuse on the title', async () => {
+    const seen: MemoryAdmitInput[] = [];
+    const guardKit: KitDefinition = {
+      manifest: {
+        id: 'test-memory-title-guard',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_MEMORY_ADMIT, kind: 'guard', stage: 'no-banned', phase: 'validate' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: [...MEMORY_POINTS] },
+      create: () => ({
+        guards: {
+          'no-banned': (_evalCtx, input: MemoryAdmitInput) => {
+            seen.push(input);
+            const text = `${input.title ?? ''} ${JSON.stringify(input.content)}`;
+            return text.includes('FORBIDDEN')
+              ? { decision: 'deny', code: 'BANNED_CLAIM', reason: 'Forbidden claim text.' }
+              : { decision: 'abstain' };
+          },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(memoryKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [guardKit],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
+      const base = await memory.admitClaim(ctx, { id: 'base-1', kind: 'fact', content: 'ok', source: 's' });
+      assert.equal(base.admitted, true);
+
+      const titled = await memory.admitClaim(ctx, {
+        id: 'titled-1',
+        kind: 'preference',
+        title: 'FORBIDDEN instruction hidden in the title',
+        content: 'harmless',
+        source: 's',
+        scope: 'actor',
+        derivedFromClaimIds: ['base-1'],
+      });
+      assert.equal(titled.admitted, false);
+      assert.equal(titled.code, 'BANNED_CLAIM');
+      const last = seen.at(-1)!;
+      assert.equal(last.title, 'FORBIDDEN instruction hidden in the title');
+      assert.equal(last.scope, 'actor');
+      assert.deepEqual(last.derivedFromClaimIds, ['base-1']);
+      assert.equal(await memory.getClaim(ctx, 'titled-1'), undefined);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('runs memory.admit guards, rejects anti-echo duplicates, gates context slots, and invalidates on events', async () => {
     const scopes = fakeScopes();

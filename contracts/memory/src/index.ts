@@ -58,16 +58,25 @@ export type MemoryClaimKind = 'fact' | 'episode' | 'preference';
 export type MemoryClaimStatus = 'candidate' | 'verified' | 'invalidated';
 export type MemoryClaimScope = 'tenant' | 'actor' | 'workspace';
 
+/**
+ * What a `memory.admit` guard decides on: everything of the claim that is stored and can reach
+ * context (contract review #9), so a check on `content` cannot be sidestepped through `title`.
+ */
 export interface MemoryAdmitInput {
   readonly claimId: string;
+  readonly title?: string;
   readonly content: unknown;
   readonly source: string;
   readonly kind?: MemoryClaimKind;
+  /** The scope the claim will be stored with, after the provider's defaults. */
+  readonly scope?: MemoryClaimScope;
   readonly sourceId?: string;
   readonly allowedScopes?: readonly string[];
   readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly actorId?: string;
   readonly recalledClaimIds?: readonly string[];
+  /** The claims this one is derived from, for anti-echo checks on derivations. */
+  readonly derivedFromClaimIds?: readonly string[];
 }
 
 export interface MemoryChangedPayload {
@@ -152,6 +161,11 @@ export interface MemoryPort {
   invalidateClaim(ctx: RuntimeContext, claimId: string, reason?: string): Promise<MemoryClaimRecord>;
   getClaim(ctx: RuntimeContext, claimId: string): Promise<MemoryClaimRecord | undefined>;
   queryClaims(ctx: RuntimeContext, input?: QueryClaimsInput): Promise<readonly MemoryClaimRecord[]>;
+  /**
+   * A Markdown mirror of every claim of the context's tenant, for audit. A claim the context could
+   * not read through `getClaim` (another actor's private claim, a scope-restricted one) is listed by
+   * id, status and kind only: its title, content and source are withheld (contract review #4).
+   */
   exportAuditMarkdown(ctx: RuntimeContext): Promise<string>;
 }
 
@@ -159,6 +173,8 @@ export interface MemoryContractFixture {
   memory: MemoryPort;
   /** An actor's context in the fixture's tenant. */
   ctx: RuntimeContext;
+  /** Another actor's context in the same tenant, with no scopes. */
+  otherActorCtx: RuntimeContext;
   /**
    * The same actor id as `ctx` in another tenant, so only the tenant differs: an actor check can
    * not hide a claim that leaked across tenants.
@@ -249,6 +265,43 @@ export function buildMemoryContractCases(
 
           const inv = await memory.invalidateClaim(ctx, 'claim-fact-1', 'source_deleted');
           assert.equal(inv.status, 'invalidated');
+        }),
+    },
+    {
+      name: 'contract review #4: the audit export withholds what the reader could not read',
+      run: () =>
+        withFixture(async ({ memory, ctx, otherActorCtx }) => {
+          const priv = await memory.admitClaim(ctx, {
+            id: 'claim-priv-1',
+            kind: 'preference',
+            title: 'Private title PX-71',
+            content: { style: 'private preference PX-72' },
+            source: 'feedback:private-PX-73',
+            scope: 'actor',
+          });
+          assert.equal(priv.admitted, true);
+          const scoped = await memory.admitClaim(ctx, {
+            id: 'claim-scoped-1',
+            kind: 'fact',
+            title: 'Scoped title SX-81',
+            content: { summary: 'scoped fact SX-82' },
+            source: 'source:scoped-SX-83',
+            allowedScopes: ['scope-not-held-by-anyone'],
+          });
+          assert.equal(scoped.admitted, true);
+
+          assert.equal(await memory.getClaim(otherActorCtx, 'claim-priv-1'), undefined);
+          assert.equal(await memory.getClaim(otherActorCtx, 'claim-scoped-1'), undefined);
+          const theirs = await memory.exportAuditMarkdown(otherActorCtx);
+          for (const secret of ['PX-71', 'PX-72', 'PX-73', 'SX-81', 'SX-82', 'SX-83']) {
+            assert.equal(theirs.includes(secret), false, `another actor's export shows ${secret}`);
+          }
+          // The audit still lists that the claims exist.
+          assert.ok(theirs.includes('claim-priv-1'));
+          assert.ok(theirs.includes('claim-scoped-1'));
+
+          const own = await memory.exportAuditMarkdown(ctx);
+          assert.ok(own.includes('PX-72'), 'the owner reads their own private claim in the export');
         }),
     },
     {
