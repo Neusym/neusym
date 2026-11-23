@@ -352,16 +352,27 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     assert.ok(seen.every((n) => Number.isFinite(n) && n > 0), `limits passed: ${seen.join(', ')}`);
   });
 
-  it('review #40: runs as the host user by default, so workspace files stay deletable', async () => {
-    const argsFor = async (user?: string) => {
+  it('review #40: runs as the host user on a rootful daemon and as the image user on a rootless one', async () => {
+    let probes = 0;
+    const argsFor = async (user?: string, rootless?: boolean) => {
       let captured: readonly string[] = [];
-      await createDockerRunnerEngine({
+      const engine = createDockerRunnerEngine({
         ...(user !== undefined ? { user } : {}),
+        ...(rootless !== undefined
+          ? {
+              detectRootless: async () => {
+                probes++;
+                return rootless;
+              },
+            }
+          : {}),
         execFn: async (dockerArgs) => {
           captured = dockerArgs;
           return ok();
         },
-      }).exec({ command: 'node' });
+      });
+      await engine.exec({ command: 'node' });
+      await engine.exec({ command: 'node' });
       const at = captured.indexOf('--user');
       return at >= 0 ? captured[at + 1] : undefined;
     };
@@ -369,9 +380,16 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
       typeof process.getuid === 'function' && typeof process.getgid === 'function'
         ? `${process.getuid()}:${process.getgid()}`
         : undefined;
+    // auto: the host's user unless the daemon is rootless (asked once per engine).
     assert.equal(await argsFor(), hostUser);
-    assert.equal(await argsFor('image'), undefined);
-    assert.equal(await argsFor('1234:5678'), '1234:5678');
+    assert.equal(await argsFor(undefined, false), hostUser);
+    assert.equal(await argsFor('auto', true), undefined);
+    assert.equal(probes, hostUser === undefined ? 0 : 2);
+    // Explicit choices never ask.
+    assert.equal(await argsFor('host', true), hostUser);
+    assert.equal(await argsFor('image', false), undefined);
+    assert.equal(await argsFor('1234:5678', true), '1234:5678');
+    assert.equal(probes, hostUser === undefined ? 0 : 2);
     await assert.rejects(argsFor('root; rm -rf /'), /Invalid Docker user/);
   });
 });

@@ -147,7 +147,7 @@
       "user": {
         "type": "string",
         "minLength": 1,
-        "default": "host"
+        "default": "auto"
       }
     }
   },

@@ -87,11 +87,21 @@ export interface DockerRunnerOptions {
   allowWritableMounts?: boolean;
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
   /**
-   * Who the command runs as (review #40): "host" (default) runs it as this process's uid:gid so files
-   * it writes into the bind-mounted workspace stay deletable by the host; "image" keeps the image's
-   * user; or an explicit "<uid>[:<gid>]".
+   * Who the command runs as (review #40):
+   * - "auto" (default): the host's uid:gid on a rootful daemon, so files the command writes into the
+   *   bind-mounted workspace stay deletable by the host; the image's user on a rootless daemon
+   *   (rootless Docker, Podman), where the container's root already is the host user and another
+   *   uid would map to a subordinate id that cannot write the workspace.
+   * - "host": always this process's uid:gid.
+   * - "image": always the image's user.
+   * - an explicit "<uid>[:<gid>]".
    */
   user?: string;
+  /**
+   * Whether the daemon runs rootless, for `user: "auto"`. Defaults to asking the docker CLI once
+   * (`docker info`); with a custom `execFn` there is no CLI to ask, so it is taken as rootful.
+   */
+  detectRootless?: () => Promise<boolean>;
   /** Optional test injection replacing the `docker` CLI subprocess call. */
   execFn?: DockerExecFn;
 }
@@ -415,6 +425,48 @@ function collectPatchDiff(options: {
   return { patches, patchesTruncated: budget.truncated };
 }
 
+/**
+ * Asks the docker CLI whether its daemon runs rootless: Docker lists `name=rootless` in its security
+ * options, Podman reports `host.security.rootless`. A CLI that cannot answer within 5s, or answers
+ * something else, is taken as rootful.
+ */
+const probeDockerRootless = (): Promise<boolean> =>
+  new Promise((resolvePromise) => {
+    let out = '';
+    let settled = false;
+    const done = (rootless: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolvePromise(rootless);
+    };
+    const child = spawn('docker', ['info', '--format', '{{json .}}'], { shell: false, stdio: ['ignore', 'pipe', 'ignore'] });
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      done(false);
+    }, 5_000);
+    timer.unref?.();
+    child.stdout.on('data', (chunk: Buffer) => {
+      if (out.length < 1_000_000) out += chunk.toString('utf8');
+    });
+    child.on('error', () => done(false));
+    child.on('close', (code) => {
+      if (code !== 0) return done(false);
+      try {
+        const info = JSON.parse(out) as {
+          SecurityOptions?: unknown;
+          host?: { security?: { rootless?: unknown } };
+        };
+        const dockerRootless =
+          Array.isArray(info.SecurityOptions) &&
+          info.SecurityOptions.some((o) => typeof o === 'string' && o.split(',').includes('name=rootless'));
+        done(dockerRootless || info.host?.security?.rootless === true);
+      } catch {
+        done(false);
+      }
+    });
+  });
+
 const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes }) =>
   new Promise((resolvePromise, reject) => {
     const child = spawn('docker', [...dockerArgs], {
@@ -525,15 +577,22 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   const allowWritableMounts = options.allowWritableMounts === true;
   const configuredWorkspaces = options.workspaces ?? {};
   const execFn = options.execFn ?? defaultDockerExec;
-  const userOption = options.user ?? 'host';
-  const runAs =
-    userOption === 'image'
-      ? undefined
-      : userOption === 'host'
-        ? typeof process.getuid === 'function' && typeof process.getgid === 'function'
-          ? `${process.getuid()}:${process.getgid()}`
-          : undefined
-        : userOption;
+  const userOption = options.user ?? 'auto';
+  const hostUser =
+    typeof process.getuid === 'function' && typeof process.getgid === 'function'
+      ? `${process.getuid()}:${process.getgid()}`
+      : undefined;
+  const detectRootless = options.detectRootless ?? (options.execFn !== undefined ? async () => false : probeDockerRootless);
+  let rootless: Promise<boolean> | undefined;
+  /** The `--user` value for a run, or `undefined` for the image's user. */
+  const runAsUser = async (): Promise<string | undefined> => {
+    if (userOption === 'image') return undefined;
+    if (userOption === 'host') return hostUser;
+    if (userOption !== 'auto') return userOption;
+    if (hostUser === undefined) return undefined;
+    rootless ??= detectRootless().catch(() => false);
+    return (await rootless) ? undefined : hostUser;
+  };
 
   return {
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
@@ -652,6 +711,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         }
 
         const containerName = `nsym-run-${process.pid}-${++containerSeq}`;
+        const runAs = await runAsUser();
         const dockerArgs = buildDockerRunArgs({
           workDir,
           network,
