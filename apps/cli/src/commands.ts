@@ -11,6 +11,7 @@ import {
 import { EVALS_PORT, type EvalExpectation, type EvalsPort } from '@nsym/contract-evals';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { WORKERS_PORT, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
 import type { BusDeliveryFailure, RuntimeContext } from '@nsym/sdk';
@@ -52,6 +53,14 @@ const MAX_WORK_ROUNDS = 50;
 
 /** Rolling cap for retained outcomes/failures in long-running `nsym work --watch` mode. */
 const MAX_WATCH_HISTORY = 500;
+
+/**
+ * Fires the timers that are due, when a scheduler is loaded (`timers@1`). A timer's signal wakes the
+ * task parked on it, and the woken task reaches the queue as events deliver, so this runs first.
+ */
+async function fireDueTimers(session: WorkspaceSession): Promise<FireReport | undefined> {
+  return session.port<TimersPort>(TIMERS_PORT)?.fireDue();
+}
 
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
@@ -194,6 +203,7 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
   let workerTouched = false;
   if (workers && resume === undefined) {
     for (let round = 0; round < MAX_WORK_ROUNDS; round++) {
+      await fireDueTimers(session);
       deliveryFailures.push(...((await session.flushEvents()).failures ?? []));
       const report = await workers.runPending();
       const mine = report.outcomes.filter((o) => o.taskId === taskId);
@@ -263,6 +273,7 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
   const outcomes: WorkOutcome[] = [];
   const deliveryFailures: BusDeliveryFailure[] = [];
   let totalOutcomes = 0;
+  let timersFired = 0;
   let anyGaveUp = false;
   const pushBounded = <T>(list: T[], items: readonly T[]): void => {
     list.push(...items);
@@ -272,6 +283,8 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
   };
   try {
     for (let round = 1; ; round++) {
+      const fired = await fireDueTimers(session);
+      timersFired += fired?.outcomes.filter((o) => o.outcome === 'fired').length ?? 0;
       await session.kernel.settleEvents();
       let autoDeadLetters: readonly BusDeliveryFailure[] = [];
       try {
@@ -290,7 +303,7 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
       pushBounded(outcomes, report.outcomes);
       if (watch && report.outcomes.length > 0) process.stdout.write(`${renderWorkOutcomes(report.outcomes)}\n`);
       if (stopped) break;
-      if (report.leased > 0) {
+      if (report.leased > 0 || (fired?.leased ?? 0) > 0) {
         if (!watch && round >= MAX_WORK_ROUNDS) break;
         // A full queue is worked without pausing; yielding a turn lets Ctrl-C reach `stop`.
         if (watch) await new Promise((resolve) => setImmediate(resolve));
@@ -312,10 +325,14 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
     process.removeListener('SIGINT', stop);
   }
   const exitCode = anyGaveUp ? 1 : 0;
-  if (args.switches.has('json')) return { exitCode, stdout: JSON.stringify({ outcomes, deliveryFailures }, null, 2) };
+  if (args.switches.has('json')) return { exitCode, stdout: JSON.stringify({ outcomes, timersFired, deliveryFailures }, null, 2) };
   return {
     exitCode,
-    stdout: [watch ? `stopped after ${totalOutcomes} job(s)` : renderWorkOutcomes(outcomes), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
+    stdout: [
+      watch ? `stopped after ${totalOutcomes} job(s)` : renderWorkOutcomes(outcomes),
+      ...(timersFired > 0 ? [`fired ${timersFired} timer(s)`] : []),
+      ...renderDeliveryFailures(deliveryFailures),
+    ].join('\n'),
   };
 }
 

@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import type { StoredEvent } from '@nsym/sdk';
@@ -16,8 +17,9 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
     const summary = await planWorkspaceDir(demoDir, repoRoot);
     assert.equal(summary.profile, 'test');
     assert.equal(summary.level, 'review');
-    assert.equal(summary.kits.length, 12);
+    assert.equal(summary.kits.length, 13);
     assert.ok(summary.kits.includes('intake') && summary.kits.includes('injection-guard') && summary.kits.includes('worker-pool'));
+    assert.ok(summary.kits.includes('scheduler'));
     assert.equal(summary.engines.store, 'store-memory');
     assert.equal(summary.engines.bus, 'bus-inproc');
     // worker-pool needs queue@1, so the profile's queue engine is bound
@@ -30,7 +32,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
     assert.equal(cliRes.exitCode, 0);
     const parsed = JSON.parse(cliRes.stdout) as { level: string; kits: string[] };
     assert.equal(parsed.level, 'review');
-    assert.equal(parsed.kits.length, 12);
+    assert.equal(parsed.kits.length, 13);
   });
 
   it('Rule 8: allows unplugging observability at review, while kernel Z5 refuses omitting injection-guard', async () => {
@@ -44,7 +46,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
       wsNoObs.kits = wsNoObs.kits.filter((k) => !k.includes('observability'));
       writeFileSync(wsPath, JSON.stringify(wsNoObs));
       const plannedNoObs = await planWorkspaceDir(dir, repoRoot);
-      assert.equal(plannedNoObs.kits.length, 11);
+      assert.equal(plannedNoObs.kits.length, 12);
       assert.equal(plannedNoObs.engines.telemetry, undefined);
 
       // Omitting injection-guard MUST fail via kernel Z5 socket check
@@ -139,7 +141,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
       write((ws) => {
         ws.kits = ws.kits.map((k) => (k.startsWith('@nsym/kit-intake') ? '@nsym/kit-intake@^0.1.0' : k));
       });
-      assert.equal((await planWorkspaceDir(dir, repoRoot)).kits.length, 12);
+      assert.equal((await planWorkspaceDir(dir, repoRoot)).kits.length, 13);
 
       // Without harness nothing provides executor@1, which the demo pack needs to run its tasks.
       write((ws) => {
@@ -263,6 +265,34 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
         assert.ok(events.every((e) => e.actorId === 'cli'));
       }
       assert.equal((await executeCommand(session, 'work', [])).stdout, 'Nothing queued.');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('`work` fires due timers first, so a task parked on one wakes and runs in the same call', async () => {
+    const session = await openWorkspace(demoDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'checked again' }] } },
+    });
+    try {
+      const tasks = session.port<TasksPort>(TASKS_PORT)!;
+      const scheduler = session.port<SchedulerPort>(SCHEDULER_PORT)!;
+      const ctx = session.newContext();
+      const task = await tasks.createTask(ctx, { prompt: 'check again later' });
+      await tasks.transitionTask(ctx, task.id, 'running');
+      const timer = await scheduler.scheduleTimer(ctx, { delayMs: 0, taskId: task.id });
+      await tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: TIMER_SIGNAL_KIND, ref: timer.id } });
+
+      const worked = await executeCommand(session, 'work', ['--json']);
+      assert.equal(worked.exitCode, 0, worked.stdout);
+      const report = JSON.parse(worked.stdout) as { timersFired: number; outcomes: { taskId: string; outcome: string }[] };
+      assert.equal(report.timersFired, 1);
+      assert.ok(report.outcomes.some((o) => o.taskId === task.id && o.outcome === 'completed'));
+      const done = await tasks.getTask(ctx, task.id);
+      assert.equal(done?.status, 'completed');
+      assert.equal(done?.signal?.ref, timer.id);
+      assert.equal((await scheduler.getTimer(ctx, timer.id))?.status, 'fired');
     } finally {
       await session.close();
     }

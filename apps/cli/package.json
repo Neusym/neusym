@@ -27,6 +27,8 @@
     "@nsym/contract-operations": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-evals": "^0.1.0",
+    "@nsym/contract-scheduler": "^0.1.0",
+    "@nsym/contract-timers": "^0.1.0",
     "@nsym/contract-workers": "^0.1.0",
     "@nsym/contract-telemetry": "^0.1.0"
   }
