@@ -35,13 +35,20 @@ export interface BudgetTarget {
   readonly taskId?: string;
 }
 
+/** `id` when it names something (a non-blank string), else `undefined`. */
+function namedId(id: unknown): string | undefined {
+  return typeof id === 'string' && id.trim().length > 0 ? id : undefined;
+}
+
 /**
  * The budget scope a piece of work is charged to: its goal, else an explicit scope, else its task.
  * Callers pass whatever they know; every `budget@1` caller and provider uses this one rule, so a
- * step check and the usage it records always meet on the same ledger.
+ * step check and the usage it records always meet on the same ledger. A blank id counts as absent
+ * (contract review #1): an empty `goalId` from a trigger must not stand in for the task's own scope,
+ * because a provider reads "no scope" as "no limit".
  */
 export function budgetScopeFor(target: BudgetTarget): string | undefined {
-  return target.goalId ?? target.scopeId ?? target.taskId;
+  return namedId(target.goalId) ?? namedId(target.scopeId) ?? namedId(target.taskId);
 }
 
 /** Halt codes a `budget@1` provider's step guard refuses a step with. */
@@ -120,17 +127,40 @@ export function modelCallAllowance(ledger: BudgetLedger, runId: string | undefin
   // The run's reservation for this step caps the call first: it also carries a per-call ceiling on
   // a scope without maxTokens (review #63), and a cost cap (§7 #13). Its input part is for what the
   // call reads, so it is not the model's to write.
-  const own = runId !== undefined ? ledger.reservations?.[runId] : undefined;
-  if (own !== undefined && own.step === step) return Math.max(1, own.tokens - (own.inputTokens ?? 0));
+  const own =
+    runId !== undefined && ledger.reservations !== undefined && Object.hasOwn(ledger.reservations, runId)
+      ? ledger.reservations[runId]
+      : undefined;
+  if (own !== undefined && own.step === step) return atLeastOneToken(own.tokens - (own.inputTokens ?? 0));
   const max = ledger.limits.maxTokens;
   if (max === undefined) return undefined;
-  return Math.max(1, max - ledger.usedTokens - reservedTokens(ledger, runId));
+  return atLeastOneToken(max - ledger.usedTokens - reservedTokens(ledger, runId));
+}
+
+/** A whole, positive token count: 1 for anything below 1 or not a finite number (a corrupt ledger caps hardest). */
+function atLeastOneToken(n: number): number {
+  return Number.isFinite(n) ? Math.max(1, Math.floor(n)) : 1;
 }
 
 export interface ModelUsageRecord {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+}
+
+/**
+ * The usage a ledger counts for one model call (contract review #2): each token count as a whole
+ * non-negative number and the cost as a finite non-negative one, with anything else (negative, NaN,
+ * infinite, not a number, absent) counted as 0. Usage only ever adds to a ledger, so a misbehaving
+ * engine can under-report a call but never hand a scope its budget back.
+ */
+export function countableModelUsage(usage: Partial<ModelUsageRecord> | undefined): ModelUsageRecord {
+  const amount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
+  return {
+    inputTokens: Math.ceil(amount(usage?.inputTokens)),
+    outputTokens: Math.ceil(amount(usage?.outputTokens)),
+    costUsd: amount(usage?.costUsd),
+  };
 }
 
 export interface BudgetPort {
@@ -143,7 +173,9 @@ export interface BudgetPort {
    * budget check already sees them, and frees the tokens `ctx.runId` reserved for the call.
    * `usageKey` identifies the call: recording the same key again (including through the
    * `model.called` event that carries it) counts nothing, though the reservation is still freed.
-   * Returns the ledger after the call, or `undefined` when the scope has no budget.
+   * Counts `countableModelUsage(usage)`: a negative or non-finite figure adds nothing and never
+   * lowers what the scope has used. Returns the ledger after the call, or `undefined` when the
+   * scope has no budget.
    */
   recordModelUsage(
     ctx: RuntimeContext,
@@ -196,9 +228,15 @@ export function buildBudgetContractCases(
           assert.deepEqual(fetched?.limits, { maxSteps: 5, maxActions: 3 });
           assert.equal(await budget.getScopeBudget(otherTenantCtx, 'scope-1'), undefined);
 
+          // contract review #2: usage counted before a limit change survives it.
+          await budget.setScopeBudget(ctx, 'scope-1', { maxSteps: 5, maxTokens: 1000 });
+          await budget.recordModelUsage(ctx, 'scope-1', { inputTokens: 30, outputTokens: 12, costUsd: 0.1 }, 'keep-1');
           const updated = await budget.setScopeBudget(ctx, 'scope-1', { maxSteps: 10, maxCostUsd: 2.5 });
           assert.equal(updated.limits.maxSteps, 10);
           assert.equal(updated.limits.maxCostUsd, 2.5);
+          assert.equal(updated.usedTokens, 42);
+          assert.equal(updated.usedCostUsd, 0.1);
+          assert.equal((await budget.getScopeBudget(ctx, 'scope-1'))?.usedTokens, 42);
         }),
     },
     {
@@ -235,12 +273,74 @@ export function buildBudgetContractCases(
         }),
     },
     {
+      name: 'contract review #2: never gives a scope its budget back for negative or non-finite usage',
+      run: () =>
+        withFixture(async ({ budget, ctx }) => {
+          await budget.setScopeBudget(ctx, 'scope-n', { maxTokens: 100, maxCostUsd: 1 });
+          await budget.recordModelUsage(ctx, 'scope-n', { inputTokens: 80, outputTokens: 20, costUsd: 1 }, 'spent');
+          for (const [key, usage] of [
+            ['negative', { inputTokens: -200, outputTokens: -10, costUsd: -5 }],
+            ['nan', { inputTokens: Number.NaN, outputTokens: Number.NaN, costUsd: Number.NaN }],
+            ['infinite', { inputTokens: Number.NEGATIVE_INFINITY, outputTokens: 0, costUsd: Number.NEGATIVE_INFINITY }],
+          ] as const) {
+            await budget.recordModelUsage(ctx, 'scope-n', usage, key);
+            const ledger = await budget.getScopeBudget(ctx, 'scope-n');
+            assert.equal(ledger?.usedTokens, 100, `${key} usage must not change usedTokens`);
+            assert.equal(ledger?.usedCostUsd, 1, `${key} usage must not change usedCostUsd`);
+          }
+        }),
+    },
+    {
       name: 'charges work to its goal, else its explicit scope, else its task',
       run: async () => {
         assert.equal(budgetScopeFor({ goalId: 'g', scopeId: 's', taskId: 't' }), 'g');
         assert.equal(budgetScopeFor({ scopeId: 's', taskId: 't' }), 's');
         assert.equal(budgetScopeFor({ taskId: 't' }), 't');
         assert.equal(budgetScopeFor({}), undefined);
+        // contract review #1: a blank id is no id, so it never hides the scope behind it.
+        assert.equal(budgetScopeFor({ goalId: '', scopeId: 's', taskId: 't' }), 's');
+        assert.equal(budgetScopeFor({ goalId: '  ', scopeId: '', taskId: 't' }), 't');
+        assert.equal(budgetScopeFor({ goalId: '', scopeId: '', taskId: '' }), undefined);
+      },
+    },
+    {
+      name: 'contract review #2: a model call is always allowed at least one whole token',
+      run: async () => {
+        const ledger = (over: Partial<BudgetLedger>): BudgetLedger => ({
+          scopeId: 's',
+          limits: { maxTokens: 100 },
+          usedSteps: 0,
+          usedActions: 0,
+          usedTokens: 0,
+          usedCostUsd: 0,
+          ...over,
+        });
+        assert.equal(modelCallAllowance(ledger({ usedTokens: Number.NaN }), 'r', 0), 1);
+        assert.equal(modelCallAllowance(ledger({ usedTokens: 500 }), 'r', 0), 1);
+        assert.equal(modelCallAllowance(ledger({ usedTokens: 10.5 }), 'r', 0), 89);
+        const reserved = ledger({ reservations: { r: { tokens: Number.NaN, step: 3, reservedAtMs: 0 } } });
+        assert.equal(modelCallAllowance(reserved, 'r', 3), 1);
+        assert.equal(modelCallAllowance(ledger({}), 'toString', 0), 100);
+      },
+    },
+    {
+      name: 'contract review #2: counts only finite non-negative usage',
+      run: async () => {
+        assert.deepEqual(countableModelUsage({ inputTokens: 10.2, outputTokens: 3, costUsd: 0.5 }), {
+          inputTokens: 11,
+          outputTokens: 3,
+          costUsd: 0.5,
+        });
+        assert.deepEqual(countableModelUsage({ inputTokens: -1, outputTokens: Number.NaN, costUsd: Number.POSITIVE_INFINITY }), {
+          inputTokens: 0,
+          outputTokens: 0,
+          costUsd: 0,
+        });
+        assert.deepEqual(countableModelUsage(undefined), { inputTokens: 0, outputTokens: 0, costUsd: 0 });
+        assert.deepEqual(
+          countableModelUsage({ inputTokens: '5' as unknown as number, outputTokens: 2, costUsd: null as unknown as number }),
+          { inputTokens: 0, outputTokens: 2, costUsd: 0 }
+        );
       },
     },
   ];
