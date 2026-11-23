@@ -55,11 +55,6 @@
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "dedupeWindowSeconds": {
-        "type": "integer",
-        "minimum": 1,
-        "default": 86400
-      },
       "requireTrustedProducer": {
         "type": "boolean",
         "default": true

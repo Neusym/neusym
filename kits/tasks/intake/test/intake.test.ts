@@ -5,7 +5,7 @@ import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } fro
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import intakeKit from '../src/index.js';
 import { matchesTrigger, parseTriggerRules } from '../src/triggers.js';
 
@@ -107,6 +107,33 @@ describe('@nsym/kit-intake (standalone + intake@1 contract suite)', () => {
       contextItems: [{ id: 'c2', source: 'system', tenantId: 't1', kind: 'note', content: 'trusted' }],
     });
     assert.equal(fakeTasks.created.get(r2.taskId!)?.contextItems[0]?.source, 'system');
+    await h.stop();
+  });
+
+  it('review #53: deduplicates a redelivery for good, however late it comes', async () => {
+    const clock = new FakeClock();
+    const fakeTasks = makeFakeTasksPort();
+    const h = await bootKitInIsolation(intakeKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      clock,
+      kitConfig: { requireTrustedProducer: false },
+    });
+    const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const first = await intake.admit(ctx, { source: 'crm', eventId: 'e1', declaredTenantId: 't1', prompt: 'hi' });
+    assert.equal(first.status, 'accepted');
+
+    // A producer retrying for days, or a dead-letter redelivery long after the event
+    clock.advance(30 * 86_400_000);
+    for (const retry of [
+      { source: 'crm', eventId: 'e1', declaredTenantId: 't1', prompt: 'hi' },
+      { source: 'crm', eventId: 'e1', declaredTenantId: 't1', prompt: 'hi', eventTimestampMs: clock.nowMs() },
+    ]) {
+      const late = await intake.admit(ctx, retry);
+      assert.deepEqual([late.status, late.taskId], ['deduplicated', first.taskId]);
+    }
+    assert.equal(fakeTasks.created.size, 1);
     await h.stop();
   });
 

@@ -84,7 +84,6 @@ export const intakeKit: KitDefinition = {
     events: INTAKE_EVENTS,
   },
   create(handles, config) {
-    const dedupeWindowMs = (config.dedupeWindowSeconds as number) * 1000;
     const requireTrustedProducer = config.requireTrustedProducer as boolean;
     const rawTrustedContextProducers = config.trustedContextProducers as readonly string[];
     for (const producer of rawTrustedContextProducers) {
@@ -246,10 +245,12 @@ export const intakeKit: KitDefinition = {
         const nowMs = ctx.nowMs();
         const eventTs = trigger.eventTimestampMs ?? nowMs;
 
-        // 3. Duplicate delivery check by (source, eventId) within dedupeWindow (v5-06)
+        // 3. Duplicate delivery check by (source, eventId) (v5-06). An event id is unique for its
+        //    source, so a repeat is the same event however late it comes: a producer retrying for days,
+        //    or a dead-letter redelivery long after the event, never admits a second task (review #53).
         const recId = intakeRecordId(trigger.source, trigger.eventId);
         const existing = await store.get<StoredIntakeRecord>('intake_records', recId);
-        if (existing && nowMs - existing.data.acceptedAtMs <= dedupeWindowMs) {
+        if (existing) {
           return deduplicated(existing.data);
         }
 
@@ -273,8 +274,8 @@ export const intakeKit: KitDefinition = {
           }
         }
 
-        // 5. Claim the event: a create-only write of its record (or a versioned overwrite of an
-        //    expired one). Exactly one delivery wins; the task id is fixed here, before the task exists.
+        // 5. Claim the event: a create-only write of its record. Exactly one delivery wins; the task
+        //    id is fixed here, before the task exists.
         const taskId = ctx.nextId('task');
         const record: StoredIntakeRecord = {
           id: recId,
@@ -299,7 +300,7 @@ export const intakeKit: KitDefinition = {
                 collection: 'intake_records',
                 id: recId,
                 data: record as unknown as Record<string, unknown>,
-                expectedVersion: existing?.version ?? 0,
+                expectedVersion: 0,
               },
             ],
             events: [
