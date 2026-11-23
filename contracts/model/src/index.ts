@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict';
 import type { PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
+export {
+  buildModelDescriptor,
+  estimateTokenCostUsd,
+  isRetryableHttpStatus,
+  lookupModelCatalog,
+  lookupModelPricing,
+  MODEL_CATALOG,
+  MODEL_PRICING_CATALOG,
+  parseModelIdentifier,
+  parseRetryAfterMs,
+  pricingToPerToken,
+  resolveModelPricing,
+  stripJsonCodeFence,
+  type ModelCatalogEntry,
+  type ModelPricing,
+  type PricingResolutionConfig,
+  type ResolvedModelPricing,
+} from './catalog.js';
 
 export const MODEL_PORT = 'model@1' as const;
 
@@ -40,13 +58,27 @@ export interface ModelToolSpec {
   inputSchema: Record<string, unknown>;
 }
 
+/** Optional hints passed by callers or `model-router@1` describing routing preferences. */
+export interface ModelRoutingHints {
+  readonly tier?: string;
+  readonly routeId?: string;
+  readonly tags?: readonly string[];
+  readonly maxCostUsd?: number;
+}
+
 export interface ModelRequest {
   model?: string;
   messages: readonly ModelMessage[];
   tools?: readonly ModelToolSpec[];
   responseSchema?: Record<string, unknown>;
+  /** Ask the provider for strict JSON Schema adherence when supported. */
+  responseSchemaStrict?: boolean;
   maxTokens?: number;
   temperature?: number;
+  reasoningEffort?: 'low' | 'medium' | 'high';
+  routingHints?: ModelRoutingHints;
+  /** Caller cancellation signal (runtime-only; never persisted in checkpoints). */
+  signal?: AbortSignal;
 }
 
 export interface ModelToolCallProposal {
@@ -60,15 +92,29 @@ export interface ModelToolCallProposal {
   argsParseError?: string;
 }
 
+export type ModelCostSource = 'provider' | 'configured' | 'catalog' | 'unknown';
+
 export interface ModelUsage {
   inputTokens: number;
   outputTokens: number;
   costUsd: number;
+  /** Input tokens served from provider prompt cache, when reported. */
+  cachedInputTokens?: number;
+  /** Hidden chain-of-thought / reasoning output tokens, when reported. */
+  reasoningTokens?: number;
+  /** Where `costUsd` came from (`provider` = gateway-reported, `configured` = binding rate, `catalog` = list price). */
+  costSource?: ModelCostSource;
 }
 
 export interface ModelResponse {
   modelId: string;
+  /** Provider identifier (e.g. `openai`, `anthropic`, `google`, `openai-compatible`). */
+  provider?: string;
+  /** Upstream provider request id, when returned. */
+  requestId?: string;
   text?: string;
+  /** Model reasoning summary/trace, when surfaced by a reasoning model. */
+  reasoning?: string;
   /**
    * Parsed JSON candidate when `responseSchema` was supplied. Adapters do not schema-validate this
    * value: callers (such as `harness` and `tasks@1` `completeTask`) must validate it against the
@@ -84,6 +130,119 @@ export interface ModelResponse {
 export interface ModelPrices {
   readonly inputUsdPerToken: number;
   readonly outputUsdPerToken: number;
+  readonly cachedInputUsdPerToken?: number;
+}
+
+/** Static/known wire capabilities of a model, used to avoid sending unsupported parameters. */
+export interface ModelCapabilities {
+  readonly supportsTools?: boolean;
+  readonly supportsJsonSchema?: boolean;
+  readonly supportsToolsWithJsonSchema?: boolean;
+  readonly supportsTemperature?: boolean;
+  readonly usesMaxCompletionTokens?: boolean;
+  readonly supportsReasoning?: boolean;
+  readonly supportsPromptCaching?: boolean;
+}
+
+/** Metadata about a specific model resolved by a `model@1` engine. */
+export interface ModelDescriptor {
+  readonly modelId: string;
+  readonly provider?: string;
+  readonly contextWindow?: number;
+  readonly maxOutputTokens?: number;
+  readonly pricing?: ModelPrices;
+  readonly capabilities?: ModelCapabilities;
+}
+
+export type ModelErrorCode =
+  | 'MODEL_RATE_LIMITED'
+  | 'MODEL_TIMEOUT'
+  | 'MODEL_HTTP_CLIENT_ERROR'
+  | 'MODEL_HTTP_SERVER_ERROR'
+  | 'MODEL_CONTENT_FILTERED'
+  | 'MODEL_NETWORK_ERROR'
+  | 'MODEL_INVALID_RESPONSE'
+  | 'MODEL_AUTH_ERROR'
+  | 'MODEL_UNAVAILABLE'
+  | 'MODEL_CALL_FAILED';
+
+export interface ModelErrorOptions {
+  readonly code: ModelErrorCode;
+  readonly retryable: boolean;
+  readonly statusCode?: number;
+  readonly retryAfterMs?: number;
+  readonly provider?: string;
+  readonly modelId?: string;
+  readonly usage?: ModelUsage;
+  readonly cause?: unknown;
+}
+
+/**
+ * Structured error thrown by `model@1` engines so callers (`harness`, `worker-pool`, `proposals`,
+ * `evals`, `model-router`) classify retryability, cooldowns, telemetry codes and spent usage uniformly.
+ */
+export class ModelError extends Error {
+  readonly code: ModelErrorCode;
+  readonly retryable: boolean;
+  readonly statusCode?: number;
+  readonly retryAfterMs?: number;
+  readonly provider?: string;
+  readonly modelId?: string;
+  readonly usage?: ModelUsage;
+
+  constructor(message: string, options: ModelErrorOptions) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'ModelError';
+    this.code = options.code;
+    this.retryable = options.retryable;
+    if (options.statusCode !== undefined) this.statusCode = options.statusCode;
+    if (options.retryAfterMs !== undefined) this.retryAfterMs = options.retryAfterMs;
+    if (options.provider !== undefined) this.provider = options.provider;
+    if (options.modelId !== undefined) this.modelId = options.modelId;
+    if (options.usage !== undefined) this.usage = options.usage;
+  }
+}
+
+export function isModelError(err: unknown): err is ModelError {
+  return err instanceof ModelError;
+}
+
+/**
+ * Extracts a stable `MODEL_*` error code from any thrown error, preserving engine-provided codes
+ * (`MODEL_RATE_LIMITED`, `MODEL_CONTENT_FILTERED`, etc.) and recognizing standard timeout/abort errors.
+ */
+export function modelErrorCodeOf(err: unknown): string {
+  if (err !== null && typeof err === 'object') {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && code.length > 0) return code;
+    const name = (err as { name?: unknown }).name;
+    if (name === 'TimeoutError' || name === 'AbortError') return 'MODEL_TIMEOUT';
+  }
+  return 'MODEL_CALL_FAILED';
+}
+
+/** Extracts finite non-negative usage spent before a model call failed (e.g. `content_filter`). */
+export function spentModelUsageOf(err: unknown): ModelUsage | undefined {
+  if (err === null || typeof err !== 'object') return undefined;
+  const usage = (err as { usage?: unknown }).usage as Record<string, unknown> | undefined;
+  if (usage === null || typeof usage !== 'object') return undefined;
+  const read = (key: string): number | undefined => {
+    const v = usage[key];
+    return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined;
+  };
+  const inputTokens = read('inputTokens') ?? 0;
+  const outputTokens = read('outputTokens') ?? 0;
+  const costUsd = read('costUsd') ?? 0;
+  if (inputTokens + outputTokens + costUsd <= 0) return undefined;
+  const cachedInputTokens = read('cachedInputTokens');
+  const reasoningTokens = read('reasoningTokens');
+  return {
+    inputTokens,
+    outputTokens,
+    costUsd,
+    ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+  };
 }
 
 /**
@@ -98,6 +257,11 @@ export interface ModelEngine {
    * must be the same rate the engine charges in `usage.costUsd`.
    */
   pricing?(ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined>;
+  /**
+   * Optional metadata lookup for `modelId` (default model when absent): provider, context window,
+   * token limits, wire capabilities and pricing.
+   */
+  describeModel?(ctx: RuntimeContext, modelId?: string): Promise<ModelDescriptor | undefined>;
   close?(): Promise<void>;
 }
 
@@ -155,6 +319,29 @@ export function buildModelContractCases(createFixture: ModelContractFixtureBuild
             if (prices === undefined) continue;
             for (const rate of [prices.inputUsdPerToken, prices.outputUsdPerToken]) {
               assert.ok(typeof rate === 'number' && Number.isFinite(rate) && rate >= 0, `price ${rate} for ${modelId ?? 'the default model'}`);
+            }
+          }
+        }),
+    },
+    {
+      name: 'describes model metadata with valid bounds when describeModel is implemented',
+      run: () =>
+        withFixture(async ({ model, ctx }) => {
+          if (model.describeModel === undefined) return;
+          for (const modelId of [undefined, 'contract-suite-unlisted-model']) {
+            const desc = await model.describeModel(ctx, modelId);
+            if (desc === undefined) continue;
+            assert.equal(typeof desc.modelId, 'string');
+            assert.ok(desc.modelId.length > 0);
+            if (desc.contextWindow !== undefined) {
+              assert.ok(Number.isInteger(desc.contextWindow) && desc.contextWindow > 0);
+            }
+            if (desc.maxOutputTokens !== undefined) {
+              assert.ok(Number.isInteger(desc.maxOutputTokens) && desc.maxOutputTokens > 0);
+            }
+            if (desc.pricing !== undefined) {
+              assert.ok(Number.isFinite(desc.pricing.inputUsdPerToken) && desc.pricing.inputUsdPerToken >= 0);
+              assert.ok(Number.isFinite(desc.pricing.outputUsdPerToken) && desc.pricing.outputUsdPerToken >= 0);
             }
           }
         }),

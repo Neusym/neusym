@@ -7,19 +7,25 @@
   "slotKind": "service-port",
   "capabilities": [
     "tool-calling",
-    "deterministic"
+    "deterministic",
+    "multi-provider",
+    "structured-output"
   ],
   "members": [
     "id",
     "propose",
-    "pricing"
+    "pricing",
+    "describeModel"
   ],
-  "readMembers": ["id", "propose", "pricing"],
+  "readMembers": ["id", "pricing", "describeModel"],
   "tenantBinding": {
     "propose": {
       "ctx": 1
     },
     "pricing": {
+      "ctx": 0
+    },
+    "describeModel": {
       "ctx": 0
     }
   }
