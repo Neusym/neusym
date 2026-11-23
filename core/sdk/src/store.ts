@@ -189,7 +189,12 @@ export interface ReadEventsOptions {
   sessionId?: string;
 }
 
-/** The tenants with events after a given seq, and the log's highest seq when it was read. */
+/**
+ * The tenants with events after a given seq, and the log's head when it was read. Every event at or
+ * below `headSeq` is visible: a store whose seqs are taken before their commits land (a Postgres
+ * `BIGSERIAL`) reports the seq just below the oldest one still in flight, not `MAX(seq)`, because the
+ * bus scans from `headSeq` next and would never discover an event that became visible below it.
+ */
 export interface EventTenantScan {
   tenantIds: readonly string[];
   headSeq: number;
@@ -273,7 +278,8 @@ export interface StoreSlot {
   scanEventTenants(afterSeq: number): Promise<EventTenantScan>;
   /**
    * Registers a bus consumer store-wide, once, and returns the seq it starts after: 0 for
-   * `beginning`; for `latest`, the log's head at first registration, unless the consumer already
+   * `beginning`; for `latest`, the log's head at first registration (the same visible head as
+   * `EventTenantScan.headSeq`), unless the consumer already
    * has a cursor (a consumer that switches to `latest` keeps its place). Later calls return the
    * recorded value whatever they pass.
    */
