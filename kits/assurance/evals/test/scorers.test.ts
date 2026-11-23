@@ -504,8 +504,10 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     // A baseline captured without a cost (a scripted model) never flags a paid candidate by cost.
     const unknownBase = compareEvalCosts([ok(undefined)], [ok(0.02)], 1.2);
     assert.equal(unknownBase.moreExpensive, false);
-    // A baseline that really cost $0 still does.
-    assert.equal(compareEvalCosts([ok(0)], [ok(0.02)], 1.2).moreExpensive, true);
+    // Nor does a $0 baseline: an unpriced model records 0, which cannot be told from free.
+    assert.equal(compareEvalCosts([ok(0)], [ok(0.02)], 1.2).moreExpensive, false);
+    // Token growth is still caught against it.
+    assert.equal(compareEvalCosts([ok(0, 100)], [ok(0.02, 300)], 1.2).moreExpensive, true);
     // No successful run on one side: nothing to compare.
     assert.equal(compareEvalCosts([ok(0.01)], [failedCheap], 1.2).moreExpensive, false);
   });

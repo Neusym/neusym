@@ -308,7 +308,9 @@ export function compareEvalCosts(
   const base = sumMetrics(comparable ? baseOk : []);
   const cand = sumMetrics(comparable ? candOk : []);
   // A baseline that recorded no cost is unknown, not $0: it never makes a candidate "more expensive".
-  const baseCostKnown = comparable && baseOk.every((o) => o.costUsd !== undefined);
+  // Neither does a $0 baseline: a model without pricing records 0, so it cannot be told from free
+  // (review #91). Token and step growth still compare.
+  const baseCostKnown = comparable && baseOk.every((o) => o.costUsd !== undefined) && base.costUsd > 0;
   const costDeltaUsd = roundNum(cand.costUsd - base.costUsd, 9);
   const tokenDelta = roundNum(cand.tokens - base.tokens, 3);
   const stepDelta = roundNum(cand.steps - base.steps, 3);
@@ -318,12 +320,10 @@ export function compareEvalCosts(
   const reasons: string[] = [];
   if (!baseCostKnown) {
     // nothing to say about cost
-  } else if (base.costUsd > 0 && costRatio !== undefined && costRatio >= ratioThreshold) {
+  } else if (costRatio !== undefined && costRatio >= ratioThreshold) {
     reasons.push(
       `Average cost increased ${costRatio}x ($${roundNum(base.costUsd, 6)} -> $${roundNum(cand.costUsd, 6)}, threshold ${ratioThreshold}x).`
     );
-  } else if (base.costUsd === 0 && cand.costUsd > 0) {
-    reasons.push(`Candidate incurred cost $${roundNum(cand.costUsd, 6)} compared to $0 baseline.`);
   }
   if (base.tokens > 0 && tokenRatio !== undefined && tokenRatio >= ratioThreshold) {
     reasons.push(
