@@ -6,6 +6,7 @@ import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@nsym
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import envVaultEngine from '@nsym/engine-vault-env';
+import type { VaultEngine } from '@nsym/contract-vault';
 import type { EngineDefinition } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import secretsKit from '../src/index.js';
@@ -64,6 +65,105 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
         ],
       });
       await assert.rejects(secrets.leaseForTarget(ctx, 'legacy'), { code: 'VAULT_KEY_NOT_ALLOWED' });
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('§7 #10: after a restart, a static secret leased before it is redacted before anything is leased again', async () => {
+    const SECRET = 'sk-before-restart-42';
+    const env = { vault: { env: { MY_KEY: SECRET, DB_CREDS: 'db-user-1' } } };
+    const first = await bootKitInIsolation(secretsKit, { engineDefinitions: engines(), runtimeOverrides: env });
+    const sharedStore = first.store;
+    const ctx1 = first.kernel.createContext({ tenantId: 't1' });
+    const before = first.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+    await before.registerRef(ctx1, { id: 'c1', target: 'svc', vaultKey: 'MY_KEY' });
+    await before.registerRef(ctx1, { id: 'd1', target: 'db', vaultKey: 'DB_CREDS', dynamic: true });
+    await before.leaseForTarget(ctx1, 'svc');
+    await first.stop();
+
+    // A new process over the same store, counting what it asks the vault for.
+    const leasedKeys: string[] = [];
+    const countingVault: EngineDefinition = {
+      ...envVaultEngine,
+      async create(engineEnv, config) {
+        const vault = (await envVaultEngine.create(engineEnv, config)) as VaultEngine;
+        return new Proxy(vault, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (prop === 'lease') {
+              return (key: string, ttl: number) => {
+                leasedKeys.push(key);
+                return target.lease(key, ttl);
+              };
+            }
+            return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          },
+        });
+      },
+    };
+    const second = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', { ...memoryStoreEngine, create: () => sharedStore }],
+        ['bus', inprocBusEngine],
+        ['vault', countingVault],
+      ]),
+      runtimeOverrides: env,
+    });
+    try {
+      const ctx = second.kernel.createContext({ tenantId: 't1' });
+      const filtered = await second.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, [
+        { id: 'i1', source: 'tool:x', tenantId: 't1', kind: 'tool_output', content: `token=${SECRET}` },
+      ]);
+      assert.equal(filtered[0]?.content, 'token=[REDACTED]');
+      const blocked = await second.kernel.runGuards(POINT_OUTPUT_RELEASE, ctx, { text: `leaked ${SECRET}` });
+      assert.equal(blocked.code, 'SECRET_LEAK_BLOCKED');
+      // The dynamic secret was not leased just to learn its value: that would issue a new credential.
+      assert.deepEqual(leasedKeys, ['MY_KEY']);
+      // Another tenant still learns nothing about t1's value from whether its text is redacted.
+      const other = second.kernel.createContext({ tenantId: 't2' });
+      const otherFiltered = await second.kernel.runContextPipeline(POINT_CONTEXT_BUILD, other, {}, [
+        { id: 'i2', source: 'tool:x', tenantId: 't2', kind: 'tool_output', content: `guess=${SECRET}` },
+      ]);
+      assert.equal(otherFiltered[0]?.content, `guess=${SECRET}`);
+    } finally {
+      await second.stop();
+    }
+  });
+
+  it('lets go of a dynamic secret once its lease has ended', async () => {
+    // A dynamic vault: every lease issues a new credential, and it keeps no list of its own.
+    let issued = 0;
+    const dynamicVault: EngineDefinition = {
+      ...envVaultEngine,
+      create: (engineEnv) =>
+        ({
+          lease: async (key: string, ttlSeconds: number) => ({
+            leaseId: `l${++issued}`,
+            key,
+            value: `db-user-${issued}`,
+            expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+          }),
+          redact: (input: string) => input,
+        }) satisfies VaultEngine,
+    };
+    const h = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicVault]]),
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await secrets.registerRef(ctx, { id: 'd1', target: 'db', vaultKey: 'DB_CREDS', ttlSeconds: 60, dynamic: true });
+      const lease = await secrets.leaseForTarget(ctx, 'db');
+      assert.equal(secrets.containsSecret(ctx, `user ${lease.secretValue}`), true);
+      // Still known up to the end of its lease, let go after it.
+      h.clock.advance(59_000);
+      await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      assert.equal(secrets.containsSecret(ctx, `user ${lease.secretValue}`), true);
+      h.clock.advance(1_000);
+      await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      assert.equal(secrets.containsSecret(ctx, `user ${lease.secretValue}`), false);
+      assert.equal(issued, 1, 'warming up never leased the dynamic secret');
     } finally {
       await h.stop();
     }

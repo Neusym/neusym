@@ -21,6 +21,9 @@ import kitJson from '../kit.json' with { type: 'json' };
 
 export const SECRETS_KIT: KitManifest = kitJson as KitManifest;
 
+/** A ref as stored: with its tenant, so a tenant's refs can be listed to lease again after a restart. */
+type StoredCredentialRef = CredentialRef & { readonly tenantId?: string };
+
 export const secretsKit: KitDefinition = {
   manifest: SECRETS_KIT,
   contracts: {
@@ -32,12 +35,13 @@ export const secretsKit: KitDefinition = {
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
     // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*').
     const allowedVaultKeys = config.allowedVaultKeys as readonly string[] | undefined;
-    const assertVaultKeyAllowed = (vaultKey: string): void => {
-      if (allowedVaultKeys === undefined) return;
-      const allowed = allowedVaultKeys.some((pattern) =>
+    const isVaultKeyAllowed = (vaultKey: string): boolean =>
+      allowedVaultKeys === undefined ||
+      allowedVaultKeys.some((pattern) =>
         pattern.endsWith('*') ? vaultKey.startsWith(pattern.slice(0, -1)) : vaultKey === pattern
       );
-      if (!allowed) {
+    const assertVaultKeyAllowed = (vaultKey: string): void => {
+      if (!isVaultKeyAllowed(vaultKey)) {
         throw Object.assign(new Error(`Vault key "${vaultKey}" is not on the secrets allowedVaultKeys list.`), {
           code: 'VAULT_KEY_NOT_ALLOWED',
         });
@@ -46,9 +50,72 @@ export const secretsKit: KitDefinition = {
     // Secrets leased through this kit are scoped per tenant so one tenant's leased value never
     // acts as an output-blocking oracle against another tenant.
     const activeSecretsByTenant = new Map<string, Set<string>>();
+    /** When each dynamic value's lease ends: past it, the value is a revoked credential and is let go. */
+    const dynamicExpiry = new Map<string, Map<string, number>>();
 
     const secretsForTenant = (tenantId: string): ReadonlySet<string> =>
       activeSecretsByTenant.get(tenantId) ?? new Set<string>();
+
+    const remember = (tenantId: string, value: string, dynamicUntilMs?: number): void => {
+      let values = activeSecretsByTenant.get(tenantId);
+      if (!values) {
+        values = new Set<string>();
+        activeSecretsByTenant.set(tenantId, values);
+      }
+      values.add(value);
+      if (dynamicUntilMs !== undefined) {
+        let expiries = dynamicExpiry.get(tenantId);
+        if (!expiries) {
+          expiries = new Map();
+          dynamicExpiry.set(tenantId, expiries);
+        }
+        expiries.set(value, Math.max(expiries.get(value) ?? 0, dynamicUntilMs));
+      }
+    };
+
+    /** Lets go of dynamic values whose lease ended, so a long-lived process does not keep every one. */
+    const forgetExpired = (tenantId: string, nowMs: number): void => {
+      const expiries = dynamicExpiry.get(tenantId);
+      if (!expiries) return;
+      for (const [value, untilMs] of expiries) {
+        if (untilMs > nowMs) continue;
+        expiries.delete(value);
+        activeSecretsByTenant.get(tenantId)?.delete(value);
+      }
+    };
+
+    /**
+     * §7 #10: what this kit leased lives in memory, so after a restart it knows nothing until the
+     * next lease, and text that reaches a model or a release first would go unredacted. Before a
+     * tenant's first context filtering or lease in this process, its static secrets are leased
+     * again (they come back with the same value). A dynamic secret (`dynamic: true`) is never
+     * leased just to learn its value: each lease would issue a new credential, and the old one ends
+     * with its lease anyway. A failed warm-up fails the step (it is tried again next time), since
+     * the filter cannot redact what it does not know.
+     */
+    const warmed = new Map<string, Promise<void>>();
+    const warmTenant = (ctx: RuntimeContext): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      const tenantId = store.tenantId;
+      let ready = warmed.get(tenantId);
+      if (!ready) {
+        ready = (async () => {
+          const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
+          for (const { data: ref } of docs) {
+            if (ref.dynamic === true || !isVaultKeyAllowed(ref.vaultKey)) continue;
+            try {
+              remember(tenantId, (await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl)).value);
+            } catch (err) {
+              // A key the vault no longer has holds no value that could leak.
+              if ((err as { code?: unknown } | undefined)?.code !== 'VAULT_KEY_NOT_FOUND') throw err;
+            }
+          }
+        })();
+        warmed.set(tenantId, ready);
+        ready.catch(() => warmed.delete(tenantId));
+      }
+      return ready;
+    };
 
     /**
      * Values this kit leased for other tenants only. The vault's own `redact` knows every value
@@ -160,13 +227,14 @@ export const secretsKit: KitDefinition = {
               kind: 'put',
               collection: 'credential_refs',
               id: ref.id,
-              data: ref as unknown as Record<string, unknown>,
+              data: { ...ref, tenantId: ctx.tenantId } satisfies StoredCredentialRef as unknown as Record<string, unknown>,
             },
           ],
         });
       },
 
       async leaseForTarget(ctx, target): Promise<LeasedCredential> {
+        await warmTenant(ctx);
         const store = handles.storeFor(ctx);
         const docs = await store.query<CredentialRef>('credential_refs', { index: 'by_target', values: [target] });
         const ref = docs[0]?.data;
@@ -175,12 +243,8 @@ export const secretsKit: KitDefinition = {
         }
         assertVaultKeyAllowed(ref.vaultKey);
         const lease = await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl);
-        let tenantSecrets = activeSecretsByTenant.get(store.tenantId);
-        if (!tenantSecrets) {
-          tenantSecrets = new Set<string>();
-          activeSecretsByTenant.set(store.tenantId, tenantSecrets);
-        }
-        tenantSecrets.add(lease.value);
+        forgetExpired(store.tenantId, ctx.nowMs());
+        remember(store.tenantId, lease.value, ref.dynamic === true ? lease.expiresAtMs : undefined);
         return {
           leaseId: lease.leaseId,
           refId: ref.id,
@@ -198,11 +262,14 @@ export const secretsKit: KitDefinition = {
     return {
       ports: { [SECRETS_PORT]: secretsPort },
       filters: {
-        'secret-redact': (ctx, _input, items: readonly ContextItem[]) =>
-          items.map((item) => ({
+        'secret-redact': async (ctx, _input, items: readonly ContextItem[]) => {
+          await warmTenant(ctx);
+          forgetExpired(ctx.tenantId, ctx.nowMs());
+          return items.map((item) => ({
             ...item,
             content: redactValueFor(ctx, ctx.tenantId, item.content),
-          })),
+          }));
+        },
       },
       guards: {
         'secret-leak-guard': ({ ctx }, output: OutputReleaseInput) => {
