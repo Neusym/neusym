@@ -17,5 +17,9 @@
   },
   "devDependencies": {
     "@nsym/contract-levels": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src"
+  ]
 }
