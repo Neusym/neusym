@@ -80,6 +80,30 @@ export function isTerminalTaskStatus(status: TaskStatus): boolean {
 }
 
 /**
+ * The task state machine every `tasks@1` provider implements (contract review #21): from each status,
+ * the statuses a task may move to. Terminal statuses have no way out. `queued` -> `running` starts a
+ * run; `running` -> `queued` requeues it (token contention, a lost lease); a signal wakes a `waiting`
+ * task back to `queued`; a `reconciling` task goes back to `queued` once its operations settle; the
+ * kill switch or a spent budget halts work that has not started or is parked. `completed` is
+ * reached only through `completeTask`, and `blocked_output` only when its release guards refuse.
+ */
+export const TASK_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = Object.freeze({
+  queued: Object.freeze(['running', 'halted', 'failed'] as const),
+  running: Object.freeze(['queued', 'waiting', 'reconciling', 'completed', 'halted', 'blocked_output', 'failed'] as const),
+  waiting: Object.freeze(['queued', 'running', 'halted', 'failed'] as const),
+  reconciling: Object.freeze(['queued', 'running', 'halted', 'failed'] as const),
+  completed: Object.freeze([] as const),
+  halted: Object.freeze([] as const),
+  blocked_output: Object.freeze([] as const),
+  failed: Object.freeze([] as const),
+}) as Readonly<Record<TaskStatus, readonly TaskStatus[]>>;
+
+/** Whether `TASK_TRANSITIONS` allows a task in `from` to move to `to`. */
+export function isAllowedTaskTransition(from: TaskStatus, to: TaskStatus): boolean {
+  return Object.hasOwn(TASK_TRANSITIONS, from) && TASK_TRANSITIONS[from].includes(to);
+}
+
+/**
  * One tool result the run observed. Its `id` is the tool call id, which is what a completion cites
  * as evidence; the result content itself is the matching `tool` message in the checkpoint.
  */
@@ -241,7 +265,11 @@ export interface CompleteTaskPayload {
 
 export interface CompleteTaskResult {
   completed: boolean;
-  /** The task after the call: `completed`, `blocked_output` when release was refused, else unchanged. */
+  /**
+   * The task after the call: `completed`; `blocked_output` when release was refused; `reconciling`
+   * when a `task.complete` guard denied with `COMPLETION_NEEDS_RECONCILIATION`; else unchanged
+   * (`running`).
+   */
   task: TaskRecord;
   reason?: string;
   code?: string;
@@ -308,6 +336,11 @@ export interface PruneTasksResult {
 }
 
 export interface TasksPort {
+  /**
+   * Creates a queued task. An `id` that already names a task is refused with a `CAS_CONFLICT`-coded
+   * error and the existing task is left as it is: producers (intake, planner) rely on that to make a
+   * redelivered create idempotent (contract review #21).
+   */
   createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord>;
   getTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord | undefined>;
   getRun(ctx: RuntimeContext, runId: string): Promise<RunRecord | undefined>;
@@ -332,7 +365,8 @@ export interface TasksPort {
   /**
    * The only way to finish a task with an answer. Refuses an empty answer, structured output that
    * does not match the task's `outputSchema`, evidence ids not persisted as `ok` observations on
-   * the run, and anything the `task.complete` guards deny (the task stays `running`). Output the
+   * the run, and anything the `task.complete` guards deny (the task stays `running`, except that a
+   * `COMPLETION_NEEDS_RECONCILIATION` denial moves it to `reconciling`). Output the
    * `output.release` guards refuse moves the task to `blocked_output`.
    */
   completeTask(ctx: RuntimeContext, taskId: string, payload: CompleteTaskPayload): Promise<CompleteTaskResult>;
@@ -604,6 +638,75 @@ export function buildTasksContractCases(
           const blank: RunCheckpoint = { step: 9, tainted: false };
           await assert.rejects(() => tasks.saveCheckpoint(ctx, finishedRunId!, blank));
           assert.equal((await tasks.getRun(ctx, finishedRunId!))?.checkpoint.step, 0);
+        }),
+    },
+    {
+      name: 'contract review #21: the running execution checkpoints its run, and a finished run\'s checkpoint is final',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          let runId: string | undefined;
+          let midRunStep: number | undefined;
+          tasks.registerExecutor(async (runCtx, t, run) => {
+            runId = run.id;
+            await tasks.saveCheckpoint(runCtx, run.id, { step: 3, tainted: false });
+            midRunStep = (await tasks.getRun(runCtx, run.id))?.checkpoint.step;
+            return (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task;
+          });
+          const task = await tasks.createTask(ctx, { prompt: 'Live checkpoint test' });
+          await tasks.runTask(ctx, task.id);
+          assert.equal(midRunStep, 3, 'a checkpoint written while the run executes is stored');
+          await assert.rejects(() => tasks.saveCheckpoint(ctx, runId!, { step: 9, tainted: false }));
+          assert.equal((await tasks.getRun(ctx, runId!))?.checkpoint.step, 3);
+        }),
+    },
+    {
+      name: 'contract review #21: allows exactly the moves TASK_TRANSITIONS lists',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const targets: readonly TaskStatus[] = ['queued', 'running', 'waiting', 'reconciling', 'halted', 'failed'];
+          let n = 0;
+          const move = (taskId: string, to: TaskStatus) =>
+            tasks.transitionTask(
+              ctx,
+              taskId,
+              to,
+              to === 'waiting' ? { waitingFor: { kind: 'contract-suite', ref: `ref-${taskId}` } } : {}
+            );
+          /** A fresh task moved along a legal path to `status`. */
+          const reach = async (status: TaskStatus): Promise<string> => {
+            const t = await tasks.createTask(ctx, { prompt: `Edge test ${++n}` });
+            if (status === 'queued') return t.id;
+            await move(t.id, 'running');
+            if (status !== 'running') await move(t.id, status);
+            return t.id;
+          };
+          for (const from of ['queued', 'running', 'waiting', 'reconciling', 'halted', 'failed'] as const) {
+            for (const to of targets) {
+              const id = await reach(from);
+              if (isAllowedTaskTransition(from, to)) {
+                const moved = await move(id, to);
+                assert.equal(moved.status, to, `${from} -> ${to} is allowed`);
+              } else {
+                await assert.rejects(() => move(id, to), `${from} -> ${to} must be refused`);
+                assert.equal((await tasks.getTask(ctx, id))?.status, from, `${from} -> ${to} changed nothing`);
+              }
+            }
+          }
+        }),
+    },
+    {
+      name: 'contract review #21: refuses a second task under an existing id with CAS_CONFLICT, leaving the first intact',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const first = await tasks.createTask(ctx, { id: 'task-fixed-id', prompt: 'Original' });
+          await tasks.transitionTask(ctx, first.id, 'running');
+          await assert.rejects(
+            () => tasks.createTask(ctx, { id: 'task-fixed-id', prompt: 'Replacement' }),
+            (err: unknown) => (err as { code?: unknown }).code === 'CAS_CONFLICT'
+          );
+          const kept = await tasks.getTask(ctx, 'task-fixed-id');
+          assert.equal(kept?.prompt, 'Original');
+          assert.equal(kept?.status, 'running');
         }),
     },
     {
