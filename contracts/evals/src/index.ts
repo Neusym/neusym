@@ -1,8 +1,31 @@
 import assert from 'node:assert/strict';
-import type { ContextItem, EventContract, JsonSchema, PortContract, RuntimeContext } from '@nsym/sdk';
+import type {
+  ContextItem,
+  EvidenceFieldCheck,
+  EventContract,
+  JsonSchema,
+  PortContract,
+  RuntimeContext,
+} from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
+export type { EvidenceFieldCheck };
+
 export const EVALS_PORT = 'evals@1' as const;
+
+export const CODE_EVAL_SUITE_IS_TRIAL = 'EVAL_SUITE_IS_TRIAL' as const;
+export const CODE_EVAL_SUITE_NOT_TRIAL = 'EVAL_SUITE_NOT_TRIAL' as const;
+export const CODE_EVAL_TRIAL_BUDGET_REQUIRED = 'EVAL_TRIAL_BUDGET_REQUIRED' as const;
+export const CODE_EVAL_TRIAL_NOT_CAPTURABLE = 'EVAL_TRIAL_NOT_CAPTURABLE' as const;
+export const CODE_EVAL_TRIAL_NOT_STARTED = 'EVAL_TRIAL_NOT_STARTED' as const;
+export const CODE_EVAL_TRIAL_PARKED = 'EVAL_TRIAL_PARKED' as const;
+export const CODE_EVAL_TRIAL_DEADLINE = 'EVAL_TRIAL_DEADLINE' as const;
+export const CODE_EVAL_TRIAL_CANCELLED = 'EVAL_TRIAL_CANCELLED' as const;
+export const CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE = 'EVAL_TRIAL_EVIDENCE_UNAVAILABLE' as const;
+
+export type EvalSuiteKind = 'replay' | 'trial';
+export type EvalRunState = 'running' | 'completed' | 'cancelled';
+export type TrialArm = 'candidate' | 'baseline';
 
 export const EVALS_CONTRACT: PortContract = {
   port: EVALS_PORT,
@@ -37,6 +60,8 @@ export interface EvalCompletedPayload {
   readonly costRegressed?: boolean;
   /** Attempts whose answer got no judge verdict (see `EvalRunReport.unscoredAttempts`); absent when 0. */
   readonly unscoredAttempts?: number;
+  /** True for asynchronous live sandbox trial runs (skipped by replay release gates). */
+  readonly trial?: boolean;
 }
 
 export type EvalScorerKind = 'exact' | 'token-overlap' | 'rule' | 'model-judge';
@@ -93,8 +118,61 @@ export interface EvalCostPreview {
 }
 
 export interface ConfigureSuiteInput {
+  readonly kind?: EvalSuiteKind;
   readonly heldOut?: boolean;
   readonly description?: string;
+}
+
+export interface TrialCaseInput {
+  readonly prompt: string;
+  readonly contextItems?: readonly ContextItem[];
+  readonly procedureInput?: Readonly<Record<string, unknown>>;
+  readonly outputSchema?: JsonSchema;
+}
+
+export interface TrialCheck {
+  /** Existing deterministic and answer-scorer expectations (`status` defaults to `'completed'`). */
+  readonly expect?: EvalExpectation;
+  /** Field checks on the trial task's trusted JSON evidence artifacts. */
+  readonly evidence?: readonly EvidenceFieldCheck[];
+}
+
+export interface TrialCase {
+  readonly id: string;
+  readonly suite: string;
+  readonly seq: number;
+  readonly name: string;
+  readonly input: TrialCaseInput;
+  readonly check: TrialCheck;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export interface CreateTrialCaseInput {
+  readonly name: string;
+  readonly input: TrialCaseInput;
+  readonly check: TrialCheck;
+}
+
+export interface StartTrialRunOptions {
+  /** Attempts per case (k in pass^k); default 1, capped by kit `maxRepeats`. */
+  readonly repeats?: number;
+  /** Candidate agent definition id pinned on trial tasks. */
+  readonly agentDefId?: string;
+  /** Optional baseline agent definition id run interleaved case-by-case under the same budget cap. */
+  readonly pairWith?: string;
+  /** Mandatory budget scope limits for `eval:<evalRunId>` (`maxCostUsd` is required). */
+  readonly limits: {
+    readonly maxCostUsd: number;
+    readonly maxTokens?: number;
+    readonly maxSteps?: number;
+  };
+  /** Optional deadline in ms from start (default kit `trialDeadlineMs`, 1 hour). */
+  readonly deadlineMs?: number;
+  /** Optional cost-regression threshold ratio when `pairWith` is set (default kit `costRegressionRatio`). */
+  readonly costIncreaseThresholdRatio?: number;
+  /** Optional total USD cap across model-judge calls during this trial run. */
+  readonly maxJudgeCostUsd?: number;
 }
 
 export interface ImplicitSessionSignalResult {
@@ -166,6 +244,8 @@ export interface EvalExpectation {
  * re-checks every replayed result exactly as it checked the live one.
  */
 export interface RecordedToolCall {
+  /** Model tool call identifier when invoked from a turn (preserves correlation across parallel batches). */
+  callId?: string;
   toolName: string;
   args: Record<string, unknown>;
   /**
@@ -192,6 +272,8 @@ export interface EvalOutcome {
   outputTokens?: number;
   costUsd?: number;
   modelCalls?: number;
+  /** Execution duration in milliseconds (populated for live sandbox trials only). */
+  durationMs?: number;
   manifestId?: string;
   agentDefId?: string;
 }
@@ -231,6 +313,8 @@ export interface CaptureCaseInput {
 export interface EvalAttempt {
   taskId: string;
   runId?: string;
+  /** Set for paired trial runs (`'candidate'` or `'baseline'`). */
+  arm?: TrialArm;
   outcome: EvalOutcome;
   passed: boolean;
   deterministicPassed?: boolean;
@@ -259,14 +343,31 @@ export interface EvalCaseResult {
   deterministicPassRate?: number;
   scoredPassRate?: number;
   costComparison?: EvalCostComparison;
+  /** Paired baseline attempts when `startTrialRun` ran with `pairWith`. */
+  baselineAttempts?: EvalAttempt[];
+  /** Candidate minus baseline mean duration in ms for paired trial runs. */
+  durationDeltaMs?: number;
 }
 
 export interface EvalRunReport {
   id: string;
   suite: string;
+  /** Present on asynchronous trial runs (`'running'`, `'completed'`, or `'cancelled'`); absent or `'completed'` on replay runs. */
+  state?: EvalRunState;
+  /** True for live sandbox trial runs. */
+  trial?: boolean;
   repeats: number;
   startedAt: string;
   finishedAt: string;
+  deadlineAt?: string;
+  budgetScopeId?: string;
+  /** True when at least one trial attempt was halted by its budget scope limits. */
+  budgetBound?: boolean;
+  baselineAgentDefId?: string;
+  /** Candidate minus baseline mean duration in ms across paired trial runs. */
+  durationDeltaMs?: number;
+  baselinePassRate?: number;
+  baselinePassAllRate?: number;
   cases: EvalCaseResult[];
   /** Passed attempts over all attempts. */
   passRate: number;
@@ -294,6 +395,8 @@ export interface EvalRunReport {
 
 export interface EvalSuiteSummary {
   suite: string;
+  /** Suite kind: `'replay'` (captured recorded runs, default) or `'trial'` (created live sandbox cases). */
+  kind?: EvalSuiteKind;
   cases: number;
   baselinePassed: number;
   heldOut?: boolean;
@@ -341,6 +444,14 @@ export interface EvalsPort {
   configureSuite?(ctx: RuntimeContext, suite: string, input: ConfigureSuiteInput): Promise<EvalSuiteSummary>;
   previewSuiteCost?(ctx: RuntimeContext, suite: string, options?: RunSuiteOptions): Promise<EvalCostPreview>;
   scoreSessionSignals?(ctx: RuntimeContext, sessionId: string): Promise<ImplicitSessionSignalResult>;
+  /** Creates a synthetic live-sandbox trial case in a `trial`-kind suite. */
+  createTrialCase?(ctx: RuntimeContext, suite: string, input: CreateTrialCaseInput): Promise<TrialCase>;
+  /** Lists created trial cases of a `trial`-kind suite in sequence order. */
+  listTrialCases?(ctx: RuntimeContext, suite: string): Promise<readonly TrialCase[]>;
+  /** Starts an asynchronous live metered trial run routed to the dedicated `draft` evaluation workspace. */
+  startTrialRun?(ctx: RuntimeContext, suite: string, options: StartTrialRunOptions): Promise<EvalRunReport>;
+  /** Cancels an in-flight trial run, halting open trial tasks and closing the report. */
+  cancelTrialRun?(ctx: RuntimeContext, evalRunId: string): Promise<EvalRunReport>;
 }
 
 export interface PruneRecordingsOptions {
