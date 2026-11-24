@@ -76,7 +76,45 @@ export interface ListOperationsFilter {
  * let two different calls collide on one op key's journal record).
  */
 export function operationParamsHash(toolName: string, args: Readonly<Record<string, unknown>>): string {
+  assertPlainJson(args, 'args');
   return sha256Hex(stableJson({ toolName, args }));
+}
+
+/** Refusal when an operation's arguments hold a value JSON cannot carry as it is (contract review #32). */
+export const CODE_OPERATION_PARAMS_NOT_JSON = 'OPERATION_PARAMS_NOT_JSON' as const;
+
+/**
+ * Throws `CODE_OPERATION_PARAMS_NOT_JSON` unless `value` is plain JSON: null, booleans, strings,
+ * finite numbers, arrays and plain objects of those. A `Date`, `Map`, `Set` or class instance turns
+ * into `{}` in stable JSON and `NaN`/`Infinity` into `null`, so two different calls would share one
+ * digest and one op key's journal record; such arguments are refused instead.
+ */
+function assertPlainJson(value: unknown, path: string, seen = new Set<object>()): void {
+  const refuse = (what: string): never => {
+    throw Object.assign(new Error(`Operation ${path} holds ${what}, which JSON cannot carry as it is.`), {
+      code: CODE_OPERATION_PARAMS_NOT_JSON,
+    });
+  };
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) refuse(String(value));
+    return;
+  }
+  if (typeof value !== 'object') refuse(`a ${typeof value}`);
+  const obj = value as object;
+  if (seen.has(obj)) refuse('a cycle');
+  seen.add(obj);
+  if (Array.isArray(obj)) {
+    obj.forEach((item, i) => assertPlainJson(item, `${path}[${i}]`, seen));
+  } else {
+    const proto = Object.getPrototypeOf(obj) as unknown;
+    if (proto !== Object.prototype && proto !== null) refuse(`a ${(obj as { constructor?: { name?: string } }).constructor?.name ?? 'non-plain'} object`);
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined) continue;
+      assertPlainJson(v, `${path}.${k}`, seen);
+    }
+  }
+  seen.delete(obj);
 }
 
 export interface OperationsPort {
