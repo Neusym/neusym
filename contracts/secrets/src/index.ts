@@ -47,6 +47,12 @@ export interface SecretsPort {
    * it was live may still carry it. Optional for providers built before it; callers check for it.
    */
   releaseLease?(ctx: RuntimeContext, leaseId: string): Promise<void>;
+  /**
+   * Warms (or refreshes after `warmCacheTtlMs`) the process's static-secret redaction and
+   * leak-guard cache for `ctx.tenantId`. Callers running `output.release` (such as `tasks@1`)
+   * invoke this outside guard Phase 1 so `secret-leak-guard` stays read-only yet never fails open.
+   */
+  warmTenant?(ctx: RuntimeContext): Promise<void>;
   /** Scrubs every leased secret value the context may see from a string. */
   redactText(ctx: RuntimeContext, text: string): string;
   /** Scrubs leased secret values from every string in a value (nested values and object keys). */
