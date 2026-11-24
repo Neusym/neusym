@@ -15,9 +15,10 @@ import { spawnSync } from 'node:child_process';
 import { before, describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
 import { buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
+import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
-const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 10_000 }).status === 0;
+const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: DOCKER_PROBE_TIMEOUT_MS }).status === 0;
 if (!dockerAvailable && (process.env.NSYM_REQUIRE_DOCKER === '1' || process.env.NSYM_FAIL_ON_SKIP === '1')) {
   throw new Error(
     'Docker runner@1 contract suite is required (NSYM_REQUIRE_DOCKER / NSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
@@ -35,7 +36,9 @@ describe('@nsym/engine-runner-docker (runner@1 contract on a real daemon)', { sk
     assert.equal(pulled.status, 0, 'docker pull node:22-alpine failed');
   }, { timeout: 310_000 });
   for (const tc of buildRunnerContractCases(() => ({
-    runner: createDockerRunnerEngine({ network: 'none', defaultImage: 'node:22-alpine', allowedImages: ['node:22-alpine'] }),
+    runner: withLoadTolerantTimeouts(
+      createDockerRunnerEngine({ network: 'none', defaultImage: 'node:22-alpine', allowedImages: ['node:22-alpine'] })
+    ),
     nodeCommand: 'node',
     image: 'node:22-alpine',
   }))) {

@@ -1,0 +1,758 @@
+import { createHash, randomBytes } from 'node:crypto';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, sep } from 'node:path';
+import {
+  assertSafeImageRef,
+  assertSafeMountTarget,
+  assertSafeRelativePath,
+  assertSafeWorkspaceName,
+  CODE_FENCE_STALE,
+  CODE_RELAY_SOCKET_NOT_ALLOWED,
+  CODE_RELAY_SOCKET_UNAVAILABLE,
+  CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_SESSION_BASE_CHANGED,
+  CODE_SESSION_BUSY,
+  CODE_SESSION_EXPIRED,
+  CODE_SESSION_NOT_FOUND,
+  CODE_SESSION_SOURCE_INVALID,
+  CODE_UNKNOWN_RUNNER_WORKSPACE,
+  computeTreeDigest,
+  DEFAULT_EXCLUDE_DIRS,
+  DEFAULT_PATCH_IGNORE_DIRS,
+  RUNNER_SESSION_ARCHIVE_FORMAT,
+  type RunnerExecResult,
+  type RunnerMountSpec,
+  type RunnerOpenSessionRequest,
+  type RunnerSessionArchive,
+  type RunnerSessionExecRequest,
+  type RunnerSessionHandle,
+  type RunnerTreeEntry,
+  type RunnerWorkspaceSpec,
+} from '@nsym/contract-runner';
+import type { Clock } from '@nsym/sdk';
+import { diffTrees, readSessionFileNoFollow, scanTree, snapshotTree } from './session-tree.js';
+
+export const DEFAULT_SESSION_TTL_MS = 3_600_000;
+export const DEFAULT_MAX_SESSION_ARCHIVE_BYTES = 33_554_432;
+export const DEFAULT_MAX_SESSION_FILES = 20_000;
+
+const SESSION_ID_RE = /^ses_[0-9a-f]{32}$/;
+/** A session folder being deleted is first renamed to `<prefix><sessionId>-<random>` under the root. */
+const TOMBSTONE_PREFIX = '.closing-';
+
+export interface StoredSessionMeta {
+  readonly sessionId: string;
+  readonly tenantId: string;
+  readonly sessionKey: string;
+  readonly claimEpoch: number;
+  readonly baseDigestSha256: string;
+  readonly image: string;
+  readonly excludeDirs: readonly string[];
+  readonly excludePatterns: readonly string[];
+  readonly exportIgnoreDirs: readonly string[];
+  readonly mounts: readonly RunnerMountSpec[];
+  readonly relativeMountTargets: readonly string[];
+  readonly relaySocketPath?: string;
+  readonly expiresAtMs: number;
+  readonly createdAtMs: number;
+  /**
+   * Set while a higher epoch takes the session over: `claimEpoch` already names the new holder (so
+   * every call of the old epoch is refused from that moment on), but its reset or adopt has not
+   * finished. Commands and exports wait for it (`SESSION_BUSY`); opening again at the same epoch
+   * finishes the takeover.
+   */
+  readonly takeoverPending?: true;
+}
+
+export interface SessionManagerConfig {
+  readonly sessionRootDir?: string;
+  readonly sessionTtlMs: number;
+  readonly maxSessionArchiveBytes: number;
+  readonly maxSessionFiles: number;
+  readonly defaultImage: string;
+  readonly allowedImages?: ReadonlySet<string>;
+  readonly allowedMountRoots?: readonly string[];
+  readonly allowWritableMounts: boolean;
+  readonly allowedRelaySocketDirs?: readonly string[];
+  readonly workspaces: Readonly<Record<string, RunnerWorkspaceSpec>>;
+  readonly clock: Clock;
+  readonly validateMounts?: (mounts: readonly RunnerMountSpec[], requireRootCheck: boolean) => void;
+}
+
+export interface SessionExecutionHooks {
+  /**
+   * Stops the session's running commands (containers, processes) started at `maxEpoch` or an older
+   * epoch, and only those: a caller holding an older epoch must never be able to stop what a newer
+   * holder started, whatever happened between its fence check and this call.
+   */
+  readonly stopSession: (sessionId: string, maxEpoch: number) => Promise<void>;
+  /**
+   * Runs one command. `assertStillHeld` throws `FENCE_STALE` once another epoch has claimed the
+   * session; call it right before starting the command, after any await, so a command of an epoch
+   * that was taken over meanwhile never starts on the new holder's files.
+   */
+  readonly execCommand: (
+    meta: StoredSessionMeta,
+    workDir: string,
+    request: RunnerSessionExecRequest,
+    assertStillHeld: () => void
+  ) => Promise<RunnerExecResult>;
+  readonly prepareRelativeMounts?: (workDir: string, mounts: readonly RunnerMountSpec[]) => void;
+}
+
+function finiteOr(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) ? value : fallback;
+}
+
+function deriveSessionId(tenantId: string, sessionKey: string): string {
+  const hash = createHash('sha256').update(`${tenantId}\0${sessionKey}`, 'utf8').digest('hex');
+  return `ses_${hash.slice(0, 32)}`;
+}
+
+function sourceInvalid(message: string): Error {
+  return Object.assign(new Error(message), { code: CODE_SESSION_SOURCE_INVALID });
+}
+
+/**
+ * Runs `check` and gives an uncoded error it throws the code `code`: the shared contract validators
+ * throw plain errors, and a caller must tell a refusal that will repeat from a transient failure.
+ */
+function withCode<T>(code: string, check: () => T): T {
+  try {
+    return check();
+  } catch (err) {
+    if (err instanceof Error && (err as { code?: unknown }).code === undefined) {
+      throw Object.assign(err, { code });
+    }
+    throw err;
+  }
+}
+
+function assertValidHostPath(hostPath: string, label: string): void {
+  if (
+    typeof hostPath !== 'string' ||
+    hostPath.length === 0 ||
+    hostPath.includes('\0') ||
+    hostPath.includes('\n') ||
+    hostPath.includes('\r') ||
+    hostPath.includes(':')
+  ) {
+    throw sourceInvalid(`Invalid ${label} "${String(hostPath)}".`);
+  }
+}
+
+function resolveRealDirs(dirs: readonly string[] | undefined): readonly string[] {
+  if (!dirs || dirs.length === 0) return [];
+  const out: string[] = [];
+  for (const d of dirs) {
+    if (typeof d !== 'string' || d.trim().length === 0 || !existsSync(d)) continue;
+    const real = realpathSync(d);
+    if (statSync(real).isDirectory()) out.push(real);
+  }
+  return out;
+}
+
+function isInsideRealRoot(realPath: string, allowedRealRoots: readonly string[]): boolean {
+  return allowedRealRoots.some((root) =>
+    root === sep ? realPath.startsWith(sep) : realPath === root || realPath.startsWith(root + sep)
+  );
+}
+
+function resolveAllowedDir(
+  hostPath: string,
+  allowedRealRoots: readonly string[],
+  requireRootCheck: boolean
+): string {
+  assertValidHostPath(hostPath, 'sandbox path');
+  if (!existsSync(hostPath)) {
+    throw sourceInvalid(`Sandbox directory "${hostPath}" does not exist.`);
+  }
+  const real = realpathSync(hostPath);
+  if (!statSync(real).isDirectory()) {
+    throw sourceInvalid(`Sandbox path "${hostPath}" must be a directory.`);
+  }
+  if (requireRootCheck) {
+    if (allowedRealRoots.length === 0) {
+      throw sourceInvalid('Sandbox ad-hoc baseDir/mounts require configured allowedMountRoots.');
+    }
+    if (!isInsideRealRoot(real, allowedRealRoots)) {
+      throw sourceInvalid(`Sandbox path "${hostPath}" is outside allowedMountRoots.`);
+    }
+  }
+  return real;
+}
+
+/**
+ * Resolves `relaySocketPath` to a Unix socket inside `allowedRelaySocketDirs`. A path where nothing
+ * exists yet is `RELAY_SOCKET_UNAVAILABLE` (the relay may still be starting, so a later attempt can
+ * succeed); everything else is a policy refusal, `RELAY_SOCKET_NOT_ALLOWED`.
+ */
+function resolveAllowedRelaySocket(
+  socketPath: string,
+  allowedRelayDirs: readonly string[] | undefined
+): string {
+  const deny = (reason: string): never => {
+    throw Object.assign(new Error(reason), { code: CODE_RELAY_SOCKET_NOT_ALLOWED });
+  };
+  if (
+    typeof socketPath !== 'string' ||
+    socketPath.length === 0 ||
+    socketPath.includes('\0') ||
+    socketPath.includes('\n') ||
+    socketPath.includes('\r') ||
+    socketPath.includes(':')
+  ) {
+    deny(`Invalid relaySocketPath "${String(socketPath)}".`);
+  }
+  if (!(allowedRelayDirs ?? []).some((d) => typeof d === 'string' && d.trim().length > 0)) {
+    deny('Relay sockets are disabled: configure allowedRelaySocketDirs to permit relaySocketPath.');
+  }
+  let lst;
+  try {
+    lst = lstatSync(socketPath);
+  } catch {
+    throw Object.assign(new Error(`Relay socket "${socketPath}" does not exist (yet).`), {
+      code: CODE_RELAY_SOCKET_UNAVAILABLE,
+    });
+  }
+  if (lst.isSymbolicLink() || !lst.isSocket()) {
+    return deny(`Relay path "${socketPath}" must be a Unix domain socket (not a symlink or file).`);
+  }
+  const realSocket = realpathSync(socketPath);
+  if (!isInsideRealRoot(realSocket, resolveRealDirs(allowedRelayDirs))) {
+    deny(`Relay socket "${socketPath}" is outside allowedRelaySocketDirs.`);
+  }
+  return realSocket;
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  const tmpPath = `${filePath}.tmp.${process.pid}.${Math.random().toString(16).slice(2)}`;
+  writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf8');
+  renameSync(tmpPath, filePath);
+}
+
+function assertPositiveEpoch(epoch: number): void {
+  if (typeof epoch !== 'number' || !Number.isInteger(epoch) || epoch < 1) {
+    throw new Error(`claimEpoch must be a positive integer, got ${String(epoch)}.`);
+  }
+}
+
+function staleEpochError(sessionId: string, activeEpoch: number, claimEpoch: number): Error {
+  return Object.assign(
+    new Error(`Stale claimEpoch for session "${sessionId}": active epoch is ${activeEpoch}, got ${claimEpoch}.`),
+    { code: CODE_FENCE_STALE }
+  );
+}
+
+function sessionNotFoundError(sessionId: string, detail = ''): Error {
+  return Object.assign(new Error(`Session "${sessionId}" not found${detail}.`), { code: CODE_SESSION_NOT_FOUND });
+}
+
+export function createSessionManager(config: SessionManagerConfig, hooks: SessionExecutionHooks) {
+  /** The command running in each session of this process, with the epoch that started it. */
+  const busySessions = new Map<string, { readonly epoch: number; readonly done: Promise<void> }>();
+  let reapRunning = false;
+
+  const requireSessionRoot = (): string => {
+    if (!config.sessionRootDir || config.sessionRootDir.trim().length === 0) {
+      throw new Error('Runner sessions are disabled: configure sessionRootDir to enable persistent sessions.');
+    }
+    mkdirSync(config.sessionRootDir, { recursive: true });
+    return config.sessionRootDir;
+  };
+
+  const sessionPaths = (rootDir: string, sessionId: string) => {
+    if (!SESSION_ID_RE.test(sessionId)) {
+      throw sessionNotFoundError(sessionId);
+    }
+    const dir = join(rootDir, sessionId);
+    return {
+      dir,
+      workDir: join(dir, 'work'),
+      basePath: join(dir, 'base.json'),
+      metaPath: join(dir, 'meta.json'),
+    };
+  };
+
+  const readMeta = (metaPath: string): StoredSessionMeta | undefined => {
+    if (!existsSync(metaPath)) return undefined;
+    try {
+      return JSON.parse(readFileSync(metaPath, 'utf8')) as StoredSessionMeta;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const loadAuthorizedSession = (
+    tenantId: string | undefined,
+    sessionId: string,
+    claimEpoch: number,
+    options: { allowExpired?: boolean } = {}
+  ): { readonly meta: StoredSessionMeta; readonly paths: ReturnType<typeof sessionPaths> } => {
+    assertPositiveEpoch(claimEpoch);
+    const rootDir = requireSessionRoot();
+    const paths = sessionPaths(rootDir, sessionId);
+    const meta = readMeta(paths.metaPath);
+    if (!meta || meta.tenantId !== (tenantId ?? '')) {
+      throw sessionNotFoundError(sessionId);
+    }
+    if (claimEpoch !== meta.claimEpoch) {
+      throw staleEpochError(sessionId, meta.claimEpoch, claimEpoch);
+    }
+    if (meta.takeoverPending) {
+      throw Object.assign(
+        new Error(`Session "${sessionId}" is still being taken over at epoch ${meta.claimEpoch}; open it again first.`),
+        { code: CODE_SESSION_BUSY }
+      );
+    }
+    if (!options.allowExpired && meta.expiresAtMs <= config.clock.nowMs()) {
+      throw Object.assign(new Error(`Session "${sessionId}" has expired.`), { code: CODE_SESSION_EXPIRED });
+    }
+    return { meta, paths };
+  };
+
+  /**
+   * Throws once the session is no longer held at `claimEpoch`. Every await (a container stop, a
+   * command) is a point where another worker can take the session over, so whatever follows one
+   * checks again.
+   */
+  const assertStillHeld = (paths: ReturnType<typeof sessionPaths>, sessionId: string, claimEpoch: number): void => {
+    const now = readMeta(paths.metaPath);
+    if (!now) throw sessionNotFoundError(sessionId, ' (closed meanwhile)');
+    if (now.claimEpoch !== claimEpoch) throw staleEpochError(sessionId, now.claimEpoch, claimEpoch);
+  };
+
+  /**
+   * Deletes a session's folder, but only while its meta passes `stillOwned`, so never a folder that a
+   * newer holder has claimed. Reading the meta and then deleting would leave a gap in which another
+   * worker (another process) could claim the session and lose its folder; instead the folder is
+   * renamed away in one step and the meta that moved with it is checked again. A folder claimed in
+   * between is renamed back untouched; nothing written after the rename lands in the moved folder,
+   * since every writer addresses the session by its own path.
+   */
+  const removeSessionDir = (
+    rootDir: string,
+    paths: ReturnType<typeof sessionPaths>,
+    sessionId: string,
+    stillOwned: (meta: StoredSessionMeta) => boolean
+  ): { readonly removed: boolean; readonly activeEpoch?: number } => {
+    const current = readMeta(paths.metaPath);
+    if (!current) return { removed: false };
+    if (!stillOwned(current)) return { removed: false, activeEpoch: current.claimEpoch };
+    const tomb = join(rootDir, `${TOMBSTONE_PREFIX}${sessionId}-${randomBytes(6).toString('hex')}`);
+    try {
+      renameSync(paths.dir, tomb);
+    } catch (err) {
+      if ((err as { code?: unknown }).code === 'ENOENT') return { removed: false };
+      throw err;
+    }
+    const moved = readMeta(join(tomb, 'meta.json'));
+    if (moved && !stillOwned(moved)) {
+      try {
+        renameSync(tomb, paths.dir);
+      } catch {
+        // The path was taken again in the meantime; the tombstone is left for the reaper, never deleted here.
+      }
+      return { removed: false, activeEpoch: moved.claimEpoch };
+    }
+    rmSync(tomb, { recursive: true, force: true });
+    return { removed: true };
+  };
+
+  const reapExpiredSessions = async (): Promise<{ readonly removed: number }> => {
+    if (!config.sessionRootDir || !existsSync(config.sessionRootDir)) return { removed: 0 };
+    if (reapRunning) return { removed: 0 };
+    reapRunning = true;
+    let removed = 0;
+    try {
+      const rootDir = config.sessionRootDir;
+      for (const entry of readdirSync(rootDir)) {
+        if (entry.startsWith(TOMBSTONE_PREFIX)) {
+          // Left by a close that stopped between renaming the folder away and deleting it.
+          const tombMeta = readMeta(join(rootDir, entry, 'meta.json'));
+          if (!tombMeta || tombMeta.expiresAtMs <= config.clock.nowMs()) {
+            rmSync(join(rootDir, entry), { recursive: true, force: true });
+          }
+          continue;
+        }
+        if (!SESSION_ID_RE.test(entry)) continue;
+        if (busySessions.has(entry)) continue;
+        const paths = sessionPaths(rootDir, entry);
+        const meta = readMeta(paths.metaPath);
+        if (!meta || meta.expiresAtMs > config.clock.nowMs()) continue;
+        try {
+          await hooks.stopSession(entry, meta.claimEpoch);
+        } catch {
+          // best effort
+        }
+        // A takeover during the stop gives the session a new epoch and expiry; it is not reaped then.
+        const outcome = removeSessionDir(
+          rootDir,
+          paths,
+          entry,
+          (m) => m.claimEpoch === meta.claimEpoch && m.expiresAtMs <= config.clock.nowMs()
+        );
+        if (outcome.removed) removed++;
+      }
+      return { removed };
+    } finally {
+      reapRunning = false;
+    }
+  };
+
+  const openSession = async (request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle> => {
+    const rootDir = requireSessionRoot();
+    await reapExpiredSessions();
+
+    const tenantId = request.tenantId?.trim() ?? '';
+    if (tenantId.length === 0) {
+      throw new Error('openSession requires a non-empty tenantId.');
+    }
+    if (typeof request.sessionKey !== 'string' || request.sessionKey.trim().length === 0 || request.sessionKey.length > 256) {
+      throw new Error('openSession requires a non-empty sessionKey (at most 256 characters).');
+    }
+    assertPositiveEpoch(request.claimEpoch);
+    if (request.workspace !== undefined && request.baseDir !== undefined) {
+      throw sourceInvalid('openSession cannot specify both "workspace" and "baseDir".');
+    }
+
+    const allowedRealRoots = resolveRealDirs(config.allowedMountRoots);
+    let wsSpec: RunnerWorkspaceSpec | undefined;
+    let effectiveBaseDir: string | undefined;
+    if (request.workspace !== undefined) {
+      const workspace = request.workspace;
+      withCode(CODE_SESSION_SOURCE_INVALID, () => assertSafeWorkspaceName(workspace));
+      wsSpec = config.workspaces[workspace];
+      if (!wsSpec) {
+        throw Object.assign(new Error(`Unknown sandbox workspace "${workspace}".`), {
+          code: CODE_UNKNOWN_RUNNER_WORKSPACE,
+        });
+      }
+      effectiveBaseDir = resolveAllowedDir(wsSpec.baseDir, allowedRealRoots, false);
+    } else if (request.baseDir !== undefined) {
+      effectiveBaseDir = resolveAllowedDir(request.baseDir, allowedRealRoots, true);
+    }
+
+    const effectiveImage = request.image?.trim() || wsSpec?.image?.trim() || config.defaultImage;
+    withCode(CODE_RUNNER_IMAGE_NOT_ALLOWED, () => assertSafeImageRef(effectiveImage, 'Docker'));
+    if (config.allowedImages && !config.allowedImages.has(effectiveImage)) {
+      throw Object.assign(new Error(`Runner image "${effectiveImage}" is not on the allowedImages list.`), {
+        code: CODE_RUNNER_IMAGE_NOT_ALLOWED,
+      });
+    }
+
+    const validatedMounts: RunnerMountSpec[] = [];
+    const relativeMountTargets = new Set<string>();
+    const seenTargets = new Set<string>();
+    const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
+      const validateMounts = config.validateMounts;
+      if (list && validateMounts) {
+        withCode(CODE_SESSION_SOURCE_INVALID, () => validateMounts(list, requireRootCheck));
+      }
+      for (const m of list ?? []) {
+        withCode(CODE_SESSION_SOURCE_INVALID, () => assertSafeMountTarget(m.target));
+        const containerTarget = m.target.startsWith('/') ? m.target : `/workspace/${m.target}`;
+        if (seenTargets.has(containerTarget)) {
+          throw sourceInvalid(`Duplicate sandbox mount target "${m.target}".`);
+        }
+        seenTargets.add(containerTarget);
+        const readOnly = m.readOnly !== false;
+        if (!readOnly && !config.allowWritableMounts) {
+          throw sourceInvalid('Writable sandbox mounts require allowWritableMounts: true.');
+        }
+        const realHost = resolveAllowedDir(m.hostPath, allowedRealRoots, requireRootCheck);
+        validatedMounts.push({ hostPath: realHost, target: m.target, readOnly });
+        if (!m.target.startsWith('/')) {
+          relativeMountTargets.add(m.target);
+        }
+      }
+    };
+    registerMounts(wsSpec?.mounts, false);
+    registerMounts(request.mounts, true);
+
+    const resolvedRelaySocket =
+      request.relaySocketPath !== undefined
+        ? resolveAllowedRelaySocket(request.relaySocketPath, config.allowedRelaySocketDirs)
+        : undefined;
+
+    const excludeDirs = [
+      ...new Set([...DEFAULT_EXCLUDE_DIRS, ...(wsSpec?.excludeDirs ?? []), ...(request.excludeDirs ?? [])]),
+    ];
+    const excludePatterns = [...(wsSpec?.excludePatterns ?? []), ...(request.excludePatterns ?? [])];
+    const exportIgnoreDirs = [
+      ...new Set([...(request.exportIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS), ...excludeDirs]),
+    ];
+
+    const ttlMs = Math.max(1, Math.min(finiteOr(request.ttlMs, config.sessionTtlMs), config.sessionTtlMs));
+    const nowMs = config.clock.nowMs();
+    const expiresAtMs = nowMs + ttlMs;
+
+    const sessionId = deriveSessionId(tenantId, request.sessionKey);
+    const paths = sessionPaths(rootDir, sessionId);
+    let existing = readMeta(paths.metaPath);
+
+    if (existing) {
+      if (request.claimEpoch < existing.claimEpoch) {
+        throw staleEpochError(sessionId, existing.claimEpoch, request.claimEpoch);
+      }
+      if (request.claimEpoch === existing.claimEpoch && existing.takeoverPending !== true) {
+        return {
+          sessionId: existing.sessionId,
+          sessionKey: existing.sessionKey,
+          claimEpoch: existing.claimEpoch,
+          baseDigestSha256: existing.baseDigestSha256,
+          expiresAtMs: existing.expiresAtMs,
+        };
+      }
+      // Higher epoch takeover (or finishing one that did not complete). Claim first, before any
+      // await: from this write on, every call of an older epoch is refused, including a close that
+      // is already past its own check (it re-checks before deleting anything).
+      if (request.claimEpoch > existing.claimEpoch) {
+        try {
+          writeJsonAtomic(paths.metaPath, {
+            ...existing,
+            claimEpoch: request.claimEpoch,
+            expiresAtMs,
+            takeoverPending: true,
+          } satisfies StoredSessionMeta);
+        } catch (err) {
+          // The old holder's close renamed the folder away first: there is no session to take over.
+          if ((err as { code?: unknown }).code !== 'ENOENT') throw err;
+          existing = undefined;
+        }
+      }
+    }
+
+    if (existing) {
+      // Stop the old epochs' containers/processes and wait for an in-flight exec of this process to unwind.
+      const priorExec = busySessions.get(sessionId);
+      await hooks.stopSession(sessionId, request.claimEpoch - 1);
+      if (priorExec && priorExec.epoch < request.claimEpoch) await priorExec.done;
+      // A still newer holder, or a close at this very epoch, may have run during the awaits.
+      const claimed = readMeta(paths.metaPath);
+      if (!claimed) throw sessionNotFoundError(sessionId, ' (closed while being taken over)');
+      if (claimed.claimEpoch !== request.claimEpoch) {
+        throw staleEpochError(sessionId, claimed.claimEpoch, request.claimEpoch);
+      }
+      const takeover = request.onTakeover ?? 'reset';
+      if (takeover === 'adopt') {
+        const { takeoverPending: _pending, ...kept } = claimed;
+        const adopted: StoredSessionMeta = {
+          ...kept,
+          expiresAtMs,
+          ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
+        };
+        writeJsonAtomic(paths.metaPath, adopted);
+        return {
+          sessionId: adopted.sessionId,
+          sessionKey: adopted.sessionKey,
+          claimEpoch: adopted.claimEpoch,
+          baseDigestSha256: adopted.baseDigestSha256,
+          expiresAtMs: adopted.expiresAtMs,
+        };
+      }
+      // Reset: wipe work/ and re-snapshot from base. Until the new meta is written the claim stays
+      // pending, so a failed reset is finished by opening again at this epoch.
+      rmSync(paths.workDir, { recursive: true, force: true });
+    }
+
+    mkdirSync(paths.workDir, { recursive: true });
+    const snapshotAndPersist = (): RunnerSessionHandle => {
+      if (effectiveBaseDir !== undefined) {
+        snapshotTree(effectiveBaseDir, paths.workDir, {
+          excludeDirs: new Set(excludeDirs),
+          excludePatterns,
+          relativeMountTargets,
+          maxFiles: config.maxSessionFiles,
+        });
+      }
+      for (const relTarget of relativeMountTargets) {
+        rmSync(join(paths.workDir, relTarget), { recursive: true, force: true });
+        mkdirSync(join(paths.workDir, relTarget), { recursive: true });
+      }
+      if (hooks.prepareRelativeMounts) {
+        hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
+      }
+      const baseEntries = scanTree(paths.workDir, {
+        ignoreDirs: new Set(exportIgnoreDirs),
+        relativeMountTargets,
+        maxFiles: config.maxSessionFiles,
+      });
+      const baseDigestSha256 = computeTreeDigest(baseEntries);
+      if (
+        request.expectedBaseDigestSha256 !== undefined &&
+        baseDigestSha256 !== request.expectedBaseDigestSha256
+      ) {
+        if (!existing) {
+          rmSync(paths.dir, { recursive: true, force: true });
+        }
+        throw Object.assign(
+          new Error(
+            `Session base digest changed: expected "${request.expectedBaseDigestSha256}", got "${baseDigestSha256}".`
+          ),
+          { code: CODE_SESSION_BASE_CHANGED }
+        );
+      }
+      const meta: StoredSessionMeta = {
+        sessionId,
+        tenantId,
+        sessionKey: request.sessionKey,
+        claimEpoch: request.claimEpoch,
+        baseDigestSha256,
+        image: effectiveImage,
+        excludeDirs,
+        excludePatterns,
+        exportIgnoreDirs,
+        mounts: validatedMounts,
+        relativeMountTargets: [...relativeMountTargets],
+        ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
+        expiresAtMs,
+        createdAtMs: existing?.createdAtMs ?? nowMs,
+      };
+      writeJsonAtomic(paths.basePath, baseEntries);
+      writeJsonAtomic(paths.metaPath, meta);
+      return {
+        sessionId,
+        sessionKey: meta.sessionKey,
+        claimEpoch: meta.claimEpoch,
+        baseDigestSha256,
+        expiresAtMs,
+      };
+    };
+
+    try {
+      return snapshotAndPersist();
+    } catch (err) {
+      if (!existing && (err as { code?: unknown })?.code !== CODE_SESSION_BASE_CHANGED) {
+        rmSync(paths.dir, { recursive: true, force: true });
+      }
+      throw err;
+    }
+  };
+
+  const execInSession = async (request: RunnerSessionExecRequest): Promise<RunnerExecResult> => {
+    if (typeof request.command !== 'string' || request.command.trim().length === 0) {
+      throw new Error('execInSession command must be a non-empty string.');
+    }
+    if (request.cwd !== undefined) {
+      assertSafeRelativePath(request.cwd);
+    }
+    const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
+    if (busySessions.has(meta.sessionId)) {
+      throw Object.assign(new Error(`Session "${meta.sessionId}" already has a command running.`), {
+        code: CODE_SESSION_BUSY,
+      });
+    }
+    if (request.cwd !== undefined) {
+      const cwdPath = join(paths.workDir, request.cwd);
+      if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
+        throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
+      }
+    }
+    let releaseBusy!: () => void;
+    const busyDone = new Promise<void>((resolve) => {
+      releaseBusy = resolve;
+    });
+    const busy = { epoch: meta.claimEpoch, done: busyDone };
+    busySessions.set(meta.sessionId, busy);
+    try {
+      return await hooks.execCommand(meta, paths.workDir, request, () =>
+        assertStillHeld(paths, meta.sessionId, meta.claimEpoch)
+      );
+    } finally {
+      if (busySessions.get(meta.sessionId) === busy) {
+        busySessions.delete(meta.sessionId);
+      }
+      releaseBusy();
+    }
+  };
+
+  const exportSessionArchive = async (request: {
+    tenantId?: string;
+    sessionId: string;
+    claimEpoch: number;
+  }): Promise<RunnerSessionArchive> => {
+    const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
+    if (busySessions.has(meta.sessionId)) {
+      throw Object.assign(new Error(`Cannot export session "${meta.sessionId}" while a command is running.`), {
+        code: CODE_SESSION_BUSY,
+      });
+    }
+    const baseEntries = JSON.parse(readFileSync(paths.basePath, 'utf8')) as RunnerTreeEntry[];
+    const currentEntries = scanTree(paths.workDir, {
+      ignoreDirs: new Set(meta.exportIgnoreDirs),
+      relativeMountTargets: new Set(meta.relativeMountTargets),
+      maxFiles: config.maxSessionFiles,
+    });
+    const entries = diffTrees(
+      baseEntries,
+      currentEntries,
+      (relPath, maxRemaining) => readSessionFileNoFollow(join(paths.workDir, relPath), maxRemaining),
+      config.maxSessionArchiveBytes
+    );
+    // Another process may have taken the session over (and reset its files) while it was read.
+    assertStillHeld(paths, meta.sessionId, meta.claimEpoch);
+    const resultDigestSha256 = computeTreeDigest(currentEntries);
+    return {
+      format: RUNNER_SESSION_ARCHIVE_FORMAT,
+      sessionId: meta.sessionId,
+      claimEpoch: meta.claimEpoch,
+      baseDigestSha256: meta.baseDigestSha256,
+      resultDigestSha256,
+      entries,
+    };
+  };
+
+  const closeSession = async (request: {
+    tenantId?: string;
+    sessionId: string;
+    claimEpoch: number;
+  }): Promise<void> => {
+    assertPositiveEpoch(request.claimEpoch);
+    const rootDir = requireSessionRoot();
+    if (!SESSION_ID_RE.test(request.sessionId)) return;
+    const paths = sessionPaths(rootDir, request.sessionId);
+    const meta = readMeta(paths.metaPath);
+    if (!meta) return;
+    const tenantId = request.tenantId ?? '';
+    if (meta.tenantId !== tenantId) {
+      throw sessionNotFoundError(request.sessionId);
+    }
+    if (request.claimEpoch !== meta.claimEpoch) {
+      throw staleEpochError(request.sessionId, meta.claimEpoch, request.claimEpoch);
+    }
+    const priorExec = busySessions.get(meta.sessionId);
+    // Only this epoch's containers and older ones: what a newer holder starts while this close is
+    // under way is never stopped by it.
+    await hooks.stopSession(meta.sessionId, request.claimEpoch);
+    if (priorExec && priorExec.epoch <= request.claimEpoch) await priorExec.done;
+    const outcome = removeSessionDir(
+      rootDir,
+      paths,
+      meta.sessionId,
+      (m) => m.tenantId === tenantId && m.claimEpoch === request.claimEpoch
+    );
+    if (!outcome.removed && outcome.activeEpoch !== undefined) {
+      throw staleEpochError(request.sessionId, outcome.activeEpoch, request.claimEpoch);
+    }
+  };
+
+  return {
+    openSession,
+    execInSession,
+    exportSessionArchive,
+    closeSession,
+    reapExpiredSessions,
+  };
+}

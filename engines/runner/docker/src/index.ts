@@ -21,9 +21,11 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import {
+  CODE_UNKNOWN_RUNNER_WORKSPACE,
   DEFAULT_EXCLUDE_DIRS,
   DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_CONTRACT,
+  RUNNER_RELAY_SOCKET_TARGET,
   assertSafeImageRef,
   assertSafeMountTarget,
   assertSafeRelativePath,
@@ -37,8 +39,35 @@ import {
   type RunnerMountSpec,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
+import {
+  createSessionManager,
+  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+  DEFAULT_MAX_SESSION_FILES,
+  DEFAULT_SESSION_TTL_MS,
+} from './sessions.js';
+
+export {
+  applySessionArchiveToDir,
+  diffTrees,
+  isRelativeSymlinkWithinTree,
+  readSessionFileNoFollow,
+  scanTree,
+  snapshotTree,
+  type ApplySessionArchiveOptions,
+  type ScanTreeOptions,
+  type SnapshotTreeOptions,
+} from './session-tree.js';
+export {
+  createSessionManager,
+  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+  DEFAULT_MAX_SESSION_FILES,
+  DEFAULT_SESSION_TTL_MS,
+  type SessionExecutionHooks,
+  type SessionManagerConfig,
+  type StoredSessionMeta,
+} from './sessions.js';
 
 export const DOCKER_RUNNER_MANIFEST: EngineManifest = engineJson as EngineManifest;
 
@@ -68,7 +97,13 @@ export interface DockerSpawnResult {
 
 export type DockerExecFn = (
   dockerArgs: readonly string[],
-  options: { timeoutMs: number; maxOutputBytes: number; workDir: string }
+  options: {
+    timeoutMs: number;
+    maxOutputBytes: number;
+    workDir: string;
+    signal?: AbortSignal;
+    onStdout?: (chunk: string) => void;
+  }
 ) => Promise<DockerSpawnResult>;
 
 export interface DockerRunnerOptions {
@@ -86,6 +121,12 @@ export interface DockerRunnerOptions {
   allowedMountRoots?: readonly string[];
   allowWritableMounts?: boolean;
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
+  sessionRootDir?: string;
+  sessionTtlMs?: number;
+  maxSessionArchiveBytes?: number;
+  maxSessionFiles?: number;
+  allowedRelaySocketDirs?: readonly string[];
+  clock?: Clock;
   /**
    * Who the command runs as (review #40):
    * - "auto" (default): the host's uid:gid on a rootful daemon, so files the command writes into the
@@ -184,6 +225,10 @@ export function buildDockerRunArgs(params: {
   tmpfsSize?: string;
   cwd?: string;
   mounts?: readonly RunnerMountSpec[];
+  /** Optional container labels (e.g. `nsym.session`, `nsym.epoch`). */
+  labels?: Readonly<Record<string, string>>;
+  /** Optional host Unix domain socket mounted read-only at `RUNNER_RELAY_SOCKET_TARGET`. */
+  relaySocketPath?: string;
   /** `--user` value ("<uid>[:<gid>]"); omitted, the image's user runs the command. */
   user?: string;
 }): readonly string[] {
@@ -238,8 +283,19 @@ export function buildDockerRunArgs(params: {
     }
     out.push('--user', params.user);
   }
+  for (const [k, v] of Object.entries(params.labels ?? {})) {
+    if (!/^[A-Za-z0-9._-]+$/.test(k) || v.includes('\0') || v.includes('\n') || v.includes('\r')) {
+      throw new Error(`Invalid Docker label "${k}=${v}".`);
+    }
+    out.push('--label', `${k}=${v}`);
+  }
   const containerCwd = params.cwd ? `/workspace/${params.cwd}` : '/workspace';
   out.push('-v', `${params.workDir}:/workspace:rw`, '-w', containerCwd);
+
+  if (params.relaySocketPath !== undefined) {
+    assertValidHostMountPath(params.relaySocketPath);
+    out.push('-v', `${params.relaySocketPath}:${RUNNER_RELAY_SOCKET_TARGET}:ro`);
+  }
 
   for (const mount of params.mounts ?? []) {
     assertValidHostMountPath(mount.hostPath);
@@ -467,8 +523,84 @@ const probeDockerRootless = (): Promise<boolean> =>
     });
   });
 
-const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes }) =>
+/**
+ * Picks, from `docker ps --format '{{.ID}} {{.Label "nsym.epoch"}}'` output, the containers started
+ * at `maxEpoch` or an older epoch. A container without a readable epoch label counts as epoch 0 (an
+ * older runner started it), so any holder may stop it; one labelled with a newer epoch is never picked.
+ */
+export function selectSessionContainersUpToEpoch(psOutput: string, maxEpoch: number): readonly string[] {
+  const ids: string[] = [];
+  for (const line of psOutput.split(/\r?\n/)) {
+    const [id, label] = line.trim().split(/\s+/, 2);
+    if (!id) continue;
+    const epoch = label !== undefined && /^[1-9][0-9]*$/.test(label) ? Number(label) : 0;
+    if (epoch <= maxEpoch) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Removes the session's containers started at `maxEpoch` or an older epoch (labels `nsym.session` and
+ * `nsym.epoch`). Matching on the session label alone let a stale holder's close remove the container
+ * a newer holder had started in the meantime.
+ */
+export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number): Promise<void> =>
+  new Promise((resolvePromise) => {
+    let out = '';
+    const ps = spawn(
+      'docker',
+      ['ps', '-a', '--filter', `label=nsym.session=${sessionId}`, '--format', '{{.ID}} {{.Label "nsym.epoch"}}'],
+      { shell: false, stdio: ['ignore', 'pipe', 'ignore'] }
+    );
+    const timer = setTimeout(() => {
+      ps.kill('SIGKILL');
+      resolvePromise();
+    }, 10_000);
+    timer.unref?.();
+    ps.stdout.on('data', (chunk: Buffer) => {
+      out += chunk.toString('utf8');
+    });
+    ps.on('error', () => {
+      clearTimeout(timer);
+      resolvePromise();
+    });
+    ps.on('close', () => {
+      clearTimeout(timer);
+      const ids = selectSessionContainersUpToEpoch(out, maxEpoch);
+      if (ids.length === 0) {
+        resolvePromise();
+        return;
+      }
+      const rm = spawn('docker', ['rm', '-f', ...ids], { shell: false, stdio: 'ignore' });
+      const rmTimer = setTimeout(() => {
+        rm.kill('SIGKILL');
+        resolvePromise();
+      }, CONTAINER_REMOVAL_WAIT_MS);
+      rmTimer.unref?.();
+      rm.once('error', () => {
+        clearTimeout(rmTimer);
+        resolvePromise();
+      });
+      rm.once('close', () => {
+        clearTimeout(rmTimer);
+        resolvePromise();
+      });
+    });
+  });
+
+const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout }) =>
   new Promise((resolvePromise, reject) => {
+    if (signal?.aborted) {
+      resolvePromise({
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+      });
+      return;
+    }
     const child = spawn('docker', [...dockerArgs], {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -480,6 +612,7 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     let stdoutTruncated = false;
     let stderrTruncated = false;
     let timedOut = false;
+    let aborted = false;
 
     const pushBounded = (
       chunks: Buffer[],
@@ -502,6 +635,13 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     };
 
     child.stdout.on('data', (chunk: Buffer) => {
+      if (onStdout) {
+        try {
+          onStdout(chunk.toString('utf8'));
+        } catch {
+          // caller streaming callback errors must not break capture
+        }
+      }
       outBytes = pushBounded(outChunks, chunk, outBytes, () => {
         stdoutTruncated = true;
       });
@@ -519,8 +659,10 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     // container can still write into the bind-mounted workspace. The result (and with it workspace
     // cleanup) waits for the removal, bounded so a hung daemon cannot hold the run forever (review #35).
     let containerGone: Promise<void> = Promise.resolve();
-    const timer = setTimeout(() => {
-      timedOut = true;
+    let killStarted = false;
+    const stopContainer = (): void => {
+      if (killStarted) return;
+      killStarted = true;
       if (containerName) {
         containerGone = new Promise<void>((done) => {
           const bound = setTimeout(done, CONTAINER_REMOVAL_WAIT_MS);
@@ -541,17 +683,33 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
         });
       }
       child.kill('SIGKILL');
+    };
+
+    const timer = setTimeout(() => {
+      timedOut = true;
+      stopContainer();
     }, timeoutMs);
 
-    child.once('error', (err) => {
+    const onAbort = (): void => {
+      aborted = true;
+      stopContainer();
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    const cleanupListeners = (): void => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    };
+
+    child.once('error', (err) => {
+      cleanupListeners();
       reject(err);
     });
     child.once('close', (code) => {
-      clearTimeout(timer);
+      cleanupListeners();
       void containerGone.then(() =>
         resolvePromise({
-          exitCode: code,
+          exitCode: aborted ? null : code,
           stdout: Buffer.concat(outChunks).toString('utf8'),
           stderr: Buffer.concat(errChunks).toString('utf8'),
           stdoutTruncated,
@@ -594,7 +752,86 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
     return (await rootless) ? undefined : hostUser;
   };
 
+  const sessionClock: Clock = options.clock ?? {
+    nowMs: () => Date.now(),
+    nowIso: () => new Date().toISOString(),
+  };
+
+  const sessions = createSessionManager(
+    {
+      ...(options.sessionRootDir !== undefined ? { sessionRootDir: options.sessionRootDir } : {}),
+      sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
+      maxSessionArchiveBytes: options.maxSessionArchiveBytes ?? DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+      maxSessionFiles: options.maxSessionFiles ?? DEFAULT_MAX_SESSION_FILES,
+      defaultImage,
+      ...(allowedImages !== undefined ? { allowedImages } : {}),
+      ...(options.allowedMountRoots !== undefined ? { allowedMountRoots: options.allowedMountRoots } : {}),
+      allowWritableMounts,
+      ...(options.allowedRelaySocketDirs !== undefined
+        ? { allowedRelaySocketDirs: options.allowedRelaySocketDirs }
+        : {}),
+      workspaces: configuredWorkspaces,
+      clock: sessionClock,
+    },
+    {
+      stopSession: async (sessionId, maxEpoch) => {
+        if (options.execFn !== undefined) return;
+        await stopDockerSessionContainers(sessionId, maxEpoch);
+      },
+      execCommand: async (meta, workDir, request, assertStillHeld) => {
+        const timeoutMs = Math.max(
+          1,
+          Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+        );
+        const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+        const startedMs = Date.now();
+        const containerName = `nsym-ses-${process.pid}-${++containerSeq}`;
+        const runAs = await runAsUser();
+        // The await above is a point where the session can be taken over; never start a stale container.
+        assertStillHeld();
+        const dockerArgs = buildDockerRunArgs({
+          workDir,
+          network,
+          containerName,
+          ...(runtime !== undefined ? { runtime } : {}),
+          image: meta.image,
+          command: request.command,
+          args: request.args ?? [],
+          env: request.env,
+          memory,
+          cpus,
+          pidsLimit,
+          tmpfsSize,
+          ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+          ...(meta.mounts.length > 0 ? { mounts: meta.mounts } : {}),
+          labels: {
+            'nsym.session': meta.sessionId,
+            'nsym.epoch': String(meta.claimEpoch),
+          },
+          ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
+          ...(runAs !== undefined ? { user: runAs } : {}),
+        });
+        const outcome = await execFn(dockerArgs, {
+          timeoutMs,
+          maxOutputBytes,
+          workDir,
+          ...(request.signal !== undefined ? { signal: request.signal } : {}),
+          ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
+        });
+        return {
+          ...outcome,
+          durationMs: Math.max(0, Date.now() - startedMs),
+        };
+      },
+    }
+  );
+
   return {
+    openSession: sessions.openSession,
+    execInSession: sessions.execInSession,
+    exportSessionArchive: sessions.exportSessionArchive,
+    closeSession: sessions.closeSession,
+    reapExpiredSessions: sessions.reapExpiredSessions,
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
       if (typeof request.command !== 'string' || request.command.trim().length === 0) {
         throw new Error('Docker runner exec command must be a non-empty string.');
@@ -620,7 +857,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         wsSpec = configuredWorkspaces[request.workspace];
         if (!wsSpec) {
           throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
-            code: 'UNKNOWN_RUNNER_WORKSPACE',
+            code: CODE_UNKNOWN_RUNNER_WORKSPACE,
           });
         }
         effectiveBaseDir = resolveAllowedHostDir(wsSpec.baseDir, allowedRealRoots, false);
@@ -794,6 +1031,16 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(config.workspaces && typeof config.workspaces === 'object' && !Array.isArray(config.workspaces)
         ? { workspaces: config.workspaces as Readonly<Record<string, RunnerWorkspaceSpec>> }
         : {}),
+      ...(typeof config.sessionRootDir === 'string' ? { sessionRootDir: config.sessionRootDir } : {}),
+      ...(typeof config.sessionTtlMs === 'number' ? { sessionTtlMs: config.sessionTtlMs } : {}),
+      ...(typeof config.maxSessionArchiveBytes === 'number'
+        ? { maxSessionArchiveBytes: config.maxSessionArchiveBytes }
+        : {}),
+      ...(typeof config.maxSessionFiles === 'number' ? { maxSessionFiles: config.maxSessionFiles } : {}),
+      ...(Array.isArray(config.allowedRelaySocketDirs)
+        ? { allowedRelaySocketDirs: config.allowedRelaySocketDirs as readonly string[] }
+        : {}),
+      clock: env.clock,
       ...(execFn ? { execFn } : {}),
     });
   },

@@ -9,6 +9,10 @@
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
     },
+    "./session-tree": {
+      "types": "./dist/src/session-tree.d.ts",
+      "default": "./dist/src/session-tree.js"
+    },
     "./engine.json": "./engine.json"
   },
   "description": "Hardened offline Docker container (--network=none, --cap-drop=ALL, RO rootfs & node_modules).",
