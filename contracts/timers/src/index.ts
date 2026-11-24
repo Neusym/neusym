@@ -50,7 +50,9 @@ export interface TimersPort {
    * Fires the timers that are due now, for every tenant. Returns once each one fired or was let go.
    *
    * @platformScope Acts for no single caller: every timer fires under a context issued for its own
-   * tenant and for the actor that scheduled it.
+   * tenant and for the actor that scheduled it (contract review #19), so work an actor scheduled stops
+   * with that actor's revoked scopes like the rest of their work. Its `signal.resolved` carries
+   * `byClock: true`: time resolved it, so that actor is not recorded as its resolver.
    */
   fireDue(options?: FireDueOptions): Promise<FireReport>;
 }
