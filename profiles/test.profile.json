@@ -64,6 +64,11 @@
       "driver": "@nsym/engine-cli-harness-scripted",
       "config": {},
       "secrets": {}
+    },
+    "mcp-transport": {
+      "driver": "@nsym/engine-mcp-transport-scripted",
+      "config": {},
+      "secrets": {}
     }
   }
 }
