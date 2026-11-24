@@ -161,6 +161,9 @@ export interface DisputeRecord {
   readonly chosenAgentId?: string;
   readonly decision?: string;
   readonly rationale?: string;
+  readonly expiresAtMs?: number;
+  readonly timeoutDecision?: string;
+  readonly timedOut?: boolean;
 }
 
 export interface RaiseDisputeInput {
@@ -170,6 +173,10 @@ export interface RaiseDisputeInput {
   readonly arbiterId?: string;
   /** When true, parks the running task waiting on `{ kind: 'dispute', ref: dispute.id }`. */
   readonly parkTask?: boolean;
+  /** Optional wall-clock expiry timestamp (ms); when `scheduler@1` is bound, resolves with `timeoutDecision`. */
+  readonly expiresAtMs?: number;
+  /** Decision text used if the dispute times out (default `'timeout'`). */
+  readonly timeoutDecision?: string;
 }
 
 export interface ResolveDisputeInput {
