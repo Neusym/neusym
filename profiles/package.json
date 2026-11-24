@@ -8,5 +8,9 @@
     "./self-host": "./self-host.profile.json"
   },
   "description": "Built-in Neusym engine binding profiles (test, local, self-host).",
-  "dependencies": {}
+  "dependencies": {},
+  "license": "UNLICENSED",
+  "files": [
+    "*.profile.json"
+  ]
 }
