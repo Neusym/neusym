@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
+import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { WORKER_ROLE_RE } from '@nsym/contract-tasks';
 import type { Kernel } from '@nsym/kernel';
+import { readConfigFile } from '@nsym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -14,6 +15,7 @@ import {
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
+export * from './seeds.js';
 export * from './server.js';
 export * from './route-policy.js';
 export * from './waiting.js';
@@ -46,21 +48,11 @@ export function assertServerAuthConfigured(input: {
   }
 }
 
-/**
- * Parses a JSON object mapping webhook `:source` names to `WebhookSourceConfig` entries.
- * Each entry requires a non-empty `producerToken`, defaults `tenantId` to `defaultTenantId`, and
- * optionally supplies an inline `secret` (if omitted, `identity@1.verifyWebhook` verifies requests).
- */
-export function parseWebhookConfig(
-  rawJson: string,
+/** Validates a parsed webhooks object mapping `:source` names to `WebhookSourceConfig` entries. */
+export function normalizeWebhookConfig(
+  parsed: unknown,
   defaultTenantId: string
 ): Readonly<Record<string, WebhookSourceConfig>> {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch (err) {
-    throw new Error(`Invalid webhooks JSON configuration: ${err instanceof Error ? err.message : String(err)}`);
-  }
   if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('Webhooks configuration must be a JSON object keyed by webhook source name.');
   }
@@ -112,6 +104,54 @@ export function parseWebhookConfig(
   return out;
 }
 
+/**
+ * Parses a JSON object mapping webhook `:source` names to `WebhookSourceConfig` entries.
+ * Each entry requires a non-empty `producerToken`, defaults `tenantId` to `defaultTenantId`, and
+ * optionally supplies an inline `secret` (if omitted, `identity@1.verifyWebhook` verifies requests).
+ */
+export function parseWebhookConfig(
+  rawJson: string,
+  defaultTenantId: string
+): Readonly<Record<string, WebhookSourceConfig>> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    throw new Error(`Invalid webhooks JSON configuration: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  return normalizeWebhookConfig(parsed, defaultTenantId);
+}
+
+/** Loads and validates a JSON or YAML webhooks configuration file. */
+export function loadWebhookConfigFile(
+  filePath: string,
+  defaultTenantId: string
+): Readonly<Record<string, WebhookSourceConfig>> {
+  return normalizeWebhookConfig(readConfigFile<unknown>(resolve(filePath)), defaultTenantId);
+}
+
+/** Collects deduplicated tenant ids to seed from repeatable `--seed-tenant` args and `NSYM_SEED_TENANTS`. */
+export function parseSeedTenants(
+  args: readonly string[],
+  env: Readonly<Record<string, string | undefined>> = process.env
+): readonly string[] | undefined {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    if (args[i] === '--seed-tenant' && args[i + 1]) {
+      const t = args[++i]!.trim();
+      if (t.length > 0 && !out.includes(t)) out.push(t);
+    }
+  }
+  const envRaw = env.NSYM_SEED_TENANTS?.trim();
+  if (envRaw) {
+    for (const part of envRaw.split(',')) {
+      const t = part.trim();
+      if (t.length > 0 && !out.includes(t)) out.push(t);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 /** Registers every configured webhook source's producer token on `intake@1` when loaded. */
 export function registerWebhookProducers(
   kernel: Kernel,
@@ -132,7 +172,7 @@ async function main(): Promise<void> {
   const wsDir = args[0];
   if (!wsDir) {
     console.error(
-      'Usage: nsym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json]'
+      'Usage: nsym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json|yaml] [--seed-tenant id]...'
     );
     process.exit(1);
   }
@@ -141,6 +181,7 @@ async function main(): Promise<void> {
   const intervalIdx = args.indexOf('--worker-interval-ms');
   const webhooksIdx = args.indexOf('--webhooks');
   const watch = args.includes('--watch');
+  const seedTenants = parseSeedTenants(args, process.env);
   const port = portIdx >= 0 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 3000;
   const host = hostIdx >= 0 && args[hostIdx + 1] ? args[hostIdx + 1]! : '127.0.0.1';
   const intervalMs =
@@ -150,7 +191,10 @@ async function main(): Promise<void> {
   const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  const ws = await openServerWorkspace(resolve(wsDir), { fallbackRoot });
+  const ws = await openServerWorkspace(resolve(wsDir), {
+    fallbackRoot,
+    ...(seedTenants !== undefined ? { seedTenants } : {}),
+  });
 
   const token = process.env.NSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT);
@@ -173,13 +217,13 @@ async function main(): Promise<void> {
     : {};
 
   let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
-  const rawWebhooksJson =
-    webhooksFile !== undefined
-      ? readFileSync(resolve(webhooksFile), 'utf8')
-      : process.env.NSYM_WEBHOOKS_JSON?.trim();
-  if (rawWebhooksJson) {
+  const envWebhooksJson = process.env.NSYM_WEBHOOKS_JSON?.trim();
+  if (webhooksFile !== undefined || envWebhooksJson) {
     try {
-      webhooks = parseWebhookConfig(rawWebhooksJson, tenantId);
+      webhooks =
+        webhooksFile !== undefined
+          ? loadWebhookConfigFile(webhooksFile, tenantId)
+          : parseWebhookConfig(envWebhooksJson!, tenantId);
       registerWebhookProducers(ws.kernel, webhooks);
     } catch (err) {
       await ws.close();

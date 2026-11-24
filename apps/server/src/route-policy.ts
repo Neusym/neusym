@@ -29,6 +29,7 @@ export interface ServerRoutePolicy {
     | 'artifacts.get'
     | 'artifacts.content'
     | 'goals.list'
+    | 'goals.create'
     | 'goals.get'
     | 'proposals.list'
     | 'proposals.get'
@@ -279,6 +280,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
+    port: 'goals@1',
+  },
+  {
+    id: 'goals.create',
+    method: 'POST',
+    segments: ['goals'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
     port: 'goals@1',
   },
   {
@@ -646,6 +656,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_EVAL_CAPTURE',
   'INVALID_EVAL_TRIAL',
   'INVALID_FEEDBACK',
+  'INVALID_GOAL',
   'INVALID_JSON',
   'INVALID_KILL_SWITCH',
   'INVALID_PROPOSAL',
@@ -655,6 +666,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_RETENTION',
   'INVALID_SESSION_ID',
   'INVALID_TASK',
+  'INVALID_TASK_INPUT',
   'INVALID_URL',
   'INVALID_WEBHOOK_EVENT_ID',
   'INVALID_WORKER_ROLE',
@@ -702,6 +714,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'WEBHOOK_SIGNATURE_INVALID',
   'WEBHOOK_TIMESTAMP_EXPIRED',
   'WEBHOOK_TIMESTAMP_INVALID',
+  'WORKER_ROLE_NOT_CREATABLE',
 ]);
 
 /**

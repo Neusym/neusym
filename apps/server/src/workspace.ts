@@ -9,6 +9,7 @@ import {
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import { bootKernel, type Kernel } from '@nsym/kernel';
 import {
+  collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
   createDigestLockVerifier,
   loadEnginesFromProfile,
@@ -16,9 +17,15 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
+  loadWorkspacePackManifests,
   readPackageDigestLock,
+  resolveWorkspaceDomain,
+  verifyWorkspaceDomainLock,
+  verifyWorkspacePackPackages,
+  type ResolvedDomainSeeds,
   type VerifyPackageFn,
 } from '@nsym/loader';
+import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from './seeds.js';
 import {
   type Clock,
   type IdGenerator,
@@ -55,6 +62,8 @@ export interface OpenServerWorkspaceOptions {
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
+  /** Tenants to seed with declarative `domain.seeds` at boot (defaults to `[defaultTenant]` when seeds exist). */
+  seedTenants?: readonly string[];
 }
 
 export interface ServerWorkspace {
@@ -65,6 +74,10 @@ export interface ServerWorkspace {
   readonly identityDriver?: string;
   /** Roles named by the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles` (for queue depths). */
   readonly queueRoles: readonly string[];
+  /** Declarative domain bootstrap seeds resolved from packs and workspace.domain. */
+  readonly seeds: ResolvedDomainSeeds;
+  /** Applies declared domain bootstrap seeds idempotently to a tenant (e.g. during tenant onboarding). */
+  applyDomainSeeds(tenantId: string): Promise<AppliedDomainSeeds>;
   close(): Promise<void>;
 }
 
@@ -80,7 +93,8 @@ export async function openServerWorkspace(
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
   const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
-  const lockVerifier = lockPath ? createDigestLockVerifier(readPackageDigestLock(resolve(lockPath))) : undefined;
+  const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
+  const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
   const verifiedContracts = new Set<string>();
 
@@ -93,6 +107,22 @@ export async function openServerWorkspace(
       })
     )
   );
+  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+  const resolvedDomain = resolveWorkspaceDomain({
+    workspaceDir: wsDir,
+    workspace: ws,
+    packs: packManifests,
+    loadedKitIds: new Set(kits.map((k) => k.manifest.id)),
+  });
+  if (parsedLock) {
+    verifyWorkspaceDomainLock(
+      parsedLock,
+      wsDir,
+      collectWorkspaceDomainLockFiles(wsDir, ws, packManifests, resolvedDomain.files)
+    );
+  }
+  const mergedKitConfigs = resolvedDomain.kitConfigs;
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
 
@@ -128,7 +158,7 @@ export async function openServerWorkspace(
       ids,
       levelRules: PLATFORM_LEVEL_RULES,
       ...(ws.grants ? { grants: ws.grants } : {}),
-      ...(ws.kitConfigs ? { kitConfigs: ws.kitConfigs } : {}),
+      ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       ...(ws.observe ? { observe: ws.observe } : {}),
       eventDelivery: 'auto',
     });
@@ -165,6 +195,13 @@ export async function openServerWorkspace(
         tools.registerTool(tool);
       }
     }
+    if (hasDomainSeeds(resolvedDomain.seeds)) {
+      const targetTenants = options.seedTenants ?? [vettingTenantId];
+      for (const tenantId of targetTenants) {
+        const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
+        await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
+      }
+    }
   } catch (err) {
     await kernel.stop();
     throw err;
@@ -173,7 +210,7 @@ export async function openServerWorkspace(
   const identityDriver = ws.bindingOverrides?.identity?.driver ?? profile.bindings.identity?.driver;
   const roleNames = (value: unknown): string[] =>
     Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
-  const kitConfigs = (ws.kitConfigs ?? {}) as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
+  const kitConfigs = mergedKitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
   const queueRoles = [
     ...new Set([...roleNames(kitConfigs['worker-pool']?.allowedRoles), ...roleNames(kitConfigs.tasks?.allowedCreateRoles)]),
   ];
@@ -184,6 +221,11 @@ export async function openServerWorkspace(
     clock,
     ids,
     queueRoles,
+    seeds: resolvedDomain.seeds,
+    applyDomainSeeds: async (tenantId: string) => {
+      const seedCtx = kernel.createContext({ tenantId, actorId: 'loader' });
+      return applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
+    },
     ...(identityDriver !== undefined ? { identityDriver } : {}),
     close: () => kernel.stop(),
   };

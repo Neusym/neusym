@@ -28,7 +28,13 @@ import {
   type PruneRecordingsResult,
   type StartTrialRunOptions,
 } from '@nsym/contract-evals';
-import { GOALS_PORT, type GoalStatus, type GoalsPort } from '@nsym/contract-goals';
+import {
+  GOALS_PORT,
+  type GoalCriterion,
+  type GoalKind,
+  type GoalStatus,
+  type GoalsPort,
+} from '@nsym/contract-goals';
 import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
@@ -460,6 +466,7 @@ export function mapDomainError(err: unknown): HttpError {
       return new HttpError(503, code, 'Identity provider is temporarily unavailable.');
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'TASK_ACTOR_MISMATCH':
+    case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
     case 'APPROVAL_NOT_FOUND':
     case 'EVAL_RUN_NOT_FOUND':
@@ -496,6 +503,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_DECISION':
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_RECONCILE_STATUS':
+    case 'INVALID_TASK_INPUT':
     case 'PROPOSAL_CAPTURE_NOT_ALLOWED':
     case 'PROPOSAL_DRAFT_CONTAINS_SECRET':
     case 'PROPOSAL_DRAFT_INVALID':
@@ -1005,6 +1013,31 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             `Task prompt exceeds maximum allowed length of ${maxPromptChars} characters.`
           );
         }
+        let workerRole: string | undefined;
+        if (body.workerRole !== undefined) {
+          if (typeof body.workerRole !== 'string' || !WORKER_ROLE_RE.test(body.workerRole)) {
+            throw new HttpError(
+              400,
+              'INVALID_WORKER_ROLE',
+              `Task workerRole ${JSON.stringify(body.workerRole)} must match ${WORKER_ROLE_RE.source}.`
+            );
+          }
+          workerRole = body.workerRole;
+        }
+        let agentDefId: string | undefined;
+        if (body.agentDefId !== undefined) {
+          if (typeof body.agentDefId !== 'string' || body.agentDefId.trim().length === 0) {
+            throw new HttpError(400, 'INVALID_TASK', 'Task agentDefId must be a non-empty string when provided.');
+          }
+          agentDefId = body.agentDefId.trim();
+        }
+        let procedureInput: Record<string, unknown> | undefined;
+        if (body.procedureInput !== undefined) {
+          if (body.procedureInput === null || typeof body.procedureInput !== 'object' || Array.isArray(body.procedureInput)) {
+            throw new HttpError(400, 'INVALID_TASK', 'Task procedureInput must be a JSON object when provided.');
+          }
+          procedureInput = body.procedureInput as Record<string, unknown>;
+        }
         const requestedSession =
           (typeof body.sessionId === 'string' ? body.sessionId : undefined) ?? headerValue(req, 'x-session-id');
         const session = await bindSessionId(principal, requestedSession);
@@ -1016,6 +1049,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           created = await tasks.createTask(ctx, {
             prompt: body.prompt,
             ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+            ...(workerRole !== undefined ? { workerRole } : {}),
+            ...(agentDefId !== undefined ? { agentDefId } : {}),
+            ...(procedureInput !== undefined ? { procedureInput } : {}),
           });
         } catch (err) {
           session.release();
@@ -1699,6 +1735,48 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           limit,
         });
         sendJson(res, 200, { goals: list });
+        return;
+      }
+
+      case 'goals.create': {
+        const goals = kernel.getPort<GoalsPort>(GOALS_PORT);
+        if (!goals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GOALS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.title !== 'string' || body.title.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal title must be a non-empty string.');
+        }
+        if (body.id !== undefined && (typeof body.id !== 'string' || body.id.trim().length === 0)) {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal id must be a non-empty string when provided.');
+        }
+        if (body.description !== undefined && typeof body.description !== 'string') {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal description must be a string when provided.');
+        }
+        if (body.kind !== undefined && body.kind !== 'finite' && body.kind !== 'continuous') {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal kind must be "finite" or "continuous".');
+        }
+        if (body.scope !== undefined && (body.scope === null || typeof body.scope !== 'object' || Array.isArray(body.scope))) {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal scope must be an object when provided.');
+        }
+        if (body.acceptanceCriteria !== undefined && !Array.isArray(body.acceptanceCriteria)) {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal acceptanceCriteria must be an array when provided.');
+        }
+        if (body.requireEvidence !== undefined && typeof body.requireEvidence !== 'boolean') {
+          throw new HttpError(400, 'INVALID_GOAL', 'Goal requireEvidence must be a boolean when provided.');
+        }
+        const ctx = makeContext(principal, req);
+        const goal = await goals.createGoal(ctx, {
+          ...(typeof body.id === 'string' ? { id: body.id.trim() } : {}),
+          title: body.title.trim(),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+          ...(body.kind !== undefined ? { kind: body.kind as GoalKind } : {}),
+          ...(body.scope !== undefined ? { scope: body.scope as Record<string, unknown> } : {}),
+          ...(body.acceptanceCriteria !== undefined
+            ? { acceptanceCriteria: body.acceptanceCriteria as readonly GoalCriterion[] }
+            : {}),
+          ...(typeof body.requireEvidence === 'boolean' ? { requireEvidence: body.requireEvidence } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { goal });
         return;
       }
 

@@ -51,6 +51,9 @@
       "path": "../../contracts/evals"
     },
     {
+      "path": "../../contracts/executor"
+    },
+    {
       "path": "../../contracts/goals"
     },
     {
@@ -58,6 +61,9 @@
     },
     {
       "path": "../../contracts/memory"
+    },
+    {
+      "path": "../../contracts/policy"
     },
     {
       "path": "../../contracts/proposals"
