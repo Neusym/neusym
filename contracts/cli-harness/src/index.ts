@@ -1,0 +1,267 @@
+import assert from 'node:assert/strict';
+import { sha256Hex, type EngineInstance, type PortContract, type TenantBinding } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const CLI_HARNESS_PORT = 'cli-harness@1' as const;
+
+export const CLI_HARNESS_CONTRACT: PortContract = {
+  port: CLI_HARNESS_PORT,
+  kind: 'engine',
+  capabilities: contractJson.capabilities,
+  members: contractJson.members,
+  readMembers: contractJson.readMembers,
+  tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
+  description: contractJson.description,
+};
+
+export const CODE_CLI_INSTRUCTIONS_HASH_MISMATCH = 'INSTRUCTIONS_SHA256_MISMATCH' as const;
+export const CODE_CLI_ADAPTER_NOT_FOUND = 'CLI_ADAPTER_NOT_FOUND' as const;
+export const CODE_CLI_SESSION_SOURCE_MISSING = 'CLI_SESSION_SOURCE_MISSING' as const;
+export const CODE_CLI_HARNESS_TIMEOUT = 'CLI_HARNESS_TIMEOUT' as const;
+export const CODE_CLI_HARNESS_FAILED = 'CLI_HARNESS_FAILED' as const;
+
+export type CliHarnessEvent =
+  | {
+      readonly kind: 'tool_call';
+      readonly seq: number;
+      readonly toolName: string;
+      readonly exitCode?: number;
+      readonly durationMs?: number;
+      readonly summary?: string;
+    }
+  | {
+      readonly kind: 'message';
+      readonly seq: number;
+      readonly role: 'assistant' | 'system';
+      readonly text: string;
+    }
+  | {
+      readonly kind: 'error';
+      readonly seq: number;
+      readonly code: string;
+      readonly message: string;
+    }
+  | {
+      readonly kind: 'usage_observation';
+      readonly seq: number;
+      readonly modelId?: string;
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly costUsd?: number;
+    };
+
+export interface CliHarnessRunRequest {
+  /** Filled by the kernel; the session must belong to this tenant. */
+  readonly tenantId?: string;
+  /** Which adapter of the bound driver runs. Adapter names are the driver's; this contract names none. */
+  readonly adapter: string;
+  readonly sessionId: string;
+  readonly claimEpoch: number;
+  readonly prompt: string;
+  readonly instructions: string;
+  /** `sha256Hex(instructions)`; the driver refuses a mismatch. */
+  readonly instructionsSha256: string;
+  readonly model?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly timeoutMs: number;
+  readonly maxOutputBytes?: number;
+  readonly signal?: AbortSignal;
+  readonly onEvent?: (ev: CliHarnessEvent) => Promise<void> | void;
+}
+
+export interface CliHarnessRunResult {
+  readonly status: 'ok' | 'failed' | 'aborted' | 'timed_out';
+  readonly adapter: string;
+  readonly adapterVersion: string;
+  readonly effectiveModel?: string;
+  readonly streamStatus: 'complete' | 'truncated';
+  readonly exitCode: number | null;
+  readonly output?: string;
+  readonly errorCode?: string;
+  readonly rawStreamLog?: string;
+  readonly eventCount: number;
+}
+
+export interface CliHarnessAdapterDescriptor {
+  readonly adapter: string;
+  readonly adapterVersion: string;
+}
+
+export interface CliHarnessEngine extends EngineInstance {
+  run(request: CliHarnessRunRequest): Promise<CliHarnessRunResult>;
+  describeAdapter(adapter: string): CliHarnessAdapterDescriptor | undefined;
+}
+
+export interface CliHarnessContractFixture {
+  readonly engine: CliHarnessEngine;
+  readonly adapter: string;
+  openSession(tenantId: string, sessionKey: string, claimEpoch: number): Promise<{ readonly sessionId: string }>;
+  /**
+   * Optional hook for scripted drivers to configure a slow run so the abort test can cancel it mid-flight.
+   * Drivers that don't expose this hook still run the abort case with an already-aborted signal.
+   */
+  prepareSlowRun?(delayMs: number): void;
+  cleanup?(): Promise<void> | void;
+}
+
+export interface CliHarnessContractCase {
+  readonly name: string;
+  run(): Promise<void>;
+}
+
+export function buildCliHarnessContractCases(
+  createFixture: () => Promise<CliHarnessContractFixture> | CliHarnessContractFixture
+): readonly CliHarnessContractCase[] {
+  const withFixture = async (body: (f: CliHarnessContractFixture) => Promise<void>): Promise<void> => {
+    const f = await createFixture();
+    try {
+      await body(f);
+    } finally {
+      await f.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'run refuses a wrong instructionsSha256',
+      run: () =>
+        withFixture(async (f) => {
+          const { sessionId } = await f.openSession('t1', 'k-hash', 1);
+          await assert.rejects(
+            f.engine.run({
+              tenantId: 't1',
+              adapter: f.adapter,
+              sessionId,
+              claimEpoch: 1,
+              prompt: 'hello',
+              instructions: 'be careful',
+              instructionsSha256: '0'.repeat(64),
+              timeoutMs: 10_000,
+            }),
+            (err: unknown) => (err as { code?: unknown }).code === CODE_CLI_INSTRUCTIONS_HASH_MISMATCH
+          );
+        }),
+    },
+    {
+      name: 'describeAdapter reports adapter metadata and run delivers events in seq order',
+      run: () =>
+        withFixture(async (f) => {
+          const desc = f.engine.describeAdapter(f.adapter);
+          assert.ok(desc);
+          assert.equal(desc.adapter, f.adapter);
+          assert.ok(desc.adapterVersion.length > 0);
+          assert.equal(f.engine.describeAdapter('__no_such_adapter__'), undefined);
+
+          const { sessionId } = await f.openSession('t1', 'k-seq', 1);
+          const instructions = 'follow instructions';
+          const seen: number[] = [];
+          const res = await f.engine.run({
+            tenantId: 't1',
+            adapter: f.adapter,
+            sessionId,
+            claimEpoch: 1,
+            prompt: 'do work',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 10_000,
+            onEvent: (ev) => {
+              seen.push(ev.seq);
+            },
+          });
+          assert.equal(res.status, 'ok');
+          assert.equal(res.adapter, f.adapter);
+          assert.equal(res.adapterVersion, desc.adapterVersion);
+          assert.equal(res.eventCount, seen.length);
+          for (let i = 1; i < seen.length; i++) {
+            assert.ok(seen[i]! >= seen[i - 1]!, `expected non-decreasing seq, got ${seen.join(',')}`);
+          }
+        }),
+    },
+    {
+      name: 'signal ends the run with aborted',
+      run: () =>
+        withFixture(async (f) => {
+          const { sessionId } = await f.openSession('t1', 'k-abort', 1);
+          const instructions = 'abort test';
+          const controller = new AbortController();
+          if (f.prepareSlowRun) {
+            f.prepareSlowRun(2_000);
+            const timer = setTimeout(() => controller.abort('TEST_ABORT'), 30);
+            try {
+              const res = await f.engine.run({
+                tenantId: 't1',
+                adapter: f.adapter,
+                sessionId,
+                claimEpoch: 1,
+                prompt: 'slow work',
+                instructions,
+                instructionsSha256: sha256Hex(instructions),
+                timeoutMs: 10_000,
+                signal: controller.signal,
+              });
+              assert.equal(res.status, 'aborted');
+            } finally {
+              clearTimeout(timer);
+            }
+          } else {
+            controller.abort('TEST_ABORT');
+            const res = await f.engine.run({
+              tenantId: 't1',
+              adapter: f.adapter,
+              sessionId,
+              claimEpoch: 1,
+              prompt: 'aborted work',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+              signal: controller.signal,
+            });
+            assert.equal(res.status, 'aborted');
+          }
+        }),
+    },
+    {
+      name: 'a stale claimEpoch surfaces FENCE_STALE',
+      run: () =>
+        withFixture(async (f) => {
+          await f.openSession('t1', 'k-fence', 1);
+          const { sessionId } = await f.openSession('t1', 'k-fence', 2);
+          const instructions = 'fence test';
+          await assert.rejects(
+            f.engine.run({
+              tenantId: 't1',
+              adapter: f.adapter,
+              sessionId,
+              claimEpoch: 1,
+              prompt: 'stale epoch',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+            }),
+            (err: unknown) => (err as { code?: unknown }).code === 'FENCE_STALE'
+          );
+        }),
+    },
+    {
+      name: 'another tenant session is not found',
+      run: () =>
+        withFixture(async (f) => {
+          const { sessionId } = await f.openSession('t1', 'k-tenant', 1);
+          const instructions = 'tenant test';
+          await assert.rejects(
+            f.engine.run({
+              tenantId: 't2',
+              adapter: f.adapter,
+              sessionId,
+              claimEpoch: 1,
+              prompt: 'cross-tenant probe',
+              instructions,
+              instructionsSha256: sha256Hex(instructions),
+              timeoutMs: 10_000,
+            }),
+            (err: unknown) => (err as { code?: unknown }).code === 'SESSION_NOT_FOUND'
+          );
+        }),
+    },
+  ];
+}

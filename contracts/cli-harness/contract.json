@@ -1,0 +1,27 @@
+{
+  "port": "cli-harness@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "slotKind": "service-port",
+  "description": "Runs an external command-line agent inside a runner@1 session and reports its events.",
+  "capabilities": [
+    "streaming",
+    "multi-adapter",
+    "test-only"
+  ],
+  "members": [
+    "run",
+    "describeAdapter"
+  ],
+  "readMembers": [
+    "describeAdapter"
+  ],
+  "tenantBinding": {
+    "run": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "describeAdapter": "none"
+  }
+}
