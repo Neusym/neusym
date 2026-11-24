@@ -40,6 +40,30 @@
           "minLength": 1
         }
       },
+      "defaultExcludeDirs": {
+        "description": "Overrides the built-in default excludeDirs used when snapshotting host trees (set to [] for non-coding workspaces).",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "defaultPatchIgnoreDirs": {
+        "description": "Overrides the built-in default patch/archive ignore dirs (set to [] so folders like dist/ or target/ are preserved).",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "extraSecretFilePatterns": {
+        "description": "Additional wildcard patterns treated as confidential/secret files during host tree snapshots.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
       "sessionRootDir": {
         "type": "string",
         "minLength": 1
@@ -83,12 +107,25 @@
                 "minLength": 1
               }
             },
+            "replaceDefaultExcludes": {
+              "type": "boolean"
+            },
             "excludePatterns": {
               "type": "array",
               "items": {
                 "type": "string",
                 "minLength": 1
               }
+            },
+            "patchIgnoreDirs": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "replaceDefaultPatchIgnores": {
+              "type": "boolean"
             },
             "mounts": {
               "type": "array",

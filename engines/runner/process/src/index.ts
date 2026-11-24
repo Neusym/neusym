@@ -61,6 +61,9 @@ export interface ProcessRunnerOptions {
   maxPatchFileBytes?: number;
   maxPatchTotalBytes?: number;
   allowedMountRoots?: readonly string[];
+  defaultExcludeDirs?: readonly string[];
+  defaultPatchIgnoreDirs?: readonly string[];
+  extraSecretFilePatterns?: readonly string[];
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
   sessionRootDir?: string;
   sessionTtlMs?: number;
@@ -301,6 +304,9 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
   const maxTimeoutMs = options.maxTimeoutMs ?? DEFAULT_MAX_TIMEOUT_MS;
   const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
   const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
+  const defaultExcludeDirs = options.defaultExcludeDirs ?? DEFAULT_EXCLUDE_DIRS;
+  const defaultPatchIgnoreDirs = options.defaultPatchIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS;
+  const extraSecretFilePatterns = options.extraSecretFilePatterns ?? [];
   const configuredWorkspaces = options.workspaces ?? {};
   const sessionClock: Clock = options.clock ?? {
     nowMs: () => Date.now(),
@@ -343,6 +349,13 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         maxSessionFiles: options.maxSessionFiles ?? DEFAULT_MAX_SESSION_FILES,
         defaultImage: 'process',
         ...(options.allowedMountRoots !== undefined ? { allowedMountRoots: options.allowedMountRoots } : {}),
+        ...(options.defaultExcludeDirs !== undefined ? { defaultExcludeDirs: options.defaultExcludeDirs } : {}),
+        ...(options.defaultPatchIgnoreDirs !== undefined
+          ? { defaultPatchIgnoreDirs: options.defaultPatchIgnoreDirs }
+          : {}),
+        ...(options.extraSecretFilePatterns !== undefined
+          ? { extraSecretFilePatterns: options.extraSecretFilePatterns }
+          : {}),
         allowWritableMounts: false,
         workspaces: configuredWorkspaces,
         clock: sessionClock,
@@ -598,12 +611,13 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
 
       try {
         const baselineHashes = new Map<string, string>();
+        const useBaseExcludes = request.replaceDefaultExcludes !== true && wsSpec?.replaceDefaultExcludes !== true;
         const excludeDirs = new Set<string>([
-          ...DEFAULT_EXCLUDE_DIRS,
+          ...(useBaseExcludes ? defaultExcludeDirs : []),
           ...(wsSpec?.excludeDirs ?? []),
           ...(request.excludeDirs ?? []),
         ]);
-        const excludePatterns = wsSpec?.excludePatterns ?? [];
+        const excludePatterns = [...extraSecretFilePatterns, ...(wsSpec?.excludePatterns ?? [])];
 
         if (effectiveBaseDir !== undefined) {
           snapshotDirectory({
@@ -745,13 +759,16 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
 
         // A timed-out run's workspace is not trusted for patches: descendants of the killed child
         // may still be writing to it (review #35, #38).
+        const useBasePatchIgnores =
+          request.replaceDefaultPatchIgnores !== true && wsSpec?.replaceDefaultPatchIgnores !== true;
         const patchResult =
           request.extractPatch && !outcome.timedOut
           ? collectPatchDiff({
               workDir,
               baselineHashes,
               ignoreDirs: new Set([
-                ...DEFAULT_PATCH_IGNORE_DIRS,
+                ...(useBasePatchIgnores ? defaultPatchIgnoreDirs : []),
+                ...(wsSpec?.patchIgnoreDirs ?? []),
                 ...excludeDirs,
                 ...(request.patchIgnoreDirs ?? []),
               ]),
@@ -789,6 +806,15 @@ export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(typeof config.maxPatchTotalBytes === 'number' ? { maxPatchTotalBytes: config.maxPatchTotalBytes } : {}),
       ...(Array.isArray(config.allowedMountRoots)
         ? { allowedMountRoots: config.allowedMountRoots as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.defaultExcludeDirs)
+        ? { defaultExcludeDirs: config.defaultExcludeDirs as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.defaultPatchIgnoreDirs)
+        ? { defaultPatchIgnoreDirs: config.defaultPatchIgnoreDirs as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.extraSecretFilePatterns)
+        ? { extraSecretFilePatterns: config.extraSecretFilePatterns as readonly string[] }
         : {}),
       ...(config.workspaces && typeof config.workspaces === 'object' && !Array.isArray(config.workspaces)
         ? { workspaces: config.workspaces as Readonly<Record<string, RunnerWorkspaceSpec>> }
