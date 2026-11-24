@@ -375,6 +375,27 @@ export const approvalsKit: KitDefinition = {
           index: 'by_params',
           values: [wanted.paramsHash],
         });
+        const sameCall = (a: ApprovalRecord): boolean =>
+          a.toolName === wanted.toolName &&
+          a.opKey === wanted.opKey &&
+          a.requestedBy === wanted.requestedBy &&
+          a.taskId === wanted.taskId &&
+          a.goalId === wanted.goalId;
+        // A request or unused approval for this same call, bound to a target state that is no longer
+        // the current one, was for something nobody will act on: it goes stale (its grant revoked), so
+        // the inbox does not show a decision that cannot apply.
+        if (wanted.targetStateHash !== undefined) {
+          for (const { data: a } of docs) {
+            if (
+              sameCall(a) &&
+              a.targetStateHash !== undefined &&
+              a.targetStateHash !== wanted.targetStateHash &&
+              (a.status === 'pending' || (a.status === 'approved' && (a.usedCount ?? 0) === 0))
+            ) {
+              await markStale(ctx, a.id, `The state of what "${a.toolName}" would change is no longer the one this approval was asked for.`);
+            }
+          }
+        }
         const open = docs
           .map((d) => d.data)
           .find(
@@ -382,9 +403,7 @@ export const approvalsKit: KitDefinition = {
               a.status === 'pending' &&
               (a.expiresAtMs === undefined || nowMs < a.expiresAtMs) &&
               a.bindingHash === wanted.bindingHash &&
-              a.opKey === wanted.opKey &&
-              a.requestedBy === wanted.requestedBy &&
-              a.taskId === wanted.taskId
+              sameCall(a)
           );
         return open ?? openRequest(ctx, wanted);
       },
@@ -644,6 +663,9 @@ export const approvalsKit: KitDefinition = {
               const callRevision = await revisionFor(a.goalId);
               if (callRevision !== undefined && callRevision !== a.goalRevision) continue;
             }
+            // An approval bound to a target state answers only a call made on that same state: one
+            // that changed after it was asked for (or that this call could not read) asks again.
+            if (a.targetStateHash !== undefined && a.targetStateHash !== proposal.targetStateHash) continue;
             if (a.status === 'stale') {
               sawStale = a;
               continue;
