@@ -248,7 +248,10 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
                     command: process.execPath,
                     args: [
                       '-e',
-                      `console.log("host=" + (process.env.NSYM_HOST_ONLY_TOKEN || "NONE") + " echo=${leakedSecret} " + "Z".repeat(80));`,
+                      // contract review #17: a leased value passed verbatim is refused before the
+                      // sandbox runs, so the script assembles it from halves; its output must still
+                      // be scrubbed before it is returned or spilled to a blob.
+                      `console.log("host=" + (process.env.NSYM_HOST_ONLY_TOKEN || "NONE") + " echo=" + ${JSON.stringify(leakedSecret.slice(0, 7))} + ${JSON.stringify(leakedSecret.slice(7))} + " " + "Z".repeat(80));`,
                     ],
                   },
                 },
