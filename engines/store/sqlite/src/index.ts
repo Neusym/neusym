@@ -360,30 +360,92 @@ export class SqliteStore implements StoreEngine {
     if (filter.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 0)) {
       throw new Error(`Query limit must be a non-negative integer, got ${filter.limit}.`);
     }
+    const order = filter.order ?? 'asc';
+    if (order !== 'asc' && order !== 'desc') {
+      throw new Error(`Query order must be "asc" or "desc", got ${String(order)}.`);
+    }
+    if (filter.afterId !== undefined && typeof filter.afterId !== 'string') {
+      throw new Error('Query afterId must be a string.');
+    }
 
     const indexKey = encodeIndexKey(filter.values);
-    const sql =
-      filter.limit !== undefined
+    const hasAfter = filter.afterId !== undefined;
+    const hasLimit = filter.limit !== undefined;
+    let sql: string;
+    const params: Array<string | number> = [tenantId, collection, filter.index, indexKey];
+    if (order === 'desc') {
+      if (hasAfter) {
+        params.push(filter.afterId!);
+        sql = hasLimit
+          ? `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+             FROM doc_indexes idx
+             JOIN documents d
+               ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+             WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+               AND idx.doc_id < ?
+             ORDER BY idx.doc_id DESC
+             LIMIT ?`
+          : `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+             FROM doc_indexes idx
+             JOIN documents d
+               ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+             WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+               AND idx.doc_id < ?
+             ORDER BY idx.doc_id DESC`;
+      } else {
+        sql = hasLimit
+          ? `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+             FROM doc_indexes idx
+             JOIN documents d
+               ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+             WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+             ORDER BY idx.doc_id DESC
+             LIMIT ?`
+          : `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+             FROM doc_indexes idx
+             JOIN documents d
+               ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+             WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+             ORDER BY idx.doc_id DESC`;
+      }
+    } else if (hasAfter) {
+      params.push(filter.afterId!);
+      sql = hasLimit
         ? `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
            FROM doc_indexes idx
            JOIN documents d
              ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
            WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
-           ORDER BY d.id ASC
+             AND idx.doc_id > ?
+           ORDER BY idx.doc_id ASC
            LIMIT ?`
         : `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
            FROM doc_indexes idx
            JOIN documents d
              ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
            WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
-           ORDER BY d.id ASC`;
+             AND idx.doc_id > ?
+           ORDER BY idx.doc_id ASC`;
+    } else {
+      sql = hasLimit
+        ? `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+           FROM doc_indexes idx
+           JOIN documents d
+             ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+           WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+           ORDER BY idx.doc_id ASC
+           LIMIT ?`
+        : `SELECT d.tenant_id, d.collection, d.id, d.version, d.data_json, d.updated_at
+           FROM doc_indexes idx
+           JOIN documents d
+             ON d.tenant_id = idx.tenant_id AND d.collection = idx.collection AND d.id = idx.doc_id
+           WHERE idx.tenant_id = ? AND idx.collection = ? AND idx.index_name = ? AND idx.index_key = ?
+           ORDER BY idx.doc_id ASC`;
+    }
+    if (hasLimit) params.push(filter.limit!);
 
     const stmt = this.db.prepare(sql);
-    const rows = (
-      filter.limit !== undefined
-        ? stmt.all(tenantId, collection, filter.index, indexKey, filter.limit)
-        : stmt.all(tenantId, collection, filter.index, indexKey)
-    ) as Array<{
+    const rows = stmt.all(...params) as Array<{
       tenant_id: string;
       collection: string;
       id: string;
