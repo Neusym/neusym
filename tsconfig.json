@@ -390,6 +390,9 @@
     },
     {
       "path": "./contracts/blackboard"
+    },
+    {
+      "path": "./kits/collaboration/blackboard"
     }
   ]
 }

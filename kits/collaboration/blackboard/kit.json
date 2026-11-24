@@ -4,25 +4,72 @@
   "needs": {
     "minLevel": "review"
   },
-  "status": "optional",
-  "when": "Specialists coordinate via leased claims on a shared evidence board.",
-  "provides": [],
+  "provides": [
+    "blackboard@1"
+  ],
   "requires": [
-    "budget@1",
     "tasks@1"
   ],
-  "optional": [],
-  "owns": [],
-  "collections": [],
+  "optional": [
+    "tools@1"
+  ],
+  "owns": [
+    "blackboard_lock",
+    "blackboard_lease"
+  ],
+  "collections": [
+    {
+      "name": "blackboard_locks",
+      "indexes": []
+    },
+    {
+      "name": "blackboard_leases",
+      "indexes": [
+        {
+          "name": "by_task",
+          "fields": [
+            "holderTaskId"
+          ]
+        },
+        {
+          "name": "by_scope",
+          "fields": [
+            "resourceScope"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    }
+  ],
   "runs": [],
   "contributes": [],
   "events": {
-    "publishes": [],
-    "listens": []
+    "publishes": [
+      "blackboard.changed"
+    ],
+    "listens": [
+      "task.changed"
+    ]
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "maxLeaseTtlMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 1800000
+      },
+      "defaultLeaseTtlMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 300000
+      }
+    }
   }
 }

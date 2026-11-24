@@ -1,0 +1,327 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  BLACKBOARD_ACQUIRE_TOOL,
+  BLACKBOARD_LIST_TOOL,
+  BLACKBOARD_PORT,
+  BLACKBOARD_RELEASE_TOOL,
+  CODE_INVALID_LEASE_PATH,
+  CODE_RESOURCE_LOCK_CONFLICT,
+  EVENT_BLACKBOARD_CHANGED,
+  buildBlackboardContractCases,
+  leasePathsOverlap,
+  normalizeLeasePath,
+  type BlackboardChangedPayload,
+  type BlackboardPort,
+} from '@nsym/contract-blackboard';
+import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryQueueEngine from '@nsym/engine-queue-memory';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import budgetKit from '@nsym/kit-budget';
+import tasksKit from '@nsym/kit-tasks';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@nsym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+import blackboardKit from '../src/index.js';
+
+function engines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['queue', memoryQueueEngine],
+  ]);
+}
+
+const allowCompleteKit: KitDefinition = {
+  manifest: {
+    id: 'stub-complete-auth',
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    authorityFor: ['task.complete'],
+    contributes: [{ point: 'task.complete', kind: 'guard', stage: 'allow', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+};
+
+describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () => {
+  for (const tc of buildBlackboardContractCases(async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    return {
+      blackboard: h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT),
+      ctxRunA: h.kernel.createContext({ tenantId: 't1', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' }),
+      ctxRunB: h.kernel.createContext({ tenantId: 't1', actorId: 'worker-b', runId: 'run-b', taskId: 'task-b' }),
+      ctxNoRun: h.kernel.createContext({ tenantId: 't1', actorId: 'host' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' }),
+      advanceMs: (ms: number) => h.clock.advance(ms),
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('normalizes paths and computes overlaps per spec (case-sensitive, whole scope, segment ..)', () => {
+    assert.equal(normalizeLeasePath('a//b'), 'a/b');
+    assert.equal(normalizeLeasePath('./a/b'), 'a/b');
+    assert.equal(normalizeLeasePath('a/./b'), 'a/b');
+    assert.equal(normalizeLeasePath('  /a/b/  '), 'a/b');
+    assert.equal(normalizeLeasePath('a..b/c'), 'a..b/c');
+    assert.equal(normalizeLeasePath('*'), '');
+    assert.equal(normalizeLeasePath('/'), '');
+    assert.equal(normalizeLeasePath('.'), '');
+    assert.equal(normalizeLeasePath(''), '');
+    assert.equal(normalizeLeasePath('A/b'), 'A/b');
+
+    assert.equal(leasePathsOverlap('packages/auth', 'packages/auth/login.ts'), true);
+    assert.equal(leasePathsOverlap('packages/auth', 'packages/auth-other'), false);
+    assert.equal(leasePathsOverlap('packages/auth', 'packages/Auth'), false);
+    assert.equal(leasePathsOverlap('a//b', 'a/b'), true);
+    assert.equal(leasePathsOverlap('./a/b', 'a/b'), true);
+    assert.equal(leasePathsOverlap('a/./b', 'a/b'), true);
+    assert.equal(leasePathsOverlap('*', 'anything/at/all'), true);
+
+    for (const invalid of ['..', '../x', 'a/../b', 'a/..', 'a\\b', 'packages/*', 'a*b', 'a\0b']) {
+      assert.throws(
+        () => normalizeLeasePath(invalid),
+        (err: unknown) => (err as { code?: string }).code === CODE_INVALID_LEASE_PATH,
+        `expected INVALID_LEASE_PATH for ${JSON.stringify(invalid)}`
+      );
+    }
+  });
+
+  it('keeps lease across park/resume (epoch changes, runId stays), emits path-free events, and releases leases when task ends', async () => {
+    const h = await createBaseplateHarness({
+      level: 'review',
+      levelRules: [],
+      kits: [blackboardKit, tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+      engineDefinitions: engines(),
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+
+      // Tools are registered with effect: 'read'
+      assert.equal(tools.getTool(BLACKBOARD_ACQUIRE_TOOL)?.effect, 'read');
+      assert.equal(tools.getTool(BLACKBOARD_RELEASE_TOOL)?.effect, 'read');
+      assert.equal(tools.getTool(BLACKBOARD_LIST_TOOL)?.effect, 'read');
+
+      let leaseIdFromStep1 = '';
+      let phase = 0;
+
+      tasks.registerExecutor(async (ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord> => {
+        phase++;
+        if (phase === 1) {
+          // Acquire two leases during epoch 1 via tool and park the task.
+          const acq1 = await tools.invoke(ctx, {
+            toolName: BLACKBOARD_ACQUIRE_TOOL,
+            args: { resourceScope: 'repo:one', paths: ['packages/auth'], ttlMs: 60_000 },
+          });
+          assert.equal(acq1.status, 'ok');
+          const d1 = acq1.data as { ok: true; lease: { id: string; holderRunId: string; holderTaskId?: string } };
+          assert.equal(d1.ok, true);
+          assert.equal(d1.lease.holderRunId, run.id);
+          assert.equal(d1.lease.holderTaskId, task.id);
+          leaseIdFromStep1 = d1.lease.id;
+
+          const acq2 = await tools.invoke(ctx, {
+            toolName: BLACKBOARD_ACQUIRE_TOOL,
+            args: { resourceScope: 'repo:two', paths: ['docs/spec.md'], ttlMs: 60_000 },
+          });
+          assert.equal(acq2.status, 'ok');
+
+          await tasks.saveCheckpoint(ctx, run.id, {
+            step: 1,
+            tainted: true,
+          });
+          return tasks.transitionTask(ctx, task.id, 'waiting', {
+            waitingFor: { kind: 'approval', ref: 'apr-1' },
+          });
+        }
+
+        // Phase 2: resumed run has higher claimEpoch, same runId — still holds its lease!
+        assert.ok((run.claimEpoch ?? 0) >= 2, `expected claimEpoch >= 2 after resume, got ${run.claimEpoch}`);
+
+        // Can re-acquire overlapping path without self-conflict
+        const reAcq = await tools.invoke(ctx, {
+          toolName: BLACKBOARD_ACQUIRE_TOOL,
+          args: { resourceScope: 'repo:one', paths: ['packages/auth/login.ts'], ttlMs: 60_000 },
+        });
+        assert.equal(reAcq.status, 'ok');
+        const reData = reAcq.data as { ok: true; lease: { id: string } };
+        assert.equal(reData.ok, true);
+        assert.equal(reData.lease.id, leaseIdFromStep1);
+
+        // Can release lease #1 via tool even on a tainted run
+        const rel = await tools.invoke(ctx, {
+          toolName: BLACKBOARD_RELEASE_TOOL,
+          args: { leaseId: leaseIdFromStep1 },
+        });
+        assert.equal(rel.status, 'ok');
+        assert.equal((rel.data as { released: boolean }).released, true);
+
+        // Leave lease #2 held until task completes so task.changed cleanup is exercised.
+        const done = await tasks.completeTask(ctx, task.id, {
+          output: 'Done after park and resume.',
+        });
+        return done.task;
+      });
+
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const task = await tasks.createTask(ctx, { prompt: 'Work with leases across park and resume.' });
+
+      // Epoch 1 -> parks in waiting while holding both leases
+      const parked = await tasks.runTask(ctx, task.id);
+      assert.equal(parked.status, 'waiting');
+
+      // listLeases by holderTaskId returns both leases
+      const byTask = await blackboard.listLeases(ctx, { holderTaskId: task.id });
+      assert.equal(byTask.length, 2);
+
+      // Another run cannot touch packages/auth while parked
+      const otherCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'other', runId: 'run-other' });
+      const blocked = await blackboard.acquireLease(otherCtx, {
+        resourceScope: 'repo:one',
+        paths: ['packages/auth/login.ts'],
+      });
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // Wake and resume task (epoch 2)
+      await tasks.transitionTask(ctx, task.id, 'queued');
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+
+      // Lease #1 was already released inside epoch 2; lease #2 still exists until task.changed is drained.
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'repo:one' })).length, 0);
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'repo:two' })).length, 1);
+
+      // Drain task.changed -> lease #2 is automatically released!
+      await h.kernel.drainEvents('t1');
+      assert.equal((await blackboard.listLeases(ctx, { holderTaskId: task.id })).length, 0);
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'repo:two' })).length, 0);
+
+      // Verify blackboard.changed events carry scope, holder, action, and NEVER paths.
+      const events = await h.store.readEvents({ tenantId: 't1', types: [EVENT_BLACKBOARD_CHANGED] });
+      assert.ok(events.length >= 4);
+      for (const ev of events) {
+        const p = ev.payload as BlackboardChangedPayload & { paths?: unknown };
+        assert.equal(typeof p.resourceScope, 'string');
+        assert.equal(typeof p.holderRunId, 'string');
+        assert.equal(typeof p.leaseId, 'string');
+        assert.ok(['acquired', 'renewed', 'released'].includes(p.action));
+        assert.equal('paths' in p, false, 'blackboard.changed event must never include paths');
+      }
+
+      // Verify other run can now take repo:two docs/spec.md
+      const afterEnd = await blackboard.acquireLease(otherCtx, {
+        resourceScope: 'repo:two',
+        paths: ['docs/spec.md'],
+      });
+      assert.equal(afterEnd.ok, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('enforces max paths per lease (64), TTL bounds, and max live leases per scope (256)', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      kitConfig: { maxLeaseTtlMs: 60_000, defaultLeaseTtlMs: 30_000 },
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-1', runId: 'run-limit' });
+
+      // > 64 paths rejected
+      const tooManyPaths = Array.from({ length: 65 }, (_, i) => `p/${i}`);
+      await assert.rejects(
+        blackboard.acquireLease(ctx, { resourceScope: 'repo:lim', paths: tooManyPaths }),
+        (err: unknown) => (err as { code?: string }).code === CODE_INVALID_LEASE_PATH
+      );
+
+      // TTL below 1000ms or above maxLeaseTtlMs rejected
+      await assert.rejects(
+        blackboard.acquireLease(ctx, { resourceScope: 'repo:lim', paths: ['a'], ttlMs: 999 })
+      );
+      await assert.rejects(
+        blackboard.acquireLease(ctx, { resourceScope: 'repo:lim', paths: ['a'], ttlMs: 60_001 })
+      );
+
+      // Fill 256 disjoint leases on one scope; 257th fails
+      for (let i = 0; i < 256; i++) {
+        const res = await blackboard.acquireLease(ctx, {
+          resourceScope: 'repo:full',
+          paths: [`file-${i}.ts`],
+          holderRunId: `run-${i}`,
+          ttlMs: 10_000,
+        });
+        assert.equal(res.ok, true);
+      }
+      await assert.rejects(
+        blackboard.acquireLease(ctx, {
+          resourceScope: 'repo:full',
+          paths: ['file-256.ts'],
+          holderRunId: 'run-256',
+          ttlMs: 10_000,
+        }),
+        /maximum of 256/
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('lets a caller without a run id renew or release a lease only when the lease records its task', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const runA = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' });
+      const hostForA = h.kernel.createContext({ tenantId: 't1', actorId: 'host', taskId: 'task-a' });
+      const hostForB = h.kernel.createContext({ tenantId: 't1', actorId: 'host', taskId: 'task-b' });
+
+      const acq = await blackboard.acquireLease(runA, { resourceScope: 'repo:task', paths: ['src'], ttlMs: 10_000 });
+      assert.equal(acq.ok, true);
+      assert.equal(acq.ok && acq.lease.holderTaskId, 'task-a');
+      const leaseId = acq.ok ? acq.lease.id : '';
+
+      // Another task's caller touches nothing.
+      assert.equal(await blackboard.renewLease(hostForB, leaseId, 20_000), undefined);
+      assert.equal(await blackboard.releaseLease(hostForB, leaseId), false);
+      // A lease taken for a run with no known task records none, so no task-only caller holds it.
+      const orphan = await blackboard.acquireLease(hostForB, { resourceScope: 'repo:task', paths: ['docs'], holderRunId: 'run-x' });
+      assert.equal(orphan.ok && orphan.lease.holderTaskId, undefined);
+      const orphanId = orphan.ok ? orphan.lease.id : '';
+      assert.equal(await blackboard.releaseLease(hostForA, orphanId), false);
+      assert.equal(await blackboard.releaseLease(hostForB, orphanId), false);
+
+      // The holding task's caller may renew and release.
+      h.clock.advance(1_000);
+      const renewed = await blackboard.renewLease(hostForA, leaseId, 20_000);
+      assert.equal(renewed?.expiresAtMs, h.clock.nowMs() + 20_000);
+      assert.equal(await blackboard.releaseLease(hostForA, leaseId), true);
+      assert.deepEqual((await blackboard.listLeases(runA, { resourceScope: 'repo:task' })).map((l) => l.id), [orphanId]);
+    } finally {
+      await h.stop();
+    }
+  });
+});
