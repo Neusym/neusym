@@ -943,6 +943,14 @@ export const evalsKit: KitDefinition = {
           slots: runDoc.data._trial.slots.map((s) => ({ ...s })),
         };
         const casesById = new Map(trialState.cases.map((c) => [c.id, c]));
+        const haltReason =
+          haltCode === CODE_EVAL_TRIAL_CANCELLED
+            ? `Trial run "${evalRunId}" was cancelled.`
+            : `Trial run "${evalRunId}" exceeded its deadline.`;
+        // Halt every active task of this trial run (top-level attempts AND all spawned/delegated sub-tasks).
+        if (tasks.haltTrialTasks) {
+          await tasks.haltTrialTasks(ctx, evalRunId, { haltCode, haltReason });
+        }
         for (const slot of trialState.slots) {
           if (slot.result !== undefined) continue;
           const trialCase = casesById.get(slot.caseId);
@@ -952,10 +960,7 @@ export const evalsKit: KitDefinition = {
             try {
               task = await tasks.transitionTask(ctx, task.id, 'halted', {
                 haltCode,
-                haltReason:
-                  haltCode === CODE_EVAL_TRIAL_CANCELLED
-                    ? `Trial run "${evalRunId}" was cancelled.`
-                    : `Trial run "${evalRunId}" exceeded its deadline.`,
+                haltReason,
               });
             } catch {
               // Task transitioned concurrently; re-read its final state.
@@ -1012,6 +1017,7 @@ export const evalsKit: KitDefinition = {
             events: [{ type: EVENT_EVAL_COMPLETED, source: EVALS_KIT.id, traceId: ctx.traceId, payload }],
           });
           await cancelDeadlineTimerBestEffort(ctx, evalRunId);
+          await tasks.haltTrialTasks?.(ctx, evalRunId, { haltCode, haltReason }).catch(() => undefined);
           return report;
         } catch (err) {
           if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
@@ -1972,12 +1978,29 @@ export const evalsKit: KitDefinition = {
           }
         },
 
-        /** Scores terminal trial tasks and halts trials parked on human approval/dispute waits. */
+        /** Scores terminal trial tasks, halts parked trials, and stops straggler sub-tasks of closed trials. */
         [EVENT_TASK_CHANGED]: async (ev, ctx) => {
           const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
           if (!p.evalRunId || !p.taskId || !p.status) return;
           const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
           const store = handles.storeFor(ctx);
+
+          if (!isTerminalTaskStatus(p.status)) {
+            const runDoc = await store.get<StoredTrialRun>(RUNS, p.evalRunId);
+            if (runDoc && runDoc.data.state !== 'running') {
+              const haltCode =
+                runDoc.data.state === 'cancelled' ? CODE_EVAL_TRIAL_CANCELLED : CODE_EVAL_TRIAL_DEADLINE;
+              try {
+                await tasks.transitionTask(ctx, p.taskId, 'halted', {
+                  haltCode,
+                  haltReason: `Trial run "${p.evalRunId}" is already ${runDoc.data.state}.`,
+                });
+              } catch {
+                // Already terminal concurrently.
+              }
+              return;
+            }
+          }
 
           if (p.status === 'waiting') {
             const task = await tasks.getTask(ctx, p.taskId);
