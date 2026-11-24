@@ -1,10 +1,15 @@
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@nsym/contract-supply-chain';
+import {
+  SUPPLY_CHAIN_PORT,
+  supplyChainInstallCheck,
+  type SupplyChainPort,
+} from '@nsym/contract-supply-chain';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import { bootKernel, type Kernel } from '@nsym/kernel';
 import {
+  composePackageVerifiers,
   loadEnginesFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
@@ -40,10 +45,12 @@ export interface OpenServerWorkspaceOptions {
   env?: Readonly<Record<string, string | undefined>>;
   clock?: Clock;
   ids?: IdGenerator;
-  /** Optional pre-import supply-chain verifier for kits, engines, and connectors. */
+  /** Optional pre-import supply-chain verifier for kits, engines, contracts, and connectors. */
   verifyPackage?: VerifyPackageFn;
-  /** Tenant context used when automatically verifying pack connectors via loaded `supply-chain@1` (default `'default'`). */
+  /** Tenant context used when automatically verifying pack connectors via loaded `supply-chain@1`. */
   supplyChainTenantId?: string;
+  /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
+  supplyChainRegistry?: string;
 }
 
 export interface ServerWorkspace {
@@ -65,18 +72,21 @@ export async function openServerWorkspace(
 ): Promise<ServerWorkspace> {
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
+  const env = options.env ?? process.env;
+  const packageVerifier = options.verifyPackage;
+  const verifiedContracts = new Set<string>();
+
   const ws = loadWorkspaceConfig(wsDir);
   const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
   const kits = await Promise.all(
     ws.kits.map((spec) =>
       loadKitDefinition(spec, wsDir, fallbackDirs, {
-        ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+        ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
       })
     )
   );
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
-  const env = options.env ?? process.env;
 
   const loaded = await loadEnginesFromProfile({
     profile,
@@ -88,7 +98,7 @@ export async function openServerWorkspace(
     extraPorts: ['identity'],
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
     ...(ws.observe ? { observe: ws.observe } : {}),
-    ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
     clock,
     ids,
     bootstrapSecrets: env,
@@ -122,22 +132,17 @@ export async function openServerWorkspace(
   try {
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
     const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
-    const connectorVerifier: VerifyPackageFn | undefined =
-      options.verifyPackage ??
-      (supplyChain
-        ? async (pkg) => {
-            const verifyCtx = kernel.createContext({
-              tenantId: options.supplyChainTenantId ?? env.NSYM_TENANT_ID ?? 'default',
-              actorId: 'loader',
-            });
-            const decision = await supplyChain.checkInstall(verifyCtx, {
-              packageName: pkg.packageName,
-              version: pkg.version,
-              digest: pkg.digest,
-            });
-            return { allowed: decision.allowed, code: decision.code, reason: decision.reason };
-          }
-        : undefined);
+    const vettingTenantId =
+      options.supplyChainTenantId ?? env.NSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NSYM_TENANT_ID ?? 'default';
+    const registry = options.supplyChainRegistry ?? env.NSYM_SUPPLY_CHAIN_REGISTRY;
+    const supplyChainVerifier: VerifyPackageFn | undefined = supplyChain
+      ? supplyChainInstallCheck(
+          supplyChain,
+          () => kernel.createContext({ tenantId: vettingTenantId, actorId: 'loader' }),
+          registry
+        )
+      : undefined;
+    const connectorVerifier = composePackageVerifiers(options.verifyPackage, supplyChainVerifier);
     const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
       workspaceDir: wsDir,
       level: kernel.plan.level,

@@ -1203,4 +1203,114 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
+
+  it('composes host verifyPackage with supply-chain@1 and forwards supplyChainRegistry for allowedRegistries', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-reg-'));
+    try {
+      const { mkdirSync } = await import('node:fs');
+      const connDir = join(wsDir, 'reg-conn');
+      mkdirSync(connDir, { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'reg-conn',
+          version: '1.0.0',
+          requires: ['tools@1'],
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      const entryPath = join(connDir, 'index.mjs');
+      writeFileSync(
+        entryPath,
+        [
+          `export default {`,
+          `  manifest: { id: 'reg-conn', version: '1.0.0', requires: ['tools@1'], configSchema: { type: 'object', additionalProperties: false, properties: {} } },`,
+          `  create: () => [{ name: 'reg.ping', description: 'ping', effect: 'read', inputSchema: { type: 'object', properties: {} }, execute: () => ({ data: { ok: true }, untrusted: false }) }],`,
+          `};`,
+        ].join('\n')
+      );
+      writeFileSync(
+        join(wsDir, 'pack.json'),
+        JSON.stringify({
+          id: 'reg-pack',
+          version: '1.0.0',
+          minLevel: 'review',
+          needsPorts: ['tools@1'],
+          connectors: { reg: './reg-conn/index.mjs' },
+        })
+      );
+      const baseWorkspace = {
+        level: 'review',
+        profile: 'local',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-supply-chain@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          'supply-chain': { allowedRegistries: ['https://registry.internal'] },
+        },
+      };
+
+      // 1. Host verifyPackage allows, but supply-chain@1 still denies unvetted connector (composed, not replaced)
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWorkspace, packs: ['./pack.json'] }));
+      await assert.rejects(
+        openServerWorkspace(wsDir, {
+          fallbackRoot: repoRoot,
+          supplyChainTenantId: 'tenant-reg',
+          supplyChainRegistry: 'https://registry.internal',
+          verifyPackage: () => ({ allowed: true }),
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'PACKAGE_NOT_VETTED'
+      );
+
+      // 2. Vet the connector with the allowed registry
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify(baseWorkspace));
+      const bootstrapWs = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot, supplyChainTenantId: 'tenant-reg' });
+      try {
+        const sc = bootstrapWs.kernel.requirePort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
+        const ctx = bootstrapWs.kernel.createContext({ tenantId: 'tenant-reg', actorId: 'sec-admin' });
+        await sc.registerVetting(ctx, {
+          packageName: 'reg-conn',
+          version: '1.0.0',
+          digest: computePackageDigest(connDir, entryPath),
+          registry: 'https://registry.internal',
+        });
+      } finally {
+        await bootstrapWs.close();
+      }
+
+      // 3. Registry absent -> denied; different registry -> denied; matching registry -> allowed
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWorkspace, packs: ['./pack.json'] }));
+      await assert.rejects(
+        openServerWorkspace(wsDir, { fallbackRoot: repoRoot, supplyChainTenantId: 'tenant-reg' }),
+        (err: unknown) => (err as { code?: unknown }).code === 'REGISTRY_NOT_ALLOWED'
+      );
+      await assert.rejects(
+        openServerWorkspace(wsDir, {
+          fallbackRoot: repoRoot,
+          supplyChainTenantId: 'tenant-reg',
+          supplyChainRegistry: 'https://registry.other',
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'REGISTRY_NOT_ALLOWED'
+      );
+      const okWs = await openServerWorkspace(wsDir, {
+        fallbackRoot: repoRoot,
+        supplyChainTenantId: 'tenant-reg',
+        supplyChainRegistry: 'https://registry.internal',
+        verifyPackage: () => ({ allowed: true }),
+      });
+      await okWs.close();
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });
