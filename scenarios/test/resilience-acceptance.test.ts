@@ -286,4 +286,62 @@ describe('Resilience & run-lease fencing acceptance (M6 · v5-04)', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('never double-executes a non-idempotent keyed mutation on timeout when operation-journal and resilience are both loaded', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-resilience-no-double-pay-'));
+    const sqlitePath = join(dir, 'state.db');
+    const clock = new FakeClock(1_700_000_000_000);
+    const executions: string[] = [];
+
+    try {
+      const node = await bootExecuteWorkerNode({
+        sqlitePath,
+        clock,
+        idNamespace: 'worker-no-dup',
+        executions,
+        turns: [],
+      });
+      try {
+        const ctx = node.h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-pay', runId: 'run-pay' });
+        const tools = node.h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        let bankAttempts = 0;
+        tools.registerTool({
+          name: 'bank.charge',
+          description: 'Non-idempotent external charge',
+          effect: 'execute',
+          inputSchema: {
+            type: 'object',
+            required: ['invoice'],
+            additionalProperties: false,
+            properties: { invoice: { type: 'string', minLength: 1 } },
+          },
+          execute() {
+            bankAttempts++;
+            throw new Error('socket hang up after charge posted');
+          },
+        });
+        await node.grants.issueGrant(ctx, {
+          policyVersion: 'pol-1',
+          tools: ['bank.charge'],
+          effects: ['execute'],
+        });
+
+        const res = await tools.invoke(ctx, {
+          toolName: 'bank.charge',
+          args: { invoice: 'INV-42' },
+          opKey: 'pay-inv-42',
+        });
+        assert.equal(res.status, 'error');
+        assert.equal(bankAttempts, 1, 'non-idempotent external call must execute at most once on timeout');
+
+        const op = await node.operations.getByOpKey(ctx, 'pay-inv-42');
+        assert.ok(op);
+        assert.equal(op.status, 'UNKNOWN', 'operation-journal must record UNKNOWN for reconciliation');
+      } finally {
+        await node.h.stop();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
