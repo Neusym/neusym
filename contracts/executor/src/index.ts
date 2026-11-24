@@ -240,6 +240,10 @@ export interface ExecutorContractFixture {
    */
   modelCallCount(): number;
   failModel(): void;
+  /** False for an executor that calls no model engine itself. Model-call cases are skipped. Default true. */
+  readonly usesModelEngine?: boolean;
+  /** Makes the executor's own work fail (its tool, its agent run), for executors without a model. */
+  failWork?(): void;
   /** Makes a `harness.step` guard the fixture installed refuse every later step with `code`. */
   refuseSteps(code: string): void;
   /** The `model.called` payloads of `ctx`'s tenant so far, oldest first. */
@@ -282,6 +286,15 @@ export function buildExecutorContractCases(
       name: 'records every model call, answered or failed, as one model.called event of its run',
       run: () =>
         withFixture(async (fixture) => {
+          if (fixture.usesModelEngine === false) {
+            if (fixture.failWork) {
+              fixture.failWork();
+              const failing = await fixture.prepare();
+              await fixture.executor.executeTask(fixture.ctx, failing.task, failing.run).catch(() => undefined);
+              assert.notEqual((await fixture.getTask(failing.task.id))?.status, 'completed');
+            }
+            return;
+          }
           const { task, run } = await fixture.prepare();
           await fixture.executor.executeTask(fixture.ctx, task, run);
           const answered = await fixture.modelCalledEvents();
