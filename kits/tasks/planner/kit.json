@@ -42,7 +42,8 @@
       "point": "context.build",
       "kind": "collect",
       "stage": "active-plan",
-      "phase": "plan"
+      "phase": "plan",
+      "optional": true
     },
     {
       "point": "harness.step",
