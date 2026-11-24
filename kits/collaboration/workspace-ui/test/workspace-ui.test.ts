@@ -5,6 +5,7 @@ import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@nsym/c
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
 import { BLACKBOARD_PORT, type BlackboardPort, type PathLease } from '@nsym/contract-blackboard';
 import { DELEGATION_PORT, type DelegationPort, type DelegationRecord } from '@nsym/contract-delegation';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
 import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
@@ -706,6 +707,33 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       },
     };
 
+    const diagnosticsStub: Partial<DiagnosticsPort> = {
+      async listDefectDefinitions() {
+        return [
+          {
+            id: 'hallucinated-citation',
+            title: 'Hallucinated Citation',
+            severity: 'high',
+            createdAt: '2026-01-01T00:00:00.000Z',
+          },
+        ];
+      },
+      async listRunDefects(_ctx, filter) {
+        return filter?.runId === 'run-root'
+          ? [
+              {
+                id: 'rd-1',
+                runId: 'run-root',
+                taskId: 't-root',
+                defectId: 'hallucinated-citation',
+                source: 'verifier',
+                createdAt: '2026-01-01T00:00:01.000Z',
+              },
+            ]
+          : [];
+      },
+    };
+
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
       engineDefinitions: engines(),
@@ -714,6 +742,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
         [DELEGATION_PORT]: delegationStub,
         [ARTIFACTS_PORT]: artifactsStub,
         [BLACKBOARD_PORT]: blackboardStub,
+        [DIAGNOSTICS_PORT]: diagnosticsStub,
       },
       extraContracts: { events: [...TASKS_EVENTS] },
     });
@@ -747,17 +776,21 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       assert.equal(fullTree.nodes[0]?.artifacts?.[0]?.trusted, true);
       assert.equal(fullTree.nodes[0]?.leases?.length, 1);
       assert.equal(fullTree.nodes[0]?.leases?.[0]?.id, 'lease-1');
+      assert.deepEqual(fullTree.nodes[0]?.defects, [
+        { defectId: 'hallucinated-citation', severity: 'high', source: 'verifier' },
+      ]);
 
       const serialized = JSON.stringify(fullTree);
       assert.equal(serialized.includes('NEVER_EXPOSE'), false);
       assert.equal(serialized.includes('executorState'), false);
       assert.equal(getLatestRunCalls, 0);
 
-      // Status-only detail omits usage, artifacts, and leases
+      // Status-only detail omits usage, artifacts, leases, and defects
       const statusTree = (await ui.getTaskTree!(ctx, 't-root', { detail: 'status' }))!;
       assert.equal(statusTree.nodes[0]?.usage, undefined);
       assert.equal(statusTree.nodes[0]?.artifacts, undefined);
       assert.equal(statusTree.nodes[0]?.leases, undefined);
+      assert.equal(statusTree.nodes[0]?.defects, undefined);
 
       // maxNodes truncation
       const limitedNodes = (await ui.getTaskTree!(ctx, 't-root', { maxNodes: 2 }))!;

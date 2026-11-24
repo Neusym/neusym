@@ -19,6 +19,7 @@ import {
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_PORT,
+  type DefectSeverity,
   type DiagnosticsPort,
   type RunSummary,
   type SessionSummary,
@@ -69,6 +70,7 @@ import {
   type WorkspaceTaskActivityRecord,
   type WorkspaceTaskTree,
   type WorkspaceTaskTreeArtifactSummary,
+  type WorkspaceTaskTreeDefectTag,
   type WorkspaceTaskTreeNode,
   type WorkspaceTaskTreeOptions,
   type WorkspaceUiPort,
@@ -424,6 +426,12 @@ export const workspaceUiKit: KitDefinition = {
         const delegationPort = handles.getPort<DelegationPort>(DELEGATION_PORT);
         const artifactsPort = detail === 'full' ? handles.getPort<ArtifactsPort>(ARTIFACTS_PORT) : undefined;
         const blackboardPort = detail === 'full' ? handles.getPort<BlackboardPort>(BLACKBOARD_PORT) : undefined;
+        const diagnosticsPort = detail === 'full' ? handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT) : undefined;
+        const defectSeverityById = new Map<string, DefectSeverity>();
+        if (diagnosticsPort?.listDefectDefinitions) {
+          const defs = await diagnosticsPort.listDefectDefinitions(ctx);
+          for (const def of defs) defectSeverityById.set(def.id, def.severity);
+        }
 
         const queue: Array<{ task: TaskRecord; parentTaskId?: string; depth: number }> = [
           { task: rootTask, depth: 0 },
@@ -439,15 +447,19 @@ export const workspaceUiKit: KitDefinition = {
           let usage: RunUsageSummary | undefined;
           let artifacts: readonly WorkspaceTaskTreeArtifactSummary[] | undefined;
           let leases: Awaited<ReturnType<BlackboardPort['listLeases']>> | undefined;
+          let defects: readonly WorkspaceTaskTreeDefectTag[] | undefined;
 
           if (detail === 'full') {
-            const [run, artifactRecords, leaseRecords] = await Promise.all([
+            const [run, artifactRecords, leaseRecords, defectRecords] = await Promise.all([
               task.activeRunId ? tasksPort.getRun(ctx, task.activeRunId) : Promise.resolve(undefined),
               artifactsPort
                 ? artifactsPort.listArtifacts(ctx, { taskId: task.id, limit: TREE_NODE_ENRICH_LIMIT })
                 : Promise.resolve(undefined),
               blackboardPort
                 ? blackboardPort.listLeases(ctx, { holderTaskId: task.id, limit: TREE_NODE_ENRICH_LIMIT })
+                : Promise.resolve(undefined),
+              task.activeRunId && diagnosticsPort?.listRunDefects
+                ? diagnosticsPort.listRunDefects(ctx, { runId: task.activeRunId, limit: TREE_NODE_ENRICH_LIMIT })
                 : Promise.resolve(undefined),
             ]);
             // Project checkpoint.usage strictly — never expose run.checkpoint.executorState.
@@ -457,6 +469,13 @@ export const workspaceUiKit: KitDefinition = {
             }
             if (leaseRecords !== undefined) {
               leases = leaseRecords;
+            }
+            if (defectRecords !== undefined) {
+              defects = defectRecords.map((d) => ({
+                defectId: d.defectId,
+                severity: defectSeverityById.get(d.defectId) ?? 'medium',
+                source: d.source,
+              }));
             }
           }
 
@@ -475,6 +494,7 @@ export const workspaceUiKit: KitDefinition = {
             ...(usage !== undefined ? { usage } : {}),
             ...(artifacts !== undefined ? { artifacts } : {}),
             ...(leases !== undefined ? { leases } : {}),
+            ...(defects !== undefined ? { defects } : {}),
           });
 
           if (!delegationPort) continue;
