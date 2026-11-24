@@ -713,8 +713,10 @@ export function selectNeededEnginePorts(options: {
   getEngineManifest: (port: string, driverSpec: string) => EngineManifest;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   observe?: ObserveSettings;
+  /** Additional host-requested engine ports to load when bound in the profile (e.g. `['identity']`). */
+  extraPorts?: readonly string[];
 }): ReadonlyMap<string, EngineManifest> {
-  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides, observe } = options;
+  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides, observe, extraPorts } = options;
   const boundPorts = new Set([
     ...Object.keys(profile.bindings),
     ...Object.keys(bindingOverrides ?? {}),
@@ -750,6 +752,10 @@ export function selectNeededEnginePorts(options: {
     for (const portSpec of [...kit.requires, ...kit.optional, ...Object.keys(kit.needs.capabilities ?? {})]) {
       enqueueIfBound(portSpec.split('@')[0]!, false);
     }
+  }
+
+  for (const portSpec of extraPorts ?? []) {
+    enqueueIfBound(portSpec.split('@')[0]!, false);
   }
 
   const selected = new Map<string, EngineManifest>();
@@ -989,6 +995,8 @@ export interface LoadEnginesFromProfileOptions {
   fallbackDirs?: readonly string[];
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   observe?: ObserveSettings;
+  /** Additional host-requested engine ports to load when bound in the profile (e.g. `['identity']`). */
+  extraPorts?: readonly string[];
   clock: Clock;
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
@@ -1010,6 +1018,7 @@ export async function loadEnginesFromProfile(
     kits: options.kits,
     bindingOverrides: options.bindingOverrides,
     observe: options.observe,
+    ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
     getEngineManifest: (_port, driverSpec) =>
       loadEngineManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
