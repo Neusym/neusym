@@ -34,7 +34,7 @@ async function report(options: {
     profile, level: workspace.level, levelPolicy: PLATFORM_LEVEL_POLICY, fromDir: dir,
     kits: installed.map((kit) => kit.manifest), clock, ids,
     ...(options.fetchFn ? { bindingOverrides: { model: {
-      driver: '@nsym/engine-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'http://fixture.invalid/v1' },
+      driver: '@nsym/engine-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' },
     } } } : {}),
     runtimeOverrides: { model: options.fetchFn ? { fetchFn: options.fetchFn } : { turns: options.turns }, vault: { env: {} } },
   });
