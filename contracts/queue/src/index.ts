@@ -112,6 +112,8 @@ export interface FailOptions {
 export interface ListJobsFilter {
   readonly tenantId?: string;
   readonly status?: QueueJobStatus;
+  /** Optional key filter (e.g. a task id) so callers check one key without scanning the entire queue. */
+  readonly key?: string;
 }
 
 export interface ListAllJobsFilter {
@@ -567,6 +569,33 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           assert.deepEqual(
             leasedT2.map((l) => [l.job.tenantId, l.job.id]),
             [['t2', b.id]]
+          );
+        }),
+    },
+    {
+      name: 'listJobs filters by key along with tenantId and status',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const a1 = (await queue.enqueue(job('t1', 'task-1'))).job;
+          await queue.enqueue(job('t1', 'task-2'));
+          await queue.enqueue(job('t2', 'task-1'));
+
+          const readyTask1 = await queue.listJobs('work', { tenantId: 't1', status: 'ready', key: 'task-1' });
+          assert.deepEqual(
+            readyTask1.map((j) => j.id),
+            [a1.id]
+          );
+
+          const [leased] = await queue.lease('work', { workerId: 'w1', limit: 1, tenantId: 't1' });
+          assert.equal(leased?.job.id, a1.id);
+
+          assert.deepEqual(
+            (await queue.listJobs('work', { tenantId: 't1', status: 'leased', key: 'task-1' })).map((j) => j.id),
+            [a1.id]
+          );
+          assert.deepEqual(
+            (await queue.listJobs('work', { tenantId: 't1', status: 'leased', key: 'task-2' })).map((j) => j.id),
+            []
           );
         }),
     },
