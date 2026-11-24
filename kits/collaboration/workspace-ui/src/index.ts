@@ -44,9 +44,11 @@ import {
 import {
   WORKSPACE_UI_CONTRACT,
   WORKSPACE_UI_PORT,
+  type PruneActivityResult,
   type WorkspaceAuditStatus,
   type WorkspaceRunView,
   type WorkspaceSnapshot,
+  type WorkspaceSnapshotOptions,
   type WorkspaceTaskActivityRecord,
   type WorkspaceUiPort,
   type WorkspaceWaitingView,
@@ -100,26 +102,43 @@ export const workspaceUiKit: KitDefinition = {
 
     const loadWaitingView = async (
       ctx: RuntimeContext,
-      hydratedTasks?: readonly TaskRecord[]
+      preloaded?: {
+        readonly approvals: readonly Awaited<ReturnType<ApprovalsPort['listApprovals']>>[number][];
+        readonly operations: readonly Awaited<ReturnType<OperationsPort['listOperations']>>[number][];
+        readonly hydratedTasks: readonly TaskRecord[];
+      }
     ): Promise<WorkspaceWaitingView> => {
       const approvalsPort = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
       const operationsPort = handles.getPort<OperationsPort>(OPERATIONS_PORT);
       const tasksPort = handles.requirePort<TasksPort>(TASKS_PORT);
 
-      const approvals = approvalsPort
-        ? await approvalsPort.listApprovals(ctx, { status: 'pending' })
-        : [];
-      const [unknownOps, preparedOps] = operationsPort
-        ? await Promise.all([
-            operationsPort.listOperations(ctx, { status: 'UNKNOWN' }),
-            operationsPort.listOperations(ctx, { status: 'PREPARED' }),
-          ])
-        : [[], []];
-      const operations = [...unknownOps, ...preparedOps];
+      let approvals = preloaded?.approvals;
+      let operations = preloaded?.operations;
+      if (!approvals || !operations) {
+        const [fetchedApprovals, unknownOps, preparedOps] = await Promise.all([
+          approvals
+            ? Promise.resolve(approvals)
+            : approvalsPort
+              ? approvalsPort.listApprovals(ctx, { status: 'pending' })
+              : Promise.resolve([]),
+          operations
+            ? Promise.resolve([])
+            : operationsPort
+              ? operationsPort.listOperations(ctx, { status: 'UNKNOWN' })
+              : Promise.resolve([]),
+          operations
+            ? Promise.resolve([])
+            : operationsPort
+              ? operationsPort.listOperations(ctx, { status: 'PREPARED' })
+              : Promise.resolve([]),
+        ]);
+        approvals = fetchedApprovals;
+        operations = operations ?? [...unknownOps, ...preparedOps];
+      }
 
       let waitingTasks: TaskRecord[];
-      if (hydratedTasks) {
-        waitingTasks = hydratedTasks.filter((t) => t.status === 'waiting');
+      if (preloaded?.hydratedTasks) {
+        waitingTasks = preloaded.hydratedTasks.filter((t) => t.status === 'waiting');
       } else {
         const activityDocs = await handles
           .storeFor(ctx)
@@ -127,7 +146,20 @@ export const workspaceUiKit: KitDefinition = {
             index: 'by_tenant',
             values: [ctx.tenantId],
           });
-        const taskIds = new Set<string>(activityDocs.map((d) => d.data.taskId));
+        // Only hydrate tasks whose latest recorded activity is `waiting` (plus those referenced by
+        // open approvals/operations), avoiding O(all historical tasks) getTask fan-out.
+        const latestStatusByTask = new Map<string, { seq: number; status: WorkspaceTaskActivityRecord['status'] }>();
+        for (const doc of activityDocs) {
+          const rec = doc.data;
+          const prev = latestStatusByTask.get(rec.taskId);
+          if (!prev || rec.seq > prev.seq) {
+            latestStatusByTask.set(rec.taskId, { seq: rec.seq, status: rec.status });
+          }
+        }
+        const taskIds = new Set<string>();
+        for (const [taskId, latest] of latestStatusByTask) {
+          if (latest.status === 'waiting') taskIds.add(taskId);
+        }
         for (const a of approvals) if (a.taskId) taskIds.add(a.taskId);
         for (const op of operations) if (op.taskId) taskIds.add(op.taskId);
         const loaded = await Promise.all([...taskIds].map((id) => tasksPort.getTask(ctx, id)));
@@ -146,9 +178,10 @@ export const workspaceUiKit: KitDefinition = {
     const port: WorkspaceUiPort = {
       async getWorkspaceSnapshot(
         ctx: RuntimeContext,
-        options?: { readonly limit?: number }
+        options?: WorkspaceSnapshotOptions
       ): Promise<WorkspaceSnapshot> {
         const limit = Math.max(1, options?.limit ?? 50);
+        const verifyAudit = options?.verifyAudit === true;
         const tasksPort = handles.requirePort<TasksPort>(TASKS_PORT);
         const goalsPort = handles.getPort<GoalsPort>(GOALS_PORT);
         const approvalsPort = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
@@ -164,18 +197,33 @@ export const workspaceUiKit: KitDefinition = {
             index: 'by_tenant',
             values: [ctx.tenantId],
           });
-        const recentActivity = activityDocs
-          .map((d) => d.data)
-          .sort((a, b) => b.seq - a.seq)
-          .slice(0, limit);
+        const sortedActivity = activityDocs.map((d) => d.data).sort((a, b) => b.seq - a.seq);
+        const recentActivity = sortedActivity.slice(0, limit);
+
+        // Compute unique tasks ordered by most-recent activity seq without hydrating every historical task.
+        const latestByTask = new Map<string, WorkspaceTaskActivityRecord>();
+        for (const rec of sortedActivity) {
+          if (!latestByTask.has(rec.taskId)) {
+            latestByTask.set(rec.taskId, rec);
+          }
+        }
 
         const loadAuditStatus = async (): Promise<WorkspaceAuditStatus | undefined> => {
           if (!auditPort) return undefined;
+          if (!verifyAudit) {
+            const latestAnchor = await auditPort.getAnchor(ctx);
+            return {
+              entryCount: latestAnchor?.seq ?? 0,
+              verified: false,
+              ...(latestAnchor !== undefined ? { latestAnchor } : {}),
+            };
+          }
           const verification = await auditPort.verifyChain(ctx);
           const latestAnchor =
             verification.valid && verification.count > 0 ? await auditPort.getAnchor(ctx) : undefined;
           return {
             entryCount: verification.count,
+            verified: true,
             chainValid: verification.valid,
             ...(latestAnchor !== undefined ? { latestAnchor } : {}),
             ...(verification.brokenAtSeq !== undefined ? { brokenAtSeq: verification.brokenAtSeq } : {}),
@@ -198,19 +246,39 @@ export const workspaceUiKit: KitDefinition = {
             loadAuditStatus(),
           ]);
 
-        const taskIds = new Set<string>(activityDocs.map((d) => d.data.taskId));
-        for (const r of runs) if (r.taskId) taskIds.add(r.taskId);
-        for (const a of approvals) if (a.taskId) taskIds.add(a.taskId);
-        for (const o of [...unknownOps, ...preparedOps]) if (o.taskId) taskIds.add(o.taskId);
+        const operations = [...unknownOps, ...preparedOps];
 
-        const loadedTasks = (await Promise.all([...taskIds].map((id) => tasksPort.getTask(ctx, id))))
+        // Bound task hydration: take the top `limit` most-recent tasks plus any currently waiting
+        // tasks and tasks linked from recent runs, pending approvals, or open operations.
+        const hydrateTaskIds = new Set<string>();
+        let recentTaken = 0;
+        for (const [taskId, latest] of latestByTask) {
+          if (latest.status === 'waiting') {
+            hydrateTaskIds.add(taskId);
+          } else if (recentTaken < limit) {
+            hydrateTaskIds.add(taskId);
+            recentTaken++;
+          }
+        }
+        for (const r of runs) if (r.taskId) hydrateTaskIds.add(r.taskId);
+        for (const a of approvals) if (a.taskId) hydrateTaskIds.add(a.taskId);
+        for (const o of operations) if (o.taskId) hydrateTaskIds.add(o.taskId);
+
+        const loadedTasks = (await Promise.all([...hydrateTaskIds].map((id) => tasksPort.getTask(ctx, id))))
           .filter((t): t is TaskRecord => t !== undefined)
           .sort((a, b) =>
             a.updatedAt > b.updatedAt ? -1 : a.updatedAt < b.updatedAt ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0
           );
 
-        const waiting = await loadWaitingView(ctx, loadedTasks);
+        // Reuse already-fetched approvals & operations (zero duplicate queries).
+        const waiting = await loadWaitingView(ctx, {
+          approvals,
+          operations,
+          hydratedTasks: loadedTasks,
+        });
         const tasks = loadedTasks.slice(0, limit);
+        const totalKnownTaskIds = new Set<string>(latestByTask.keys());
+        for (const t of loadedTasks) totalKnownTaskIds.add(t.id);
         const feedbackCount = runs.reduce((acc, r) => acc + r.feedback.up + r.feedback.down, 0);
         const openProposals = allProposals.filter((p) => isOpenProposalState(p.state)).length;
         const proposals = [...allProposals]
@@ -224,7 +292,7 @@ export const workspaceUiKit: KitDefinition = {
           tenantId: ctx.tenantId,
           generatedAt: ctx.nowIso(),
           counts: {
-            tasks: loadedTasks.length,
+            tasks: Math.max(loadedTasks.length, totalKnownTaskIds.size),
             waitingApprovals: waiting.approvals.length,
             openOperations: waiting.operations.length,
             waitingTasks: waiting.waitingTasks.length,
@@ -267,13 +335,14 @@ export const workspaceUiKit: KitDefinition = {
         const diagnosticsPort = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
         // review #2: context-first; the kernel binds the span query to the caller's tenant.
         const telemetryEngine = handles.getPort<TelemetryKitPort>(TELEMETRY_PORT);
+        const spansAvailable = Boolean(telemetryEngine && typeof telemetryEngine.readSpans === 'function');
 
         const [run, summary, feedback, spans] = await Promise.all([
           tasksPort.getRun(ctx, runId),
           diagnosticsPort ? diagnosticsPort.getRun(ctx, runId) : Promise.resolve(undefined),
           diagnosticsPort ? diagnosticsPort.listFeedback(ctx, runId) : Promise.resolve([]),
-          telemetryEngine && typeof telemetryEngine.readSpans === 'function'
-            ? Promise.resolve(telemetryEngine.readSpans(ctx, { tenantId: ctx.tenantId, runId }))
+          spansAvailable
+            ? Promise.resolve(telemetryEngine!.readSpans!(ctx, { tenantId: ctx.tenantId, runId }))
             : Promise.resolve([] as readonly TelemetrySpan[]),
         ]);
 
@@ -282,6 +351,7 @@ export const workspaceUiKit: KitDefinition = {
         }
 
         const taskId = run?.taskId ?? summary?.taskId;
+        const traceId = summary?.traceId ?? spans[0]?.traceId;
         const [task, activity] = taskId
           ? await Promise.all([tasksPort.getTask(ctx, taskId), loadTaskActivity(ctx, taskId)])
           : [undefined, [] as readonly WorkspaceTaskActivityRecord[]];
@@ -289,18 +359,47 @@ export const workspaceUiKit: KitDefinition = {
         return {
           runId,
           ...(taskId !== undefined ? { taskId } : {}),
+          ...(traceId !== undefined ? { traceId } : {}),
           tenantId: ctx.tenantId,
           ...(task !== undefined ? { task } : {}),
           ...(run !== undefined ? { run } : {}),
           ...(summary !== undefined ? { summary } : {}),
           feedback,
           spans,
+          spansAvailable,
           activity,
         };
       },
 
       async getWaitingView(ctx: RuntimeContext): Promise<WorkspaceWaitingView> {
         return loadWaitingView(ctx);
+      },
+
+      async pruneActivity(ctx: RuntimeContext, options: { readonly beforeIso: string }): Promise<PruneActivityResult> {
+        const cutoffMs = Date.parse(options.beforeIso);
+        if (!Number.isFinite(cutoffMs)) {
+          throw new Error(`Invalid beforeIso timestamp "${options.beforeIso}".`);
+        }
+        const store = handles.storeFor(ctx);
+        const docs = await store.query<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, {
+          index: 'by_tenant',
+          values: [ctx.tenantId],
+        });
+        const toDelete = docs.filter((doc) => {
+          const ts = Date.parse(doc.data.occurredAt);
+          return Number.isFinite(ts) && ts < cutoffMs;
+        });
+        if (toDelete.length > 0) {
+          await store.commit({
+            writes: toDelete.map((doc) => ({
+              kind: 'delete' as const,
+              collection: ACTIVITY_COLLECTION,
+              id: doc.id,
+              expectedVersion: doc.version,
+            })),
+          });
+        }
+        return { removed: toDelete.length, kept: docs.length - toDelete.length };
       },
 
       async renderSnapshotHtml(_ctx: RuntimeContext, snapshot: WorkspaceSnapshot): Promise<string> {
@@ -351,7 +450,7 @@ export const workspaceUiKit: KitDefinition = {
           })
           .join('');
         const auditSummary = snapshot.audit
-          ? `<p>Chain: <strong>${snapshot.audit.chainValid ? 'VALID' : 'BROKEN'}</strong> · Entries: ${snapshot.audit.entryCount}` +
+          ? `<p>Chain: <strong>${snapshot.audit.verified ? (snapshot.audit.chainValid ? 'VALID' : 'BROKEN') : 'UNVERIFIED'}</strong> · Entries: ${snapshot.audit.entryCount}` +
             (snapshot.audit.latestAnchor
               ? ` · Anchor: <code>${snapshot.audit.latestAnchor.seq}:${escapeHtml(snapshot.audit.latestAnchor.hash)}</code>`
               : '') +

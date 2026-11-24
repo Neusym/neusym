@@ -40,21 +40,44 @@ export interface WorkspaceWaitingView {
 export interface WorkspaceRunView {
   readonly runId: string;
   readonly taskId?: string;
+  readonly traceId?: string;
   readonly tenantId: string;
   readonly task?: TaskRecord;
   readonly run?: RunRecord;
   readonly summary?: RunSummary;
   readonly feedback: readonly FeedbackRecord[];
   readonly spans: readonly TelemetrySpan[];
+  /**
+   * True when the bound `telemetry@1` engine supports reading spans back (`readSpans`).
+   * False under export-only backends (such as `telemetry-otel-genai`) or when no telemetry engine is loaded.
+   */
+  readonly spansAvailable: boolean;
   readonly activity: readonly WorkspaceTaskActivityRecord[];
 }
 
 export interface WorkspaceAuditStatus {
   readonly entryCount: number;
-  readonly chainValid: boolean;
+  /** True only when full hash-chain verification (`verifyAudit: true`) ran for this snapshot. */
+  readonly verified: boolean;
+  /** Present when `verified === true`; omitted on default O(1) anchor-only snapshots. */
+  readonly chainValid?: boolean;
   readonly latestAnchor?: AuditAnchor;
   readonly brokenAtSeq?: number;
   readonly reason?: string;
+}
+
+export interface WorkspaceSnapshotOptions {
+  readonly limit?: number;
+  /**
+   * When true, runs full `audit@1.verifyChain()` to re-hash every audit entry.
+   * Defaults to false (reads only the O(1) latest anchor so `GET /workspace` stays fast at scale).
+   */
+  readonly verifyAudit?: boolean;
+}
+
+export interface PruneActivityResult {
+  readonly removed: number;
+  readonly kept: number;
 }
 
 export interface WorkspaceSnapshot {
@@ -84,7 +107,7 @@ export interface WorkspaceSnapshot {
 }
 
 export interface WorkspaceUiPort {
-  getWorkspaceSnapshot(ctx: RuntimeContext, options?: { readonly limit?: number }): Promise<WorkspaceSnapshot>;
+  getWorkspaceSnapshot(ctx: RuntimeContext, options?: WorkspaceSnapshotOptions): Promise<WorkspaceSnapshot>;
   getTaskView(
     ctx: RuntimeContext,
     taskId: string
@@ -98,6 +121,7 @@ export interface WorkspaceUiPort {
   >;
   getRunView(ctx: RuntimeContext, runId: string): Promise<WorkspaceRunView | undefined>;
   getWaitingView(ctx: RuntimeContext): Promise<WorkspaceWaitingView>;
+  pruneActivity?(ctx: RuntimeContext, options: { readonly beforeIso: string }): Promise<PruneActivityResult>;
   renderSnapshotHtml(ctx: RuntimeContext, snapshot: WorkspaceSnapshot): Promise<string>;
 }
 

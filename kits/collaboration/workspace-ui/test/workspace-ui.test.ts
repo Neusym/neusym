@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
 import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
 import {
@@ -21,7 +23,7 @@ import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
 import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import workspaceUiKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -156,6 +158,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
 
       const runView = await ui.getRunView(ctxA, 'run-1');
       assert.equal(runView?.task?.id, 't-1');
+      assert.equal(runView?.spansAvailable, true);
       assert.equal(runView?.spans.length, 1);
       assert.equal(runView?.activity.length, 2);
 
@@ -253,6 +256,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       },
     };
     let chainValid = true;
+    let verifyChainCalls = 0;
     const auditStub: AuditPort = {
       async listEntries() {
         return [];
@@ -261,6 +265,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
         return undefined;
       },
       async verifyChain() {
+        verifyChainCalls++;
         return chainValid
           ? { valid: true, count: 4 }
           : { valid: false, count: 4, brokenAtSeq: 3, reason: 'hash mismatch <bad>' };
@@ -268,6 +273,20 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       async getAnchor(ctx) {
         if (!chainValid) throw new Error('must not call getAnchor on invalid chain');
         return { tenantId: ctx.tenantId, seq: 4, hash: 'a'.repeat(64) };
+      },
+    };
+    let listApprovalsCalls = 0;
+    let listOperationsCalls = 0;
+    const approvalsStub: Partial<ApprovalsPort> = {
+      async listApprovals() {
+        listApprovalsCalls++;
+        return [];
+      },
+    };
+    const operationsStub: Partial<OperationsPort> = {
+      async listOperations() {
+        listOperationsCalls++;
+        return [];
       },
     };
 
@@ -279,6 +298,8 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
         [PROPOSALS_PORT]: proposalsStub,
         [RELEASES_PORT]: releasesStub,
         [AUDIT_PORT]: auditStub,
+        [APPROVALS_PORT]: approvalsStub,
+        [OPERATIONS_PORT]: operationsStub,
       },
       extraContracts: { events: [...TASKS_EVENTS] },
     });
@@ -286,12 +307,28 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
 
-      const snap = await ui.getWorkspaceSnapshot(ctx);
+      // Default snapshot uses O(1) getAnchor() (never re-hashes audit chain) and queries approvals/operations once.
+      const fastSnap = await ui.getWorkspaceSnapshot(ctx);
+      assert.equal(verifyChainCalls, 0);
+      assert.equal(listApprovalsCalls, 1);
+      assert.equal(listOperationsCalls, 2); // 1x UNKNOWN + 1x PREPARED (never queried a second time)
+      assert.equal(fastSnap.counts.auditEntries, 4);
+      assert.equal(fastSnap.audit?.verified, false);
+      assert.equal(fastSnap.audit?.chainValid, undefined);
+      assert.equal(fastSnap.audit?.latestAnchor?.seq, 4);
+
+      const fastHtml = await ui.renderSnapshotHtml(ctx, fastSnap);
+      assert.ok(fastHtml.includes('UNVERIFIED'));
+
+      // Explicit verifyAudit: true runs full chain verification.
+      const snap = await ui.getWorkspaceSnapshot(ctx, { verifyAudit: true });
+      assert.equal(verifyChainCalls, 1);
       assert.equal(snap.counts.openProposals, 1);
       assert.equal(snap.counts.releases, 1);
       assert.equal(snap.counts.auditEntries, 4);
       assert.equal(snap.proposals[0]?.id, 'prop-1');
       assert.equal(snap.releases[0]?.id, 'rel-2');
+      assert.equal(snap.audit?.verified, true);
       assert.equal(snap.audit?.chainValid, true);
       assert.equal(snap.audit?.latestAnchor?.seq, 4);
 
@@ -307,12 +344,119 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
 
       // Broken audit chain surfaces cleanly without throwing from getAnchor
       chainValid = false;
-      const brokenSnap = await ui.getWorkspaceSnapshot(ctx);
+      const brokenSnap = await ui.getWorkspaceSnapshot(ctx, { verifyAudit: true });
+      assert.equal(brokenSnap.audit?.verified, true);
       assert.equal(brokenSnap.audit?.chainValid, false);
       assert.equal(brokenSnap.audit?.brokenAtSeq, 3);
       const brokenHtml = await ui.renderSnapshotHtml(ctx, brokenSnap);
       assert.ok(brokenHtml.includes('BROKEN'));
       assert.ok(brokenHtml.includes('hash mismatch &lt;bad&gt;'));
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('bounds task hydration to limit + waiting tasks, prunes old activity, and flags spansAvailable: false on write-only telemetry', async () => {
+    const tasksList: TaskRecord[] = [];
+    for (let i = 1; i <= 10; i++) {
+      tasksList.push({
+        id: `task-${i}`,
+        tenantId: 'tenant-a',
+        status: i === 1 ? 'waiting' : 'completed',
+        prompt: `Task ${i}`,
+        contextItems: [],
+        activeRunId: `run-${i}`,
+        createdAt: `2026-01-${String(i).padStart(2, '0')}T00:00:00.000Z`,
+        updatedAt: `2026-01-${String(i).padStart(2, '0')}T00:01:00.000Z`,
+      });
+    }
+    const runsList: RunRecord[] = [
+      {
+        id: 'run-10',
+        taskId: 'task-10',
+        tenantId: 'tenant-a',
+        status: 'completed',
+        checkpoint: { step: 1, tainted: false, observations: [] },
+        createdAt: '2026-01-10T00:00:00.000Z',
+        updatedAt: '2026-01-10T00:01:00.000Z',
+      },
+    ];
+    const hydratedIds: string[] = [];
+    const baseStub = stubTasks({ tasks: tasksList, runs: runsList });
+    const countingTasks: TasksPort = {
+      ...baseStub,
+      async getTask(ctx, id) {
+        hydratedIds.push(id);
+        return baseStub.getTask(ctx, id);
+      },
+    };
+
+    // Export-only telemetry engine (omits readSpans, matching telemetry-otel-genai under self-host).
+    const writeOnlyTelemetry: EngineDefinition = {
+      manifest: {
+        ...memoryTelemetryEngine.manifest,
+        id: 'telemetry-write-only',
+        capabilities: ['traces', 'cost'],
+      },
+      contract: memoryTelemetryEngine.contract,
+      create() {
+        return {
+          recordSpan() {},
+          recordEvent() {},
+          recordCost() {},
+        };
+      },
+    };
+
+    const clock = new FakeClock(Date.parse('2026-01-01T00:00:00.000Z'));
+
+    const h = await bootKitInIsolation(workspaceUiKit, {
+      level: 'review',
+      clock,
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['telemetry', writeOnlyTelemetry],
+      ]),
+      stubPorts: { [TASKS_PORT]: countingTasks },
+      extraContracts: { events: [...TASKS_EVENTS] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+
+      for (let i = 1; i <= 10; i++) {
+        clock.set(Date.parse(`2026-01-${String(i).padStart(2, '0')}T00:00:00.000Z`));
+        await h.store.commit({
+          tenantId: 'tenant-a',
+          events: [
+            {
+              type: EVENT_TASK_CHANGED,
+              source: 'tasks',
+              traceId: ctx.traceId,
+              payload: { taskId: `task-${i}`, status: i === 1 ? 'waiting' : 'completed', runId: `run-${i}` },
+            },
+          ],
+        });
+      }
+      await h.kernel.drainEvents('tenant-a');
+
+      // Request limit: 2 -> hydrates only the 2 most-recent completed tasks + the 1 waiting task (3 total, NOT all 10!).
+      const snap = await ui.getWorkspaceSnapshot(ctx, { limit: 2 });
+      assert.equal(hydratedIds.length, 3);
+      assert.equal(snap.tasks.length, 2);
+      assert.equal(snap.waiting.waitingTasks.length, 1);
+      assert.equal(snap.waiting.waitingTasks[0]?.id, 'task-1');
+
+      // getRunView surfaces spansAvailable: false when telemetry engine is write-only.
+      const runView = await ui.getRunView(ctx, 'run-10');
+      assert.ok(runView);
+      assert.equal(runView.spansAvailable, false);
+      assert.deepEqual(runView.spans, []);
+
+      // pruneActivity removes activity older than 2026-01-06 (tasks 1..5 -> 5 removed, 5 kept).
+      const pruned = await ui.pruneActivity!(ctx, { beforeIso: '2026-01-06T00:00:00.000Z' });
+      assert.deepEqual(pruned, { removed: 5, kept: 5 });
     } finally {
       await h.stop();
     }
