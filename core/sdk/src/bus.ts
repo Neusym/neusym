@@ -83,10 +83,25 @@ export interface BusDeliveryReport {
  *   an earlier one yields (`yielded`) without counting failures or moving cursors;
  * - follows each subscription's `startAt` and `onFailure`.
  */
+export interface BusWatchOptions {
+  /** Fallback poll interval (ms) used to catch events missed before LISTEN opened or after crashes. */
+  readonly pollIntervalMs?: number;
+  /** Called after each tenant delivery that delivered events or encountered failures. */
+  readonly onReport?: (tenantId: string, report: BusDeliveryReport) => void;
+  /** Called if a background delivery throws unexpectedly. */
+  readonly onError?: (error: unknown, tenantId?: string) => void;
+}
+
 export interface BusSlot {
   subscribe(subscription: BusSubscription): void;
   /** Registers every subscription with the store; the kernel calls it once at boot, after subscribing. */
   start?(): Promise<void>;
+  /**
+   * Optional multi-process background watcher (for example Postgres LISTEN/NOTIFY + leased fallback
+   * sweeps). A kernel booted with `eventDelivery: 'auto'` starts it automatically after kits start
+   * and stops it during `kernel.stop()`.
+   */
+  watch?(options?: BusWatchOptions): Promise<() => Promise<void>>;
   replayPending(tenantId: string, consumerId?: string): Promise<BusDeliveryReport>;
   drain(tenantId?: string): Promise<BusDeliveryReport>;
   /**
