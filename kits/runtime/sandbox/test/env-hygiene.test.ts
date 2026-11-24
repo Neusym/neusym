@@ -53,6 +53,51 @@ describe('@nsym/kit-sandbox zero-secret environment hygiene module', () => {
     );
   });
 
+  it('contract review #17: catches common secret names in any spelling, and leaves ordinary ones alone', () => {
+    for (const name of [
+      'PGPASSWORD',
+      'MYSQL_PWD',
+      'SECRETS',
+      'PASSWORDS',
+      'API_KEYS',
+      'OPENAI_APIKEY',
+      'PROD_DATABASE_URL',
+      'REDIS_URL',
+      'accessToken',
+      'X-API-KEY',
+      'stripe.secretKey',
+      'SENTRY_DSN',
+      'DB_CONNECTION_STRING',
+      'JWT_SIGNING_KEY',
+      'AWS_ACCESS_KEY_ID',
+    ]) {
+      assert.equal(isForbiddenSecretEnvName(name), true, name);
+    }
+    for (const name of ['PWD', 'OLDPWD', 'PATH', 'HOME', 'MAX_TOKENS', 'TOKENIZERS_PARALLELISM', 'NODE_ENV', 'APP_URL', 'KEYBOARD_LAYOUT']) {
+      assert.equal(isForbiddenSecretEnvName(name), false, name);
+    }
+  });
+
+  it('contract review #17: checks the command, arguments and staged files by default', () => {
+    const redact = (s: string) => s.replaceAll('top-secret-123', '[REDACTED]');
+    assert.throws(
+      () => assertZeroSecretSandboxInputs({ args: ['-c', 'printf %s top-secret-123 | base64'], redactText: redact }),
+      /leased secret value/
+    );
+    assert.throws(() => assertZeroSecretSandboxInputs({ command: './top-secret-123', redactText: redact }), /leased secret value/);
+    assert.throws(
+      () => assertZeroSecretSandboxInputs({ files: { 'top-secret-123.txt': 'x' }, redactText: redact }),
+      /leased secret value/
+    );
+    const redactPlain = (s: string) => s.replaceAll('zq7741ab', '[REDACTED]');
+    assert.throws(() => assertZeroSecretSandboxInputs({ env: { V_zq7741ab: 'x' }, redactText: redactPlain }), /leased secret value/);
+    // Opting out still checks env.
+    assert.doesNotThrow(() =>
+      assertZeroSecretSandboxInputs({ args: ['top-secret-123'], redactText: redact, checkArgsAndFiles: false })
+    );
+    assert.doesNotThrow(() => assertZeroSecretSandboxInputs({ command: 'node', args: ['-e', '1'], redactText: redact }));
+  });
+
   it('refuses sandbox.exec calls that attempt to inject secret env names or leased secrets', async () => {
     const secretsStub: SecretsPort = {
       async registerRef() {},

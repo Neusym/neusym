@@ -137,7 +137,9 @@ export const sandboxKit: KitDefinition = {
             const extractPatch = args.extractPatch === true;
             const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
 
+            // contract review #17: the command, arguments and staged files too (the default).
             assertZeroSecretSandboxInputs({
+              command,
               args: cmdArgs,
               ...(execEnv !== undefined ? { env: execEnv } : {}),
               ...(files !== undefined ? { files } : {}),
