@@ -116,6 +116,9 @@ function assertValidToolDefinition(tool: ToolDefinition): void {
   )) {
     throw new Error(`Tool "${tool.name}" dataContract.evidenceFields must list distinct non-empty field names.`);
   }
+  if (tool.idempotentByOpKey !== undefined && typeof tool.idempotentByOpKey !== 'boolean') {
+    throw new Error(`Tool "${tool.name}" idempotentByOpKey must be a boolean.`);
+  }
   if (typeof tool.execute !== 'function') {
     throw new Error(`Tool "${tool.name}" must implement execute().`);
   }
@@ -148,6 +151,7 @@ function describeTool(tool: ToolDefinition): ToolDescriptor {
     inputSchema: structuredClone(tool.inputSchema),
     ...(tool.dataContract ? { dataContract: structuredClone(tool.dataContract) } : {}),
     ...(tool.credentialTarget ? { credentialTarget: tool.credentialTarget } : {}),
+    ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
   };
   return deepFreeze(descriptor);
@@ -375,6 +379,7 @@ export const toolGatewayKit: KitDefinition = {
           effect: tool.effect,
           args: authorizedArgs,
           opKey: request.opKey,
+          ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
           goalId: request.goalId,
           goalRevision: request.goalRevision,
           scopeId: request.scopeId,
@@ -455,6 +460,7 @@ export const toolGatewayKit: KitDefinition = {
                   ctx: execCtx,
                   secretValue,
                   ...(request.callId !== undefined ? { callId: request.callId } : {}),
+                  ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
                 });
               } finally {
                 // contract review #15: the credential was leased for this one call. A dynamic one is
