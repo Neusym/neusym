@@ -304,6 +304,10 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
         writes: [{ kind: 'put', collection: 'audit_entries', id: entry!.id, data: { ...entry!, eventType: 'grant.revoked' } }],
       });
       await assert.rejects(audit.getAnchor(ctx), { code: 'AUDIT_CHAIN_INVALID' });
+      // O(1) getHead reads audit_head directly without scanning/verifying the chain, so dashboards
+      // still see the recorded head seq/hash instead of failing with 409.
+      const head = await audit.getHead!(ctx);
+      assert.deepEqual(head, { tenantId: 'tenant-a', seq: 1, hash: entry!.hash });
     } finally {
       await h.stop();
     }

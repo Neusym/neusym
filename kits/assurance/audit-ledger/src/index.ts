@@ -287,6 +287,16 @@ export const auditLedgerKit: KitDefinition = {
         const last = await auditPort.getEntry(ctx, verification.count);
         return last ? { tenantId: ctx.tenantId, seq: last.seq, hash: last.hash } : undefined;
       },
+
+      async getHead(ctx: RuntimeContext): Promise<AuditAnchor | undefined> {
+        const headDoc = await handles.storeFor(ctx).get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
+        if (!headDoc || headDoc.data.lastSeq <= 0) return undefined;
+        return {
+          tenantId: ctx.tenantId,
+          seq: headDoc.data.lastSeq,
+          hash: headDoc.data.lastHash,
+        };
+      },
     };
 
     const appendEvent = async (ev: StoredEvent, ctx: RuntimeContext): Promise<void> => {
