@@ -57,6 +57,11 @@ export interface CliHarnessRunRequest {
   readonly adapter: string;
   readonly sessionId: string;
   readonly claimEpoch: number;
+  /** Optional Neusym execution identity forwarded by `cli-executor` for host-side attribution and tracing. */
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly budgetScopeId?: string;
+  readonly traceId?: string;
   readonly prompt: string;
   readonly instructions: string;
   /** `sha256Hex(instructions)`; the driver refuses a mismatch. */
