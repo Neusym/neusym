@@ -60,6 +60,9 @@
       "path": "../../contracts/scheduler"
     },
     {
+      "path": "../../contracts/supply-chain"
+    },
+    {
       "path": "../../contracts/timers"
     },
     {

@@ -7,9 +7,11 @@ import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
+import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@nsym/contract-supply-chain';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { createLocalTokenIdentityEngine } from '@nsym/engine-identity-local-token';
+import { computePackageDigest } from '@nsym/loader';
 import {
   assertServerAuthConfigured,
   createOperatorServer,
@@ -1102,6 +1104,102 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     } finally {
       await srv.close();
       await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('automatically enforces supply-chain@1 vetting before importing pack connectors in openServerWorkspace', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-'));
+    try {
+      const markerPath = join(wsDir, 'conn-ran.txt');
+      const connDir = join(wsDir, 'custom-conn');
+      const { mkdirSync, existsSync } = await import('node:fs');
+      mkdirSync(connDir, { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'custom-conn',
+          version: '1.0.0',
+          requires: ['tools@1'],
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      const entryPath = join(connDir, 'index.mjs');
+      writeFileSync(
+        entryPath,
+        [
+          `import { writeFileSync } from 'node:fs';`,
+          `writeFileSync(${JSON.stringify(markerPath)}, 'executed');`,
+          `export default {`,
+          `  manifest: { id: 'custom-conn', version: '1.0.0', requires: ['tools@1'], configSchema: { type: 'object', additionalProperties: false, properties: {} } },`,
+          `  create: () => [{ name: 'custom.ping', description: 'ping', effect: 'read', inputSchema: { type: 'object', properties: {} }, execute: () => ({ data: { pong: true }, untrusted: false }) }],`,
+          `};`,
+        ].join('\n')
+      );
+      writeFileSync(
+        join(wsDir, 'pack.json'),
+        JSON.stringify({
+          id: 'custom-pack',
+          version: '1.0.0',
+          minLevel: 'review',
+          needsPorts: ['tools@1'],
+          connectors: { custom: './custom-conn/index.mjs' },
+        })
+      );
+
+      const baseWorkspace = {
+        level: 'review',
+        profile: 'local',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-supply-chain@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      };
+
+      // 1. With pack attached BEFORE vetting, openServerWorkspace refuses with PACKAGE_NOT_VETTED
+      //    and never executes connector module code.
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWorkspace, packs: ['./pack.json'] }));
+      await assert.rejects(
+        openServerWorkspace(wsDir, { fallbackRoot: repoRoot, supplyChainTenantId: 'tenant-sc' }),
+        (err: unknown) => (err as { code?: unknown }).code === 'PACKAGE_NOT_VETTED'
+      );
+      assert.equal(existsSync(markerPath), false, 'unvetted connector must not execute on boot');
+
+      // 2. Vet the exact package digest in supply-chain@1 (persisted in local SQLite store)
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify(baseWorkspace));
+      const bootstrapWs = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot, supplyChainTenantId: 'tenant-sc' });
+      try {
+        const sc = bootstrapWs.kernel.requirePort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
+        const ctx = bootstrapWs.kernel.createContext({ tenantId: 'tenant-sc', actorId: 'sec-admin' });
+        await sc.registerVetting(ctx, {
+          packageName: 'custom-conn',
+          version: '1.0.0',
+          digest: computePackageDigest(connDir, entryPath),
+        });
+      } finally {
+        await bootstrapWs.close();
+      }
+
+      // 3. Re-enable pack: openServerWorkspace verifies digest against supply-chain@1 and loads cleanly!
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWorkspace, packs: ['./pack.json'] }));
+      const verifiedWs = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot, supplyChainTenantId: 'tenant-sc' });
+      try {
+        const tools = verifiedWs.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        assert.ok(tools.getTool('custom.ping'));
+        assert.equal(existsSync(markerPath), true);
+      } finally {
+        await verifiedWs.close();
+      }
+    } finally {
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
