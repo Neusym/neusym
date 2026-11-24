@@ -24,6 +24,7 @@
     "check:domain-free": "node scripts/ci/domain-free.mjs",
     "check:docs": "node scripts/ci/sync-docs.mjs --check",
     "sync:docs": "node scripts/ci/sync-docs.mjs --write",
+    "pack:release": "npm run build && node scripts/release/pack-workspace.mjs",
     "test": "npm run build && node scripts/ci/run-tests.mjs",
     "verify": "npm run check && npm test"
   },
