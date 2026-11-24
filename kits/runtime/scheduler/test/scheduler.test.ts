@@ -102,11 +102,13 @@ describe('@nsym/kit-scheduler', () => {
         { kind: woken?.signal?.kind, ref: woken?.signal?.ref, outcome: woken?.signal?.outcome },
         { kind: 'timer', ref: timer.id, outcome: 'fired' }
       );
-      // A firing is the clock: no actor resolved it, and it continues the trace it was scheduled in.
+      // Time resolved it, so no one is its resolver; it continues the trace it was scheduled in.
       assert.equal(woken?.signal?.resolvedBy, undefined);
       const [fired] = await h.kernel.readEvents('tenant-a', { types: [EVENT_SIGNAL_RESOLVED] });
       assert.equal(fired?.traceId, ctx.traceId);
-      assert.equal(fired?.actorId, undefined);
+      // contract review #19: and it acts for the actor who scheduled it, whose revoked scopes stop it.
+      assert.equal(fired?.actorId, 'agent-1');
+      assert.equal((fired?.payload as { byClock?: boolean }).byClock, true);
     } finally {
       await h.stop();
     }

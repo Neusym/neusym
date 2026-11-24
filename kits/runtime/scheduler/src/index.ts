@@ -237,11 +237,14 @@ export const schedulerKit: KitDefinition = {
           await queue.complete(sweep, lease);
           return { tenantId, timerId, outcome: 'skipped' };
         }
-        // A firing is the clock, not a person: it acts for no actor, continues the trace the timer
-        // was scheduled in, and sits one hop deeper in that event chain.
+        // contract review #19: a firing continues the work of the actor who scheduled the timer, as
+        // a worker runs a task for its requester, so that actor's revoked scopes stop it too. It
+        // continues the trace the timer was scheduled in, one hop deeper in that event chain. Time,
+        // not that actor, resolved the signal (`byClock`), so no one is recorded as its resolver.
         const origin = doc.data.origin;
         const fireCtx = issueContext({
           tenantId,
+          ...(doc.data.createdBy !== undefined ? { actorId: doc.data.createdBy } : {}),
           ...(origin !== undefined ? { traceId: origin.traceId, eventDepth: origin.eventDepth + 1 } : {}),
         });
         const now = fireCtx.nowIso();
@@ -251,6 +254,7 @@ export const schedulerKit: KitDefinition = {
           ref: timerId,
           ...(doc.data.taskId !== undefined ? { taskId: doc.data.taskId } : {}),
           outcome: TIMER_FIRED,
+          byClock: true,
         };
         await handles.storeFor(fireCtx).commit({
           writes: [
