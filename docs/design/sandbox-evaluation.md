@@ -1,6 +1,6 @@
 # Evaluation in a sandbox: trial runs
 
-Status: design, not implemented. It answers the questions plan Step 6.2 leaves open; no code exists yet. Line references are to the tree at the time of writing.
+Status: **implemented** (contracts in `@nsym/contract-{evals,tasks,goals,diagnostics}`, runtime in `@nsym/kit-{evals,tasks,completion-gate,diagnostics,proposals,release-manager}`, and acceptance tests in `scenarios/test/sandbox-trials.test.ts`). Line references below were to the tree at design time.
 
 ## Problem
 
