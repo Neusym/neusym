@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@nsym/contract-supply-chain';
 import { selectSpans, type SpanQuery, type TelemetryEngine } from '@nsym/contract-telemetry';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
@@ -10,6 +11,7 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
+  type VerifyPackageFn,
 } from '@nsym/loader';
 import {
   type BusDeliveryFailure,
@@ -56,6 +58,8 @@ export interface OpenWorkspaceOptions {
    * workspace's `observe` settings allow, never raise it.
    */
   capture?: CaptureLevel;
+  /** Optional pre-import supply-chain verifier for kits, engines, and pack connectors. */
+  verifyPackage?: VerifyPackageFn;
 }
 
 export interface WorkspaceSession {
@@ -101,7 +105,13 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const ws = loadWorkspaceConfig(wsDir);
   const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
-  const kits = await Promise.all(ws.kits.map((spec) => loadKitDefinition(spec, wsDir, fallbackDirs)));
+  const kits = await Promise.all(
+    ws.kits.map((spec) =>
+      loadKitDefinition(spec, wsDir, fallbackDirs, {
+        ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+      })
+    )
+  );
   const clock = options.clock ?? systemClock;
   const ids = options.ids ?? createProcessIds();
   const env = options.env ?? process.env;
@@ -115,6 +125,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     fallbackDirs,
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
     ...(ws.observe ? { observe: ws.observe } : {}),
+    ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
     clock,
     ids,
     bootstrapSecrets: env,
@@ -166,6 +177,23 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       intake.registerTrustedProducer('cli', cliProducerToken);
     }
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+    const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
+    const connectorVerifier: VerifyPackageFn | undefined =
+      options.verifyPackage ??
+      (supplyChain
+        ? async (pkg) => {
+            const verifyCtx = kernel.createContext({
+              tenantId: options.tenantId ?? 'default',
+              actorId: 'loader',
+            });
+            const decision = await supplyChain.checkInstall(verifyCtx, {
+              packageName: pkg.packageName,
+              version: pkg.version,
+              digest: pkg.digest,
+            });
+            return { allowed: decision.allowed, code: decision.code, reason: decision.reason };
+          }
+        : undefined);
     const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
       workspaceDir: wsDir,
       level: kernel.plan.level,
@@ -173,6 +201,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       packs: ws.packs,
       connectorConfigs: ws.connectorConfigs,
       fallbackDirs,
+      ...(connectorVerifier ? { verifyPackage: connectorVerifier } : {}),
     });
     for (const tool of packTools) {
       tools?.registerTool(tool);
