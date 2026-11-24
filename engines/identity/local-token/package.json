@@ -18,5 +18,11 @@
   },
   "devDependencies": {
     "@nsym/testkit": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
 }
