@@ -706,6 +706,10 @@ export class SqliteStore implements StoreEngine {
   }
 
   async readEvents(options?: ReadEventsOptions): Promise<readonly StoredEvent[]> {
+    const order = options?.order ?? 'asc';
+    if (order !== 'asc' && order !== 'desc') {
+      throw new Error(`readEvents order must be "asc" or "desc", got ${String(order)}.`);
+    }
     const params: Array<string | number> = [options?.afterSeq ?? 0];
     const where = ['seq > ?'];
     const equals = (column: string, value: string | undefined): void => {
@@ -724,7 +728,8 @@ export class SqliteStore implements StoreEngine {
       where.push(`type IN (${options.types.map(() => '?').join(', ')})`);
       params.push(...options.types);
     }
-    let sql = `SELECT ${EVENT_COLUMNS} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ASC`;
+    const dir = order === 'desc' ? 'DESC' : 'ASC';
+    let sql = `SELECT ${EVENT_COLUMNS} FROM events WHERE ${where.join(' AND ')} ORDER BY seq ${dir}`;
     if (options?.limit !== undefined) {
       if (!Number.isInteger(options.limit) || options.limit < 0) {
         throw new Error(`readEvents limit must be a non-negative integer, got ${options.limit}.`);
