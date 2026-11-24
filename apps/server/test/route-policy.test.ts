@@ -35,9 +35,22 @@ describe('@nsym/server closed-table route & error-code policy', () => {
     assert.equal(matchRoutePolicy('POST', ['health']), undefined);
 
     // Every write endpoint must require either bearer auth or HMAC webhook signing (never public).
+    // Every bearer route except actor-scoped client routes must declare explicit privileged roles.
+    const clientCallableRoutes = new Set([
+      'tasks.create',
+      'tasks.get',
+      'tasks.run',
+      'diagnostics.feedback.create',
+    ]);
     for (const route of SERVER_ROUTES) {
       if (route.access === 'write') {
         assert.notEqual(route.auth, 'public', `Write route ${route.id} cannot be public`);
+      }
+      if (route.auth === 'bearer' && !clientCallableRoutes.has(route.id)) {
+        assert.ok(
+          route.roles && route.roles.length > 0 && !route.roles.includes('client'),
+          `Route ${route.id} must declare privileged roles (operator/approver) and exclude client`
+        );
       }
     }
   });
@@ -156,5 +169,14 @@ describe('@nsym/server closed-table route & error-code policy', () => {
     // Known domain codes keep their status and message.
     const stale = mapDomainError(Object.assign(new Error('Approval "apr_1" is stale.'), { code: 'APPROVAL_STALE' }));
     assert.deepEqual([stale.status, stale.code, stale.message], [409, 'APPROVAL_STALE', 'Approval "apr_1" is stale.']);
+    // OIDC/JWKS provider outages map to 503 without echoing internal URLs.
+    const oidcDown = mapDomainError(
+      Object.assign(new Error('GET https://sso.internal/.well-known/openid-configuration failed'), {
+        code: 'IDENTITY_PROVIDER_UNAVAILABLE',
+      })
+    );
+    assert.equal(oidcDown.status, 503);
+    assert.equal(oidcDown.code, 'IDENTITY_PROVIDER_UNAVAILABLE');
+    assert.ok(!oidcDown.message.includes('sso.internal'), 'provider URL leaked to client');
   });
 });

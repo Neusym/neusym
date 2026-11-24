@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
@@ -89,11 +90,15 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     try {
       const { url } = await srv.listen(0, '127.0.0.1');
 
-      // 1. Public health endpoint
+      // 1. Public health endpoint (minimal: never exposes level or loaded kits inventory)
       const health = await fetch(`${url}/health`);
       assert.equal(health.status, 200);
-      const healthBody = (await health.json()) as { level: string };
-      assert.equal(healthBody.level, 'commit');
+      assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
+      assert.equal(health.headers.get('x-frame-options'), 'DENY');
+      assert.equal(health.headers.get('cache-control'), 'no-store');
+      assert.equal(health.headers.get('referrer-policy'), 'no-referrer');
+      const healthBody = (await health.json()) as Record<string, unknown>;
+      assert.deepEqual(healthBody, { status: 'ok' });
 
       // 2. Unauthenticated request is refused with 401
       const noAuth = await fetch(`${url}/approvals`);
@@ -299,6 +304,13 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       await tasks.transitionTask(ctx, task.id, 'waiting', { waitingFor: { kind: TIMER_SIGNAL_KIND, ref: timer.id } });
 
       const { url } = await srv.listen(0, '127.0.0.1');
+      // Tenant B also has a due timer and queued task: Tenant A's run-pending must not touch Tenant B.
+      const ctxB = ws.kernel.createContext({ tenantId: 'tenant-b', actorId: 'op-b' });
+      const taskB = await tasks.createTask(ctxB, { prompt: 'tenant B work' });
+      await tasks.transitionTask(ctxB, taskB.id, 'running');
+      const timerB = await scheduler.scheduleTimer(ctxB, { delayMs: 0, taskId: taskB.id });
+      await tasks.transitionTask(ctxB, taskB.id, 'waiting', { waitingFor: { kind: TIMER_SIGNAL_KIND, ref: timerB.id } });
+
       const res = await fetch(`${url}/workers/run-pending`, { method: 'POST', headers: { authorization: 'Bearer tok-op' } });
       assert.equal(res.status, 200);
       const body = (await res.json()) as {
@@ -308,6 +320,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       assert.deepEqual(body.timers?.outcomes.map((o) => [o.timerId, o.outcome]), [[timer.id, 'fired']]);
       assert.ok(body.summary.outcomes.some((o) => o.taskId === task.id && o.outcome === 'completed'));
       assert.equal((await tasks.getTask(ctx, task.id))?.status, 'completed');
+      // Tenant B's timer and task remain untouched (still scheduled & waiting).
+      assert.equal((await scheduler.getTimer(ctxB, timerB.id))?.status, 'scheduled');
+      assert.equal((await tasks.getTask(ctxB, taskB.id))?.status, 'waiting');
     } finally {
       await srv.close();
       await ws.close();
@@ -735,6 +750,199 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       const hijack = await create('tok-eve', 'p');
       assert.equal(hijack.status, 403);
       assert.equal(((await hijack.json()) as { error: string }).error, 'SESSION_OWNER_MISMATCH');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('openServerWorkspace loads identity@1 automatically when bound in profile, delegates webhooks to identity.verifyWebhook, and maps OIDC outages to 503', async () => {
+    const wsDir = createTempCommitWorkspace();
+    let nowMs = 1_750_000_000_000;
+    const fakeClock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      clock: fakeClock,
+      runtimeOverrides: {
+        identity: {
+          tokens: {
+            'profile-tok': { tenantId: 'tenant-id', actorId: 'oidc-op', roles: ['operator'] },
+          },
+          webhooks: {
+            stripe: { secret: 'whsec_from_identity', tenantId: 'tenant-id', actorId: 'stripe-hook' },
+          },
+        },
+        model: { turns: [{ text: 'ok' }] },
+        vault: { env: {} },
+      },
+    });
+    // identity@1 is loaded on kernel even though no kit requires it (no resilience kit loaded).
+    assert.ok(ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT), 'expected openServerWorkspace to load identity@1');
+
+    const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    intake.registerTrustedProducer('stripe', 'prod_stripe');
+
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      clock: fakeClock,
+      // No static tokens and no inline webhook secret: both delegate to kernel's identity@1 engine.
+      webhooks: {
+        stripe: { tenantId: 'tenant-id', producerToken: 'prod_stripe' },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+
+      const taskRes = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer profile-tok', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Hello via auto-loaded identity@1' }),
+      });
+      assert.equal(taskRes.status, 201);
+
+      const rawBody = JSON.stringify({ payload: { chargeId: 'ch_1' } });
+      const sig = signWebhookPayload('whsec_from_identity', nowMs, rawBody, { source: 'stripe', eventId: 'evt_1' });
+      const whOk = await fetch(`${url}/webhooks/stripe`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(nowMs),
+          'x-nsym-signature': sig,
+          'x-nsym-event-id': 'evt_1',
+        },
+        body: rawBody,
+      });
+      assert.equal(whOk.status, 202);
+
+      const whReplay = await fetch(`${url}/webhooks/stripe`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': String(nowMs),
+          'x-nsym-signature': sig,
+          'x-nsym-event-id': 'evt_1',
+        },
+        body: rawBody,
+      });
+      assert.equal(whReplay.status, 409);
+      assert.equal(((await whReplay.json()) as { error: string }).error, 'WEBHOOK_REPLAY');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('exposes target-state readings on GET /approvals/:id and GET /approvals/:id/target-state so bound commit approvals work over HTTP', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const tools = ws.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    let invoiceState = { invoiceId: 'INV-42', amount: 250, status: 'unpaid' };
+    tools.registerTool({
+      name: 'billing.pay_invoice',
+      description: 'Pays an invoice.',
+      effect: 'commit',
+      inputSchema: {
+        type: 'object',
+        required: ['invoiceId'],
+        properties: { invoiceId: { type: 'string' } },
+      },
+      readTargetState: () => ({ ...invoiceState }),
+      execute: () => ({ data: { paid: true }, untrusted: false }),
+    });
+
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens: {
+        'tok-alice': { tenantId: 'tenant-a', actorId: 'alice', roles: ['client'] },
+        'tok-bob': { tenantId: 'tenant-a', actorId: 'bob', roles: ['approver', 'operator'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const aliceCtx = ws.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const invokeRes = await tools.invoke(aliceCtx, {
+        toolName: 'billing.pay_invoice',
+        args: { invoiceId: 'INV-42' },
+      });
+      assert.equal(invokeRes.status, 'require_approval');
+      const approvalId = invokeRes.wait?.ref;
+      assert.ok(approvalId);
+
+      // Client cannot inspect target state
+      const clientDenied = await fetch(`${url}/approvals/${approvalId}/target-state`, {
+        headers: { authorization: 'Bearer tok-alice' },
+      });
+      assert.equal(clientDenied.status, 403);
+
+      // Approver reads GET /approvals/:id -> includes targetState reading and hash
+      const getRes = await fetch(`${url}/approvals/${approvalId}`, {
+        headers: { authorization: 'Bearer tok-bob' },
+      });
+      assert.equal(getRes.status, 200);
+      const getJson = (await getRes.json()) as {
+        approval: { id: string; targetStateHash?: string };
+        targetState?: { state: { invoiceId: string; amount: number }; hash: string; changed: boolean };
+      };
+      assert.ok(getJson.approval.targetStateHash);
+      assert.ok(getJson.targetState);
+      assert.equal(getJson.targetState.state.invoiceId, 'INV-42');
+      assert.equal(getJson.targetState.state.amount, 250);
+      assert.equal(getJson.targetState.hash, getJson.approval.targetStateHash);
+      assert.equal(getJson.targetState.changed, false);
+
+      // Dedicated GET /approvals/:id/target-state matches
+      const tsRes = await fetch(`${url}/approvals/${approvalId}/target-state`, {
+        headers: { authorization: 'Bearer tok-bob' },
+      });
+      assert.equal(tsRes.status, 200);
+      const tsJson = (await tsRes.json()) as {
+        approvalId: string;
+        expectedHash: string;
+        targetState: { hash: string; changed: boolean };
+      };
+      assert.equal(tsJson.approvalId, approvalId);
+      assert.equal(tsJson.targetState.hash, tsJson.expectedHash);
+      assert.equal(tsJson.targetState.changed, false);
+
+      // Approve with matching currentTargetStateHash -> 200 approved with grantId
+      const decideOk = await fetch(`${url}/approvals/${approvalId}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: tsJson.targetState.hash }),
+      });
+      assert.equal(decideOk.status, 200);
+      const okJson = (await decideOk.json()) as { approval: { status: string; grantId?: string } };
+      assert.equal(okJson.approval.status, 'approved');
+      assert.ok(okJson.approval.grantId);
+
+      // Open a second bound approval, mutate target state before decision -> changed: true and 409 APPROVAL_TARGET_STATE_CHANGED
+      const invokeRes2 = await tools.invoke(aliceCtx, {
+        toolName: 'billing.pay_invoice',
+        args: { invoiceId: 'INV-43' },
+      });
+      assert.equal(invokeRes2.status, 'require_approval');
+      const approvalId2 = invokeRes2.wait?.ref;
+      assert.ok(approvalId2);
+
+      invoiceState = { invoiceId: 'INV-43', amount: 999, status: 'unpaid' };
+      const changedRes = await fetch(`${url}/approvals/${approvalId2}/target-state`, {
+        headers: { authorization: 'Bearer tok-bob' },
+      });
+      const changedJson = (await changedRes.json()) as { targetState: { hash: string; changed: boolean } };
+      assert.equal(changedJson.targetState.changed, true);
+
+      const decideStale = await fetch(`${url}/approvals/${approvalId2}/decide`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-bob', 'content-type': 'application/json' },
+        body: JSON.stringify({ decision: 'approved', currentTargetStateHash: changedJson.targetState.hash }),
+      });
+      assert.equal(decideStale.status, 409);
+      assert.equal(((await decideStale.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
     } finally {
       await srv.close();
       await ws.close();

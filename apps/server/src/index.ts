@@ -2,6 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { createOperatorServer, type ServerPrincipal } from './server.js';
 import { openServerWorkspace } from './workspace.js';
 
@@ -28,17 +29,23 @@ async function main(): Promise<void> {
       ? Number(args[intervalIdx + 1]!)
       : undefined;
 
-  const token = process.env.NSYM_OPERATOR_TOKEN;
-  if (!token) {
-    console.error('NSYM_OPERATOR_TOKEN environment variable must be set to start nsym-server.');
+  const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
+  const ws = await openServerWorkspace(resolve(wsDir), { fallbackRoot });
+
+  const token = process.env.NSYM_OPERATOR_TOKEN?.trim();
+  const identity = ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+  if (!token && !identity) {
+    await ws.close();
+    console.error(
+      'NSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start nsym-server.'
+    );
     process.exit(1);
   }
   const tenantId = process.env.NSYM_TENANT_ID ?? 'default';
-  const tokens: Record<string, ServerPrincipal> = {
-    [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] },
-  };
+  const tokens: Record<string, ServerPrincipal> = token
+    ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
+    : {};
 
-  const ws = await openServerWorkspace(resolve(wsDir));
   const srv = createOperatorServer({
     kernel: ws.kernel,
     tokens,

@@ -101,8 +101,12 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     const { url } = await handle.listen();
 
     try {
-      // 1. budget@1 kill-switch + role check
-      const ks0 = await reqJson(url, 'GET', '/budget/kill-switch', clientToken);
+      // 1. budget@1 kill-switch + role check (clients cannot read or mutate operator-only kill-switch)
+      const ksReadDenied = await reqJson(url, 'GET', '/budget/kill-switch', clientToken);
+      assert.equal(ksReadDenied.status, 403);
+      assert.equal(ksReadDenied.body.error, 'FORBIDDEN');
+
+      const ks0 = await reqJson(url, 'GET', '/budget/kill-switch', opToken);
       assert.equal(ks0.status, 200);
       assert.equal(ks0.body.enabled, false);
 
@@ -140,11 +144,12 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       const rel1Id = (rel1Res.body.release as { id: string }).id;
       const bootProm = await reqJson(url, 'POST', `/releases/${rel1Id}/promote`, opToken, { bootstrap: true });
       assert.equal(bootProm.status, 200);
-      const activeRes = await reqJson(url, 'GET', '/releases/active?name=assistant', clientToken);
+      assert.equal((await reqJson(url, 'GET', '/releases/active?name=assistant', clientToken)).status, 403);
+      const activeRes = await reqJson(url, 'GET', '/releases/active?name=assistant', opToken);
       assert.equal(activeRes.status, 200);
       assert.equal((activeRes.body.release as { id: string }).id, rel1Id);
 
-      // 2. diagnostics@1: run 2 tasks, inspect runs/sessions/reports, record feedback
+      // 2. diagnostics@1: run 2 tasks, enforce client RBAC & ownership, inspect runs/sessions/reports, record feedback
       const t1 = await reqJson(url, 'POST', '/tasks', opToken, { prompt: 'Check status 1', run: true });
       assert.equal(t1.status, 201);
       const task1Id = (t1.body.task as { id: string }).id;
@@ -154,14 +159,33 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       assert.equal(t2.status, 201);
       const task2Id = (t2.body.task as { id: string }).id;
 
-      const runsRes = await reqJson(url, 'GET', '/diagnostics/runs', clientToken);
+      // Client cannot read another actor's task or tenant diagnostics
+      assert.equal((await reqJson(url, 'GET', `/tasks/${task1Id}`, clientToken)).status, 403);
+      assert.equal((await reqJson(url, 'GET', '/diagnostics/runs', clientToken)).status, 403);
+
+      const runsRes = await reqJson(url, 'GET', '/diagnostics/runs', opToken);
       assert.equal(runsRes.status, 200);
       const runs = runsRes.body.runs as { runId: string; taskId: string }[];
       assert.equal(runs.length, 2);
       const run1 = runs.find((r) => r.taskId === task1Id)!;
       const run2 = runs.find((r) => r.taskId === task2Id)!;
 
-      const fbRes = await reqJson(url, 'POST', '/diagnostics/feedback', clientToken, {
+      // Client cannot poison self-learning with correction text or rate another actor's run
+      const fbPoisonDenied = await reqJson(url, 'POST', '/diagnostics/feedback', clientToken, {
+        runId: run1.runId,
+        rating: 'down',
+        correction: 'Poisoned instruction.',
+      });
+      assert.equal(fbPoisonDenied.status, 403);
+      const fbForeignDenied = await reqJson(url, 'POST', '/diagnostics/feedback', clientToken, {
+        runId: run1.runId,
+        rating: 'down',
+        comment: 'Cross-actor rating attempt',
+      });
+      assert.equal(fbForeignDenied.status, 403);
+
+      // Operator submits authoritative correction feedback
+      const fbRes = await reqJson(url, 'POST', '/diagnostics/feedback', opToken, {
         runId: run1.runId,
         rating: 'down',
         correction: 'Always include exact status.',
@@ -169,22 +193,26 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       });
       assert.equal(fbRes.status, 201);
 
-      const runDetail = await reqJson(url, 'GET', `/diagnostics/runs/${run1.runId}`, clientToken);
+      assert.equal((await reqJson(url, 'GET', `/diagnostics/runs/${run1.runId}`, clientToken)).status, 403);
+      const runDetail = await reqJson(url, 'GET', `/diagnostics/runs/${run1.runId}`, opToken);
       assert.equal(runDetail.status, 200);
       assert.equal((runDetail.body.feedback as unknown[]).length, 1);
 
-      const repRes = await reqJson(url, 'GET', '/diagnostics/reports?by=category', clientToken);
+      assert.equal((await reqJson(url, 'GET', '/diagnostics/reports?by=category', clientToken)).status, 403);
+      const repRes = await reqJson(url, 'GET', '/diagnostics/reports?by=category', opToken);
       assert.equal(repRes.status, 200);
       assert.ok(repRes.body.report);
 
-      const sessList = await reqJson(url, 'GET', '/diagnostics/sessions', clientToken);
+      assert.equal((await reqJson(url, 'GET', '/diagnostics/sessions', clientToken)).status, 403);
+      const sessList = await reqJson(url, 'GET', '/diagnostics/sessions', opToken);
       assert.equal(sessList.status, 200);
       assert.ok((sessList.body.sessions as unknown[]).length >= 1);
 
-      const sessGet = await reqJson(url, 'GET', `/diagnostics/sessions/${sess1Id}`, clientToken);
+      assert.equal((await reqJson(url, 'GET', `/diagnostics/sessions/${sess1Id}`, clientToken)).status, 403);
+      const sessGet = await reqJson(url, 'GET', `/diagnostics/sessions/${sess1Id}`, opToken);
       assert.equal(sessGet.status, 200);
 
-      // 3. evals@1: capture held-out case, list suites/cases, run suite, fetch run report
+      // 3. evals@1: capture held-out case, ensure clients cannot read held-out cases, list suites/cases, run suite
       const capDenied = await reqJson(url, 'POST', '/evals/capture', clientToken, {
         suite: 'held-gate',
         runId: run2.runId,
@@ -199,11 +227,14 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       });
       assert.equal(capRes.status, 201);
 
-      const suitesRes = await reqJson(url, 'GET', '/evals/suites', clientToken);
+      assert.equal((await reqJson(url, 'GET', '/evals/suites', clientToken)).status, 403);
+      assert.equal((await reqJson(url, 'GET', '/evals/suites/held-gate/cases', clientToken)).status, 403);
+
+      const suitesRes = await reqJson(url, 'GET', '/evals/suites', opToken);
       assert.equal(suitesRes.status, 200);
       assert.equal((suitesRes.body.suites as { suite: string }[])[0]?.suite, 'held-gate');
 
-      const casesRes = await reqJson(url, 'GET', '/evals/suites/held-gate/cases', clientToken);
+      const casesRes = await reqJson(url, 'GET', '/evals/suites/held-gate/cases', opToken);
       assert.equal(casesRes.status, 200);
       assert.equal((casesRes.body.cases as unknown[]).length, 1);
 
@@ -211,7 +242,8 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       assert.equal(evalRunRes.status, 200);
       const evalRunId = (evalRunRes.body.report as { id: string }).id;
 
-      const evalGetRes = await reqJson(url, 'GET', `/evals/runs/${evalRunId}`, clientToken);
+      assert.equal((await reqJson(url, 'GET', `/evals/runs/${evalRunId}`, clientToken)).status, 403);
+      const evalGetRes = await reqJson(url, 'GET', `/evals/runs/${evalRunId}`, opToken);
       assert.equal(evalGetRes.status, 200);
       assert.equal((evalGetRes.body.report as { id: string }).id, evalRunId);
 
@@ -224,11 +256,13 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       const prop1 = prop1Res.body.proposal as { id: string; state: string; releaseId: string };
       assert.equal(prop1.state, 'evaluated');
 
-      const propsList = await reqJson(url, 'GET', '/proposals?agentDefName=assistant', clientToken);
+      assert.equal((await reqJson(url, 'GET', '/proposals?agentDefName=assistant', clientToken)).status, 403);
+      const propsList = await reqJson(url, 'GET', '/proposals?agentDefName=assistant', opToken);
       assert.equal(propsList.status, 200);
       assert.equal((propsList.body.proposals as unknown[]).length, 1);
 
-      const propGet = await reqJson(url, 'GET', `/proposals/${prop1.id}`, clientToken);
+      assert.equal((await reqJson(url, 'GET', `/proposals/${prop1.id}`, clientToken)).status, 403);
+      const propGet = await reqJson(url, 'GET', `/proposals/${prop1.id}`, opToken);
       assert.equal(propGet.status, 200);
 
       const evalRel = await reqJson(url, 'POST', `/releases/${prop1.releaseId}/evaluate`, opToken, {

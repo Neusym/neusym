@@ -20,7 +20,12 @@ import {
   type RunCategory,
 } from '@nsym/contract-diagnostics';
 import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
-import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
+import {
+  CODE_WEBHOOK_REPLAY_RECORD_FULL,
+  createWebhookReplayRecord,
+  IDENTITY_PORT,
+  type IdentityEngine,
+} from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import {
   MEMORY_PORT,
@@ -48,6 +53,7 @@ import {
 } from '@nsym/contract-releases';
 import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
+import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import { WORKSPACE_UI_PORT, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
 import type { Kernel } from '@nsym/kernel';
@@ -73,7 +79,11 @@ export interface ServerPrincipal {
 }
 
 export interface WebhookSourceConfig {
-  readonly secret: string;
+  /**
+   * Optional inline HMAC secret. When omitted, verification (signature, timestamp window, and
+   * bounded replay tracking) is delegated to the loaded `identity@1` engine's `verifyWebhook`.
+   */
+  readonly secret?: string;
   readonly tenantId: string;
   readonly producerToken: string;
   readonly actorId?: string;
@@ -102,21 +112,32 @@ export interface OperatorServerOptions {
   readonly ids?: IdGenerator;
   /** Allowed clock skew / replay window for signed webhooks (default: 300_000 ms = 5 min). */
   readonly webhookReplayWindowMs?: number;
+  /** Maximum live webhook event ids remembered per source before failing closed (default: 10_000). */
+  readonly maxWebhookReplayEntriesPerSource?: number;
   /** Maximum request body size in bytes (default: 1 MiB). */
   readonly maxBodyBytes?: number;
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
+  /** HTTP server headersTimeout in ms (default: 15_000). */
+  readonly headersTimeoutMs?: number;
+  /** HTTP server requestTimeout in ms (default: 60_000). */
+  readonly requestTimeoutMs?: number;
+  /** HTTP server keepAliveTimeout in ms (default: 5_000). */
+  readonly keepAliveTimeoutMs?: number;
 }
 
-/** Runs one server worker pass: fires due scheduler timers first, then runs queued worker jobs. */
+/** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
 export async function runServerWorkerTick(
   kernel: Kernel,
   options?: { readonly limit?: number }
 ): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
+  await kernel.settleEvents();
+  await kernel.drainEvents();
   const timers = kernel.getPort<TimersPort>(TIMERS_PORT);
   const fired = timers ? await timers.fireDue() : undefined;
   if (fired && fired.leased > 0) {
     await kernel.settleEvents();
+    await kernel.drainEvents();
   }
   const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
   const summary = workers
@@ -138,7 +159,18 @@ export interface OperatorServerHandle {
 }
 
 const DEFAULT_REPLAY_WINDOW_MS = 300_000;
+const DEFAULT_MAX_WEBHOOK_REPLAY_ENTRIES_PER_SOURCE = 10_000;
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const DEFAULT_HEADERS_TIMEOUT_MS = 15_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
+const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+
+const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+  'referrer-policy': 'no-referrer',
+  'cache-control': 'no-store',
+});
 
 function sha256Buf(text: string): Buffer {
   return createHash('sha256').update(text, 'utf8').digest();
@@ -213,6 +245,7 @@ function parseJsonBody(raw: string): Record<string, unknown> {
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.writeHead(status, {
+    ...SECURITY_HEADERS,
     'content-type': 'application/json; charset=utf-8',
     'content-length': Buffer.byteLength(payload, 'utf8'),
   });
@@ -235,6 +268,8 @@ export function mapDomainError(err: unknown): HttpError {
   const msg = err instanceof Error ? err.message : String(err);
 
   switch (code) {
+    case 'IDENTITY_PROVIDER_UNAVAILABLE':
+      return new HttpError(503, code, 'Identity provider is temporarily unavailable.');
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'TASK_ACTOR_MISMATCH':
       return new HttpError(403, code, msg);
@@ -329,8 +364,14 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   // A binding is `confirmed` once a request bound to it succeeded; only an unconfirmed binding is
   // ever released.
   const sessionOwners = new Map<string, Map<string, { readonly actorId: string; confirmed: boolean }>>();
-  // Webhook replay cache: `${source}\0${eventId}` -> seenAtMs
-  const webhookSeen = new Map<string, number>();
+  // Bounded per-source webhook replay record for inline-secret sources (shared contract helper).
+  const webhookReplay = createWebhookReplayRecord({
+    windowMs: replayWindowMs,
+    maxEntriesPerSource: Math.max(
+      1,
+      options.maxWebhookReplayEntriesPerSource ?? DEFAULT_MAX_WEBHOOK_REPLAY_ENTRIES_PER_SOURCE
+    ),
+  });
 
   const authenticate = async (req: IncomingMessage): Promise<ServerPrincipal> => {
     const auth = headerValue(req, 'authorization');
@@ -369,6 +410,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" lacks required role (${allowed.join(' or ')}).`);
     }
   };
+
+  const isPrivilegedPrincipal = (principal: ServerPrincipal): boolean =>
+    principal.roles.includes('operator') || principal.roles.includes('approver');
 
   /**
    * The actor that started `sessionId`, from the event log: the kernel stamps every event with the
@@ -470,15 +514,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
   };
 
-  const pruneWebhookReplayCache = (nowMs: number): void => {
-    for (const [k, seenAt] of webhookSeen) {
-      if (nowMs - seenAt > replayWindowMs * 2) webhookSeen.delete(k);
-    }
-  };
-
   const handleWebhook = async (req: IncomingMessage, res: ServerResponse, source: string): Promise<void> => {
     const cfg = Object.hasOwn(webhooks, source) ? webhooks[source] : undefined;
-    if (!cfg || typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0) {
+    if (!cfg || (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0))) {
       throw new HttpError(404, 'UNKNOWN_WEBHOOK_SOURCE', `Unknown webhook source "${source}".`);
     }
     const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
@@ -494,11 +532,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Nsym-Timestamp header.');
     }
     const tsMs = Number(tsHeader);
-    const nowMs = clock.nowMs();
-    if (!Number.isFinite(tsMs) || Math.abs(nowMs - tsMs) > replayWindowMs) {
-      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_EXPIRED', 'Webhook timestamp is outside the allowed replay window.');
+    if (!Number.isSafeInteger(tsMs)) {
+      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Nsym-Timestamp header.');
     }
-
     if (!sigHeader || !sigHeader.startsWith('sha256=')) {
       throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Missing or malformed X-Nsym-Signature header.');
     }
@@ -511,22 +547,70 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     }
 
     const rawBody = await readRawBody(req, maxBodyBytes);
-    const boundSig = signWebhookPayload(cfg.secret, tsHeader, rawBody, { source, eventId });
-    if (!safeStringEqual(sigHeader, boundSig)) {
-      throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Webhook HMAC signature verification failed.');
-    }
+    let verifiedActorId = cfg.actorId;
 
-    pruneWebhookReplayCache(nowMs);
-    const replayKey = `${source}\u0000${eventId}`;
-    if (webhookSeen.has(replayKey)) {
-      throw new HttpError(409, 'WEBHOOK_REPLAY', `Webhook event "${eventId}" for "${source}" was already processed.`);
+    if (cfg.secret === undefined) {
+      // Delegate signature, timestamp-window, and bounded replay protection to identity@1.
+      const identity = options.identity ?? kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+      if (!identity) {
+        throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${IDENTITY_PORT}" is not loaded.`);
+      }
+      const verified = await identity.verifyWebhook({
+        source,
+        timestampMs: tsHeader,
+        eventId,
+        rawBody,
+        signature: sigHeader,
+      });
+      if (!verified.valid) {
+        if (verified.code === 'UNKNOWN_WEBHOOK_SOURCE') {
+          throw new HttpError(404, 'UNKNOWN_WEBHOOK_SOURCE', verified.reason);
+        }
+        if (verified.code === 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW') {
+          throw new HttpError(401, 'WEBHOOK_TIMESTAMP_EXPIRED', verified.reason);
+        }
+        if (verified.code === 'INVALID_WEBHOOK_EVENT_ID') {
+          throw new HttpError(400, 'INVALID_WEBHOOK_EVENT_ID', verified.reason);
+        }
+        if (verified.code === 'WEBHOOK_REPLAY') {
+          throw new HttpError(409, 'WEBHOOK_REPLAY', verified.reason);
+        }
+        if (verified.code === CODE_WEBHOOK_REPLAY_RECORD_FULL) {
+          throw new HttpError(503, 'WEBHOOK_REPLAY_RECORD_FULL', verified.reason);
+        }
+        throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', verified.reason);
+      }
+      if (verified.tenantId !== cfg.tenantId) {
+        throw new HttpError(403, 'FORBIDDEN', 'Webhook source tenant binding does not match identity engine.');
+      }
+      verifiedActorId ??= verified.actorId;
+    } else {
+      const nowMs = clock.nowMs();
+      if (Math.abs(nowMs - tsMs) > replayWindowMs) {
+        throw new HttpError(401, 'WEBHOOK_TIMESTAMP_EXPIRED', 'Webhook timestamp is outside the allowed replay window.');
+      }
+      const boundSig = signWebhookPayload(cfg.secret, tsHeader, rawBody, { source, eventId });
+      if (!safeStringEqual(sigHeader, boundSig)) {
+        throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Webhook HMAC signature verification failed.');
+      }
+      const replayDecision = webhookReplay.admit(source, eventId, tsMs, nowMs);
+      if (replayDecision === 'replay') {
+        throw new HttpError(409, 'WEBHOOK_REPLAY', `Webhook event "${eventId}" for "${source}" was already processed.`);
+      }
+      if (replayDecision === 'full') {
+        throw new HttpError(
+          503,
+          'WEBHOOK_REPLAY_RECORD_FULL',
+          `Too many recent deliveries for webhook source "${source}" to remember; retry later.`
+        );
+      }
     }
 
     const body = parseJsonBody(rawBody);
     // External webhook content never becomes the untainted task instruction prompt (Invariant 6).
     const prompt = cfg.promptTemplate ?? `Webhook event ${eventId} from ${source}`;
     const goalId = typeof body.goalId === 'string' ? body.goalId : undefined;
-    const webhookActorId = cfg.actorId ?? `webhook:${source}`;
+    const webhookActorId = verifiedActorId ?? `webhook:${source}`;
     // A minted id no other request can name: there is nothing to release, so it is confirmed now.
     const webhookSession = await bindSessionId({ tenantId: cfg.tenantId, actorId: webhookActorId, roles: [] });
     webhookSession.confirm();
@@ -567,7 +651,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(403, decision.code ?? 'INTAKE_REJECTED', decision.reason ?? 'Webhook trigger rejected.');
     }
 
-    webhookSeen.set(replayKey, nowMs);
     sendJson(res, 202, { accepted: true, taskId: decision.taskId, eventId, source });
   };
 
@@ -588,11 +671,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const { policy, params } = matched;
 
     if (policy.auth === 'public') {
-      sendJson(res, 200, {
-        status: 'ok',
-        level: kernel.level,
-        kits: kernel.plan.kits,
-      });
+      sendJson(res, 200, { status: 'ok' });
       return;
     }
 
@@ -647,6 +726,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const ctx = makeContext(principal, req);
         const task = await tasks.getTask(ctx, params.id!);
         if (!task) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        if (!isPrivilegedPrincipal(principal) && task.actorId !== principal.actorId) {
+          throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot read another actor's task.`);
+        }
         sendJson(res, 200, { task });
         return;
       }
@@ -655,6 +737,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
         const ctx = makeContext(principal, req);
+        if (!isPrivilegedPrincipal(principal)) {
+          const existing = await tasks.getTask(ctx, params.id!);
+          if (!existing) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+          if (existing.actorId !== principal.actorId) {
+            throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot run another actor's task.`);
+          }
+        }
         const task = await tasks.runTask(ctx, params.id!);
         await kernel.settleEvents();
         sendJson(res, 200, { task });
@@ -664,12 +753,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       case 'workers.run_pending': {
         const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
         if (!workers) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKERS_PORT}" is not loaded.`);
-        // Due timers fire first (when a scheduler is loaded): a timer's signal wakes the task parked
-        // on it, and the woken task reaches the queue as events deliver.
+        // Strictly scoped to the authenticated operator's tenant so one tenant never triggers timers
+        // or leases jobs belonging to another tenant.
+        await kernel.settleEvents();
+        await kernel.drainEvents(principal.tenantId);
         const timers = kernel.getPort<TimersPort>(TIMERS_PORT);
-        const fired = timers ? await timers.fireDue() : undefined;
-        if (fired && fired.leased > 0) await kernel.settleEvents();
-        const summary = await workers.runPending();
+        const fired = timers ? await timers.fireDue({ tenantId: principal.tenantId }) : undefined;
+        if (fired && fired.leased > 0) {
+          await kernel.settleEvents();
+          await kernel.drainEvents(principal.tenantId);
+        }
+        const summary = await workers.runPending({ tenantId: principal.tenantId });
         await kernel.settleEvents();
         const tenantOutcomes = summary.outcomes.filter((o) => o.tenantId === principal.tenantId);
         sendJson(res, 200, {
@@ -706,7 +800,62 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const ctx = makeContext(principal, req);
         const approval = await approvals.getApproval(ctx, params.id!);
         if (!approval) throw new HttpError(404, 'APPROVAL_NOT_FOUND', `Approval "${params.id}" was not found.`);
-        sendJson(res, 200, { approval });
+        let targetState:
+          | { readonly state: unknown; readonly hash: string; readonly changed: boolean }
+          | undefined;
+        let targetStateUnavailable = false;
+        if (approval.status === 'pending' && approval.targetStateHash !== undefined) {
+          const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+          if (tools?.readTargetState) {
+            try {
+              const reading: TargetStateReading | undefined = await tools.readTargetState(
+                ctx,
+                approval.toolName,
+                { ...approval.args }
+              );
+              if (reading) {
+                targetState = {
+                  state: reading.state,
+                  hash: reading.hash,
+                  changed: reading.hash !== approval.targetStateHash,
+                };
+              }
+            } catch {
+              targetStateUnavailable = true;
+            }
+          }
+        }
+        sendJson(res, 200, {
+          approval,
+          ...(targetState !== undefined ? { targetState } : {}),
+          ...(targetStateUnavailable ? { targetStateUnavailable: true } : {}),
+        });
+        return;
+      }
+
+      case 'approvals.target_state': {
+        const approvals = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
+        if (!approvals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${APPROVALS_PORT}" is not loaded.`);
+        const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
+        if (!tools?.readTargetState) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TOOLS_PORT}" with readTargetState is not loaded.`);
+        }
+        const ctx = makeContext(principal, req);
+        const approval = await approvals.getApproval(ctx, params.id!);
+        if (!approval) throw new HttpError(404, 'APPROVAL_NOT_FOUND', `Approval "${params.id}" was not found.`);
+        const reading = await tools.readTargetState(ctx, approval.toolName, { ...approval.args });
+        sendJson(res, 200, {
+          approvalId: approval.id,
+          toolName: approval.toolName,
+          expectedHash: approval.targetStateHash ?? null,
+          targetState: reading
+            ? {
+                state: reading.state,
+                hash: reading.hash,
+                changed: approval.targetStateHash !== undefined ? reading.hash !== approval.targetStateHash : false,
+              }
+            : null,
+        });
         return;
       }
 
@@ -816,10 +965,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const ctx = makeContext(principal, req);
         const limitRaw = parsedUrl.searchParams.get('limit');
         const limit = limitRaw && /^\d+$/.test(limitRaw) ? Number(limitRaw) : undefined;
-        const snapshot = await ui.getWorkspaceSnapshot(ctx, limit !== undefined ? { limit } : undefined);
+        const verifyAudit = parsedUrl.searchParams.get('verifyAudit') === 'true';
+        const snapshot = await ui.getWorkspaceSnapshot(ctx, {
+          ...(limit !== undefined ? { limit } : {}),
+          ...(verifyAudit ? { verifyAudit: true } : {}),
+        });
         if (parsedUrl.searchParams.get('format') === 'html') {
           const html = await ui.renderSnapshotHtml(ctx, snapshot);
           res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
             'content-type': 'text/html; charset=utf-8',
             'content-length': Buffer.byteLength(html, 'utf8'),
           });
@@ -1167,19 +1322,54 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (typeof body.runId !== 'string' && typeof body.taskId !== 'string') {
           throw new HttpError(400, 'INVALID_FEEDBACK', 'Either runId or taskId is required.');
         }
+        const privileged = isPrivilegedPrincipal(principal);
+        if (!privileged) {
+          // Clients cannot inject self-learning proposal corrections or spoof feedback source.
+          if (typeof body.correction === 'string' && body.correction.trim().length > 0) {
+            throw new HttpError(
+              403,
+              'FORBIDDEN',
+              'Only operators or approvers may submit proposal-eligible correction text.'
+            );
+          }
+          if (body.source !== undefined && body.source !== 'person') {
+            throw new HttpError(403, 'FORBIDDEN', 'Only operators or approvers may specify a custom feedback source.');
+          }
+        }
         const source = typeof body.source === 'string' ? body.source : 'person';
         if (!FEEDBACK_SOURCES.includes(source as FeedbackSource)) {
           throw new HttpError(400, 'INVALID_FEEDBACK', `Invalid feedback source "${source}".`);
         }
+        const ctx = makeContext(principal, req);
+        if (!privileged) {
+          // Clients may only rate runs belonging to their own tasks (prevents cross-actor rating & poisoning).
+          const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+          if (!tasks) {
+            throw new HttpError(403, 'FORBIDDEN', 'Cannot verify task ownership for client feedback.');
+          }
+          let ownerTaskId = typeof body.taskId === 'string' ? body.taskId : undefined;
+          if (typeof body.runId === 'string') {
+            const run = await tasks.getRun(ctx, body.runId);
+            if (!run) throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${body.runId}" was not found.`);
+            ownerTaskId = run.taskId;
+          }
+          const ownerTask = ownerTaskId ? await tasks.getTask(ctx, ownerTaskId) : undefined;
+          if (!ownerTask) {
+            throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${ownerTaskId ?? ''}" was not found.`);
+          }
+          if (ownerTask.actorId !== principal.actorId) {
+            throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot submit feedback on another actor's run.`);
+          }
+        }
         const labels = Array.isArray(body.labels)
           ? body.labels.filter((l): l is string => typeof l === 'string')
           : undefined;
-        const record = await diagnostics.recordFeedback(makeContext(principal, req), {
+        const record = await diagnostics.recordFeedback(ctx, {
           ...(typeof body.runId === 'string' ? { runId: body.runId } : {}),
           ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
           rating: body.rating,
           ...(typeof body.comment === 'string' ? { comment: body.comment } : {}),
-          ...(typeof body.correction === 'string' ? { correction: body.correction } : {}),
+          ...(privileged && typeof body.correction === 'string' ? { correction: body.correction } : {}),
           ...(labels !== undefined ? { labels } : {}),
           source: source as FeedbackSource,
         });
@@ -1347,6 +1537,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           } else if (explicit) {
             throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" does not support pruneTasks.`);
           }
+          const ui = kernel.getPort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+          if (ui?.pruneActivity) {
+            await ui.pruneActivity(ctx, { beforeIso });
+          }
         }
         if (selected.has('feedback')) {
           const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
@@ -1401,6 +1595,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
     });
   });
+  server.headersTimeout = options.headersTimeoutMs ?? DEFAULT_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+  server.keepAliveTimeout = options.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
 
   let workerTimer: ReturnType<typeof setInterval> | undefined;
   let workerTickInFlight: Promise<void> | undefined;

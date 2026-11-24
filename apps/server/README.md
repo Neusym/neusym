@@ -4,7 +4,7 @@ Operator HTTP server entrypoint for Neusym workspaces (implemented in **M4 · Le
 
 ## Endpoints
 
-- `GET /health` — workspace readiness, level, and loaded kits (exposes zero tenant data)
+- `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or loaded kit inventory)
 - `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` — task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH` if a caller attempts to join another caller's session)
 - `GET /approvals` · `GET /approvals/:id` · `POST /approvals/:id/decide` — human approval inbox and decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals)
 - `GET /operations` · `POST /operations/:opKey/reconcile` — external operation inspection & reconciliation

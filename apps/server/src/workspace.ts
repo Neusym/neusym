@@ -72,6 +72,7 @@ export async function openServerWorkspace(
     kits: kits.map((k) => k.manifest),
     fromDir: wsDir,
     fallbackDirs,
+    extraPorts: ['identity'],
     ...(ws.bindingOverrides ? { bindingOverrides: ws.bindingOverrides } : {}),
     ...(ws.observe ? { observe: ws.observe } : {}),
     clock,
