@@ -755,9 +755,14 @@ export const cliExecutorKit: KitDefinition = {
       }
 
       const claimEpoch = run.claimEpoch ?? 1;
+      const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id }) ?? task.id;
       const openReq: RunnerOpenSessionRequest = {
         sessionKey: run.id,
         claimEpoch,
+        runId: run.id,
+        taskId: task.id,
+        budgetScopeId,
+        traceId: ctx.traceId,
         ...(sessionSource.workspace !== undefined ? { workspace: sessionSource.workspace } : {}),
         ...(sessionSource.baseDir !== undefined ? { baseDir: sessionSource.baseDir } : {}),
         ...(sessionSource.excludeDirs !== undefined ? { excludeDirs: sessionSource.excludeDirs } : {}),
@@ -771,7 +776,6 @@ export const cliExecutorKit: KitDefinition = {
       };
 
       let session: RunnerSessionHandle | undefined;
-      const budgetScopeId = budgetScopeFor({ goalId: task.goalId, scopeId: task.scopeId, taskId: task.id }) ?? task.id;
       const allowContent = captureAllows(ctx.capture, 'content');
       const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
 
@@ -966,6 +970,10 @@ export const cliExecutorKit: KitDefinition = {
                 adapter,
                 sessionId: session!.sessionId,
                 claimEpoch,
+                runId: run.id,
+                taskId: task.id,
+                budgetScopeId,
+                traceId: ctx.traceId,
                 prompt: fullPrompt,
                 instructions,
                 instructionsSha256,

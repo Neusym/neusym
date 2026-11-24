@@ -962,4 +962,98 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       ws.cleanup();
     }
   });
+
+  it('forwards runId, taskId, budgetScopeId, and traceId to both runner.openSession and cliHarness.run', async () => {
+    const ws = createTempWorkspace();
+    let seenOpenReq:
+      | {
+          readonly runId?: string;
+          readonly taskId?: string;
+          readonly budgetScopeId?: string;
+          readonly traceId?: string;
+        }
+      | undefined;
+    let seenCliReq:
+      | {
+          readonly runId?: string;
+          readonly taskId?: string;
+          readonly budgetScopeId?: string;
+          readonly traceId?: string;
+        }
+      | undefined;
+
+    const baseEngines = makeEngines();
+    const origRunnerDef = baseEngines.get('runner')!;
+    const spyingRunnerDef: EngineDefinition = {
+      ...origRunnerDef,
+      async create(env, cfg) {
+        const inner = (await origRunnerDef.create(env, cfg)) as {
+          openSession?: (req: Record<string, unknown>) => Promise<unknown>;
+        };
+        return {
+          ...inner,
+          async openSession(req: Record<string, unknown>) {
+            seenOpenReq = {
+              runId: req.runId as string | undefined,
+              taskId: req.taskId as string | undefined,
+              budgetScopeId: req.budgetScopeId as string | undefined,
+              traceId: req.traceId as string | undefined,
+            };
+            return inner.openSession!(req);
+          },
+        };
+      },
+    };
+    baseEngines.set('runner', spyingRunnerDef);
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: baseEngines,
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            (req: { runId?: string; taskId?: string; budgetScopeId?: string; traceId?: string }) => {
+              seenCliReq = {
+                runId: req.runId,
+                taskId: req.taskId,
+                budgetScopeId: req.budgetScopeId,
+                traceId: req.traceId,
+              };
+              return { result: { status: 'ok', output: 'identity-forwarded', exitCode: 0 } };
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1', traceId: 'trace-cli-id' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Check identity forwarding', scopeId: 'scope-coding-1' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+
+      assert.deepEqual(seenOpenReq, {
+        runId: run.id,
+        taskId: task.id,
+        budgetScopeId: 'scope-coding-1',
+        traceId: 'trace-cli-id',
+      });
+      assert.deepEqual(seenCliReq, {
+        runId: run.id,
+        taskId: task.id,
+        budgetScopeId: 'scope-coding-1',
+        traceId: 'trace-cli-id',
+      });
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
 });
