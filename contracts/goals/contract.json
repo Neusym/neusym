@@ -8,7 +8,7 @@
   "events": [
     {
       "type": "goal.revised",
-      "description": "Emitted when a goal revision changes. Payload: { goalId, revision }."
+      "description": "Emitted when a goal revision changes. Payload: { goalId, revision, previousRevision }."
     }
   ]
 }
