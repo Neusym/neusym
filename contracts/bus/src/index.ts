@@ -8,6 +8,7 @@ export type {
   BusEventHandler,
   BusSlot,
   BusSubscription,
+  BusWatchOptions,
   EventHandler,
 } from '@nsym/sdk';
 
