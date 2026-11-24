@@ -401,6 +401,9 @@
       "path": "./engines/mcp-transport/scripted"
     },
     {
+      "path": "./engines/mcp-transport/http"
+    },
+    {
       "path": "./kits/tools/mcp-bridge"
     }
   ]

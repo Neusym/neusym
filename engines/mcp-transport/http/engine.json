@@ -1,0 +1,84 @@
+{
+  "id": "mcp-transport-http",
+  "version": "0.1.0",
+  "port": "mcp-transport@1",
+  "profile": "by-need",
+  "network": true,
+  "capabilities": [
+    "http"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "clientName": {
+        "type": "string",
+        "minLength": 1,
+        "default": "neusym"
+      },
+      "clientVersion": {
+        "type": "string",
+        "minLength": 1,
+        "default": "0.1.0"
+      },
+      "servers": {
+        "type": "object",
+        "default": {},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "url"
+          ],
+          "properties": {
+            "url": {
+              "type": "string",
+              "minLength": 1
+            },
+            "headers": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "authSecret": {
+              "type": "string",
+              "minLength": 1
+            },
+            "authHeader": {
+              "type": "string",
+              "minLength": 1,
+              "default": "Authorization"
+            },
+            "authScheme": {
+              "type": "string",
+              "default": "Bearer"
+            },
+            "allowInsecureHttp": {
+              "type": "boolean",
+              "default": false
+            },
+            "requestTimeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "default": 30000
+            },
+            "maxResponseBytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "default": 4194304
+            },
+            "protocolVersion": {
+              "type": "string",
+              "minLength": 1,
+              "default": "2025-03-26"
+            }
+          }
+        }
+      }
+    }
+  },
+  "description": "Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JSON and SSE response parsing, session handshake, leased auth headers, and pagination)."
+}
