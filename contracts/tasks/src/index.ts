@@ -827,14 +827,14 @@ export function buildTasksContractCases(
         withFixture(async ({ tasks, ctx }) => {
           const ok = await tasks.createTask(ctx, {
             prompt: 'Routed task',
-            workerRole: 'coder.v1-a_2',
-            procedureInput: { repo: 'demo', count: 3, nested: { flag: true } },
+            workerRole: 'worker.v1-a_2',
+            procedureInput: { target: 'demo', count: 3, nested: { flag: true } },
           });
-          assert.equal(ok.workerRole, 'coder.v1-a_2');
-          assert.deepEqual(ok.procedureInput, { repo: 'demo', count: 3, nested: { flag: true } });
+          assert.equal(ok.workerRole, 'worker.v1-a_2');
+          assert.deepEqual(ok.procedureInput, { target: 'demo', count: 3, nested: { flag: true } });
           const fetched = await tasks.getTask(ctx, ok.id);
-          assert.equal(fetched?.workerRole, 'coder.v1-a_2');
-          assert.deepEqual(fetched?.procedureInput, { repo: 'demo', count: 3, nested: { flag: true } });
+          assert.equal(fetched?.workerRole, 'worker.v1-a_2');
+          assert.deepEqual(fetched?.procedureInput, { target: 'demo', count: 3, nested: { flag: true } });
 
           for (const badRole of ['', 'Upper', 'has space', '-leading', 'a'.repeat(65)]) {
             await assert.rejects(
