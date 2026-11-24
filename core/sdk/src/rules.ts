@@ -67,6 +67,12 @@ export interface PortContract {
    * says, and a member not listed here is not on the kit's facade at all.
    */
   readonly tenantBinding?: Readonly<Record<string, TenantBinding>>;
+  /**
+   * On a kit port: methods only the host reaches (contract review #20). The frozen facade other
+   * kits get leaves them off, so a kit can read through the port but cannot call, say, an
+   * operator's grant or revoke. The host's own `kernel.getPort` still has them.
+   */
+  readonly hostMembers?: readonly string[];
   readonly rules?: readonly CompositionRule[];
   readonly description?: string;
 }
