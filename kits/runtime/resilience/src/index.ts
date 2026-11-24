@@ -234,8 +234,12 @@ export const resilienceKit: KitDefinition = {
             };
           }
 
-          // review #2: bound to the context's tenant; this kit sees no other tenant's jobs.
-          const leasedJobs = await queue.listJobs(ctx, taskQueue, { tenantId: ctx.tenantId, status: 'leased' });
+          // review #2: bound to the context's tenant and keyed to taskId so every step is O(1).
+          const leasedJobs = await queue.listJobs(ctx, taskQueue, {
+            tenantId: ctx.tenantId,
+            status: 'leased',
+            key: taskId,
+          });
           const currentJob = leasedJobs.find((j) => j.key === taskId);
           if (
             currentJob &&
