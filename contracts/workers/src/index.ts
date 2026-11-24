@@ -26,6 +26,52 @@ export function taskQueueForRole(workerRole?: string): string {
   return workerRole ? `${TASK_QUEUE}:${workerRole}` : TASK_QUEUE;
 }
 
+/** How many of one tenant's jobs sit on a task queue, by state. */
+export interface TaskQueueDepth {
+  readonly queue: string;
+  /** The role whose tasks the queue holds; absent for the plain `tasks` queue. */
+  readonly workerRole?: string;
+  /** Jobs waiting for a worker. A queue whose `ready` count only grows has no pool serving it. */
+  readonly ready: number;
+  /** Jobs a worker holds now. */
+  readonly leased: number;
+  /** Jobs that used up their attempts. */
+  readonly dead: number;
+}
+
+/** The part of `queue@1` (host `QueueEngine`, or a kit's tenant-bound port) the depth read needs. */
+export interface TaskQueueJobLister {
+  listJobs(
+    queue: string,
+    filter?: { readonly tenantId?: string; readonly status?: 'ready' | 'leased' | 'done' | 'dead' }
+  ): Promise<readonly unknown[]>;
+}
+
+/**
+ * Reads the depth of the plain `tasks` queue and of each role's queue for one tenant (per-role
+ * queues, Step 1.3). A task whose role no workspace serves waits on its queue for good; hosts show
+ * these depths (`nsym status`, the server's status route) so that is seen. Roles are read in the
+ * order given, duplicates once.
+ */
+export async function readTaskQueueDepths(
+  queue: TaskQueueJobLister,
+  tenantId: string,
+  workerRoles: readonly string[]
+): Promise<readonly TaskQueueDepth[]> {
+  const roles = [...new Set(workerRoles.filter((role) => role.length > 0))];
+  const out: TaskQueueDepth[] = [];
+  for (const workerRole of [undefined, ...roles]) {
+    const name = taskQueueForRole(workerRole);
+    const [ready, leased, dead] = await Promise.all(
+      (['ready', 'leased', 'dead'] as const).map(
+        async (status) => (await queue.listJobs(name, { tenantId, status })).length
+      )
+    );
+    out.push({ queue: name, ...(workerRole !== undefined ? { workerRole } : {}), ready: ready!, leased: leased!, dead: dead! });
+  }
+  return out;
+}
+
 export const CODE_WORKER_ROLE_NOT_ALLOWED = 'WORKER_ROLE_NOT_ALLOWED' as const;
 export const CODE_WORKER_ROLE_MISMATCH = 'WORKER_ROLE_MISMATCH' as const;
 
