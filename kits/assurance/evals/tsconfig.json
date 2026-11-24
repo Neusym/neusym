@@ -9,6 +9,12 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/artifacts"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
       "path": "../../../contracts/diagnostics"
     },
     {
@@ -19,6 +25,9 @@
     },
     {
       "path": "../../../contracts/model"
+    },
+    {
+      "path": "../../../contracts/scheduler"
     },
     {
       "path": "../../../contracts/secrets"

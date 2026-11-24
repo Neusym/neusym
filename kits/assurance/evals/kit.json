@@ -13,11 +13,15 @@
   "optional": [
     "secrets@1",
     "diagnostics@1",
-    "model@1"
+    "model@1",
+    "budget@1",
+    "artifacts@1",
+    "scheduler@1"
   ],
   "owns": [
     "eval_suite",
     "eval_case",
+    "eval_trial_case",
     "eval_run",
     "eval_binding",
     "eval_recording"
@@ -36,6 +40,17 @@
     },
     {
       "name": "eval_cases",
+      "indexes": [
+        {
+          "name": "by_suite",
+          "fields": [
+            "suite"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "eval_trial_cases",
       "indexes": [
         {
           "name": "by_suite",
@@ -103,7 +118,9 @@
       "eval.completed"
     ],
     "listens": [
-      "feedback.recorded"
+      "feedback.recorded",
+      "task.changed",
+      "signal.resolved"
     ],
     "delivery": {
       "onFailure": "dead-letter"
@@ -165,6 +182,18 @@
         "description": "When false (default), implicit scorer feedback does not feed autoCaptureSuite unless a person or enabled policy backs it.",
         "type": "boolean",
         "default": false
+      },
+      "trialRole": {
+        "description": "Worker role assigned to live sandbox trial tasks started by startTrialRun (routed to a draft-level evaluation workspace).",
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "default": "eval"
+      },
+      "trialDeadlineMs": {
+        "description": "Default deadline in milliseconds for asynchronous trial runs started by startTrialRun.",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 3600000
       }
     }
   }

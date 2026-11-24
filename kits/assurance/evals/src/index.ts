@@ -1,3 +1,5 @@
+import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { BUDGET_CONTRACT, BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
@@ -7,6 +9,15 @@ import {
   type FeedbackRecordedPayload,
 } from '@nsym/contract-diagnostics';
 import {
+  CODE_EVAL_SUITE_IS_TRIAL,
+  CODE_EVAL_SUITE_NOT_TRIAL,
+  CODE_EVAL_TRIAL_BUDGET_REQUIRED,
+  CODE_EVAL_TRIAL_CANCELLED,
+  CODE_EVAL_TRIAL_DEADLINE,
+  CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
+  CODE_EVAL_TRIAL_NOT_CAPTURABLE,
+  CODE_EVAL_TRIAL_NOT_STARTED,
+  CODE_EVAL_TRIAL_PARKED,
   EVAL_CAPTURE_NOT_ALLOWED,
   EVALS_CONTRACT,
   EVALS_EVENTS,
@@ -14,6 +25,7 @@ import {
   EVENT_EVAL_COMPLETED,
   type CaptureCaseInput,
   type ConfigureSuiteInput,
+  type CreateTrialCaseInput,
   type EvalAttempt,
   type EvalCase,
   type EvalCaseResult,
@@ -23,13 +35,17 @@ import {
   type EvalExpectation,
   type EvalOutcome,
   type EvalRunReport,
+  type EvalRunState,
   type EvalScorerResult,
   type EvalsPort,
+  type EvalSuiteKind,
   type EvalSuiteSummary,
   type EvalVerdict,
   type ImplicitSessionSignalResult,
   type RecordedToolCall,
   type RunSuiteOptions,
+  type StartTrialRunOptions,
+  type TrialCase,
 } from '@nsym/contract-evals';
 import {
   CONTEXT_KIND_TOOL_OUTPUT,
@@ -39,12 +55,24 @@ import {
   type ContextBuildInput,
 } from '@nsym/contract-executor';
 import { MODEL_CONTRACT, MODEL_PORT, type ModelEngine } from '@nsym/contract-model';
+import {
+  SCHEDULER_CONTRACT,
+  SCHEDULER_PORT,
+  TIMER_SIGNAL_KIND,
+  type SchedulerPort,
+} from '@nsym/contract-scheduler';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  EVENT_SIGNAL_RESOLVED,
+  EVENT_TASK_CHANGED,
   isTerminalTaskStatus,
   TASKS_CONTRACT,
+  TASKS_EVENTS,
   TASKS_PORT,
+  WORKER_ROLE_RE,
   type RunRecord,
+  type SignalResolvedPayload,
+  type TaskChangedPayload,
   type TaskRecord,
   type TasksPort,
 } from '@nsym/contract-tasks';
@@ -78,6 +106,17 @@ import {
   type ModelJudgeInput,
 } from './scorers.js';
 import {
+  checkTrustedTrialEvidence,
+  evalRunIdFromDeadlineTimer,
+  finalizeTrialRun,
+  stripTrialInternal,
+  trialDeadlineTimerId,
+  validateEvidenceFieldChecks,
+  type StoredTrialRun,
+  type TrialRunInternalState,
+  type TrialSlot,
+} from './trials.js';
+import {
   checkErrorsHandled,
   checkGroundedNumbers,
   extractNumericClaims,
@@ -106,6 +145,7 @@ export const EVALS_KIT: KitManifest = kitJson as KitManifest;
 
 const SUITES = 'eval_suites';
 const CASES = 'eval_cases';
+const TRIAL_CASES = 'eval_trial_cases';
 const RUNS = 'eval_runs';
 const BINDINGS = 'eval_bindings';
 /** One document per live run (keyed by run id): the tool executions recorded while it ran. */
@@ -119,9 +159,12 @@ const MAX_CAS_ATTEMPTS = 5;
 const CASE_EXISTS = 'EVAL_CASE_EXISTS';
 const SUITE_HELD_OUT_MISMATCH = 'SUITE_HELD_OUT_MISMATCH';
 const RUN_NOT_FOUND = 'EVAL_RUN_NOT_FOUND';
+const EVAL_TRIAL_LIVE_ONLY = 'EVAL_TRIAL_LIVE_ONLY';
 
 interface StoredSuite {
   kind: typeof SUITE_KIND;
+  /** Suite kind: `'replay'` (default when omitted) or `'trial'`. */
+  suiteKind?: EvalSuiteKind;
   suite: string;
   cases: number;
   baselinePassed: number;
@@ -129,6 +172,10 @@ interface StoredSuite {
   description?: string;
   lastRun?: EvalSuiteSummary['lastRun'];
   createdAt: string;
+}
+
+function resolvedSuiteKind(suite: StoredSuite | undefined): EvalSuiteKind {
+  return suite?.suiteKind ?? 'replay';
 }
 
 /** Ties a replay task to the case whose recording answers its tool calls. */
@@ -285,9 +332,18 @@ function outcomeOf(task: TaskRecord, run: RunRecord | undefined): EvalOutcome {
 export const evalsKit: KitDefinition = {
   manifest: EVALS_KIT,
   contracts: {
-    ports: [EVALS_CONTRACT, TASKS_CONTRACT, SECRETS_CONTRACT, DIAGNOSTICS_CONTRACT, MODEL_CONTRACT],
+    ports: [
+      EVALS_CONTRACT,
+      TASKS_CONTRACT,
+      SECRETS_CONTRACT,
+      DIAGNOSTICS_CONTRACT,
+      MODEL_CONTRACT,
+      BUDGET_CONTRACT,
+      ARTIFACTS_CONTRACT,
+      SCHEDULER_CONTRACT,
+    ],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
-    events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS],
+    events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, config) {
     const autoCaptureSuite = config.autoCaptureSuite as string;
@@ -303,7 +359,14 @@ export const evalsKit: KitDefinition = {
     const judgeEstimatedCostPerCallUsd = config.judgeEstimatedCostPerCallUsd as number;
     const costRegressionRatio = config.costRegressionRatio as number;
     const autoCaptureScorerFeedback = config.autoCaptureScorerFeedback as boolean;
+    const trialRole = (config.trialRole as string | undefined) ?? 'eval';
+    if (!WORKER_ROLE_RE.test(trialRole)) {
+      throw new Error(`evals trialRole "${trialRole}" must match ${WORKER_ROLE_RE}.`);
+    }
+    const trialDeadlineMs = (config.trialDeadlineMs as number | undefined) ?? 3_600_000;
     const judgeCache = new Map<string, { atMs: number; answerHash: string; result: EvalScorerResult }>();
+    /** Serializes per-run recording appends in-process so parallel tool batches never drop or race entries. */
+    const recordingQueues = new Map<string, Promise<void>>();
 
     const redact = (ctx: RuntimeContext, text: string): string => {
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
@@ -359,33 +422,44 @@ export const evalsKit: KitDefinition = {
     const recordedToolCalls = async (ctx: RuntimeContext, runId: string): Promise<RecordedToolCall[]> =>
       [...((await handles.storeFor(ctx).get<StoredRecording>(RECORDINGS, runId))?.data.calls ?? [])];
 
-    /** Appends one execution to its run's recording; tool calls within one run never run concurrently. */
+    /** Appends one execution to its run's recording, serialized per run within the process. */
     const appendRecording = async (ctx: RuntimeContext, runId: string, call: RecordedToolCall): Promise<void> => {
-      const store = handles.storeFor(ctx);
-      for (let attempt = 1; ; attempt++) {
-        const existing = await store.get<StoredRecording>(RECORDINGS, runId);
-        const next: StoredRecording = {
-          kind: RECORDING_KIND,
-          runId,
-          ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
-          calls: [...(existing?.data.calls ?? []), call],
-          updatedAt: ctx.nowIso(),
-        };
-        try {
-          await store.commit({
-            writes: [
-              {
-                kind: 'put',
-                collection: RECORDINGS,
-                id: runId,
-                data: next as unknown as Record<string, unknown>,
-                expectedVersion: existing?.version ?? 0,
-              },
-            ],
-          });
-          return;
-        } catch (err) {
-          if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+      const prev = recordingQueues.get(runId) ?? Promise.resolve();
+      const write = prev.catch(() => undefined).then(async () => {
+        const store = handles.storeFor(ctx);
+        for (let attempt = 1; ; attempt++) {
+          const existing = await store.get<StoredRecording>(RECORDINGS, runId);
+          const next: StoredRecording = {
+            kind: RECORDING_KIND,
+            runId,
+            ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+            calls: [...(existing?.data.calls ?? []), call],
+            updatedAt: ctx.nowIso(),
+          };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: RECORDINGS,
+                  id: runId,
+                  data: next as unknown as Record<string, unknown>,
+                  expectedVersion: existing?.version ?? 0,
+                },
+              ],
+            });
+            return;
+          } catch (err) {
+            if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+          }
+        }
+      });
+      recordingQueues.set(runId, write);
+      try {
+        await write;
+      } finally {
+        if (recordingQueues.get(runId) === write) {
+          recordingQueues.delete(runId);
         }
       }
     };
@@ -409,6 +483,12 @@ export const evalsKit: KitDefinition = {
       const task = run ? await tasks.getTask(ctx, run.taskId) : undefined;
       if (!run || !task) {
         throw codedError(RUN_NOT_FOUND, `No recorded run for ${input.runId !== undefined ? `run "${input.runId}"` : `task "${input.taskId ?? ''}"`}.`);
+      }
+      if (task.evalTrial !== undefined) {
+        throw codedError(
+          CODE_EVAL_TRIAL_NOT_CAPTURABLE,
+          `Run "${run.id}" belongs to sandbox trial "${task.evalTrial.evalRunId}" and cannot be captured as a replay case.`
+        );
       }
       // A case keeps the run's prompt and answer: content, which only work captured at `content` may keep.
       const capture = narrowestCapture(captureOf(ctx), task.capture);
@@ -442,6 +522,12 @@ export const evalsKit: KitDefinition = {
 
       for (let attempt = 1; ; attempt++) {
         const suiteDoc = await store.get<StoredSuite>(SUITES, input.suite);
+        if (suiteDoc && resolvedSuiteKind(suiteDoc.data) === 'trial') {
+          throw codedError(
+            CODE_EVAL_SUITE_IS_TRIAL,
+            `Suite "${input.suite}" is a trial suite and cannot accept captured replay cases.`
+          );
+        }
         if (suiteDoc && input.heldOut !== undefined && Boolean(suiteDoc.data.heldOut) !== input.heldOut) {
           throw Object.assign(
             new Error(
@@ -659,12 +745,279 @@ export const evalsKit: KitDefinition = {
 
     const toSuiteSummary = (data: StoredSuite): EvalSuiteSummary => ({
       suite: data.suite,
+      ...(data.suiteKind !== undefined ? { kind: data.suiteKind } : {}),
       cases: data.cases,
       baselinePassed: data.baselinePassed,
       ...(data.heldOut !== undefined ? { heldOut: data.heldOut } : {}),
       ...(data.description !== undefined ? { description: data.description } : {}),
       ...(data.lastRun !== undefined ? { lastRun: data.lastRun } : {}),
     });
+
+    const listTrialCases = async (ctx: RuntimeContext, suite: string): Promise<TrialCase[]> => {
+      const docs = await handles.storeFor(ctx).query<TrialCase>(TRIAL_CASES, { index: 'by_suite', values: [suite] });
+      return docs.map((d) => d.data).sort((a, b) => a.seq - b.seq);
+    };
+
+    const evaluateScorerWithBudget = async (
+      ctx: RuntimeContext,
+      caseId: string,
+      agentDefId: string | undefined,
+      prompt: string,
+      answer: string,
+      expect: EvalExpectation,
+      deterministicPassed: boolean,
+      state: {
+        readonly maxJudgeCostUsd?: number;
+        judgeCallsUsed: number;
+        judgeCostUsed: number;
+        maxJudgeCallCostSeen: number;
+        judgeSkippedCooldown: number;
+      }
+    ): Promise<EvalScorerResult | undefined> => {
+      const spec = expect.scorer;
+      if (spec === undefined && expect.correction === undefined) return undefined;
+      if (spec?.kind === 'model-judge') {
+        const threshold = spec.minScore ?? 0.85;
+        if (!deterministicPassed) {
+          return {
+            kind: 'model-judge',
+            passed: false,
+            score: 0,
+            threshold,
+            rationale: 'Skipped model judge because deterministic checks failed.',
+          };
+        }
+        if (
+          state.judgeCallsUsed >= maxJudgeCallsPerRun ||
+          (state.maxJudgeCostUsd !== undefined &&
+            state.judgeCostUsed + state.maxJudgeCallCostSeen > state.maxJudgeCostUsd) ||
+          (state.maxJudgeCostUsd !== undefined && state.judgeCostUsed >= state.maxJudgeCostUsd)
+        ) {
+          return {
+            kind: 'model-judge',
+            passed: false,
+            score: 0,
+            threshold,
+            rationale: 'Judge call cap or maxJudgeCostUsd budget reached.',
+            skipped: 'cost_cap',
+          };
+        }
+        const cacheKey = JSON.stringify([ctx.tenantId, agentDefId ?? null, caseId]);
+        const answerHash = stableHash(answer);
+        const cached = judgeCache.get(cacheKey);
+        if (judgeCooldownMs > 0 && cached && ctx.nowMs() - cached.atMs < judgeCooldownMs) {
+          state.judgeSkippedCooldown++;
+          return cached.answerHash === answerHash
+            ? { ...cached.result, skipped: 'cooldown', judgeCostUsd: 0 }
+            : {
+                kind: 'model-judge',
+                passed: false,
+                score: 0,
+                threshold,
+                rationale: 'Skipped model judge due to per-case cooldown; this answer has no verdict.',
+                skipped: 'cooldown',
+                unscored: true,
+                judgeCostUsd: 0,
+              };
+        }
+        const model = handles.getPort<ModelEngine>(MODEL_PORT);
+        const res = await evaluateAnswerScorer(ctx, { prompt, answer, expect }, model);
+        if (res && res.skipped !== 'no_model') {
+          state.judgeCallsUsed++;
+          state.judgeCostUsed += res.judgeCostUsd ?? 0;
+          state.maxJudgeCallCostSeen = Math.max(state.maxJudgeCallCostSeen, res.judgeCostUsd ?? 0);
+          if (judgeCooldownMs > 0) {
+            judgeCache.set(cacheKey, { atMs: ctx.nowMs(), answerHash, result: res });
+          }
+        }
+        return res;
+      }
+      return evaluateAnswerScorer(ctx, { prompt, answer, expect });
+    };
+
+    const scoreTrialSlot = async (
+      ctx: RuntimeContext,
+      trialCase: TrialCase,
+      slot: TrialSlot,
+      task: TaskRecord | undefined,
+      runState: TrialRunInternalState
+    ): Promise<EvalAttempt> => {
+      const armPatch = runState.paired ? { arm: slot.arm } : {};
+      if (!task) {
+        return {
+          taskId: slot.taskId,
+          ...armPatch,
+          outcome: { status: 'failed', haltCode: CODE_EVAL_TRIAL_NOT_STARTED, steps: 0 },
+          passed: false,
+          deterministicPassed: false,
+          failures: [`trial task was never started (${CODE_EVAL_TRIAL_NOT_STARTED})`],
+        };
+      }
+      const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+      const run = await tasks.getLatestRunForTask(ctx, task.id);
+      const rawOutcome = outcomeOf(task, run);
+      let durationMs: number | undefined;
+      if (run) {
+        const startMs = Date.parse(run.createdAt);
+        const endMs = Date.parse(run.updatedAt || task.updatedAt);
+        if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+          durationMs = Math.max(0, endMs - startMs);
+        }
+      }
+      const outcome: EvalOutcome = redactOutcome(ctx, {
+        ...rawOutcome,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+      });
+      const expect: EvalExpectation = { status: 'completed', ...(trialCase.check.expect ?? {}) };
+      const { maxCostRatio: _cr, maxTokenRatio: _tr, ...slotExpect } = expect;
+      const recordedTools = run ? await recordedToolCalls(ctx, run.id) : [];
+      const failures = scoreOutcome(slotExpect, outcome, {
+        prompt: trialCase.input.prompt,
+        ...(trialCase.input.contextItems !== undefined ? { contextItems: trialCase.input.contextItems } : {}),
+        recordedTools,
+      });
+      if (task.haltCode === CODE_EVAL_TRIAL_PARKED && task.haltReason) {
+        failures.push(redact(ctx, task.haltReason));
+      }
+      const evidenceChecks = trialCase.check.evidence ?? [];
+      if (evidenceChecks.length > 0) {
+        const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+        const evRes = await checkTrustedTrialEvidence(ctx, artifacts, task.id, evidenceChecks);
+        if (!evRes.passed) failures.push(...evRes.failures);
+      }
+      const deterministicPassed = failures.length === 0;
+      const scorerResult = await evaluateScorerWithBudget(
+        ctx,
+        trialCase.id,
+        slot.agentDefId,
+        trialCase.input.prompt,
+        outcome.output ?? '',
+        slotExpect,
+        deterministicPassed,
+        runState
+      );
+      if (scorerResult && !scorerResult.passed && scorerResult.unscored !== true) {
+        failures.push(`scorer (${scorerResult.kind}): ${scorerResult.rationale}`);
+      }
+      const passed =
+        deterministicPassed &&
+        (scorerResult === undefined || scorerResult.unscored === true || scorerResult.passed);
+      return {
+        taskId: task.id,
+        ...(run !== undefined ? { runId: run.id } : {}),
+        ...armPatch,
+        outcome,
+        passed,
+        deterministicPassed,
+        ...(scorerResult !== undefined ? { scorerResult } : {}),
+        failures,
+      };
+    };
+
+    const cancelDeadlineTimerBestEffort = async (ctx: RuntimeContext, evalRunId: string): Promise<void> => {
+      const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+      if (!scheduler) return;
+      try {
+        await scheduler.cancelTimer(ctx, trialDeadlineTimerId(evalRunId));
+      } catch {
+        // Best-effort cleanup; the timer may already have fired or been cancelled.
+      }
+    };
+
+    const closeOpenTrialRun = async (
+      ctx: RuntimeContext,
+      evalRunId: string,
+      haltCode: string,
+      finalState: Extract<EvalRunState, 'completed' | 'cancelled'>
+    ): Promise<EvalRunReport | undefined> => {
+      const store = handles.storeFor(ctx);
+      const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+      for (let attempt = 1; ; attempt++) {
+        const runDoc = await store.get<StoredTrialRun>(RUNS, evalRunId);
+        if (!runDoc) return undefined;
+        if (runDoc.data.state !== 'running' || !runDoc.data._trial) {
+          return stripTrialInternal(runDoc.data);
+        }
+        const trialState: TrialRunInternalState = {
+          ...runDoc.data._trial,
+          slots: runDoc.data._trial.slots.map((s) => ({ ...s })),
+        };
+        const casesById = new Map(trialState.cases.map((c) => [c.id, c]));
+        for (const slot of trialState.slots) {
+          if (slot.result !== undefined) continue;
+          const trialCase = casesById.get(slot.caseId);
+          if (!trialCase) continue;
+          let task = await tasks.getTask(ctx, slot.taskId);
+          if (task && !isTerminalTaskStatus(task.status)) {
+            try {
+              task = await tasks.transitionTask(ctx, task.id, 'halted', {
+                haltCode,
+                haltReason:
+                  haltCode === CODE_EVAL_TRIAL_CANCELLED
+                    ? `Trial run "${evalRunId}" was cancelled.`
+                    : `Trial run "${evalRunId}" exceeded its deadline.`,
+              });
+            } catch {
+              // Task transitioned concurrently; re-read its final state.
+              task = await tasks.getTask(ctx, slot.taskId);
+            }
+          }
+          slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState);
+        }
+        const finishedAt = ctx.nowIso();
+        const { report, payload } = finalizeTrialRun(
+          { ...runDoc.data, _trial: trialState },
+          finalState,
+          finishedAt
+        );
+        const suiteDoc = await store.get<StoredSuite>(SUITES, runDoc.data.suite);
+        const writes: Array<{
+          kind: 'put';
+          collection: string;
+          id: string;
+          data: Record<string, unknown>;
+          expectedVersion: number;
+        }> = [
+          {
+            kind: 'put',
+            collection: RUNS,
+            id: evalRunId,
+            data: report as unknown as Record<string, unknown>,
+            expectedVersion: runDoc.version,
+          },
+        ];
+        if (suiteDoc) {
+          const nextSuite: StoredSuite = {
+            ...suiteDoc.data,
+            lastRun: {
+              id: evalRunId,
+              passRate: report.passRate,
+              passAllRate: report.passAllRate,
+              regressed: report.regressed,
+              fixed: report.fixed,
+              finishedAt: report.finishedAt,
+            },
+          };
+          writes.push({
+            kind: 'put',
+            collection: SUITES,
+            id: runDoc.data.suite,
+            data: nextSuite as unknown as Record<string, unknown>,
+            expectedVersion: suiteDoc.version,
+          });
+        }
+        try {
+          await store.commit({
+            writes,
+            events: [{ type: EVENT_EVAL_COMPLETED, source: EVALS_KIT.id, traceId: ctx.traceId, payload }],
+          });
+          await cancelDeadlineTimerBestEffort(ctx, evalRunId);
+          return report;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
 
     const port: EvalsPort = {
       captureCase,
@@ -676,15 +1029,130 @@ export const evalsKit: KitDefinition = {
 
       listCases,
 
+      listTrialCases,
+
+      async createTrialCase(ctx, suite, input: CreateTrialCaseInput): Promise<TrialCase> {
+        if (!SUITE_NAME.test(suite)) {
+          throw new Error(`Suite name "${suite}" must be 1-64 letters, digits, ".", "_" or "-".`);
+        }
+        if (!captureAllows(captureOf(ctx), 'content')) {
+          throw codedError(
+            EVAL_CAPTURE_NOT_ALLOWED,
+            `Trial case in suite "${suite}" may not be created: capture is "${captureOf(ctx)}", and cases keep prompts and expectations (content).`
+          );
+        }
+        if (typeof input.name !== 'string' || input.name.trim().length === 0 || input.name.length > 200) {
+          throw new Error('Trial case name must be a non-empty string up to 200 characters.');
+        }
+        if (!input.input || typeof input.input.prompt !== 'string' || input.input.prompt.trim().length === 0) {
+          throw new Error('Trial case input.prompt must be a non-empty string.');
+        }
+        if (!input.check || (input.check.expect === undefined && (!input.check.evidence || input.check.evidence.length === 0))) {
+          throw new Error('Trial case check must include at least one of expect or evidence.');
+        }
+        if (input.check.evidence !== undefined && input.check.evidence.length > 0) {
+          validateEvidenceFieldChecks(input.check.evidence);
+          if (!handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
+            throw codedError(
+              CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
+              'Trial case with evidence checks requires an artifacts provider to be bound.'
+            );
+          }
+        }
+        await handles.getPort<SecretsPort>(SECRETS_PORT)?.warmTenant?.(ctx);
+        const redactedInput: TrialCase['input'] = {
+          prompt: redactValue(ctx, input.input.prompt),
+          ...(input.input.contextItems !== undefined
+            ? { contextItems: redactValue(ctx, input.input.contextItems) }
+            : {}),
+          ...(input.input.procedureInput !== undefined
+            ? { procedureInput: redactValue(ctx, input.input.procedureInput) }
+            : {}),
+          ...(input.input.outputSchema !== undefined ? { outputSchema: input.input.outputSchema } : {}),
+        };
+        const redactedCheck: TrialCase['check'] = {
+          ...(input.check.expect !== undefined ? { expect: redactValue(ctx, input.check.expect) } : {}),
+          ...(input.check.evidence !== undefined && input.check.evidence.length > 0
+            ? { evidence: input.check.evidence.map((c) => ({ path: c.path, equals: c.equals })) }
+            : {}),
+        };
+        const redactedName = redactValue(ctx, input.name.trim());
+        const store = handles.storeFor(ctx);
+        for (let attempt = 1; ; attempt++) {
+          const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
+          if (suiteDoc && resolvedSuiteKind(suiteDoc.data) !== 'trial') {
+            throw codedError(
+              CODE_EVAL_SUITE_NOT_TRIAL,
+              `Suite "${suite}" is a replay suite and cannot hold trial cases.`
+            );
+          }
+          const current: StoredSuite = suiteDoc?.data ?? {
+            kind: SUITE_KIND,
+            suiteKind: 'trial',
+            suite,
+            cases: 0,
+            baselinePassed: 0,
+            createdAt: ctx.nowIso(),
+          };
+          const seq = current.cases + 1;
+          const id = `tcase:${suite}:${seq}`;
+          const trialCase: TrialCase = {
+            id,
+            suite,
+            seq,
+            name: redactedName,
+            input: redactedInput,
+            check: redactedCheck,
+            createdAt: ctx.nowIso(),
+            ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+          };
+          const nextSuite: StoredSuite = { ...current, cases: seq };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: TRIAL_CASES,
+                  id,
+                  data: trialCase as unknown as Record<string, unknown>,
+                  expectedVersion: 0,
+                },
+                {
+                  kind: 'put',
+                  collection: SUITES,
+                  id: suite,
+                  data: nextSuite as unknown as Record<string, unknown>,
+                  expectedVersion: suiteDoc?.version ?? 0,
+                },
+              ],
+            });
+            return trialCase;
+          } catch (err) {
+            if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+          }
+        }
+      },
+
       async configureSuite(ctx, suite, input: ConfigureSuiteInput) {
         if (!SUITE_NAME.test(suite)) {
           throw new Error(`Suite name "${suite}" must be 1-64 letters, digits, ".", "_" or "-".`);
         }
+        if (input.kind !== undefined && input.kind !== 'replay' && input.kind !== 'trial') {
+          throw new Error(`Suite kind must be "replay" or "trial", got "${String(input.kind)}".`);
+        }
         const store = handles.storeFor(ctx);
         for (let attempt = 1; ; attempt++) {
           const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
+          if (suiteDoc && input.kind !== undefined && resolvedSuiteKind(suiteDoc.data) !== input.kind) {
+            const existingKind = resolvedSuiteKind(suiteDoc.data);
+            throw codedError(
+              existingKind === 'trial' ? CODE_EVAL_SUITE_IS_TRIAL : CODE_EVAL_SUITE_NOT_TRIAL,
+              `Suite "${suite}" is already a "${existingKind}" suite and cannot be changed to "${input.kind}".`
+            );
+          }
           const current: StoredSuite = suiteDoc?.data ?? {
             kind: SUITE_KIND,
+            ...(input.kind !== undefined ? { suiteKind: input.kind } : {}),
             suite,
             cases: 0,
             baselinePassed: 0,
@@ -725,6 +1193,10 @@ export const evalsKit: KitDefinition = {
       },
 
       async previewSuiteCost(ctx, suite, options = {}): Promise<EvalCostPreview> {
+        const suiteDoc = await handles.storeFor(ctx).get<StoredSuite>(SUITES, suite);
+        if (suiteDoc && resolvedSuiteKind(suiteDoc.data) === 'trial') {
+          throw codedError(CODE_EVAL_SUITE_IS_TRIAL, `Suite "${suite}" is a trial suite; previewSuiteCost applies only to replay suites.`);
+        }
         const cases = await listCases(ctx, suite);
         if (cases.length === 0) throw new Error(`Suite "${suite}" has no cases.`);
         const rawRepeats = options.repeats ?? 1;
@@ -827,6 +1299,13 @@ export const evalsKit: KitDefinition = {
       },
 
       async runSuite(ctx, suite, options = {}) {
+        const suiteDocCheck = await handles.storeFor(ctx).get<StoredSuite>(SUITES, suite);
+        if (suiteDocCheck && resolvedSuiteKind(suiteDocCheck.data) === 'trial') {
+          throw codedError(
+            CODE_EVAL_SUITE_IS_TRIAL,
+            `Suite "${suite}" is a trial suite; use startTrialRun instead of runSuite.`
+          );
+        }
         const cases = await listCases(ctx, suite);
         if (cases.length === 0) throw new Error(`Suite "${suite}" has no cases.`);
         const rawRepeats = options.repeats ?? 1;
@@ -1007,8 +1486,246 @@ export const evalsKit: KitDefinition = {
         }
       },
 
+      async startTrialRun(ctx, suite, options: StartTrialRunOptions): Promise<EvalRunReport> {
+        if ((ctx.mode ?? 'live') !== 'live') {
+          throw codedError(
+            EVAL_TRIAL_LIVE_ONLY,
+            `startTrialRun requires live execution mode, got "${ctx.mode}".`
+          );
+        }
+        const store = handles.storeFor(ctx);
+        const suiteDoc = await store.get<StoredSuite>(SUITES, suite);
+        if (!suiteDoc || resolvedSuiteKind(suiteDoc.data) !== 'trial') {
+          throw codedError(
+            CODE_EVAL_SUITE_NOT_TRIAL,
+            `Suite "${suite}" is not a trial suite.`
+          );
+        }
+        const cases = await listTrialCases(ctx, suite);
+        if (cases.length === 0) {
+          throw new Error(`Trial suite "${suite}" has no cases.`);
+        }
+        const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
+        const maxCostUsd = options.limits?.maxCostUsd;
+        if (!budget || typeof maxCostUsd !== 'number' || !Number.isFinite(maxCostUsd) || maxCostUsd <= 0) {
+          throw codedError(
+            CODE_EVAL_TRIAL_BUDGET_REQUIRED,
+            'startTrialRun requires a bound budget provider and a positive finite limits.maxCostUsd.'
+          );
+        }
+        if (
+          options.limits.maxTokens !== undefined &&
+          (typeof options.limits.maxTokens !== 'number' ||
+            !Number.isInteger(options.limits.maxTokens) ||
+            options.limits.maxTokens <= 0)
+        ) {
+          throw new Error(`startTrialRun limits.maxTokens must be a positive integer, got ${options.limits.maxTokens}.`);
+        }
+        if (
+          options.limits.maxSteps !== undefined &&
+          (typeof options.limits.maxSteps !== 'number' ||
+            !Number.isInteger(options.limits.maxSteps) ||
+            options.limits.maxSteps <= 0)
+        ) {
+          throw new Error(`startTrialRun limits.maxSteps must be a positive integer, got ${options.limits.maxSteps}.`);
+        }
+        if (cases.some((c) => (c.check.evidence?.length ?? 0) > 0) && !handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
+          throw codedError(
+            CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
+            `Trial suite "${suite}" contains evidence checks, which require a bound artifacts provider.`
+          );
+        }
+        if (options.pairWith === undefined) {
+          const ratioCase = cases.find(
+            (c) =>
+              c.check.expect?.maxCostRatio !== undefined || c.check.expect?.maxTokenRatio !== undefined
+          );
+          if (ratioCase) {
+            throw new Error(
+              `Trial case "${ratioCase.id}" specifies maxCostRatio/maxTokenRatio, which requires pairWith.`
+            );
+          }
+        }
+        const rawRepeats = options.repeats ?? 1;
+        if (typeof rawRepeats !== 'number' || !Number.isFinite(rawRepeats) || rawRepeats < 1) {
+          throw new Error(`startTrialRun repeats must be a positive finite number, got ${rawRepeats}.`);
+        }
+        const repeats = Math.min(Math.max(1, Math.floor(rawRepeats)), maxRepeats);
+        const rawDeadlineMs = options.deadlineMs ?? trialDeadlineMs;
+        if (typeof rawDeadlineMs !== 'number' || !Number.isFinite(rawDeadlineMs) || rawDeadlineMs < 1000) {
+          throw new Error(`startTrialRun deadlineMs must be >= 1000, got ${rawDeadlineMs}.`);
+        }
+        const deadlineMs = Math.floor(rawDeadlineMs);
+        const ratioThreshold = options.costIncreaseThresholdRatio ?? costRegressionRatio;
+        if (typeof ratioThreshold !== 'number' || !Number.isFinite(ratioThreshold) || ratioThreshold < 1) {
+          throw new Error(`costIncreaseThresholdRatio must be >= 1, got ${ratioThreshold}.`);
+        }
+
+        const evalRunId = ctx.nextId('evalrun');
+        const budgetScopeId = `eval:${evalRunId}`;
+        const startedMs = ctx.nowMs();
+        const startedAt = ctx.nowIso();
+        const deadlineAt = new Date(startedMs + deadlineMs).toISOString();
+        const paired = options.pairWith !== undefined;
+        const slots: TrialSlot[] = [];
+        for (const trialCase of cases) {
+          for (let attempt = 1; attempt <= repeats; attempt++) {
+            slots.push({
+              caseId: trialCase.id,
+              attempt,
+              arm: 'candidate',
+              taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'candidate'])}`,
+              ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+            });
+            if (paired) {
+              slots.push({
+                caseId: trialCase.id,
+                attempt,
+                arm: 'baseline',
+                taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'baseline'])}`,
+                agentDefId: options.pairWith!,
+              });
+            }
+          }
+        }
+
+        const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+        const casesById = new Map(cases.map((c) => [c.id, c]));
+        // Validate every task input before mutating the budget ledger or run document.
+        for (const slot of slots) {
+          const trialCase = casesById.get(slot.caseId)!;
+          await tasks.checkCreateTask(ctx, {
+            id: slot.taskId,
+            prompt: trialCase.input.prompt,
+            ...(trialCase.input.contextItems !== undefined ? { contextItems: trialCase.input.contextItems } : {}),
+            ...(trialCase.input.procedureInput !== undefined
+              ? { procedureInput: trialCase.input.procedureInput }
+              : {}),
+            ...(trialCase.input.outputSchema !== undefined ? { outputSchema: trialCase.input.outputSchema } : {}),
+            workerRole: trialRole,
+            scopeId: budgetScopeId,
+            ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
+            evalTrial: {
+              evalRunId,
+              caseId: trialCase.id,
+              attempt: slot.attempt,
+              ...(paired ? { arm: slot.arm } : {}),
+            },
+          });
+        }
+
+        await budget.setScopeBudget(ctx, budgetScopeId, {
+          maxCostUsd,
+          ...(options.limits.maxTokens !== undefined ? { maxTokens: options.limits.maxTokens } : {}),
+          ...(options.limits.maxSteps !== undefined ? { maxSteps: options.limits.maxSteps } : {}),
+        });
+
+        const initialDoc: StoredTrialRun = {
+          id: evalRunId,
+          suite,
+          state: 'running',
+          trial: true,
+          repeats,
+          startedAt,
+          finishedAt: startedAt,
+          deadlineAt,
+          budgetScopeId,
+          budgetBound: false,
+          ...(options.pairWith !== undefined ? { baselineAgentDefId: options.pairWith } : {}),
+          cases: [],
+          passRate: 0,
+          passAllRate: 0,
+          fixed: 0,
+          regressed: 0,
+          ...(suiteDoc.data.heldOut === true ? { heldOut: true } : {}),
+          ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          _trial: {
+            cases,
+            slots,
+            keepContent: captureAllows(captureOf(ctx), 'content'),
+            ratioThreshold,
+            paired,
+            ...(options.maxJudgeCostUsd !== undefined ? { maxJudgeCostUsd: options.maxJudgeCostUsd } : {}),
+            judgeCallsUsed: 0,
+            judgeCostUsed: 0,
+            maxJudgeCallCostSeen: 0,
+            judgeSkippedCooldown: 0,
+          },
+        };
+
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: RUNS,
+              id: evalRunId,
+              data: initialDoc as unknown as Record<string, unknown>,
+              expectedVersion: 0,
+            },
+          ],
+        });
+
+        const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+        if (scheduler) {
+          await scheduler.scheduleTimer(ctx, {
+            id: trialDeadlineTimerId(evalRunId),
+            dueAtMs: startedMs + deadlineMs,
+            purpose: trialDeadlineTimerId(evalRunId),
+          });
+        }
+
+        for (const slot of slots) {
+          const trialCase = casesById.get(slot.caseId)!;
+          try {
+            await tasks.createTask(ctx, {
+              id: slot.taskId,
+              prompt: trialCase.input.prompt,
+              ...(trialCase.input.contextItems !== undefined
+                ? { contextItems: trialCase.input.contextItems }
+                : {}),
+              ...(trialCase.input.procedureInput !== undefined
+                ? { procedureInput: trialCase.input.procedureInput }
+                : {}),
+              ...(trialCase.input.outputSchema !== undefined
+                ? { outputSchema: trialCase.input.outputSchema }
+                : {}),
+              workerRole: trialRole,
+              scopeId: budgetScopeId,
+              ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
+              evalTrial: {
+                evalRunId,
+                caseId: trialCase.id,
+                attempt: slot.attempt,
+                ...(paired ? { arm: slot.arm } : {}),
+              },
+            });
+          } catch (err) {
+            if (!isCasConflict(err)) throw err;
+          }
+        }
+
+        return stripTrialInternal(initialDoc);
+      },
+
+      async cancelTrialRun(ctx, evalRunId): Promise<EvalRunReport> {
+        const closed = await closeOpenTrialRun(ctx, evalRunId, CODE_EVAL_TRIAL_CANCELLED, 'cancelled');
+        if (!closed) {
+          throw codedError(RUN_NOT_FOUND, `No eval run found with id "${evalRunId}".`);
+        }
+        return closed;
+      },
+
       async getReport(ctx, evalRunId) {
-        return (await handles.storeFor(ctx).get<EvalRunReport>(RUNS, evalRunId))?.data;
+        const doc = (await handles.storeFor(ctx).get<StoredTrialRun>(RUNS, evalRunId))?.data;
+        if (!doc) return undefined;
+        if (
+          doc.state === 'running' &&
+          doc.deadlineAt !== undefined &&
+          ctx.nowMs() >= Date.parse(doc.deadlineAt)
+        ) {
+          return closeOpenTrialRun(ctx, evalRunId, CODE_EVAL_TRIAL_DEADLINE, 'completed');
+        }
+        return stripTrialInternal(doc);
       },
 
       async pruneRecordings(ctx, options = {}) {
@@ -1077,9 +1794,10 @@ export const evalsKit: KitDefinition = {
               const args = redactValue(ctx, input.args);
               const reason = redact(ctx, err instanceof Error ? err.message : String(err));
               const seen = await asModelSees(ctx, input, { status: 'error', code: 'TOOL_EXECUTION_ERROR', reason, untrusted: true });
+              const callIdPatch = input.callId !== undefined ? { callId: input.callId } : {};
               return seen === undefined
-                ? { toolName: input.toolName, args, status: 'filtered' }
-                : { toolName: input.toolName, args, status: 'error', reason: typeof seen.reason === 'string' ? seen.reason : reason };
+                ? { ...callIdPatch, toolName: input.toolName, args, status: 'filtered' }
+                : { ...callIdPatch, toolName: input.toolName, args, status: 'error', reason: typeof seen.reason === 'string' ? seen.reason : reason };
             });
             throw err;
           }
@@ -1094,9 +1812,11 @@ export const evalsKit: KitDefinition = {
               ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
               untrusted: raw?.untrusted !== false,
             });
+            const callIdPatch = input.callId !== undefined ? { callId: input.callId } : {};
             return seen === undefined
-              ? { toolName: input.toolName, args, status: 'filtered' }
+              ? { ...callIdPatch, toolName: input.toolName, args, status: 'filtered' }
               : {
+                  ...callIdPatch,
                   toolName: input.toolName,
                   args,
                   status: 'ok',
@@ -1195,15 +1915,16 @@ export const evalsKit: KitDefinition = {
           const p = (ev.payload ?? {}) as Partial<FeedbackRecordedPayload>;
           if (p.rating !== 'down' || p.runId === undefined) return;
           if (p.source === 'scorer' && !autoCaptureScorerFeedback) return;
-          // Held-out suites must never be polluted by continuous auto-capture from production feedback.
+          // Held-out and trial suites must never be polluted by continuous auto-capture from production feedback.
           const targetSuite = await handles.storeFor(ctx).get<StoredSuite>(SUITES, autoCaptureSuite);
-          if (targetSuite?.data.heldOut === true) return;
+          if (targetSuite?.data.heldOut === true || resolvedSuiteKind(targetSuite?.data) === 'trial') return;
           try {
             // A run rated down may still have completed: the answer a person rejected must not come
             // back, so the recorded baseline fails its own case and a replay passes only by changing it.
             const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
             const run = await tasks.getRun(ctx, p.runId);
             const task = run ? await tasks.getTask(ctx, run.taskId) : undefined;
+            if (task?.evalTrial !== undefined) return;
             const rejected =
               task?.output !== undefined && task.output.trim() !== ''
                 ? task.output
@@ -1242,11 +1963,142 @@ export const evalsKit: KitDefinition = {
               code !== CASE_EXISTS &&
               code !== RUN_NOT_FOUND &&
               code !== EVAL_CAPTURE_NOT_ALLOWED &&
-              code !== SUITE_HELD_OUT_MISMATCH
+              code !== SUITE_HELD_OUT_MISMATCH &&
+              code !== CODE_EVAL_TRIAL_NOT_CAPTURABLE &&
+              code !== CODE_EVAL_SUITE_IS_TRIAL
             ) {
               throw err;
             }
           }
+        },
+
+        /** Scores terminal trial tasks and halts trials parked on human approval/dispute waits. */
+        [EVENT_TASK_CHANGED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
+          if (!p.evalRunId || !p.taskId || !p.status) return;
+          const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+          const store = handles.storeFor(ctx);
+
+          if (p.status === 'waiting') {
+            const task = await tasks.getTask(ctx, p.taskId);
+            if (
+              task?.evalTrial?.evalRunId === p.evalRunId &&
+              task.status === 'waiting' &&
+              (task.waitingFor?.kind === 'approval' || task.waitingFor?.kind === 'dispute')
+            ) {
+              try {
+                await tasks.transitionTask(ctx, task.id, 'halted', {
+                  haltCode: CODE_EVAL_TRIAL_PARKED,
+                  haltReason: `Trial parked waiting on ${task.waitingFor.kind} (${task.waitingFor.ref}).`,
+                });
+              } catch {
+                // Task already moved out of waiting concurrently.
+              }
+            }
+            return;
+          }
+
+          if (!isTerminalTaskStatus(p.status)) return;
+
+          for (let attempt = 1; ; attempt++) {
+            const runDoc = await store.get<StoredTrialRun>(RUNS, p.evalRunId);
+            if (!runDoc || runDoc.data.state !== 'running' || !runDoc.data._trial) return;
+            const trialState: TrialRunInternalState = {
+              ...runDoc.data._trial,
+              slots: runDoc.data._trial.slots.map((s) => ({ ...s })),
+            };
+            const slot = trialState.slots.find((s) => s.taskId === p.taskId);
+            if (!slot || slot.result !== undefined) return;
+            const trialCase = trialState.cases.find((c) => c.id === slot.caseId);
+            if (!trialCase) return;
+
+            const task = await tasks.getTask(ctx, p.taskId);
+            slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState);
+
+            const allDone = trialState.slots.every((s) => s.result !== undefined);
+            if (!allDone) {
+              const updated: StoredTrialRun = { ...runDoc.data, _trial: trialState };
+              try {
+                await store.commit({
+                  writes: [
+                    {
+                      kind: 'put',
+                      collection: RUNS,
+                      id: p.evalRunId,
+                      data: updated as unknown as Record<string, unknown>,
+                      expectedVersion: runDoc.version,
+                    },
+                  ],
+                });
+                return;
+              } catch (err) {
+                if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+                continue;
+              }
+            }
+
+            const finishedAt = ctx.nowIso();
+            const { report, payload } = finalizeTrialRun(
+              { ...runDoc.data, _trial: trialState },
+              'completed',
+              finishedAt
+            );
+            const suiteDoc = await store.get<StoredSuite>(SUITES, runDoc.data.suite);
+            const writes: Array<{
+              kind: 'put';
+              collection: string;
+              id: string;
+              data: Record<string, unknown>;
+              expectedVersion: number;
+            }> = [
+              {
+                kind: 'put',
+                collection: RUNS,
+                id: p.evalRunId,
+                data: report as unknown as Record<string, unknown>,
+                expectedVersion: runDoc.version,
+              },
+            ];
+            if (suiteDoc) {
+              const nextSuite: StoredSuite = {
+                ...suiteDoc.data,
+                lastRun: {
+                  id: p.evalRunId,
+                  passRate: report.passRate,
+                  passAllRate: report.passAllRate,
+                  regressed: report.regressed,
+                  fixed: report.fixed,
+                  finishedAt: report.finishedAt,
+                },
+              };
+              writes.push({
+                kind: 'put',
+                collection: SUITES,
+                id: runDoc.data.suite,
+                data: nextSuite as unknown as Record<string, unknown>,
+                expectedVersion: suiteDoc.version,
+              });
+            }
+            try {
+              await store.commit({
+                writes,
+                events: [{ type: EVENT_EVAL_COMPLETED, source: EVALS_KIT.id, traceId: ctx.traceId, payload }],
+              });
+              await cancelDeadlineTimerBestEffort(ctx, p.evalRunId);
+              return;
+            } catch (err) {
+              if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+            }
+          }
+        },
+
+        /** Closes an in-flight trial run when its scheduled deadline timer fires. */
+        [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
+          const p = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
+          if (p.kind !== TIMER_SIGNAL_KIND || typeof p.ref !== 'string') return;
+          const evalRunId = evalRunIdFromDeadlineTimer(p.ref);
+          if (!evalRunId) return;
+          await closeOpenTrialRun(ctx, evalRunId, CODE_EVAL_TRIAL_DEADLINE, 'completed');
         },
       },
     };
