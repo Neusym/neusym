@@ -57,6 +57,20 @@ With `worker-pool` loaded (the demo workspace loads it, with `grants.contextIssu
 
 Options for these commands: `--tenant <id>` (default `default`), `--capture none|metadata|content` (what may be kept of the work the command starts; it only lowers what `workspace.json` `observe` allows), and `--model-turns <file.json>` (a JSON array of turns for a scripted model engine, for offline runs and demos).
 
+## Package Verification (`nsym lock`)
+
+`nsym lock <dir> [--write]` prints the workspace's package digest lock (`PackageDigestLock` JSON): one deterministic digest over every file of each kit, selected engine, contract dependency and pack connector the workspace would load. It reads manifests and files only and imports no package code. `--write` also writes it to `<dir>/nsym.lock.json`.
+
+With a lock in place, every command (`plan` included) checks each package against it before importing it. A package missing from the lock is refused with `PACKAGE_NOT_IN_LOCK`, one whose files changed with `PACKAGE_DIGEST_MISMATCH`, and no code of a refused package runs. Re-run `nsym lock --write` after an intended upgrade.
+
+| Environment variable | Effect |
+|---|---|
+| `NSYM_PACKAGE_LOCK` | Path to the lock file to verify against. Unset: no digest check. |
+| `NSYM_SUPPLY_CHAIN_REGISTRY` | When the workspace loads `supply-chain@1`, the registry name passed to its `checkInstall` for each pack connector. |
+| `NSYM_SUPPLY_CHAIN_TENANT_ID` | The tenant whose vetting records `checkInstall` reads (default `default`). |
+
+The programmatic options `packageLockPath`, `supplyChainRegistry` and `supplyChainTenantId` of `openWorkspace` take precedence over these variables.
+
 ## Exports & Boundaries
 
 - Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs` and the span renderers (`renderSpanTree`, `describeSpan`) from `@nsym/cli`.

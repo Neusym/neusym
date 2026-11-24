@@ -663,7 +663,7 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
     assert.match(rendered, /det 100% · scored 90% · cost \$0\.0010 -> \$0\.0050 \(5x\)/);
   });
 
-  it('vets pack connectors under platform tenant default even with --tenant tenant-b', async () => {
+  it('vets pack connectors under platform tenant default even with --tenant tenant-b, and supports nsym lock', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'nsym-cli-sc-lock-'));
     try {
       const connDir = join(wsDir, 'cli-conn');
@@ -731,14 +731,37 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
         await bootstrap.close();
       }
 
-      // Attach the pack and boot with `--tenant tenant-b`: the connector vetted under "default" boots cleanly
+      // Attach pack and generate nsym.lock.json via `nsym lock --write`
       writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWs, packs: ['./pack.json'] }));
-      const tenantB = await openWorkspace(wsDir, { fallbackRoot: repoRoot, tenantId: 'tenant-b' });
+      const lockRes = await runCli(['lock', wsDir, '--write'], repoRoot);
+      assert.equal(lockRes.exitCode, 0);
+      const lockPath = join(wsDir, 'nsym.lock.json');
+      const lockJson = JSON.parse(readFileSync(lockPath, 'utf8')) as { packages: Record<string, string> };
+      assert.ok(lockJson.packages['@nsym/kit-tasks@0.1.0']);
+      assert.ok(lockJson.packages['@nsym/contract-tasks@0.1.0']);
+      assert.ok(lockJson.packages['cli-conn@1.0.0']);
+
+      // Boot with `--tenant tenant-b` and the digest lock: connector vetted under "default" boots cleanly
+      const tenantB = await openWorkspace(wsDir, {
+        fallbackRoot: repoRoot,
+        tenantId: 'tenant-b',
+        packageLockPath: lockPath,
+      });
       try {
         assert.equal(tenantB.tenantId, 'tenant-b');
       } finally {
         await tenantB.close();
       }
+
+      // `nsym plan` with the digest lock also passes, and fails if a contract is removed from the lock
+      const planOk = await runCli(['plan', wsDir], repoRoot, { packageLockPath: lockPath });
+      assert.equal(planOk.exitCode, 0);
+      delete lockJson.packages['@nsym/contract-tasks@0.1.0'];
+      writeFileSync(lockPath, JSON.stringify(lockJson, null, 2));
+      await assert.rejects(
+        runCli(['plan', wsDir], repoRoot, { packageLockPath: lockPath }),
+        (err: unknown) => (err as { code?: unknown }).code === 'PACKAGE_NOT_IN_LOCK'
+      );
     } finally {
       rmSync(wsDir, { recursive: true, force: true });
     }

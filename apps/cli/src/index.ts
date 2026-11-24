@@ -1,12 +1,15 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { planWorkspace } from '@nsym/kernel';
 import {
+  composePackageVerifiers,
+  computeWorkspaceDigestLock,
+  createDigestLockVerifier,
   loadEngineManifestByPackage,
   loadKitManifestByPackage,
   loadProfileBySpec,
@@ -14,6 +17,7 @@ import {
   loadWorkspaceContracts,
   mergeProfileBinding,
   planWorkspacePacks,
+  readPackageDigestLock,
   resolvePackageEntry,
   selectNeededEnginePorts,
   type VerifyPackageFn,
@@ -40,6 +44,8 @@ export interface WorkspacePlanSummary {
 
 export interface PlanWorkspaceDirOptions {
   readonly verifyPackage?: VerifyPackageFn;
+  readonly packageLockPath?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 /**
@@ -56,7 +62,10 @@ export async function planWorkspaceDir(
 ): Promise<WorkspacePlanSummary> {
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
-  const packageVerifier = options.verifyPackage;
+  const env = options.env ?? process.env;
+  const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
+  const lockVerifier = lockPath ? createDigestLockVerifier(readPackageDigestLock(resolve(lockPath))) : undefined;
+  const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
 
   const ws = loadWorkspaceConfig(wsDir);
   // Validate workspace `observe` settings at plan time (same rules as Kernel boot).
@@ -167,6 +176,7 @@ export async function planWorkspaceDir(
 export const USAGE = [
   'Usage:',
   '  nsym plan <dir>',
+  '  nsym lock <dir> [--write]',
   '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--full] [--json]',
   '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
   '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model] [--shadow] [--json]',
@@ -252,6 +262,8 @@ export async function runCli(
     const dir = afterCmd[0] ?? '.';
     const summary = await planWorkspaceDir(dir, fallbackRoot, {
       ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+      ...(options.packageLockPath ? { packageLockPath: options.packageLockPath } : {}),
+      ...(options.env ? { env: options.env } : {}),
     });
     const out = JSON.stringify(
       {
@@ -264,6 +276,23 @@ export async function runCli(
       null,
       2
     );
+    return { exitCode: 0, stdout: out };
+  }
+  if (cmd === 'lock') {
+    const write = afterCmd.includes('--write');
+    const positional = afterCmd.filter((a) => a !== '--write');
+    const dir = positional[0] ?? '.';
+    const wsDir = resolve(dir);
+    const lock = computeWorkspaceDigestLock({
+      workspaceDir: wsDir,
+      levelPolicy: PLATFORM_LEVEL_POLICY,
+      fallbackDirs: fallbackRoot ? [resolve(fallbackRoot)] : [],
+      extraPorts: ['identity'],
+    });
+    const out = JSON.stringify(lock, null, 2);
+    if (write) {
+      writeFileSync(join(wsDir, 'nsym.lock.json'), out + '\n', 'utf8');
+    }
     return { exitCode: 0, stdout: out };
   }
   if (cmd === undefined || !SESSION_COMMANDS.has(cmd)) {

@@ -11,11 +11,13 @@ import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-leve
 import { bootKernel, type DeliveryIssue, type Kernel } from '@nsym/kernel';
 import {
   composePackageVerifiers,
+  createDigestLockVerifier,
   loadEnginesFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
+  readPackageDigestLock,
   type VerifyPackageFn,
 } from '@nsym/loader';
 import {
@@ -65,6 +67,8 @@ export interface OpenWorkspaceOptions {
   capture?: CaptureLevel;
   /** Optional pre-import supply-chain verifier for kits, engines, contracts, and pack connectors. */
   verifyPackage?: VerifyPackageFn;
+  /** Path to a `PackageDigestLock` JSON file (also read from `NSYM_PACKAGE_LOCK`). */
+  packageLockPath?: string;
   /** Tenant context used when automatically verifying pack connectors via loaded `supply-chain@1` (default `'default'`). */
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
@@ -113,7 +117,9 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
-  const packageVerifier = options.verifyPackage;
+  const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
+  const lockVerifier = lockPath ? createDigestLockVerifier(readPackageDigestLock(resolve(lockPath))) : undefined;
+  const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
   const verifiedContracts = new Set<string>();
 
   const ws = loadWorkspaceConfig(wsDir);
@@ -199,7 +205,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
           registry
         )
       : undefined;
-    const connectorVerifier = composePackageVerifiers(options.verifyPackage, supplyChainVerifier);
+    const connectorVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier, supplyChainVerifier);
     const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
       workspaceDir: wsDir,
       level: kernel.plan.level,
