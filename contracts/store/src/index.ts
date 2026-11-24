@@ -929,5 +929,55 @@ export function buildStoreContractCases(createFixture: StoreContractFixtureBuild
           assert.ok(next.seq > e2[0]!.seq, `expected next seq (${next.seq}) > ${e2[0]!.seq}`);
         }),
     },
+    {
+      name: 'readEvents supports order: "desc" with limit: 1 to read the newest visible event',
+      run: () =>
+        withFixture(async ({ store }) => {
+          const c1 = await store.commit({
+            tenantId: 't1',
+            events: [
+              { type: 'a.happened', source: 'p', traceId: 'tr-1', payload: { n: 1 } },
+              { type: 'b.happened', source: 'p', traceId: 'tr-1', payload: { n: 2 } },
+            ],
+          });
+          const c2 = await store.commit({
+            tenantId: 't2',
+            events: [{ type: 'a.happened', source: 'p', traceId: 'tr-2', payload: { n: 99 } }],
+          });
+          const c3 = await store.commit({
+            tenantId: 't1',
+            events: [{ type: 'a.happened', source: 'p', traceId: 'tr-3', payload: { n: 3 } }],
+          });
+          const seq1 = c1.events[0]!.seq;
+          const seq2 = c1.events[1]!.seq;
+          const seqT2 = c2.events[0]!.seq;
+          const seq3 = c3.events[0]!.seq;
+
+          // Tenant-scoped descending read with limit: 1 returns the newest visible event for t1.
+          const newestT1 = await store.readEvents({ tenantId: 't1', order: 'desc', limit: 1 });
+          assert.equal(newestT1.length, 1);
+          assert.equal(newestT1[0]!.seq, seq3);
+
+          // Full descending order for t1 respects tenant filter and afterSeq.
+          const descAllT1 = await store.readEvents({ tenantId: 't1', order: 'desc' });
+          assert.deepEqual(
+            descAllT1.map((e) => e.seq),
+            [seq3, seq2, seq1]
+          );
+
+          const descAfterSeq1 = await store.readEvents({ tenantId: 't1', afterSeq: seq1, order: 'desc' });
+          assert.deepEqual(
+            descAfterSeq1.map((e) => e.seq),
+            [seq3, seq2]
+          );
+
+          // Tenant t2 sees only its own newest event.
+          const newestT2 = await store.readEvents({ tenantId: 't2', order: 'desc', limit: 1 });
+          assert.deepEqual(
+            newestT2.map((e) => e.seq),
+            [seqT2]
+          );
+        }),
+    },
   ];
 }
