@@ -242,6 +242,22 @@ export class SqliteQueue implements QueueEngine {
   }
 
   async listJobs<T>(queue: string, filter: ListJobsFilter = {}): Promise<readonly QueueJob<T>[]> {
+    // O(1) hot path for checking a single tenant's open job (e.g. resilience:run-lease on every step).
+    if (
+      filter.tenantId !== undefined &&
+      filter.key !== undefined &&
+      (filter.status === 'ready' || filter.status === 'leased')
+    ) {
+      const slot = await this.options.store.get<OpenSlot>(
+        QUEUE_STORE_TENANT,
+        QUEUE_OPEN_COLLECTION,
+        openSlotId(filter.tenantId, queue, filter.key)
+      );
+      if (!slot?.data.jobId) return [];
+      const doc = await this.load(slot.data.jobId);
+      if (!doc || doc.data.status !== filter.status) return [];
+      return [doc.data as QueueJob<T>];
+    }
     const docs = await this.options.store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
       index: 'by_queue',
       values: [queue],
@@ -249,7 +265,10 @@ export class SqliteQueue implements QueueEngine {
     return docs
       .map((d) => d.data)
       .filter(
-        (j) => (filter.tenantId === undefined || j.tenantId === filter.tenantId) && (filter.status === undefined || j.status === filter.status)
+        (j) =>
+          (filter.tenantId === undefined || j.tenantId === filter.tenantId) &&
+          (filter.status === undefined || j.status === filter.status) &&
+          (filter.key === undefined || j.key === filter.key)
       )
       .sort(
         (a, b) =>
