@@ -59,6 +59,11 @@
       "driver": "@nsym/engine-notifier-cli",
       "config": {},
       "secrets": {}
+    },
+    "cli-harness": {
+      "driver": "@nsym/engine-cli-harness-scripted",
+      "config": {},
+      "secrets": {}
     }
   }
 }
