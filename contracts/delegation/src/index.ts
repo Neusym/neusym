@@ -25,6 +25,15 @@ export const DELEGATION_SIGNAL_KIND = 'delegation' as const;
 export const DISPUTE_SIGNAL_KIND = 'dispute' as const;
 /** Optional tool name registered by `delegation@1` when `tools@1` is bound. */
 export const DELEGATION_DELEGATE_TOOL = 'delegation.delegate' as const;
+export const DELEGATION_START_TOOL = 'delegation.start' as const;
+export const DELEGATION_START_MANY_TOOL = 'delegation.start_many' as const;
+export const DELEGATION_AWAIT_TOOL = 'delegation.await' as const;
+/** Signal kind emitted when a delegation barrier resolves (`ref` is `DelegationBarrierRecord.id`). */
+export const DELEGATION_BARRIER_WAIT_KIND = 'delegation_barrier' as const;
+/** Halt code applied to non-terminal sibling tasks when an `any` barrier completes first. */
+export const HALT_SIBLING_RESOLVED = 'SIBLING_RESOLVED' as const;
+/** Refusal when a task attempts to await a delegation it does not own. */
+export const CODE_DELEGATION_NOT_OWNED = 'DELEGATION_NOT_OWNED' as const;
 
 export interface DelegationSpawnInput {
   readonly taskId?: string;
@@ -69,6 +78,50 @@ export interface SpawnDelegationInput {
   readonly outputSchema?: JsonSchema;
   readonly parentRunId?: string;
   readonly callId?: string;
+  readonly agentDefId?: string;
+  readonly workerRole?: string;
+  readonly procedureInput?: Readonly<Record<string, unknown>>;
+  /** Optional caller-supplied idempotency key for batching/deduplication. */
+  readonly batchKey?: string;
+}
+
+export interface SpawnBatchInput {
+  readonly parentTaskId: string;
+  /** Names the batch for its parent. The same key returns the same batch. Default: a hash of the items. */
+  readonly batchKey?: string;
+  readonly items: readonly Omit<SpawnDelegationInput, 'parentTaskId' | 'batchKey'>[];
+}
+
+export interface DelegationBatchRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly parentTaskId: string;
+  readonly batchKey: string;
+  readonly delegationIds: readonly string[];
+  readonly childTaskIds: readonly string[];
+  /** `dispatching` until every child task exists; the items are kept until then so a retry can create them. */
+  readonly status: 'dispatching' | 'dispatched';
+  readonly items?: readonly Omit<SpawnDelegationInput, 'parentTaskId' | 'batchKey'>[];
+  readonly createdAt: string;
+}
+
+export type DelegationBarrierOutcome = 'all_settled' | 'first_completed' | 'none_completed';
+
+export interface DelegationBarrierRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly parentTaskId: string;
+  readonly mode: 'all' | 'any';
+  readonly delegationIds: readonly string[];
+  readonly status: 'waiting' | 'resolved';
+  readonly outcome?: DelegationBarrierOutcome;
+  readonly createdAt: string;
+  readonly resolvedAt?: string;
+}
+
+export interface ListDelegationsOptions {
+  readonly limit?: number;
+  readonly afterId?: string;
 }
 
 export type SpawnDelegationResult =
@@ -128,8 +181,20 @@ export interface ResolveDisputeInput {
 
 export interface DelegationPort {
   spawn(ctx: RuntimeContext, input: SpawnDelegationInput): Promise<SpawnDelegationResult>;
+  spawnBatch?(
+    ctx: RuntimeContext,
+    input: SpawnBatchInput
+  ): Promise<{ readonly batch: DelegationBatchRecord; readonly delegations: readonly DelegationRecord[] }>;
+  awaitDelegations?(
+    ctx: RuntimeContext,
+    input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any' }
+  ): Promise<{ readonly barrier: DelegationBarrierRecord; readonly delegations: readonly DelegationRecord[] }>;
   getDelegation(ctx: RuntimeContext, delegationId: string): Promise<DelegationRecord | undefined>;
-  listForParent(ctx: RuntimeContext, parentTaskId: string): Promise<readonly DelegationRecord[]>;
+  listForParent(
+    ctx: RuntimeContext,
+    parentTaskId: string,
+    options?: ListDelegationsOptions
+  ): Promise<readonly DelegationRecord[]>;
   getByChildTask(ctx: RuntimeContext, childTaskId: string): Promise<DelegationRecord | undefined>;
   raiseDispute(ctx: RuntimeContext, input: RaiseDisputeInput): Promise<DisputeRecord>;
   getDispute(ctx: RuntimeContext, disputeId: string): Promise<DisputeRecord | undefined>;
