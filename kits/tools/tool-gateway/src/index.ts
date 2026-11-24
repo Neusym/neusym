@@ -119,6 +119,14 @@ function assertValidToolDefinition(tool: ToolDefinition): void {
   if (tool.idempotentByOpKey !== undefined && typeof tool.idempotentByOpKey !== 'boolean') {
     throw new Error(`Tool "${tool.name}" idempotentByOpKey must be a boolean.`);
   }
+  if (tool.parallelSafe !== undefined) {
+    if (tool.parallelSafe !== true) {
+      throw new Error(`Tool "${tool.name}" parallelSafe must be true when set.`);
+    }
+    if (tool.effect !== 'read') {
+      throw new Error(`Tool "${tool.name}" may only set parallelSafe on read-effect tools.`);
+    }
+  }
   if (typeof tool.execute !== 'function') {
     throw new Error(`Tool "${tool.name}" must implement execute().`);
   }
@@ -152,6 +160,7 @@ function describeTool(tool: ToolDefinition): ToolDescriptor {
     ...(tool.dataContract ? { dataContract: structuredClone(tool.dataContract) } : {}),
     ...(tool.credentialTarget ? { credentialTarget: tool.credentialTarget } : {}),
     ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
+    ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
   };
   return deepFreeze(descriptor);
@@ -369,6 +378,7 @@ export const toolGatewayKit: KitDefinition = {
           goalRevision: request.goalRevision,
           scopeId: request.scopeId,
           tainted: request.tainted,
+          ...(request.callId !== undefined ? { callId: request.callId } : {}),
         };
         // A commit that can read its target is authorized for the state it finds now: an approval
         // given for another state does not answer it. Run a read-only authorization precheck FIRST
