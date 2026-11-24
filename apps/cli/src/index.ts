@@ -16,6 +16,7 @@ import {
   planWorkspacePacks,
   resolvePackageEntry,
   selectNeededEnginePorts,
+  type VerifyPackageFn,
 } from '@nsym/loader';
 import {
   CAPTURE_LEVELS,
@@ -37,6 +38,10 @@ export interface WorkspacePlanSummary {
   plan: CompositionPlan;
 }
 
+export interface PlanWorkspaceDirOptions {
+  readonly verifyPackage?: VerifyPackageFn;
+}
+
 /**
  * Plans a workspace directory strictly through `@nsym/kernel` + package-name manifest resolution
  * (zero folder scanning of `kits/<section>/`, zero imports of kit or engine code, and zero kit-id
@@ -44,9 +49,14 @@ export interface WorkspacePlanSummary {
  * Contracts come from the contract packages the kits and engines depend on, port contract rules
  * included, so a new contract or rule needs no change here.
  */
-export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: string): Promise<WorkspacePlanSummary> {
+export async function planWorkspaceDir(
+  workspaceDir: string,
+  fallbackRoot?: string,
+  options: PlanWorkspaceDirOptions = {}
+): Promise<WorkspacePlanSummary> {
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
+  const packageVerifier = options.verifyPackage;
 
   const ws = loadWorkspaceConfig(wsDir);
   // Validate workspace `observe` settings at plan time (same rules as Kernel boot).
@@ -113,7 +123,13 @@ export async function planWorkspaceDir(workspaceDir: string, fallbackRoot?: stri
     }
   }
 
-  const contracts = await loadWorkspaceContracts({ kitSpecs: ws.kits, engineSpecs, fromDir: wsDir, fallbackDirs });
+  const contracts = await loadWorkspaceContracts({
+    kitSpecs: ws.kits,
+    engineSpecs,
+    fromDir: wsDir,
+    fallbackDirs,
+    ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
+  });
 
   const plan = planWorkspace({
     level: ws.level,
@@ -234,7 +250,9 @@ export async function runCli(
   const [cmd, ...afterCmd] = argv;
   if (cmd === 'plan') {
     const dir = afterCmd[0] ?? '.';
-    const summary = await planWorkspaceDir(dir, fallbackRoot);
+    const summary = await planWorkspaceDir(dir, fallbackRoot, {
+      ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    });
     const out = JSON.stringify(
       {
         profile: summary.profile,

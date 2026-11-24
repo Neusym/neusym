@@ -662,4 +662,85 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
     assert.match(rendered, /\[held-out\] · agent assistant@v2.*\[COST REGRESSION\]/);
     assert.match(rendered, /det 100% · scored 90% · cost \$0\.0010 -> \$0\.0050 \(5x\)/);
   });
+
+  it('vets pack connectors under platform tenant default even with --tenant tenant-b', async () => {
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-cli-sc-lock-'));
+    try {
+      const connDir = join(wsDir, 'cli-conn');
+      mkdirSync(connDir, { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'cli-conn',
+          version: '1.0.0',
+          requires: ['tools@1'],
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      const entryPath = join(connDir, 'index.mjs');
+      writeFileSync(
+        entryPath,
+        [
+          `export default {`,
+          `  manifest: { id: 'cli-conn', version: '1.0.0', requires: ['tools@1'], configSchema: { type: 'object', additionalProperties: false, properties: {} } },`,
+          `  create: () => [{ name: 'cli.ping', description: 'ping', effect: 'read', inputSchema: { type: 'object', properties: {} }, execute: () => ({ data: { ok: true }, untrusted: false }) }],`,
+          `};`,
+        ].join('\n')
+      );
+      writeFileSync(
+        join(wsDir, 'pack.json'),
+        JSON.stringify({
+          id: 'cli-pack',
+          version: '1.0.0',
+          minLevel: 'review',
+          needsPorts: ['tools@1'],
+          connectors: { cli: './cli-conn/index.mjs' },
+        })
+      );
+      const baseWs = {
+        level: 'review',
+        profile: 'local',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-supply-chain@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      };
+
+      // Vet the connector under platform tenant "default"
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify(baseWs));
+      const { SUPPLY_CHAIN_PORT } = await import('@nsym/contract-supply-chain');
+      const { computePackageDigest } = await import('@nsym/loader');
+      const bootstrap = await openWorkspace(wsDir, { fallbackRoot: repoRoot });
+      try {
+        const sc = bootstrap.kernel.requirePort<import('@nsym/contract-supply-chain').SupplyChainPort>(SUPPLY_CHAIN_PORT);
+        await sc.registerVetting(bootstrap.newContext({ actorId: 'admin' }), {
+          packageName: 'cli-conn',
+          version: '1.0.0',
+          digest: computePackageDigest(connDir, entryPath),
+        });
+      } finally {
+        await bootstrap.close();
+      }
+
+      // Attach the pack and boot with `--tenant tenant-b`: the connector vetted under "default" boots cleanly
+      writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWs, packs: ['./pack.json'] }));
+      const tenantB = await openWorkspace(wsDir, { fallbackRoot: repoRoot, tenantId: 'tenant-b' });
+      try {
+        assert.equal(tenantB.tenantId, 'tenant-b');
+      } finally {
+        await tenantB.close();
+      }
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });
