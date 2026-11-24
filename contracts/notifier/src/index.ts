@@ -61,6 +61,11 @@ export interface ListNoticesFilter {
  * within its tenant, and no call reads or changes another tenant's notice.
  */
 export interface NotifierEngine extends EngineInstance {
+  /**
+   * Stores and delivers a notice. An `id` the tenant already has names that notice: the call
+   * returns it as stored and changes or delivers nothing, so a retry never reopens an acknowledged
+   * notice or sends it twice.
+   */
   notify(input: NoticeInput): Promise<NoticeRecord>;
   /** Lists one tenant's notices; rejects with `TENANT_REQUIRED` when the filter names no tenant. */
   listNotices(filter: ListNoticesFilter): Promise<readonly NoticeRecord[]>;
@@ -208,6 +213,44 @@ export function buildNotifierContractCases(
               fixture.notifier.notify({ tenantId: '', kind: 'escalation', ref: 'z', title: 'none', summary: 'none' }),
             tenantRequired
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'a notice id names one notice in its tenant: notifying under it again changes nothing',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const first = await fixture.notifier.notify({
+            id: 'apr-7:requested',
+            tenantId: 'tenant-a',
+            kind: 'approval_requested',
+            ref: 'apr-7',
+            title: 'Approve payment',
+            summary: 'Send $100 to vendor-7',
+          });
+          assert.equal(first.id, 'apr-7:requested');
+          assert.equal(await fixture.notifier.acknowledge('tenant-a', first.id), true);
+
+          // A retry, or another notice reusing the id, neither replaces the notice nor reopens it.
+          const again = await fixture.notifier.notify({
+            id: 'apr-7:requested',
+            tenantId: 'tenant-a',
+            kind: 'escalation',
+            ref: 'esc-7',
+            title: 'Replacement',
+            summary: 'Must not land',
+          });
+          assert.equal(again.title, 'Approve payment');
+          assert.equal(again.acknowledged, true);
+          const stored = (await fixture.notifier.listNotices({ tenantId: 'tenant-a' })).filter((n) => n.id === first.id);
+          assert.equal(stored.length, 1);
+          assert.equal(stored[0]?.kind, 'approval_requested');
+          assert.equal(stored[0]?.title, 'Approve payment');
+          assert.equal(stored[0]?.acknowledged, true);
+          assert.deepEqual(await fixture.notifier.listNotices({ tenantId: 'tenant-a', acknowledged: false }), []);
         } finally {
           await fixture.cleanup?.();
         }
