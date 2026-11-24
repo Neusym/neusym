@@ -5,10 +5,10 @@ import { POINT_OUTPUT_RELEASE } from '@nsym/contract-tasks';
 import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
 import { buildDlpContractCases, DLP_PORT, type DlpPort } from '@nsym/contract-dlp';
-import { buildScopesContractCases, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
+import { buildScopesContractCases, SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
-import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles, type StoreSlot } from '@nsym/sdk';
 import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@nsym/testkit';
 import tenancyKit, { PLATFORM_TENANT_ID } from '../src/index.js';
 
@@ -46,6 +46,48 @@ describe('@nsym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', 
   })) {
     it(`dlp@1 contract: ${tc.name}`, () => tc.run());
   }
+
+  it('contract review #20: a kit reading scopes@1 cannot grant or revoke a scope; the host can', async () => {
+    let reader: RuntimeHandles | undefined;
+    const readerKit: KitDefinition = {
+      manifest: {
+        id: 'scope-reader',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [SCOPES_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [SCOPES_CONTRACT] },
+      create: (handles) => {
+        reader = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(tenancyKit, {
+      engineDefinitions: engines(),
+      grants: TENANCY_GRANTS,
+      extraKits: [readerKit],
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const host = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
+      await host.grantScope(ctx, { id: 'sc-1', tenantId: 't1', actorId: 'alice' });
+
+      const viaKit = reader!.requirePort<ScopesPort>(SCOPES_PORT) as Partial<ScopesPort>;
+      assert.equal(viaKit.grantScope, undefined);
+      assert.equal(viaKit.revokeScope, undefined);
+      assert.deepEqual((await viaKit.listActorScopes!(ctx, 'alice')).map((s) => [s.id, s.revoked]), [['sc-1', false]]);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('keeps DLP markers out of the platform tenant and refuses contexts the kernel did not issue', async () => {
     const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
