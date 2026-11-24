@@ -21,6 +21,9 @@ export interface TriggerRule {
   /** Exact matches on the event, by dotted path (for example `{ "payload.rating": "down" }`). */
   readonly where?: Readonly<Record<string, unknown>>;
   readonly goalId?: string;
+  readonly workerRole?: string;
+  readonly agentDefId?: string;
+  readonly procedureInput?: Readonly<Record<string, unknown>>;
 }
 
 const ENVELOPE_FIELDS = ['type', 'id', 'source', 'runId', 'taskId', 'actorId'] as const;

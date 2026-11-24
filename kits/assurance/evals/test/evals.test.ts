@@ -82,6 +82,7 @@ function createWorld() {
   };
 
   const tasksPort: TasksPort = {
+    async checkCreateTask() {},
     async createTask(ctx, input) {
       const task: TaskRecord = {
         id: ctx.nextId('task'),

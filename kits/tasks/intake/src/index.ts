@@ -15,7 +15,14 @@ import {
   type TriggerAdmitInput,
   type TriggerInput,
 } from '@nsym/contract-intake';
-import { TASKS_CONTRACT, TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import {
+  TASKS_CONTRACT,
+  TASKS_PORT,
+  isTaskCreateRefusal,
+  type CreateTaskInput,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import {
   EVENT_WILDCARD,
   StoreError,
@@ -162,14 +169,19 @@ export const intakeKit: KitDefinition = {
           return { status, code, reason };
         };
 
+        const taskInput = (taskId?: string): CreateTaskInput => ({
+          ...(taskId !== undefined ? { id: taskId } : {}),
+          prompt: trigger.prompt,
+          contextItems: stampContextItems(trigger, authenticated),
+          goalId: trigger.goalId,
+          ...(trigger.workerRole !== undefined ? { workerRole: trigger.workerRole } : {}),
+          ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
+          ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
+        });
+
         const createTaskOnce = async (taskId: string): Promise<TaskRecord> => {
           try {
-            return await tasks.createTask(ctx, {
-              id: taskId,
-              prompt: trigger.prompt,
-              contextItems: stampContextItems(trigger, authenticated),
-              goalId: trigger.goalId,
-            });
+            return await tasks.createTask(ctx, taskInput(taskId));
           } catch (err) {
             if (isCasConflict(err)) {
               const existingTask = await tasks.getTask(ctx, taskId);
@@ -182,7 +194,13 @@ export const intakeKit: KitDefinition = {
         /** Answers a duplicate delivery, creating the task first if an earlier attempt stopped short of it. */
         const deduplicated = async (record: StoredIntakeRecord): Promise<IntakeDecision> => {
           if (!(await tasks.getTask(ctx, record.taskId))) {
-            await createTaskOnce(record.taskId);
+            try {
+              await createTaskOnce(record.taskId);
+            } catch (err) {
+              // An event claimed before its input was checked: redelivering it fails the same way.
+              if (isTaskCreateRefusal(err)) return reject(err.code, err.message);
+              throw err;
+            }
           }
           return {
             status: 'deduplicated',
@@ -288,6 +306,15 @@ export const intakeKit: KitDefinition = {
           }
         }
 
+        // The task input must be creatable before the event is claimed: a refusal found after the claim
+        // would leave an accepted event with no task, failing again on every redelivery.
+        try {
+          await tasks.checkCreateTask(ctx, taskInput());
+        } catch (err) {
+          if (isTaskCreateRefusal(err)) return reject(err.code, err.message);
+          throw err;
+        }
+
         // 5. Claim the event: a create-only write of its record. Exactly one delivery wins; the task
         //    id is fixed here, before the task exists.
         const taskId = ctx.nextId('task');
@@ -388,6 +415,9 @@ export const intakeKit: KitDefinition = {
                 prompt: renderTriggerPrompt(rule, ev),
                 contextItems: [eventContextItem(rule, ev)],
                 ...(rule.goalId !== undefined ? { goalId: rule.goalId } : {}),
+                ...(rule.workerRole !== undefined ? { workerRole: rule.workerRole } : {}),
+                ...(rule.agentDefId !== undefined ? { agentDefId: rule.agentDefId } : {}),
+                ...(rule.procedureInput !== undefined ? { procedureInput: rule.procedureInput } : {}),
               },
               false
             );

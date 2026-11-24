@@ -104,6 +104,18 @@
             "goalId": {
               "type": "string",
               "minLength": 1
+            },
+            "workerRole": {
+              "type": "string",
+              "minLength": 1
+            },
+            "agentDefId": {
+              "type": "string",
+              "minLength": 1
+            },
+            "procedureInput": {
+              "type": "object",
+              "additionalProperties": true
             }
           }
         }

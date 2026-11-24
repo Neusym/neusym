@@ -46,6 +46,39 @@ export const COMPLETION_NEEDS_RECONCILIATION = 'OPERATION_OUTCOME_UNKNOWN' as co
 export const TASK_PROMPT_CONTEXT_KIND = 'prompt' as const;
 export const TASK_PROMPT_ITEM_ID_PREFIX = 'prompt:' as const;
 
+/** Allowed worker role identifiers for per-role queue routing. */
+export const WORKER_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+export const CODE_INVALID_WORKER_ROLE = 'INVALID_WORKER_ROLE' as const;
+export const CODE_WORKER_ROLE_NOT_CREATABLE = 'WORKER_ROLE_NOT_CREATABLE' as const;
+export const CODE_INVALID_PROCEDURE_INPUT = 'INVALID_PROCEDURE_INPUT' as const;
+/**
+ * `createTask` refused the rest of its input: an `outputSchema` it cannot enforce, a context item
+ * posing as the prompt, or a malformed `agentDefId`.
+ */
+export const CODE_INVALID_TASK_INPUT = 'INVALID_TASK_INPUT' as const;
+/** Largest `procedureInput`, as stable JSON, in bytes. */
+export const MAX_PROCEDURE_INPUT_BYTES = 65_536;
+/** Longest `agentDefId` `createTask` accepts. */
+export const MAX_AGENT_DEF_ID_LENGTH = 128;
+
+/**
+ * The codes `createTask` and `checkCreateTask` refuse an input with. The refusal depends only on the
+ * input and the tasks kit's configuration, so retrying the same input fails the same way: a producer
+ * that gets one should record a failure, not retry.
+ */
+export const TASK_CREATE_REFUSAL_CODES: readonly string[] = Object.freeze([
+  CODE_INVALID_WORKER_ROLE,
+  CODE_WORKER_ROLE_NOT_CREATABLE,
+  CODE_INVALID_PROCEDURE_INPUT,
+  CODE_INVALID_TASK_INPUT,
+]);
+
+/** True when `err` is a `createTask` input refusal (see `TASK_CREATE_REFUSAL_CODES`). */
+export function isTaskCreateRefusal(err: unknown): err is Error & { readonly code: string } {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && TASK_CREATE_REFUSAL_CODES.includes(code);
+}
+
 /** The extension points this contract owns. */
 export const TASKS_POINTS: readonly ExtensionPointContract[] =
   contractJson.points as readonly ExtensionPointContract[];
@@ -166,6 +199,13 @@ export interface TaskRecord {
   goalId?: string;
   scopeId?: string;
   agentDefId?: string;
+  /** The worker role that runs the task. Set once; a task never changes role. */
+  workerRole?: string;
+  /**
+   * Structured input the task's executor reads (tool arguments for a procedure, a session source
+   * for a CLI run). Plain JSON. Supplied by the creator, never by a model.
+   */
+  procedureInput?: Readonly<Record<string, unknown>>;
   activeRunId?: string;
   output?: string;
   structuredOutput?: unknown;
@@ -247,6 +287,13 @@ export interface CreateTaskInput {
   goalId?: string;
   scopeId?: string;
   agentDefId?: string;
+  /** The worker role that runs the task. Set once; a task never changes role. */
+  workerRole?: string;
+  /**
+   * Structured input the task's executor reads (tool arguments for a procedure, a session source
+   * for a CLI run). Plain JSON. Supplied by the creator, never by a model.
+   */
+  procedureInput?: Readonly<Record<string, unknown>>;
   /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
   outputSchema?: JsonSchema;
 }
@@ -300,6 +347,8 @@ export interface TaskChangedPayload {
   /** The task's goal, if it has one (with `scopeId` and `taskId`, what `budgetScopeFor` charges the task to). */
   readonly goalId?: string;
   readonly scopeId?: string;
+  /** For display only; worker-pool routes from the persisted task record. */
+  readonly workerRole?: string;
 }
 
 export interface SignalResolvedPayload {
@@ -342,6 +391,13 @@ export interface TasksPort {
    * redelivered create idempotent (contract review #21).
    */
   createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord>;
+  /**
+   * Runs every input check `createTask` runs, writing nothing, and rejects with the same coded
+   * refusal (`TASK_CREATE_REFUSAL_CODES`). Producers that write their own records before creating a
+   * task (intake, delegation, planner) call it first, so a refused input never leaves a record
+   * pointing at a task that can never exist.
+   */
+  checkCreateTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<void>;
   getTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord | undefined>;
   getRun(ctx: RuntimeContext, runId: string): Promise<RunRecord | undefined>;
   getLatestRunForTask(ctx: RuntimeContext, taskId: string): Promise<RunRecord | undefined>;
@@ -733,6 +789,69 @@ export function buildTasksContractCases(
           assert.equal(a.status, 'completed');
           assert.equal(b.output, a.output);
           assert.equal((await tasks.getLatestRunForTask(ctx, task.id))?.checkpoint.step, 0);
+        }),
+    },
+    {
+      name: 'validates and stores workerRole and procedureInput on createTask',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          const ok = await tasks.createTask(ctx, {
+            prompt: 'Routed task',
+            workerRole: 'coder.v1-a_2',
+            procedureInput: { repo: 'demo', count: 3, nested: { flag: true } },
+          });
+          assert.equal(ok.workerRole, 'coder.v1-a_2');
+          assert.deepEqual(ok.procedureInput, { repo: 'demo', count: 3, nested: { flag: true } });
+          const fetched = await tasks.getTask(ctx, ok.id);
+          assert.equal(fetched?.workerRole, 'coder.v1-a_2');
+          assert.deepEqual(fetched?.procedureInput, { repo: 'demo', count: 3, nested: { flag: true } });
+
+          for (const badRole of ['', 'Upper', 'has space', '-leading', 'a'.repeat(65)]) {
+            await assert.rejects(
+              () => tasks.createTask(ctx, { prompt: 'Bad role', workerRole: badRole }),
+              (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_WORKER_ROLE
+            );
+          }
+
+          await assert.rejects(
+            () => tasks.createTask(ctx, { prompt: 'Non-object input', procedureInput: ['not-object'] as never }),
+            /procedureInput/i
+          );
+          await assert.rejects(
+            () =>
+              tasks.createTask(ctx, {
+                prompt: 'Oversized input',
+                procedureInput: { big: 'x'.repeat(MAX_PROCEDURE_INPUT_BYTES + 1) },
+              }),
+            /procedureInput|bytes/i
+          );
+        }),
+    },
+    {
+      name: 'checkCreateTask refuses what createTask refuses, with the same code, and writes nothing',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          await tasks.checkCreateTask(ctx, { id: 'checked-only', prompt: 'Fine', procedureInput: { a: 1 } });
+          assert.equal(await tasks.getTask(ctx, 'checked-only'), undefined);
+
+          const bad: CreateTaskInput[] = [
+            { prompt: 'Bad role', workerRole: 'Upper' },
+            { prompt: 'Oversized input', procedureInput: { big: 'x'.repeat(MAX_PROCEDURE_INPUT_BYTES + 1) } },
+          ];
+          for (const input of bad) {
+            let checkCode: unknown;
+            await assert.rejects(
+              () => tasks.checkCreateTask(ctx, input),
+              (err: unknown) => {
+                checkCode = (err as { code?: unknown }).code;
+                return isTaskCreateRefusal(err);
+              }
+            );
+            await assert.rejects(
+              () => tasks.createTask(ctx, input),
+              (err: unknown) => (err as { code?: unknown }).code === checkCode
+            );
+          }
         }),
     },
   ];

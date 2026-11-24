@@ -35,6 +35,7 @@ const engines = (): Map<string, EngineDefinition> =>
 
 function stubTasks(records: { tasks: TaskRecord[]; runs: RunRecord[] }): TasksPort {
   return {
+    async checkCreateTask() {},
     async createTask() {
       throw new Error('read-only');
     },

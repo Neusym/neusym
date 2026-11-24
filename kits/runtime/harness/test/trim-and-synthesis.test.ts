@@ -66,6 +66,7 @@ function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationRes
 
   const tasksPort: TasksPort = {
     registerExecutor() {},
+    async checkCreateTask() {},
     async createTask(ctx, input: CreateTaskInput) {
       const id = input.id ?? ctx.nextId('task');
       const task: TaskRecord = {

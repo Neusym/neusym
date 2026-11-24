@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@nsym/contract-budget';
 import {
   buildTasksContractCases,
+  CODE_WORKER_ROLE_NOT_CREATABLE,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   TASKS_PORT,
@@ -30,7 +31,10 @@ function engines(): Map<string, EngineDefinition> {
 
 describe('@nsym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   for (const tc of buildTasksContractCases(async () => {
-    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(tasksKit, {
+      engineDefinitions: engines(),
+      kitConfig: { allowedCreateRoles: ['*'] },
+    });
     return {
       tasks: h.kernel.requirePort<TasksPort>(TASKS_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
@@ -39,6 +43,55 @@ describe('@nsym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('enforces allowedCreateRoles (default none, explicit allow-list, and wildcard)', async () => {
+    // Default config denies any workerRole, allows unroled tasks
+    const hDefault = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    try {
+      const tasks = hDefault.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = hDefault.kernel.createContext({ tenantId: 't1' });
+      const unroled = await tasks.createTask(ctx, { prompt: 'plain' });
+      assert.equal(unroled.workerRole, undefined);
+      await assert.rejects(
+        () => tasks.createTask(ctx, { prompt: 'roled', workerRole: 'coder' }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_WORKER_ROLE_NOT_CREATABLE
+      );
+    } finally {
+      await hDefault.stop();
+    }
+
+    // Explicit allow-list allows only listed roles
+    const hScoped = await bootKitInIsolation(tasksKit, {
+      engineDefinitions: engines(),
+      kitConfig: { allowedCreateRoles: ['coder'] },
+    });
+    try {
+      const tasks = hScoped.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = hScoped.kernel.createContext({ tenantId: 't1' });
+      const ok = await tasks.createTask(ctx, { prompt: 'code it', workerRole: 'coder' });
+      assert.equal(ok.workerRole, 'coder');
+      await assert.rejects(
+        () => tasks.createTask(ctx, { prompt: 'publish it', workerRole: 'publisher' }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_WORKER_ROLE_NOT_CREATABLE
+      );
+    } finally {
+      await hScoped.stop();
+    }
+
+    // Wildcard allows any valid role
+    const hWild = await bootKitInIsolation(tasksKit, {
+      engineDefinitions: engines(),
+      kitConfig: { allowedCreateRoles: ['*'] },
+    });
+    try {
+      const tasks = hWild.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = hWild.kernel.createContext({ tenantId: 't1' });
+      assert.equal((await tasks.createTask(ctx, { prompt: 'a', workerRole: 'coder' })).workerRole, 'coder');
+      assert.equal((await tasks.createTask(ctx, { prompt: 'b', workerRole: 'publisher' })).workerRole, 'publisher');
+    } finally {
+      await hWild.stop();
+    }
+  });
 
   it('rejects unknown config keys at boot (Rule 11)', async () => {
     await assert.rejects(

@@ -63,6 +63,7 @@ function createStubs(
   }];
 
   const tasksPort: TasksPort = {
+    async checkCreateTask() {},
     async createTask(ctx, input: CreateTaskInput) {
       const id = input.id ?? ctx.nextId('task');
       const task: TaskRecord = {

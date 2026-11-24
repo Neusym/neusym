@@ -88,6 +88,7 @@ function createStubTasksAndDiagnostics(captureHandles?: (h: RuntimeHandles) => v
   };
 
   const tasksPort: TasksPort = {
+    async checkCreateTask() {},
     async createTask(ctx, input) {
       const id = input.id ?? ctx.nextId('task');
       const task: TaskRecord = {

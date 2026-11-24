@@ -5,10 +5,37 @@
  * `buildTasksContractCases` suite and run the same acceptance flows.
  */
 import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
-import { type CompleteTaskResult, EVENT_TASK_CHANGED, isAllowedTaskTransition, isTerminalTaskStatus, type OutputReleaseInput, POINT_OUTPUT_RELEASE, POINT_TASK_COMPLETE, type RunCheckpoint, type RunRecord, type TaskChangedPayload, type TaskCompleteInput, type TaskExecutorFn, type TaskRecord, TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TasksPort, type TaskStatus } from '@nsym/contract-tasks';
+import {
+  CODE_INVALID_PROCEDURE_INPUT,
+  CODE_INVALID_TASK_INPUT,
+  CODE_INVALID_WORKER_ROLE,
+  type CompleteTaskResult,
+  EVENT_TASK_CHANGED,
+  isAllowedTaskTransition,
+  isTerminalTaskStatus,
+  MAX_PROCEDURE_INPUT_BYTES,
+  type OutputReleaseInput,
+  POINT_OUTPUT_RELEASE,
+  POINT_TASK_COMPLETE,
+  type RunCheckpoint,
+  type RunRecord,
+  type TaskChangedPayload,
+  type TaskCompleteInput,
+  type TaskExecutorFn,
+  type TaskRecord,
+  TASKS_CONTRACT,
+  TASKS_EVENTS,
+  TASKS_POINTS,
+  TASKS_PORT,
+  type CreateTaskInput,
+  type TasksPort,
+  type TaskStatus,
+  WORKER_ROLE_RE,
+} from '@nsym/contract-tasks';
 import {
   EMPTY_CONFIG_SCHEMA,
   findUnsupportedJsonSchema,
+  stableJson,
   StoreError,
   validateJsonValue,
   type FenceCheck,
@@ -184,12 +211,39 @@ export const altTasksKit: KitDefinition = {
       }
     };
 
-    const port: TasksPort = {
-      async createTask(ctx, input) {
-        if (input.outputSchema !== undefined) {
-          const problems = findUnsupportedJsonSchema(input.outputSchema);
-          if (problems.length) throw new Error(`alt-tasks: outputSchema not enforceable: ${problems.join(' ')}`);
+    const checkInput = (input: CreateTaskInput): Readonly<Record<string, unknown>> | undefined => {
+      if (input.outputSchema !== undefined) {
+        const problems = findUnsupportedJsonSchema(input.outputSchema);
+        if (problems.length) throw Object.assign(new Error(`alt-tasks: outputSchema not enforceable: ${problems.join(' ')}`), { code: CODE_INVALID_TASK_INPUT });
+      }
+      if (input.workerRole !== undefined) {
+        if (typeof input.workerRole !== 'string' || !WORKER_ROLE_RE.test(input.workerRole)) {
+          throw Object.assign(
+            new Error(`alt-tasks: invalid workerRole ${JSON.stringify(input.workerRole)}.`),
+            { code: CODE_INVALID_WORKER_ROLE }
+          );
         }
+      }
+      let procedureInput: Readonly<Record<string, unknown>> | undefined;
+      if (input.procedureInput !== undefined) {
+        if (input.procedureInput === null || typeof input.procedureInput !== 'object' || Array.isArray(input.procedureInput)) {
+          throw Object.assign(new Error('alt-tasks: procedureInput must be a plain object.'), { code: CODE_INVALID_PROCEDURE_INPUT });
+        }
+        const serialized = stableJson(input.procedureInput);
+        if (new TextEncoder().encode(serialized).byteLength > MAX_PROCEDURE_INPUT_BYTES) {
+          throw Object.assign(new Error(`alt-tasks: procedureInput exceeds ${MAX_PROCEDURE_INPUT_BYTES} bytes.`), { code: CODE_INVALID_PROCEDURE_INPUT });
+        }
+        procedureInput = JSON.parse(serialized) as Readonly<Record<string, unknown>>;
+      }
+      return procedureInput;
+    };
+
+    const port: TasksPort = {
+      async checkCreateTask(_ctx, input) {
+        checkInput(input);
+      },
+      async createTask(ctx, input) {
+        const procedureInput = checkInput(input);
         const now = ctx.nowIso();
         const task: TaskRecord = {
           id: input.id ?? ctx.nextId('task'),
@@ -198,13 +252,21 @@ export const altTasksKit: KitDefinition = {
           prompt: input.prompt,
           contextItems: [...(input.contextItems ?? [])],
           goalId: input.goalId,
+          ...(input.workerRole !== undefined ? { workerRole: input.workerRole } : {}),
+          ...(procedureInput !== undefined ? { procedureInput } : {}),
           outputSchema: input.outputSchema,
           createdAt: now,
           updatedAt: now,
         };
         await handles.storeFor(ctx).commit({
           writes: [put('tasks', task.id, task, 0)],
-          events: [changed(ctx, { taskId: task.id, status: 'queued' })],
+          events: [
+            changed(ctx, {
+              taskId: task.id,
+              status: 'queued',
+              ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
+            }),
+          ],
         });
         return task;
       },

@@ -74,6 +74,16 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "allowedCreateRoles": {
+        "description": "Worker roles callers may target via createTask(workerRole). Empty by default (unroled tasks only); \"*\" allows any valid role.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
   }
 }

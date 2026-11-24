@@ -21,6 +21,7 @@ describe('@nsym/kit-worker-pool non-retryable error fast-fail', () => {
 
     const tasksPort: TasksPort = {
       registerExecutor() {},
+      async checkCreateTask() {},
       async createTask(ctx, input) {
         const task: TaskRecord = {
           id: input.id ?? ctx.nextId('task'),

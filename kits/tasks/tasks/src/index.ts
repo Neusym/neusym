@@ -19,9 +19,15 @@ import {
 } from '@nsym/contract-operations';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  CODE_INVALID_PROCEDURE_INPUT,
+  CODE_INVALID_TASK_INPUT,
+  CODE_INVALID_WORKER_ROLE,
+  CODE_WORKER_ROLE_NOT_CREATABLE,
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
+  MAX_AGENT_DEF_ID_LENGTH,
+  MAX_PROCEDURE_INPUT_BYTES,
   POINT_OUTPUT_RELEASE,
   POINT_TASK_COMPLETE,
   TASK_TRANSITIONS,
@@ -32,6 +38,7 @@ import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
   TERMINAL_TASK_STATUSES,
+  WORKER_ROLE_RE,
   type CompleteTaskPayload,
   type CompleteTaskResult,
   type CreateTaskInput,
@@ -51,6 +58,7 @@ import {
 import {
   compareText,
   findUnsupportedJsonSchema,
+  stableJson,
   StoreError,
   validateJsonValue,
   narrowestCapture,
@@ -168,6 +176,24 @@ async function retryOnCasConflict<T>(fn: () => Promise<T>): Promise<T> {
 /** The root span of one run (claim, every step, final transition). */
 const TASK_RUN_SPAN = 'task.run';
 
+function validateProcedureInput(raw: unknown): Readonly<Record<string, unknown>> {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(
+      new Error('Task procedureInput must be a plain JSON object.'),
+      { code: CODE_INVALID_PROCEDURE_INPUT }
+    );
+  }
+  const serialized = stableJson(raw);
+  const bytes = new TextEncoder().encode(serialized).byteLength;
+  if (bytes > MAX_PROCEDURE_INPUT_BYTES) {
+    throw Object.assign(
+      new Error(`Task procedureInput exceeds ${MAX_PROCEDURE_INPUT_BYTES} bytes (${bytes} bytes).`),
+      { code: CODE_INVALID_PROCEDURE_INPUT }
+    );
+  }
+  return JSON.parse(serialized) as Readonly<Record<string, unknown>>;
+}
+
 export const tasksKit: KitDefinition = {
   manifest: TASKS_KIT,
   contracts: {
@@ -175,7 +201,75 @@ export const tasksKit: KitDefinition = {
     points: TASKS_POINTS,
     events: [...TASKS_EVENTS, ...BUDGET_EVENTS, ...OPERATIONS_EVENTS],
   },
-  create(handles) {
+  create(handles, config) {
+    const allowedCreateRoles = new Set((config.allowedCreateRoles as readonly string[] | undefined) ?? []);
+
+    /**
+     * Every input check `createTask` runs before writing (shared with `checkCreateTask`). Each refusal
+     * carries a code from `TASK_CREATE_REFUSAL_CODES`.
+     */
+    const checkedCreateInput = (
+      input: CreateTaskInput
+    ): { readonly workerRole?: string; readonly procedureInput?: Readonly<Record<string, unknown>> } => {
+      if (input.outputSchema !== undefined) {
+        const issues = findUnsupportedJsonSchema(input.outputSchema);
+        if (issues.length > 0) {
+          throw Object.assign(new Error(`Task outputSchema cannot be enforced: ${issues.join(' ')}`), {
+            code: CODE_INVALID_TASK_INPUT,
+          });
+        }
+      }
+      // The prompt reaches the executor as a context item of its own: no context item may pose as it.
+      const posing = (input.contextItems ?? []).filter(
+        (item) =>
+          item?.kind === TASK_PROMPT_CONTEXT_KIND ||
+          (typeof item?.id === 'string' && item.id.startsWith(TASK_PROMPT_ITEM_ID_PREFIX))
+      );
+      if (posing.length > 0) {
+        throw Object.assign(
+          new Error(
+            `Task context items cannot use the kind "${TASK_PROMPT_CONTEXT_KIND}" or an id starting "${TASK_PROMPT_ITEM_ID_PREFIX}" (reserved for the task prompt): ${posing.map((item) => `"${item.id}"`).join(', ')}.`
+          ),
+          { code: CODE_INVALID_TASK_INPUT }
+        );
+      }
+      if (input.agentDefId !== undefined) {
+        if (
+          typeof input.agentDefId !== 'string' ||
+          input.agentDefId.trim().length === 0 ||
+          input.agentDefId.length > MAX_AGENT_DEF_ID_LENGTH
+        ) {
+          throw Object.assign(
+            new Error(
+              `Task agentDefId must be a non-empty string up to ${MAX_AGENT_DEF_ID_LENGTH} characters, got ${JSON.stringify(input.agentDefId)}.`
+            ),
+            { code: CODE_INVALID_TASK_INPUT }
+          );
+        }
+      }
+      let workerRole: string | undefined;
+      if (input.workerRole !== undefined) {
+        if (typeof input.workerRole !== 'string' || !WORKER_ROLE_RE.test(input.workerRole)) {
+          throw Object.assign(
+            new Error(`Invalid task workerRole ${JSON.stringify(input.workerRole)}: must match ${WORKER_ROLE_RE.source}.`),
+            { code: CODE_INVALID_WORKER_ROLE }
+          );
+        }
+        if (!allowedCreateRoles.has('*') && !allowedCreateRoles.has(input.workerRole)) {
+          throw Object.assign(
+            new Error(`This workspace is not allowed to create tasks for workerRole "${input.workerRole}".`),
+            { code: CODE_WORKER_ROLE_NOT_CREATABLE }
+          );
+        }
+        workerRole = input.workerRole;
+      }
+      const procedureInput =
+        input.procedureInput !== undefined ? validateProcedureInput(input.procedureInput) : undefined;
+      return {
+        ...(workerRole !== undefined ? { workerRole } : {}),
+        ...(procedureInput !== undefined ? { procedureInput } : {}),
+      };
+    };
     let registeredExecutor: TaskExecutorFn | undefined;
     /** Runs this instance is executing right now (tenant + run id) and the fence epoch each claim holds. */
     const claims = new Map<string, number>();
@@ -342,6 +436,7 @@ export const tasksKit: KitDefinition = {
         haltCode: updated.haltCode,
         ...(updated.goalId !== undefined ? { goalId: updated.goalId } : {}),
         ...(updated.scopeId !== undefined ? { scopeId: updated.scopeId } : {}),
+        ...(updated.workerRole !== undefined ? { workerRole: updated.workerRole } : {}),
       };
       await store.commit({
         writes,
@@ -488,6 +583,7 @@ export const tasksKit: KitDefinition = {
                       status: 'running',
                       ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
                       ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+                      ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
                     } satisfies TaskChangedPayload,
                   },
                 ],
@@ -519,6 +615,7 @@ export const tasksKit: KitDefinition = {
           status: 'running',
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+          ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
         };
         await store.commit({
           writes: [
@@ -559,29 +656,12 @@ export const tasksKit: KitDefinition = {
     };
 
     const tasksPort: TasksPort = {
+      async checkCreateTask(_ctx: RuntimeContext, input: CreateTaskInput): Promise<void> {
+        checkedCreateInput(input);
+      },
+
       async createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord> {
-        if (input.outputSchema !== undefined) {
-          const issues = findUnsupportedJsonSchema(input.outputSchema);
-          if (issues.length > 0) {
-            throw new Error(`Task outputSchema cannot be enforced: ${issues.join(' ')}`);
-          }
-        }
-        // The prompt reaches the executor as a context item of its own: no context item may pose as it.
-        const posing = (input.contextItems ?? []).filter(
-          (item) =>
-            item?.kind === TASK_PROMPT_CONTEXT_KIND ||
-            (typeof item?.id === 'string' && item.id.startsWith(TASK_PROMPT_ITEM_ID_PREFIX))
-        );
-        if (posing.length > 0) {
-          throw new Error(
-            `Task context items cannot use the kind "${TASK_PROMPT_CONTEXT_KIND}" or an id starting "${TASK_PROMPT_ITEM_ID_PREFIX}" (reserved for the task prompt): ${posing.map((item) => `"${item.id}"`).join(', ')}.`
-          );
-        }
-        if (input.agentDefId !== undefined) {
-          if (typeof input.agentDefId !== 'string' || input.agentDefId.trim().length === 0 || input.agentDefId.length > 128) {
-            throw new Error(`Task agentDefId must be a non-empty string up to 128 characters, got ${JSON.stringify(input.agentDefId)}.`);
-          }
-        }
+        const { workerRole, procedureInput } = checkedCreateInput(input);
         const agentDefId = input.agentDefId?.trim();
         const nowIso = ctx.nowIso();
         const id = input.id ?? ctx.nextId('task');
@@ -594,6 +674,8 @@ export const tasksKit: KitDefinition = {
           goalId: input.goalId,
           ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
           ...(agentDefId !== undefined ? { agentDefId } : {}),
+          ...(workerRole !== undefined ? { workerRole } : {}),
+          ...(procedureInput !== undefined ? { procedureInput } : {}),
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
@@ -608,6 +690,7 @@ export const tasksKit: KitDefinition = {
           status: task.status,
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+          ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
         };
         await handles.storeFor(ctx).commit({
           writes: [
