@@ -5,6 +5,8 @@ import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory'
 import type { DeliveryIssue } from '@nsym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
+  type BusSlot,
+  type BusWatchOptions,
   type EngineDefinition,
   type KitDefinition,
   type KitManifest,
@@ -498,5 +500,83 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
   it('refuses delivery retry settings that make no sense', async () => {
     await assert.rejects(boot([], { deliveryRetry: { baseMs: -1 } }), /deliveryRetry.baseMs/);
     await assert.rejects(boot([], { deliveryRetry: { baseMs: 10, maxMs: 5 } }), /deliveryRetry.maxMs/);
+  });
+
+  it('starts bus.watch() automatically in eventDelivery: "auto", forwards watch issues, and stops it on kernel.stop()', async () => {
+    let watchStarts = 0;
+    let watchStops = 0;
+    let capturedWatchOpts: BusWatchOptions | undefined;
+
+    const makeWatchBusEngine = (): EngineDefinition => ({
+      manifest: inprocBusEngine.manifest,
+      contract: inprocBusEngine.contract,
+      async create(config, env) {
+        const inner = (await inprocBusEngine.create(config, env)) as BusSlot;
+        const wrapped: BusSlot = {
+          subscribe: (s) => inner.subscribe(s),
+          start: () => inner.start?.() ?? Promise.resolve(),
+          replayPending: (t, c) => inner.replayPending(t, c),
+          drain: (t) => inner.drain(t),
+          redeliver: (t, c, seqs) => inner.redeliver(t, c, seqs),
+          close: () => inner.close?.() ?? Promise.resolve(),
+          async watch(opts) {
+            watchStarts++;
+            capturedWatchOpts = opts;
+            return async () => {
+              watchStops++;
+            };
+          },
+        };
+        return wrapped;
+      },
+    });
+
+    // Manual mode must not start the background watcher.
+    const manual = await createBaseplateHarness({
+      level: 'review',
+      kits: [],
+      levelRules: [],
+      contracts: { events: EVENTS, points: POINTS },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', makeWatchBusEngine()],
+      ]),
+      eventDelivery: 'manual',
+    });
+    assert.equal(watchStarts, 0);
+    await manual.stop();
+    assert.equal(watchStops, 0);
+
+    // Auto mode starts bus.watch(), forwards errors/reports to onDeliveryIssue, and stops on stop().
+    const issues: DeliveryIssue[] = [];
+    const auto = await createBaseplateHarness({
+      level: 'review',
+      kits: [],
+      levelRules: [],
+      contracts: { events: EVENTS, points: POINTS },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', makeWatchBusEngine()],
+      ]),
+      eventDelivery: 'auto',
+      deliveryRetry: { baseMs: 60_000 },
+      onDeliveryIssue: (issue) => issues.push(issue),
+    });
+    assert.equal(watchStarts, 1);
+    assert.ok(capturedWatchOpts);
+
+    capturedWatchOpts.onReport?.('t-remote', {
+      delivered: 0,
+      failed: 1,
+      failures: [{ tenantId: 't-remote', consumerId: 'kit:x', eventType: 'job.requested', eventSeq: 1, attempts: 1, deadLettered: false, message: 'boom' }],
+    });
+    capturedWatchOpts.onError?.(new Error('pg disconnect'), 't-err');
+    assert.equal(issues.length, 2);
+    assert.equal(issues[0]?.tenantId, 't-remote');
+    assert.equal(issues[0]?.report?.failed, 1);
+    assert.equal(issues[1]?.tenantId, 't-err');
+
+    await auto.stop();
+    assert.equal(watchStops, 1);
   });
 });
