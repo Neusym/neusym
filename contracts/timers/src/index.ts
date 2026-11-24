@@ -23,6 +23,8 @@ export interface FireDueOptions {
   readonly limit?: number;
   /** Names the caller on its leases (default a new id per call). */
   readonly workerId?: string;
+  /** Optional tenant scope: when set, fires only due timers belonging to this tenant. */
+  readonly tenantId?: string;
 }
 
 /**
