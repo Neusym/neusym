@@ -30,6 +30,8 @@ export const PLAN_CLOSED = 'PLAN_CLOSED' as const;
 export const CODE_INVALID_PLAN_CYCLE = 'INVALID_PLAN_CYCLE' as const;
 export const CODE_INVALID_PLAN_DEPENDENCY = 'INVALID_PLAN_DEPENDENCY' as const;
 export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
+export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
+export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
 
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
 export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
