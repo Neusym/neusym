@@ -118,6 +118,11 @@ export interface ToolDefinition {
    * the side effect. Non-read tools default to `false` (fail-safe: never auto-retried on ambiguous failure).
    */
   readonly idempotentByOpKey?: boolean;
+  /**
+   * Opt-in marker for `read`-effect tools that have no side effects, never return `wait`, and are
+   * safe to run concurrently alongside other `parallelSafe` read tools in a single harness turn.
+   */
+  readonly parallelSafe?: true;
   execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
   /**
    * Reads, without changing anything, the current state of what a call with `args` would change
