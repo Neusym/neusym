@@ -21,6 +21,14 @@ export const WORKERS_CONTRACT: PortContract = {
 /** The `queue@1` queue that holds tasks waiting for a worker. */
 export const TASK_QUEUE = 'tasks' as const;
 
+/** Returns the queue name for a task's optional `workerRole`. */
+export function taskQueueForRole(workerRole?: string): string {
+  return workerRole ? `${TASK_QUEUE}:${workerRole}` : TASK_QUEUE;
+}
+
+export const CODE_WORKER_ROLE_NOT_ALLOWED = 'WORKER_ROLE_NOT_ALLOWED' as const;
+export const CODE_WORKER_ROLE_MISMATCH = 'WORKER_ROLE_MISMATCH' as const;
+
 /**
  * Where a queued task came from, taken from the envelope of its `task.changed` (`queued`) event, which
  * the kernel stamped: the run continues that trace, and its events carry that cause and depth, so a
@@ -52,6 +60,8 @@ export interface RunPendingOptions {
   readonly workerId?: string;
   /** Optional tenant scope: when set, leases and runs only queued jobs belonging to this tenant. */
   readonly tenantId?: string;
+  /** Lease only this role's queue. Refused when the pool does not serve it. */
+  readonly role?: string;
 }
 
 /**
