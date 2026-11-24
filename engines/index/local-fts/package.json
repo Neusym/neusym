@@ -15,5 +15,11 @@
       "default": "./dist/src/index.js"
     },
     "./engine.json": "./engine.json"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
 }
