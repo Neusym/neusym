@@ -463,6 +463,16 @@ export interface TasksPort {
    * cutoff. Non-terminal tasks (`queued`, `running`, `waiting`, `reconciling`) are never deleted.
    */
   pruneTasks?(ctx: RuntimeContext, options: PruneTasksOptions): Promise<PruneTasksResult>;
+  /**
+   * Halts every non-terminal task (`queued`, `running`, `waiting`, `reconciling`) of this tenant
+   * belonging to live sandbox trial `evalRunId` (top-level attempts and any spawned/delegated
+   * sub-tasks), fencing active runs so they stop immediately. Returns halted task ids.
+   */
+  haltTrialTasks?(
+    ctx: RuntimeContext,
+    evalRunId: string,
+    halt: { readonly haltCode: string; readonly haltReason: string }
+  ): Promise<readonly string[]>;
 }
 
 export interface TasksContractFixture {
