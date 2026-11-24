@@ -1,0 +1,56 @@
+{
+  "name": "@nsym/kit-procedure-executor",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./kit.json": "./kit.json"
+  },
+  "description": "Model-free executor kit that runs one guarded tool per task through tools@1 with journal recovery and trusted evidence artifacts.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-artifacts": "^0.1.0",
+    "@nsym/contract-executor": "^0.1.0",
+    "@nsym/contract-operations": "^0.1.0",
+    "@nsym/contract-secrets": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/contract-tools": "^0.1.0"
+  },
+  "devDependencies": {
+    "@nsym/testkit": "^0.1.0",
+    "@nsym/contract-approvals": "^0.1.0",
+    "@nsym/contract-budget": "^0.1.0",
+    "@nsym/contract-goals": "^0.1.0",
+    "@nsym/contract-grants": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/engine-bus-inproc": "^0.1.0",
+    "@nsym/engine-blobs-memory": "^0.1.0",
+    "@nsym/engine-vault-env": "^0.1.0",
+    "@nsym/engine-notifier-cli": "^0.1.0",
+    "@nsym/kit-action-gate": "^0.1.0",
+    "@nsym/kit-approvals": "^0.1.0",
+    "@nsym/kit-artifacts": "^0.1.0",
+    "@nsym/kit-audit-ledger": "^0.1.0",
+    "@nsym/kit-budget": "^0.1.0",
+    "@nsym/kit-completion-gate": "^0.1.0",
+    "@nsym/kit-goals": "^0.1.0",
+    "@nsym/kit-injection-guard": "^0.1.0",
+    "@nsym/kit-operation-journal": "^0.1.0",
+    "@nsym/kit-secrets": "^0.1.0",
+    "@nsym/kit-tasks": "^0.1.0",
+    "@nsym/kit-tenancy": "^0.1.0",
+    "@nsym/kit-tool-gateway": "^0.1.0",
+    "@nsym/kit-validators": "^0.1.0"
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/kit.json",
+    "kit.json"
+  ]
+}

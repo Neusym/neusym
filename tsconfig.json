@@ -384,6 +384,9 @@
     },
     {
       "path": "./kits/runtime/cli-executor"
+    },
+    {
+      "path": "./kits/runtime/procedure-executor"
     }
   ]
 }

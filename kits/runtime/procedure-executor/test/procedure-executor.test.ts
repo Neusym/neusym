@@ -1,0 +1,778 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import {
+  buildExecutorContractCases,
+  EXECUTOR_PORT,
+  POINT_HARNESS_STEP,
+  type ExecutorPort,
+} from '@nsym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+import {
+  TASKS_PORT,
+  type CompleteTaskPayload,
+  type CreateTaskInput,
+  type RunCheckpoint,
+  type RunRecord,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import cliNotifierEngine from '@nsym/engine-notifier-cli';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import envVaultEngine from '@nsym/engine-vault-env';
+import actionGateKit from '@nsym/kit-action-gate';
+import approvalsKit from '@nsym/kit-approvals';
+import artifactsKit from '@nsym/kit-artifacts';
+import auditLedgerKit from '@nsym/kit-audit-ledger';
+import budgetKit from '@nsym/kit-budget';
+import completionGateKit from '@nsym/kit-completion-gate';
+import goalsKit from '@nsym/kit-goals';
+import injectionGuardKit from '@nsym/kit-injection-guard';
+import operationJournalKit from '@nsym/kit-operation-journal';
+import secretsKit from '@nsym/kit-secrets';
+import tasksKit from '@nsym/kit-tasks';
+import tenancyKit from '@nsym/kit-tenancy';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import validatorsKit from '@nsym/kit-validators';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type WorkspaceLevel } from '@nsym/sdk';
+import { createBaseplateHarness, FakeClock } from '@nsym/testkit';
+import procedureExecutorKit, { CODE_PROCEDURE_NOT_CONFIGURED } from '../src/index.js';
+
+/** Note: ZERO model engine bound in any of these tests. */
+function makeNoModelEngines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['blobs', memoryBlobsEngine],
+    ['vault', envVaultEngine],
+    ['notifier', cliNotifierEngine],
+  ]);
+}
+
+function makeFullCommitKits(level: WorkspaceLevel): KitDefinition[] {
+  const base: KitDefinition[] = [
+    tasksKit,
+    toolGatewayKit,
+    secretsKit,
+    tenancyKit,
+    injectionGuardKit,
+    budgetKit,
+    procedureExecutorKit,
+  ];
+  if (level === 'review') return base;
+  base.push(goalsKit, artifactsKit, validatorsKit, completionGateKit);
+  if (level === 'draft') return base;
+  base.push(actionGateKit, operationJournalKit, auditLedgerKit);
+  if (level === 'execute') return base;
+  base.push(approvalsKit);
+  return base;
+}
+
+describe('@nsym/kit-procedure-executor (executor@1 contract suite + model-free execution)', () => {
+  for (const tc of buildExecutorContractCases(async () => {
+    let refuseCode: string | undefined;
+    let shouldFail = false;
+    const taskMap = new Map<string, TaskRecord>();
+    const runMap = new Map<string, RunRecord>();
+
+    const stubTasksPort: TasksPort = {
+      registerExecutor() {},
+      async checkCreateTask() {},
+      async createTask(c, input: CreateTaskInput) {
+        const id = input.id ?? c.nextId('task');
+        const t: TaskRecord = {
+          id,
+          tenantId: c.tenantId,
+          status: 'queued',
+          prompt: input.prompt,
+          contextItems: input.contextItems ?? [],
+          ...(input.procedureInput !== undefined ? { procedureInput: input.procedureInput } : {}),
+          ...(input.workerRole !== undefined ? { workerRole: input.workerRole } : {}),
+          createdAt: c.nowIso(),
+          updatedAt: c.nowIso(),
+        };
+        taskMap.set(id, t);
+        return t;
+      },
+      async getTask(_c, taskId) {
+        return taskMap.get(taskId);
+      },
+      async runTask() {
+        throw new Error('unused');
+      },
+      async saveCheckpoint(_c, runId, checkpoint: RunCheckpoint) {
+        const r = runMap.get(runId)!;
+        const updated = { ...r, checkpoint };
+        runMap.set(runId, updated);
+        return updated;
+      },
+      async transitionTask(c, taskId, status, patch = {}) {
+        const t = taskMap.get(taskId)!;
+        const updated: TaskRecord = { ...t, ...patch, status, updatedAt: c.nowIso() };
+        taskMap.set(taskId, updated);
+        return updated;
+      },
+      async completeTask(c, taskId, payload: CompleteTaskPayload) {
+        const t = taskMap.get(taskId)!;
+        const updated: TaskRecord = {
+          ...t,
+          status: 'completed',
+          output: payload.output,
+          structuredOutput: payload.structuredOutput,
+          updatedAt: c.nowIso(),
+        };
+        taskMap.set(taskId, updated);
+        if (t.activeRunId && payload.finalCheckpoint) {
+          const r = runMap.get(t.activeRunId)!;
+          runMap.set(t.activeRunId, { ...r, status: 'completed', checkpoint: payload.finalCheckpoint });
+        }
+        return { completed: true, task: updated };
+      },
+      async getRun(_c, runId) {
+        return runMap.get(runId);
+      },
+      async getLatestRunForTask(_c, taskId) {
+        return [...runMap.values()].filter((r) => r.taskId === taskId).at(-1);
+      },
+    };
+    const stubTasksKit: KitDefinition = {
+      manifest: {
+        id: 'stub-tasks-proc',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [TASKS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return { ports: { [TASKS_PORT]: stubTasksPort } };
+      },
+    };
+    const stepGuardKit: KitDefinition = {
+      manifest: {
+        id: 'test-step-guard-proc',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'test-refuse', phase: 'budget' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return {
+          guards: {
+            'test-refuse': () =>
+              refuseCode
+                ? { decision: 'deny' as const, code: refuseCode, reason: `refused:${refuseCode}` }
+                : { decision: 'allow' as const },
+          },
+        };
+      },
+    };
+
+    const h = await createBaseplateHarness({
+      level: 'review',
+      levelRules: [],
+      engineDefinitions: makeNoModelEngines(),
+      kits: [stubTasksKit, toolGatewayKit, procedureExecutorKit, stepGuardKit],
+      kitConfigs: { 'procedure-executor': { defaultTool: 'proc.check' } },
+    });
+    const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+    tools.registerTool({
+      name: 'proc.check',
+      description: 'Deterministic check tool',
+      effect: 'read',
+      inputSchema: { type: 'object', properties: {} },
+      async execute() {
+        if (shouldFail) throw Object.assign(new Error('boom'), { code: 'CHECK_FAILED' });
+        return { data: { ok: true }, untrusted: false };
+      },
+    });
+
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const otherTenantCtx = h.kernel.createContext({ tenantId: 't2', actorId: 'u2' });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+
+    return {
+      executor,
+      ctx,
+      otherTenantCtx,
+      usesModelEngine: false,
+      failWork() {
+        shouldFail = true;
+      },
+      async prepare(opts) {
+        const task = await tasks.createTask(ctx, { prompt: 'Run procedure' });
+        const runId = ctx.nextId('run');
+        const now = ctx.nowIso();
+        const run: RunRecord = {
+          id: runId,
+          taskId: task.id,
+          tenantId: ctx.tenantId,
+          status: 'running',
+          claimEpoch: 1,
+          checkpoint: opts?.checkpoint ?? { step: 0, tainted: false, observations: [] },
+          createdAt: now,
+          updatedAt: now,
+        };
+        const updatedTask: TaskRecord = { ...task, status: 'running', activeRunId: runId };
+        taskMap.set(task.id, updatedTask);
+        runMap.set(runId, run);
+        return { task: updatedTask, run };
+      },
+      async getTask(taskId) {
+        return tasks.getTask(ctx, taskId);
+      },
+      refuseSteps(code) {
+        refuseCode = code;
+      },
+      failModel() {
+        shouldFail = true;
+      },
+      modelCallCount() {
+        return 0;
+      },
+      async modelCalledEvents() {
+        return [];
+      },
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('plans and boots a full execute-level workspace with goals and no harness or model engine', async () => {
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      engineDefinitions: makeNoModelEngines(),
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        'procedure-executor': { defaultTool: 'verify.draft' },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      tools.registerTool({
+        name: 'verify.draft',
+        description: 'Draft verification tool',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: { subject: { type: 'string' } } },
+        async execute(args) {
+          return { data: { claim: { verdict: 'pass', goalRevision: 1 }, subject: args.subject }, untrusted: false };
+        },
+      });
+
+      const goal = await goals.createGoal(ctx, {
+        title: 'Verify draft with structured evidence',
+        acceptanceCriteria: [
+          {
+            id: 'c1',
+            description: 'Must produce trusted pass verdict at current revision',
+            requiredEvidenceFields: [{ path: 'claim.verdict', equals: 'pass' }],
+            evidenceGoalRevisionPath: 'claim.goalRevision',
+          },
+        ],
+      });
+
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Verify draft',
+        goalId: goal.id,
+        procedureInput: { subject: 'doc-42' },
+      });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const art = await artifacts.getLatestByKey(ctx, `procedure/${run.id}`);
+      assert.ok(art);
+      assert.equal(art.kind, 'evidence');
+      assert.equal(art.trusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('marks artifact trusted only when tool returns untrusted: false, and fails on unconfigured role', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      engineDefinitions: makeNoModelEngines(),
+      kits: makeFullCommitKits('draft'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        tasks: { allowedCreateRoles: ['*'] },
+        'procedure-executor': {
+          tools: { trusted_role: 'tool.trusted', untrusted_role: 'tool.untrusted' },
+          defaultTool: 'tool.trusted',
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      tools.registerTool({
+        name: 'tool.trusted',
+        description: 'Trusted draft tool',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          return { data: { verdict: 'ok' }, untrusted: false };
+        },
+      });
+      tools.registerTool({
+        name: 'tool.untrusted',
+        description: 'Untrusted draft tool',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          return { data: { verdict: 'maybe' }, untrusted: true };
+        },
+      });
+
+      // Trusted tool -> artifact has trusted: true
+      const tTrusted = await tasks.createTask(ctx, { prompt: 'Run trusted', workerRole: 'trusted_role' });
+      const doneTrusted = await tasks.runTask(ctx, tTrusted.id);
+      assert.equal(doneTrusted.status, 'completed');
+      const runTrusted = (await tasks.getLatestRunForTask(ctx, tTrusted.id))!;
+      const artTrusted = await artifacts.getLatestByKey(ctx, `procedure/${runTrusted.id}`);
+      assert.equal(artTrusted?.trusted, true);
+
+      // Untrusted tool -> artifact has NO trusted flag
+      const tUntrusted = await tasks.createTask(ctx, { prompt: 'Run untrusted', workerRole: 'untrusted_role' });
+      const doneUntrusted = await tasks.runTask(ctx, tUntrusted.id);
+      assert.equal(doneUntrusted.status, 'completed');
+      const runUntrusted = (await tasks.getLatestRunForTask(ctx, tUntrusted.id))!;
+      const artUntrusted = await artifacts.getLatestByKey(ctx, `procedure/${runUntrusted.id}`);
+      assert.equal(artUntrusted?.trusted, undefined);
+
+      // Role missing from config.tools -> fails PROCEDURE_NOT_CONFIGURED (never falls back to defaultTool!)
+      const tUnknownRole = await tasks.createTask(ctx, { prompt: 'Unknown role', workerRole: 'other_role' });
+      const resUnknown = await tasks.runTask(ctx, tUnknownRole.id);
+      assert.equal(resUnknown.status, 'failed');
+      assert.equal(resUnknown.haltCode, CODE_PROCEDURE_NOT_CONFIGURED);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('reconciles execute tools after unknown outcome (CONFIRMED and REJECTED) without running the tool twice', async () => {
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      engineDefinitions: makeNoModelEngines(),
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        'procedure-executor': { defaultTool: 'ext.apply' },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+
+      let invocations = 0;
+      tools.registerTool({
+        name: 'ext.apply',
+        description: 'External execute tool that times out ambiguously',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+        async execute() {
+          invocations++;
+          throw Object.assign(new Error('network timeout after send'), { code: 'ETIMEDOUT' });
+        },
+      });
+      await grants.issueGrant(ctx, {
+        actorId: 'u1',
+        tools: ['ext.apply'],
+        effects: ['execute'],
+      });
+
+      // Case A: reconciled CONFIRMED -> task wakes, resumes, completes with stored result, tool ran ONCE.
+      const t1 = await tasks.createTask(ctx, { prompt: 'Apply 1', procedureInput: { id: '1' } });
+      const after1 = await tasks.runTask(ctx, t1.id);
+      assert.equal(after1.status, 'reconciling');
+      assert.equal(invocations, 1);
+
+      const run1 = (await tasks.getLatestRunForTask(ctx, t1.id))!;
+      await operations.reconcileOperation(ctx, `proc:${run1.id}`, {
+        status: 'CONFIRMED',
+        result: { receiptId: 'rcpt-100' },
+        note: 'Verified upstream',
+      });
+      await h.kernel.drainEvents('t1');
+      assert.equal((await tasks.getTask(ctx, t1.id))?.status, 'queued');
+
+      const completed1 = await tasks.runTask(ctx, t1.id);
+      assert.equal(completed1.status, 'completed');
+      assert.deepEqual(completed1.structuredOutput, { receiptId: 'rcpt-100' });
+      assert.equal(invocations, 1);
+
+      // Case B: reconciled REJECTED -> task wakes, resumes, transitions to failed, tool ran ONCE.
+      const t2 = await tasks.createTask(ctx, { prompt: 'Apply 2', procedureInput: { id: '2' } });
+      const after2 = await tasks.runTask(ctx, t2.id);
+      assert.equal(after2.status, 'reconciling');
+      assert.equal(invocations, 2);
+
+      const run2 = (await tasks.getLatestRunForTask(ctx, t2.id))!;
+      await operations.reconcileOperation(ctx, `proc:${run2.id}`, {
+        status: 'REJECTED',
+        errorCode: 'UPSTREAM_DECLINED',
+        errorMessage: 'Declined by remote service',
+      });
+      await h.kernel.drainEvents('t1');
+      const failed2 = await tasks.runTask(ctx, t2.id);
+      assert.equal(failed2.status, 'failed');
+      assert.equal(failed2.haltCode, 'UPSTREAM_DECLINED');
+      assert.equal(invocations, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a result settled through reconcile never becomes trusted evidence, even when it claims untrusted: false', async () => {
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      engineDefinitions: makeNoModelEngines(),
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'ext.verify' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+
+      tools.registerTool({
+        name: 'ext.verify',
+        description: 'External check whose outcome is lost in transit',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          throw Object.assign(new Error('network timeout after send'), { code: 'ETIMEDOUT' });
+        },
+      });
+      await grants.issueGrant(ctx, { actorId: 'u1', tools: ['ext.verify'], effects: ['execute'] });
+      const goal = await goals.createGoal(ctx, {
+        title: 'Needs a trusted pass verdict',
+        acceptanceCriteria: [
+          { id: 'c1', description: 'Trusted verdict', requiredEvidenceFields: [{ path: 'verdict', equals: 'pass' }] },
+        ],
+      });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Verify', goalId: goal.id });
+      assert.equal((await tasks.runTask(ctx, task.id)).status, 'reconciling');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+
+      // A person settles the operation and claims the result is trusted.
+      await operations.reconcileOperation(ctx, `proc:${run.id}`, {
+        status: 'CONFIRMED',
+        result: { data: { verdict: 'pass' }, untrusted: false },
+      });
+      await h.kernel.drainEvents('t1');
+
+      const after = await tasks.runTask(ctx, task.id);
+      assert.equal(after.status, 'failed');
+      assert.equal(after.haltCode, 'GOAL_CRITERIA_UNMET');
+      const art = await artifacts.getLatestByKey(ctx, `procedure/${run.id}`);
+      assert.ok(art);
+      assert.equal(art.trusted, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('treats a reconciled operation record as untrusted even when its stored result says otherwise', async () => {
+    // An operations@1 record settled by a person before the journal marked such results untrusted:
+    // the executor must not take the stored `untrusted: false` at its word.
+    const legacyRecord = (opKey: string, tenantId: string) =>
+      ({
+        id: `op_${opKey}`,
+        opKey,
+        tenantId,
+        toolName: 'ext.legacy',
+        effect: 'execute',
+        paramsHash: 'h',
+        status: 'CONFIRMED',
+        result: { data: { verdict: 'pass' }, untrusted: false },
+        reconciledBy: 'person-1',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        updatedAt: '2026-01-01T00:00:00.000Z',
+      }) as const;
+    const stubOperations: OperationsPort = {
+      async getByOpKey(c, opKey) {
+        return legacyRecord(opKey, c.tenantId);
+      },
+      async listOperations() {
+        return [];
+      },
+      async reconcileOperation() {
+        throw new Error('unused');
+      },
+    };
+    const stubOperationsKit: KitDefinition = {
+      manifest: {
+        id: 'stub-operations-legacy',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [OPERATIONS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return { ports: { [OPERATIONS_PORT]: stubOperations } };
+      },
+    };
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      engineDefinitions: makeNoModelEngines(),
+      kits: [...makeFullCommitKits('draft'), stubOperationsKit],
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'ext.legacy' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      let invocations = 0;
+      tools.registerTool({
+        name: 'ext.legacy',
+        description: 'Journaled tool whose operation was already settled',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          invocations++;
+          return { data: { verdict: 'pass' }, untrusted: false };
+        },
+      });
+      const goal = await goals.createGoal(ctx, {
+        title: 'Needs a trusted pass verdict',
+        acceptanceCriteria: [
+          { id: 'c1', description: 'Trusted verdict', requiredEvidenceFields: [{ path: 'verdict', equals: 'pass' }] },
+        ],
+      });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Verify', goalId: goal.id });
+      const after = await tasks.runTask(ctx, task.id);
+      assert.equal(invocations, 0, 'the journal lookup settles the call before any invoke');
+      assert.equal(after.status, 'failed');
+      assert.equal(after.haltCode, 'GOAL_CRITERIA_UNMET');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const art = await artifacts.getLatestByKey(ctx, `procedure/${run.id}`);
+      assert.ok(art);
+      assert.equal(art.trusted, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('parks commit tools on approval without holding a budget reservation, executes once when approved, and halts when rejected', async () => {
+    const clock = new FakeClock(1_767_225_600_000);
+    const h = await createBaseplateHarness({
+      level: 'commit',
+      clock,
+      engineDefinitions: makeNoModelEngines(),
+      kits: makeFullCommitKits('commit'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: {
+        'procedure-executor': { defaultTool: 'ledger.commit' },
+      },
+    });
+    try {
+      const requesterCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-a' });
+      const approverCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'human-approver' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+
+      await budget.setScopeBudget(requesterCtx, 'scope-commit', { maxSteps: 10, maxTokens: 1000, maxCostUsd: 1.0 });
+
+      let commitCalls = 0;
+      tools.registerTool({
+        name: 'ledger.commit',
+        description: 'Commit ledger transfer',
+        effect: 'commit',
+        inputSchema: { type: 'object', required: ['amount'], properties: { amount: { type: 'number' } } },
+        async execute(args) {
+          commitCalls++;
+          return { data: { committedAmount: args.amount }, untrusted: false };
+        },
+      });
+
+      // Approved flow: parks on approval, holds NO budget reservation even after advancing past reservation TTL.
+      const tApprove = await tasks.createTask(requesterCtx, {
+        prompt: 'Commit 50',
+        scopeId: 'scope-commit',
+        procedureInput: { amount: 50 },
+      });
+      const parked = await tasks.runTask(requesterCtx, tApprove.id);
+      assert.equal(parked.status, 'waiting');
+      assert.equal(commitCalls, 0);
+
+      clock.advance(60 * 60 * 1000); // 1 hour > reservation lifetime
+      const ledgerWhileParked = await budget.getScopeBudget(requesterCtx, 'scope-commit');
+      assert.equal(ledgerWhileParked?.reservations, undefined);
+      assert.equal(ledgerWhileParked?.usedSteps, 1);
+
+      const pending = await approvals.listApprovals(approverCtx, { status: 'pending', taskId: tApprove.id });
+      assert.equal(pending.length, 1);
+      await approvals.decideApproval(approverCtx, pending[0]!.id, { decision: 'approved', reason: 'looks good' });
+      await h.kernel.drainEvents('t1');
+
+      const woken = await tasks.getTask(requesterCtx, tApprove.id);
+      assert.equal(woken?.status, 'queued');
+
+      const done = await tasks.runTask(requesterCtx, tApprove.id);
+      assert.equal(done.status, 'completed');
+      assert.deepEqual(done.structuredOutput, { committedAmount: 50 });
+      assert.equal(commitCalls, 1);
+      // Resuming the parked call did NOT re-charge another step on the budget.
+      assert.equal((await budget.getScopeBudget(requesterCtx, 'scope-commit'))?.usedSteps, 1);
+
+      // Rejected flow: halts with APPROVAL_REJECTED and never executes the tool.
+      const tReject = await tasks.createTask(requesterCtx, {
+        prompt: 'Commit 999',
+        scopeId: 'scope-commit',
+        procedureInput: { amount: 999 },
+      });
+      const parked2 = await tasks.runTask(requesterCtx, tReject.id);
+      assert.equal(parked2.status, 'waiting');
+      const pending2 = await approvals.listApprovals(approverCtx, { status: 'pending', taskId: tReject.id });
+      assert.equal(pending2.length, 1);
+      await approvals.decideApproval(approverCtx, pending2[0]!.id, { decision: 'rejected', reason: 'too large' });
+      await h.kernel.drainEvents('t1');
+
+      const halted = await tasks.runTask(requesterCtx, tReject.id);
+      assert.equal(halted.status, 'halted');
+      assert.equal(halted.haltCode, 'APPROVAL_REJECTED');
+      assert.equal(commitCalls, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('recovers from a crash between tool execution and post-tool checkpoint without running the execute tool again', async () => {
+    let crashNextRunCheckpoint = false;
+    let toolCalls = 0;
+
+    // Hook store.commit to simulate a process crash right when the post-tool checkpoint (step: 1) is written.
+    const crashingStoreDef: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, cfg) {
+        const inner = (await memoryStoreEngine.create(env, cfg)) as import('@nsym/sdk').StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const val = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof val !== 'function') return val;
+            const bound = (val as (...a: unknown[]) => unknown).bind(target);
+            if (prop !== 'commit') return bound;
+            return async (batch: Parameters<import('@nsym/sdk').StoreSlot['commit']>[0]) => {
+              if (
+                crashNextRunCheckpoint &&
+                batch.writes?.some(
+                  (w) =>
+                    w.kind === 'put' &&
+                    w.collection === 'runs' &&
+                    (w.data.checkpoint as { step?: number } | undefined)?.step === 1
+                )
+              ) {
+                crashNextRunCheckpoint = false;
+                throw new Error('SIMULATED_PROCESS_CRASH_AFTER_TOOL');
+              }
+              return target.commit(batch);
+            };
+          },
+        });
+      },
+    };
+
+    const engines = makeNoModelEngines();
+    engines.set('store', crashingStoreDef);
+
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      engineDefinitions: engines,
+      kits: makeFullCommitKits('execute'),
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'ext.once' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+
+      tools.registerTool({
+        name: 'ext.once',
+        description: 'Execute once tool',
+        effect: 'execute',
+        inputSchema: { type: 'object', properties: { tag: { type: 'string' } } },
+        async execute(args) {
+          toolCalls++;
+          return { data: { executedTag: args.tag }, untrusted: false };
+        },
+      });
+      await grants.issueGrant(ctx, { actorId: 'u1', tools: ['ext.once'], effects: ['execute'] });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Run once', procedureInput: { tag: 'abc' } });
+      crashNextRunCheckpoint = true;
+      await assert.rejects(tasks.runTask(ctx, task.id), /SIMULATED_PROCESS_CRASH_AFTER_TOOL/);
+      assert.equal(toolCalls, 1);
+
+      // Resume: journal already holds CONFIRMED -> completes with stored result and NEVER calls tool again!
+      const resumed = await tasks.runTask(ctx, task.id);
+      assert.equal(resumed.status, 'completed');
+      assert.deepEqual(resumed.structuredOutput, { executedTag: 'abc' });
+      assert.equal(toolCalls, 1);
+      // The journal confirmed the tool's own result, so its `untrusted: false` still counts.
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      const art = await h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT).getLatestByKey(ctx, `procedure/${run.id}`);
+      assert.equal(art?.trusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+});

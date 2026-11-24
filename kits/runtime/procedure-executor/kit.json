@@ -1,0 +1,49 @@
+{
+  "id": "procedure-executor",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "executor@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "tools@1"
+  ],
+  "optional": [
+    "operations@1",
+    "artifacts@1",
+    "secrets@1"
+  ],
+  "owns": [],
+  "collections": [],
+  "runs": [
+    "harness.step"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "tools": {
+        "description": "Maps a task workerRole to the registered tool name this executor invokes for that role.",
+        "type": "object",
+        "default": {},
+        "additionalProperties": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "defaultTool": {
+        "description": "Registered tool name invoked for tasks that carry no workerRole.",
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  }
+}

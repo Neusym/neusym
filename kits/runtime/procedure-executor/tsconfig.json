@@ -1,0 +1,107 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/artifacts"
+    },
+    {
+      "path": "../../../contracts/approvals"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
+      "path": "../../../contracts/executor"
+    },
+    {
+      "path": "../../../contracts/goals"
+    },
+    {
+      "path": "../../../contracts/grants"
+    },
+    {
+      "path": "../../../contracts/operations"
+    },
+    {
+      "path": "../../../contracts/secrets"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    },
+    {
+      "path": "../../../engines/blobs/memory"
+    },
+    {
+      "path": "../../../engines/vault/env"
+    },
+    {
+      "path": "../../../engines/notifier/cli"
+    },
+    {
+      "path": "../../../kits/permissions/action-gate"
+    },
+    {
+      "path": "../../../kits/permissions/approvals"
+    },
+    {
+      "path": "../../../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../../../kits/assurance/audit-ledger"
+    },
+    {
+      "path": "../../../kits/permissions/budget"
+    },
+    {
+      "path": "../../../kits/tasks/completion-gate"
+    },
+    {
+      "path": "../../../kits/tasks/goals"
+    },
+    {
+      "path": "../../../kits/permissions/injection-guard"
+    },
+    {
+      "path": "../../../kits/runtime/operation-journal"
+    },
+    {
+      "path": "../../../kits/tools/secrets"
+    },
+    {
+      "path": "../../../kits/tasks/tasks"
+    },
+    {
+      "path": "../../../kits/permissions/tenancy"
+    },
+    {
+      "path": "../../../kits/tools/tool-gateway"
+    },
+    {
+      "path": "../../../kits/reasoning/validators"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "kit.json",
+    "test/**/*.ts"
+  ]
+}
