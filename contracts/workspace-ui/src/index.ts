@@ -3,7 +3,13 @@ import type { ApprovalRecord } from '@nsym/contract-approvals';
 import type { ArtifactKind } from '@nsym/contract-artifacts';
 import type { AuditAnchor } from '@nsym/contract-audit';
 import type { PathLease } from '@nsym/contract-blackboard';
-import type { FeedbackRecord, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
+import type {
+  DefectSeverity,
+  FeedbackRecord,
+  RunDefectSource,
+  RunSummary,
+  SessionSummary,
+} from '@nsym/contract-diagnostics';
 import type { GoalRecord } from '@nsym/contract-goals';
 import type { OperationRecord } from '@nsym/contract-operations';
 import type { ProposalRecord } from '@nsym/contract-proposals';
@@ -118,6 +124,12 @@ export interface WorkspaceTaskTreeArtifactSummary {
   readonly createdAt: string;
 }
 
+export interface WorkspaceTaskTreeDefectTag {
+  readonly defectId: string;
+  readonly severity: DefectSeverity;
+  readonly source: RunDefectSource;
+}
+
 export interface WorkspaceTaskTreeNode {
   readonly taskId: string;
   readonly parentTaskId?: string;
@@ -134,6 +146,7 @@ export interface WorkspaceTaskTreeNode {
   readonly usage?: RunUsageSummary;
   readonly artifacts?: readonly WorkspaceTaskTreeArtifactSummary[];
   readonly leases?: readonly PathLease[];
+  readonly defects?: readonly WorkspaceTaskTreeDefectTag[];
 }
 
 export interface WorkspaceTaskTreeOptions {
