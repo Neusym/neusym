@@ -25,6 +25,7 @@ import {
 import {
   StoreError,
   findUnsupportedJsonSchema,
+  sha256Hex,
   stableJson,
   validateJsonValue,
   type ActionProposal,
@@ -132,6 +133,7 @@ function deepFreeze<T>(value: T): T {
 interface RegisteredTool {
   readonly descriptor: ToolDescriptor;
   readonly execute: ToolDefinition['execute'];
+  readonly readTargetState?: NonNullable<ToolDefinition['readTargetState']>;
 }
 
 /**
@@ -146,6 +148,7 @@ function describeTool(tool: ToolDefinition): ToolDescriptor {
     inputSchema: structuredClone(tool.inputSchema),
     ...(tool.dataContract ? { dataContract: structuredClone(tool.dataContract) } : {}),
     ...(tool.credentialTarget ? { credentialTarget: tool.credentialTarget } : {}),
+    ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
   };
   return deepFreeze(descriptor);
 }
@@ -169,13 +172,28 @@ export const toolGatewayKit: KitDefinition = {
           // A second registration could silently swap a tool's effect or implementation.
           throw new Error(`Tool "${tool.name}" is already registered.`);
         }
-        registry.set(tool.name, { descriptor: describeTool(tool), execute: tool.execute.bind(tool) });
+        registry.set(tool.name, {
+          descriptor: describeTool(tool),
+          execute: tool.execute.bind(tool),
+          ...(typeof tool.readTargetState === 'function' ? { readTargetState: tool.readTargetState.bind(tool) } : {}),
+        });
       },
       listTools() {
         return [...registry.values()].map((r) => r.descriptor);
       },
       getTool(name) {
         return registry.get(name)?.descriptor;
+      },
+      async readTargetState(ctx, toolName, args) {
+        const registered = registry.get(toolName);
+        if (!registered || validateJsonValue(registered.descriptor.inputSchema as unknown as JsonSchema, args).length > 0) {
+          return undefined;
+        }
+        const reading = await readTarget(ctx, registered, args);
+        if (!reading) return undefined;
+        // The person deciding sees the state; leased secret values in it are redacted, the hash is not.
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        return { state: secrets ? secrets.redactValue(ctx, reading.state) : reading.state, hash: reading.hash };
       },
       invoke(ctx: RuntimeContext, request: ToolInvocationRequest): Promise<ToolInvocationResult> {
         return handles.withSpan(
@@ -242,11 +260,47 @@ export const toolGatewayKit: KitDefinition = {
      * or a simulation never asks a person), and only when an approvals@1 provider is bound. A call
      * refused again for the same reason gets the same request back (`ensureApproval`).
      */
+    /**
+     * Reads the current state of what a commit tool's call would change, and its digest. Only for
+     * commit tools that can read it, and only in live work: a replay or a simulation never reaches the
+     * system the tool acts on. The credential the tool declares is leased for the read and released
+     * after it, like any call's.
+     */
+    const readTarget = async (
+      ctx: RuntimeContext,
+      registered: RegisteredTool,
+      args: Record<string, unknown>,
+      callId?: string
+    ): Promise<{ state: unknown; hash: string } | undefined> => {
+      if (!registered.readTargetState || registered.descriptor.effect !== 'commit' || (ctx.mode ?? 'live') !== 'live') {
+        return undefined;
+      }
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const credentialTarget = registered.descriptor.credentialTarget;
+      if (credentialTarget && !secrets) {
+        throw new Error(`Tool "${registered.descriptor.name}" requires ${SECRETS_PORT} for "${credentialTarget}".`);
+      }
+      const lease = credentialTarget ? await secrets!.leaseForTarget(ctx, credentialTarget) : undefined;
+      try {
+        const state = await registered.readTargetState(structuredClone(args), {
+          ctx,
+          ...(lease !== undefined ? { secretValue: lease.secretValue } : {}),
+          ...(callId !== undefined ? { callId } : {}),
+        });
+        return { state, hash: sha256Hex(stableJson(state ?? null)) };
+      } finally {
+        if (lease !== undefined && secrets?.releaseLease !== undefined) {
+          await secrets.releaseLease(ctx, lease.leaseId).catch(() => undefined);
+        }
+      }
+    };
+
     const withApprovalWait = async (
       ctx: RuntimeContext,
       tool: ToolDescriptor,
       request: ToolInvocationRequest,
-      refused: ToolInvocationResult
+      refused: ToolInvocationResult,
+      targetStateHash?: string
     ): Promise<ToolInvocationResult> => {
       const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
       if (!approvals || tool.effect !== 'commit' || (ctx.mode ?? 'live') !== 'live') return refused;
@@ -257,6 +311,7 @@ export const toolGatewayKit: KitDefinition = {
           ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
           ...(request.goalId !== undefined ? { goalId: request.goalId } : {}),
           ...(request.goalRevision !== undefined ? { goalRevision: request.goalRevision } : {}),
+          ...(targetStateHash !== undefined ? { targetStateHash } : {}),
         });
         if (approval.status !== 'pending') return refused;
         return { ...refused, wait: { kind: APPROVAL_SIGNAL_KIND, ref: approval.id } };
@@ -300,6 +355,21 @@ export const toolGatewayKit: KitDefinition = {
         // the others (or the tool) see, and what executes is compared against exactly this copy.
         const authorizedArgs = deepFreeze(structuredClone(request.args));
         const authorizedArgsJson = stableJson(authorizedArgs);
+        // A commit that can read its target is authorized for the state it finds now: an approval
+        // given for another state does not answer it. A target that cannot be read refuses the call,
+        // since it could not be bound to what a person approves.
+        let targetStateHash: string | undefined;
+        try {
+          targetStateHash = (await readTarget(ctx, registered, authorizedArgs as Record<string, unknown>, request.callId))?.hash;
+        } catch (err) {
+          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+          const raw = err instanceof Error ? err.message : String(err);
+          return {
+            status: 'error',
+            code: 'TARGET_STATE_UNREADABLE',
+            reason: `The state of what "${tool.name}" would change could not be read: ${secrets ? secrets.redactText(ctx, raw) : raw}`,
+          };
+        }
         const proposal: ActionProposal = {
           toolName: tool.name,
           effect: tool.effect,
@@ -309,6 +379,7 @@ export const toolGatewayKit: KitDefinition = {
           goalRevision: request.goalRevision,
           scopeId: request.scopeId,
           tainted: request.tainted,
+          ...(targetStateHash !== undefined ? { targetStateHash } : {}),
         };
         const auth = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal);
         if (auth.decision === 'deny') {
@@ -320,12 +391,18 @@ export const toolGatewayKit: KitDefinition = {
           };
         }
         if (auth.decision === 'require_approval') {
-          return withApprovalWait(ctx, tool, request, {
-            status: 'require_approval',
-            code: auth.code ?? 'APPROVAL_REQUIRED',
-            reason: auth.reason,
-            ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
-          });
+          return withApprovalWait(
+            ctx,
+            tool,
+            request,
+            {
+              status: 'require_approval',
+              code: auth.code ?? 'APPROVAL_REQUIRED',
+              reason: auth.reason,
+              ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
+            },
+            targetStateHash
+          );
         }
 
         // 3. Execute mediated through `action.execute` intercepts with short-lived credential lease
