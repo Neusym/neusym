@@ -88,6 +88,34 @@ export interface SupplyChainPort {
   checkInstall(ctx: RuntimeContext, input: PackageInstallInput): Promise<PackageInstallDecision>;
 }
 
+/**
+ * Builds a loader-compatible package verifier backed by `supply-chain@1.checkInstall`, forwarding
+ * the host-asserted `registry` (never read from the package itself) under the context from `contextFor`.
+ */
+export function supplyChainInstallCheck(
+  supplyChain: SupplyChainPort,
+  contextFor: () => RuntimeContext,
+  registry?: string
+): (pkg: { packageName: string; version: string; digest: string }) => Promise<{
+  allowed: boolean;
+  code?: string;
+  reason?: string;
+}> {
+  return async (pkg) => {
+    const decision = await supplyChain.checkInstall(contextFor(), {
+      packageName: pkg.packageName,
+      version: pkg.version,
+      digest: pkg.digest,
+      ...(registry !== undefined ? { registry } : {}),
+    });
+    return {
+      allowed: decision.allowed,
+      code: decision.code,
+      reason: decision.reason,
+    };
+  };
+}
+
 export interface SupplyChainContractFixture {
   supplyChain: SupplyChainPort;
   ctx: RuntimeContext;
