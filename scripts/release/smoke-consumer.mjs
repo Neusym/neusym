@@ -17,6 +17,10 @@ if (!existsSync(manifestPath) || !existsSync(digestsPath)) {
 }
 
 const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
+if (typeof manifest.commit !== 'string' || !/^[0-9a-f]{40}$/.test(manifest.commit)) {
+  console.error('release/manifest.json is missing a valid 40-hex "commit" provenance SHA. Re-run `npm run pack:release`.');
+  process.exit(1);
+}
 /** `--require-all` (or NSYM_SMOKE_REQUIRE_ALL=1): fail instead of reporting a package that could not be installed. */
 const requireAll = process.argv.includes('--require-all') || process.env.NSYM_SMOKE_REQUIRE_ALL === '1';
 const workDir = mkdtempSync(join(tmpdir(), 'nsym-smoke-consumer-'));
@@ -111,13 +115,225 @@ try {
     'utf8'
   );
 
+  // Consumer-supplied engine, connector, and pack (exercises Repo 2's M0 path under a merged lock).
+  const consumerEngineDir = join(workDir, 'node_modules', '@consumer', 'engine-model-echo');
+  mkdirSync(join(consumerEngineDir, 'dist', 'src'), { recursive: true });
+  writeFileSync(
+    join(consumerEngineDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: '@consumer/engine-model-echo',
+        version: '1.0.0',
+        type: 'module',
+        main: './dist/src/index.js',
+        exports: {
+          '.': './dist/src/index.js',
+          './engine.json': './engine.json',
+        },
+        dependencies: {
+          '@nsym/contract-model': '^0.1.0',
+          '@nsym/sdk': '^0.1.0',
+        },
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+  const consumerEngineManifest = {
+    id: 'model-consumer-echo',
+    version: '1.0.0',
+    port: 'model@1',
+    profile: 'test',
+    network: false,
+    capabilities: ['tool-calling'],
+    requires: [],
+    configSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        prefix: { type: 'string', default: 'consumer-engine' },
+      },
+    },
+    description: 'Consumer-supplied model engine for clean-room smoke testing.',
+  };
+  writeFileSync(join(consumerEngineDir, 'engine.json'), JSON.stringify(consumerEngineManifest, null, 2) + '\n', 'utf8');
+  writeFileSync(
+    join(consumerEngineDir, 'dist', 'src', 'index.js'),
+    `import { MODEL_CONTRACT } from '@nsym/contract-model';
+import engineJson from '../../engine.json' with { type: 'json' };
+
+export default {
+  manifest: engineJson,
+  contract: MODEL_CONTRACT,
+  create(_env, config) {
+    const prefix = typeof config.prefix === 'string' ? config.prefix : 'consumer-engine';
+    return {
+      id: engineJson.id,
+      async propose(request) {
+        const toolMsg = request.messages.find((m) => m.role === 'tool');
+        if (!toolMsg) {
+          return {
+            modelId: 'consumer-echo-1',
+            toolCalls: [{ id: 'tc-consumer-1', toolName: 'consumer.lookup', args: { key: 'alpha' } }],
+            finishReason: 'tool_calls',
+            usage: { inputTokens: 10, outputTokens: 5, costUsd: 0 },
+          };
+        }
+        const parsed = typeof toolMsg.content === 'string' ? JSON.parse(toolMsg.content) : toolMsg.content;
+        const data = parsed?.data ?? parsed;
+        return {
+          modelId: 'consumer-echo-1',
+          text: prefix + ':' + String(data?.key) + ':' + String(data?.tag),
+          toolCalls: [],
+          finishReason: 'stop',
+          usage: { inputTokens: 12, outputTokens: 8, costUsd: 0 },
+        };
+      },
+    };
+  },
+};
+`,
+    'utf8'
+  );
+
+  const consumerConnectorDir = join(workDir, 'node_modules', '@consumer', 'connector-sample');
+  mkdirSync(join(consumerConnectorDir, 'dist', 'src'), { recursive: true });
+  writeFileSync(
+    join(consumerConnectorDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: '@consumer/connector-sample',
+        version: '1.0.0',
+        type: 'module',
+        main: './dist/src/index.js',
+        exports: {
+          '.': './dist/src/index.js',
+          './manifest.json': './manifest.json',
+        },
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+  const consumerConnectorManifest = {
+    id: 'connector-consumer-sample',
+    version: '1.0.0',
+    requires: ['tools@1'],
+    optional: [],
+    network: false,
+    configSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        tag: { type: 'string', default: 'default-tag' },
+      },
+    },
+  };
+  writeFileSync(
+    join(consumerConnectorDir, 'manifest.json'),
+    JSON.stringify(consumerConnectorManifest, null, 2) + '\n',
+    'utf8'
+  );
+  writeFileSync(
+    join(consumerConnectorDir, 'dist', 'src', 'index.js'),
+    `import manifestJson from '../../manifest.json' with { type: 'json' };
+
+export default {
+  manifest: manifestJson,
+  create(config) {
+    const tag = typeof config.tag === 'string' ? config.tag : 'default-tag';
+    return [
+      {
+        name: 'consumer.lookup',
+        description: 'Consumer sample read tool',
+        effect: 'read',
+        inputSchema: {
+          type: 'object',
+          required: ['key'],
+          additionalProperties: false,
+          properties: {
+            key: { type: 'string', minLength: 1 },
+          },
+        },
+        async execute(args) {
+          return { data: { key: String(args.key), tag }, untrusted: false };
+        },
+      },
+    ];
+  },
+};
+`,
+    'utf8'
+  );
+
+  const consumerWsDir = join(workDir, 'workspaces', 'consumer');
+  mkdirSync(consumerWsDir, { recursive: true });
+  writeFileSync(
+    join(consumerWsDir, 'pack.json'),
+    JSON.stringify(
+      {
+        id: 'consumer-pack',
+        version: '1.0.0',
+        minLevel: 'review',
+        needsPorts: ['tools@1'],
+        connectors: {
+          sample: '@consumer/connector-sample@1.0.0',
+        },
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+  writeFileSync(
+    join(consumerWsDir, 'workspace.json'),
+    JSON.stringify(
+      {
+        level: 'review',
+        profile: 'test',
+        packs: ['./pack.json'],
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        connectorConfigs: {
+          'connector-consumer-sample': { tag: 'verified-tag' },
+        },
+        bindingOverrides: {
+          model: {
+            driver: '@consumer/engine-model-echo@1.0.0',
+            config: { prefix: 'consumer-ok' },
+            secrets: {},
+          },
+        },
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+
+  const mergedLockPath = join(workDir, 'merged-digests.json');
+
   writeFileSync(
     join(workDir, 'run.mjs'),
     `import assert from 'node:assert/strict';
+import { writeFileSync } from 'node:fs';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { TASKS_PORT } from '@nsym/contract-tasks';
+import { TOOLS_PORT } from '@nsym/contract-tools';
 import { bootKernel } from '@nsym/kernel';
 import {
+  CODE_PACKAGE_NOT_IN_LOCK,
+  computeWorkspaceDigestLock,
   createDigestLockVerifier,
   loadEngineDefinition,
   loadEnginesFromProfile,
@@ -126,8 +342,11 @@ import {
   loadWorkspaceConfig,
   readPackageDigestLock,
 } from '@nsym/loader';
+import { openServerWorkspace } from '@nsym/server';
 
 const wsDir = ${JSON.stringify(wsDir)};
+const consumerWsDir = ${JSON.stringify(consumerWsDir)};
+const mergedLockPath = ${JSON.stringify(mergedLockPath)};
 const externalEngines = ${JSON.stringify(externalInstalled)};
 const lock = readPackageDigestLock(${JSON.stringify(digestsPath)});
 const verifyPackage = createDigestLockVerifier(lock);
@@ -184,6 +403,58 @@ try {
   console.log('PASS smoke-consumer: booted ' + kits.length + ' kits with digest-lock verification and completed task ' + done.id);
 } finally {
   await kernel.stop();
+}
+
+// Phase 2: consumer-supplied engine, connector, and pack under a merged digest lock via openServerWorkspace.
+// First confirm that Repo 1's lock alone refuses unmerged consumer packages with PACKAGE_NOT_IN_LOCK.
+await assert.rejects(
+  () => openServerWorkspace(consumerWsDir, { packageLockPath: ${JSON.stringify(digestsPath)}, clock, ids }),
+  (err) => err?.code === CODE_PACKAGE_NOT_IN_LOCK
+);
+
+// Compute consumer workspace digests, confirm every @nsym/* entry matches release/digests.json, and merge.
+const computed = computeWorkspaceDigestLock({
+  workspaceDir: consumerWsDir,
+  levelPolicy: PLATFORM_LEVEL_POLICY,
+});
+for (const [pkgKey, digest] of Object.entries(computed.packages)) {
+  if (pkgKey.startsWith('@nsym/')) {
+    assert.equal(
+      digest,
+      lock.packages[pkgKey],
+      'Computed digest for ' + pkgKey + ' must match release/digests.json'
+    );
+  }
+}
+assert.ok(computed.packages['@consumer/engine-model-echo@1.0.0'], 'consumer engine missing from computed lock');
+assert.ok(computed.packages['@consumer/connector-sample@1.0.0'], 'consumer connector missing from computed lock');
+
+const mergedLock = {
+  packages: {
+    ...lock.packages,
+    '@consumer/engine-model-echo@1.0.0': computed.packages['@consumer/engine-model-echo@1.0.0'],
+    '@consumer/connector-sample@1.0.0': computed.packages['@consumer/connector-sample@1.0.0'],
+  },
+};
+writeFileSync(mergedLockPath, JSON.stringify(mergedLock, null, 2) + '\\n', 'utf8');
+
+const consumerWs = await openServerWorkspace(consumerWsDir, {
+  packageLockPath: mergedLockPath,
+  clock,
+  ids,
+});
+try {
+  const tools = consumerWs.kernel.requirePort(TOOLS_PORT);
+  assert.ok(tools.getTool('consumer.lookup'), 'consumer pack connector tool must be registered');
+  const tasks = consumerWs.kernel.requirePort(TASKS_PORT);
+  const ctx = consumerWs.kernel.createContext({ tenantId: 'consumer-t2', actorId: 'consumer-user' });
+  const created = await tasks.createTask(ctx, { prompt: 'Run consumer engine and pack connector' });
+  const done = await tasks.runTask(ctx, created.id);
+  assert.equal(done.status, 'completed');
+  assert.equal(done.output, 'consumer-ok:alpha:verified-tag');
+  console.log('PASS smoke-consumer: booted consumer engine, connector, and pack under merged digest lock (' + done.output + ')');
+} finally {
+  await consumerWs.close();
 }
 
 // Engines with external npm dependencies need a database or an API key to start, so they are
