@@ -44,12 +44,23 @@ export interface OperationRecord {
   readonly errorMessage?: string;
   readonly reconciledBy?: string;
   readonly reconciledNote?: string;
+  /**
+   * Set when `reconcileOperation` settled the outcome. Its `result` is then a person's account of
+   * what happened, not a tool's output the gateway judged, so a reader must treat it as untrusted
+   * whatever it says about itself (a record settled before this field existed shows `reconciledBy`
+   * or `reconciledNote` instead).
+   */
+  readonly reconciledAt?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
 
 export interface ReconcileOperationInput {
   status: 'CONFIRMED' | 'REJECTED';
+  /**
+   * What the person found. It is stored as an untrusted action-output envelope (`untrusted: true`),
+   * whatever `untrusted` it carries: a reconcile must never mint trusted evidence.
+   */
   result?: Readonly<Record<string, unknown>>;
   errorCode?: string;
   errorMessage?: string;
@@ -186,6 +197,10 @@ export function buildOperationsContractCases(
           });
           assert.equal(reconciled.status, 'CONFIRMED');
           assert.equal(reconciled.reconciledNote, 'Verified in remote system');
+          // A person's account of an outcome is never trusted, whatever it claims about itself.
+          assert.equal(typeof reconciled.reconciledAt, 'string');
+          assert.notEqual(reconciled.result?.untrusted, false);
+          assert.notEqual((await fixture.operations.getByOpKey(fixture.ctx, 'op-unknown-1'))?.result?.untrusted, false);
 
           // Already terminal: reconciling again is refused
           await assert.rejects(
