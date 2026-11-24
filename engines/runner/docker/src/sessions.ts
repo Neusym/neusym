@@ -75,6 +75,30 @@ export interface StoredSessionMeta {
   readonly takeoverPending?: true;
 }
 
+export interface RelaySocketContext {
+  readonly sessionId: string;
+  readonly tenantId: string;
+  readonly sessionKey: string;
+  readonly claimEpoch: number;
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly budgetScopeId?: string;
+  readonly traceId?: string;
+}
+
+/**
+ * Optional host-side allocator providing a per-session Unix domain socket bound to the session's
+ * `(tenantId, runId, taskId, claimEpoch, budgetScopeId)` identity before the container starts.
+ * Returned paths are validated against `allowedRelaySocketDirs` exactly like `relaySocketPath`.
+ */
+export type RelaySocketProvider = (ctx: RelaySocketContext) => Promise<string | undefined> | string | undefined;
+
+/** Optional host-side cleanup hook invoked after a session is closed or reaped. */
+export type RelaySocketCleanupFn = (ctx: {
+  readonly sessionId: string;
+  readonly relaySocketPath?: string;
+}) => Promise<void> | void;
+
 export interface SessionManagerConfig {
   readonly sessionRootDir?: string;
   readonly sessionTtlMs: number;
@@ -85,6 +109,8 @@ export interface SessionManagerConfig {
   readonly allowedMountRoots?: readonly string[];
   readonly allowWritableMounts: boolean;
   readonly allowedRelaySocketDirs?: readonly string[];
+  readonly relaySocketProvider?: RelaySocketProvider;
+  readonly onSessionClosed?: RelaySocketCleanupFn;
   readonly workspaces: Readonly<Record<string, RunnerWorkspaceSpec>>;
   readonly clock: Clock;
   readonly validateMounts?: (mounts: readonly RunnerMountSpec[], requireRootCheck: boolean) => void;
@@ -403,7 +429,19 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           entry,
           (m) => m.claimEpoch === meta.claimEpoch && m.expiresAtMs <= config.clock.nowMs()
         );
-        if (outcome.removed) removed++;
+        if (outcome.removed) {
+          removed++;
+          if (config.onSessionClosed) {
+            try {
+              await config.onSessionClosed({
+                sessionId: entry,
+                ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
+              });
+            } catch {
+              // best effort cleanup
+            }
+          }
+        }
       }
       return { removed };
     } finally {
@@ -481,10 +519,30 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     registerMounts(wsSpec?.mounts, false);
     registerMounts(request.mounts, true);
 
-    const resolvedRelaySocket =
-      request.relaySocketPath !== undefined
-        ? resolveAllowedRelaySocket(request.relaySocketPath, config.allowedRelaySocketDirs)
+    const sessionId = deriveSessionId(tenantId, request.sessionKey);
+    const paths = sessionPaths(rootDir, sessionId);
+    let existing = readMeta(paths.metaPath);
+
+    const resolveSessionRelaySocket = async (): Promise<string | undefined> => {
+      const candidate =
+        request.relaySocketPath !== undefined
+          ? request.relaySocketPath
+          : config.relaySocketProvider !== undefined
+            ? await config.relaySocketProvider({
+                sessionId,
+                tenantId,
+                sessionKey: request.sessionKey,
+                claimEpoch: request.claimEpoch,
+                ...(request.runId !== undefined ? { runId: request.runId } : {}),
+                ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
+                ...(request.budgetScopeId !== undefined ? { budgetScopeId: request.budgetScopeId } : {}),
+                ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
+              })
+            : undefined;
+      return candidate !== undefined
+        ? resolveAllowedRelaySocket(candidate, config.allowedRelaySocketDirs)
         : undefined;
+    };
 
     const excludeDirs = [
       ...new Set([...DEFAULT_EXCLUDE_DIRS, ...(wsSpec?.excludeDirs ?? []), ...(request.excludeDirs ?? [])]),
@@ -497,10 +555,6 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     const ttlMs = Math.max(1, Math.min(finiteOr(request.ttlMs, config.sessionTtlMs), config.sessionTtlMs));
     const nowMs = config.clock.nowMs();
     const expiresAtMs = nowMs + ttlMs;
-
-    const sessionId = deriveSessionId(tenantId, request.sessionKey);
-    const paths = sessionPaths(rootDir, sessionId);
-    let existing = readMeta(paths.metaPath);
 
     if (existing) {
       if (request.claimEpoch < existing.claimEpoch) {
@@ -533,6 +587,8 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         }
       }
     }
+
+    const resolvedRelaySocket = await resolveSessionRelaySocket();
 
     if (existing) {
       // Stop the old epochs' containers/processes and wait for an in-flight exec of this process to unwind.
@@ -745,6 +801,16 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     );
     if (!outcome.removed && outcome.activeEpoch !== undefined) {
       throw staleEpochError(request.sessionId, outcome.activeEpoch, request.claimEpoch);
+    }
+    if (outcome.removed && config.onSessionClosed) {
+      try {
+        await config.onSessionClosed({
+          sessionId: meta.sessionId,
+          ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
+        });
+      } catch {
+        // best effort cleanup
+      }
     }
   };
 

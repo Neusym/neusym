@@ -11,7 +11,20 @@ A session's containers have no network. The relay socket is their one way out: a
 the host (a proxy, such as one that forwards the agent's model API calls) that
 `openSession({ relaySocketPath })` bind-mounts read-only into every container of the session at
 `/run/nsym-relay/proxy.sock` (`RUNNER_RELAY_SOCKET_TARGET`). The `cli-executor` kit passes its
-`relaySocketPath` config here.
+`relaySocketPath` config and the active run's identity (`runId`, `taskId`, `budgetScopeId`,
+`traceId`) here.
+
+For hosts that run multiple concurrent sessions (`concurrency > 1`) and bind one Unix socket per
+session/epoch without passing bearer tokens into containers, the driver also accepts two runtime
+callbacks (`env.runtime` or `DockerRunnerOptions`):
+
+- `relaySocketProvider(ctx)`: called during `openSession` (when `request.relaySocketPath` is not
+  explicitly set) with `{ sessionId, tenantId, sessionKey, claimEpoch, runId?, taskId?,
+  budgetScopeId?, traceId? }` and returns the host socket path for that session. The returned path
+  goes through the exact same `allowedRelaySocketDirs` and socket-type validation as
+  `relaySocketPath`.
+- `onSessionClosed({ sessionId, relaySocketPath })`: best-effort host cleanup hook invoked after
+  `closeSession` or `reapExpiredSessions` removes a session folder.
 
 What the driver checks when the session opens:
 

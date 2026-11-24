@@ -502,6 +502,140 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('allocates per-session relay sockets via relaySocketProvider with run metadata, validates allowedRelaySocketDirs, and invokes onSessionClosed', async () => {
+    const root = mkdtempSync(join('/tmp', 'nsym-rp-'));
+    const sockDir = join(root, 'r');
+    const outsideDir = join(root, 'o');
+    const baseDir = join(root, 'b');
+    const sessionRootDir = join(root, 's');
+    mkdirSync(sockDir, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+    mkdirSync(baseDir, { recursive: true });
+    writeFileSync(join(baseDir, 'hello.txt'), 'hi', 'utf8');
+
+    const servers: ReturnType<typeof createServer>[] = [];
+    const makeSocket = async (dir: string, name: string): Promise<string> => {
+      const sockPath = join(dir, name);
+      const srv = createServer();
+      await new Promise<void>((res, rej) => {
+        srv.once('error', rej);
+        srv.listen(sockPath, () => res());
+      });
+      servers.push(srv);
+      return sockPath;
+    };
+
+    try {
+      const seenContexts: Array<{
+        sessionId: string;
+        tenantId: string;
+        sessionKey: string;
+        claimEpoch: number;
+        runId?: string;
+        taskId?: string;
+        budgetScopeId?: string;
+        traceId?: string;
+      }> = [];
+      const closedSessions: Array<{ sessionId: string; relaySocketPath?: string }> = [];
+      const capturedArgs: string[][] = [];
+
+      const runner = createDockerRunnerEngine({
+        network: 'none',
+        defaultImage: 'node:22-alpine',
+        allowedImages: ['node:22-alpine'],
+        allowedMountRoots: [root],
+        allowedRelaySocketDirs: [sockDir],
+        sessionRootDir,
+        relaySocketProvider: async (ctx) => {
+          seenContexts.push(ctx);
+          return makeSocket(sockDir, `${ctx.sessionId}-${ctx.claimEpoch}.sock`);
+        },
+        onSessionClosed: (info) => {
+          closedSessions.push(info);
+        },
+        execFn: async (dockerArgs) => {
+          capturedArgs.push([...dockerArgs]);
+          return {
+            exitCode: 0,
+            stdout: 'ok',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+          };
+        },
+      });
+
+      const handle = await runner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_42',
+        claimEpoch: 1,
+        baseDir,
+        runId: 'run_42',
+        taskId: 'task_42',
+        budgetScopeId: 'goal_42',
+        traceId: 'trace_42',
+      });
+      assert.equal(seenContexts.length, 1);
+      assert.equal(seenContexts[0]!.tenantId, 't-relay');
+      assert.equal(seenContexts[0]!.runId, 'run_42');
+      assert.equal(seenContexts[0]!.taskId, 'task_42');
+      assert.equal(seenContexts[0]!.budgetScopeId, 'goal_42');
+      assert.equal(seenContexts[0]!.traceId, 'trace_42');
+
+      await runner.execInSession!({
+        tenantId: 't-relay',
+        sessionId: handle.sessionId,
+        claimEpoch: 1,
+        command: 'echo',
+        args: ['ok'],
+      });
+      assert.equal(capturedArgs.length, 1);
+      const expectedMount = capturedArgs[0]!.find((a) => a.endsWith(`:${RUNNER_RELAY_SOCKET_TARGET}:ro`));
+      assert.ok(expectedMount && expectedMount.includes(`${handle.sessionId}-1.sock`), `unexpected relay mount: ${String(expectedMount)}`);
+
+      await runner.closeSession!({ tenantId: 't-relay', sessionId: handle.sessionId, claimEpoch: 1 });
+      assert.equal(closedSessions.length, 1);
+      assert.equal(closedSessions[0]!.sessionId, handle.sessionId);
+      assert.ok(closedSessions[0]!.relaySocketPath?.includes(`${handle.sessionId}-1.sock`));
+
+      // Provider returning a socket outside allowedRelaySocketDirs is refused fail-closed.
+      const badSock = await makeSocket(outsideDir, 'escaped.sock');
+      const strictRunner = createDockerRunnerEngine({
+        network: 'none',
+        defaultImage: 'node:22-alpine',
+        allowedImages: ['node:22-alpine'],
+        allowedMountRoots: [root],
+        allowedRelaySocketDirs: [sockDir],
+        sessionRootDir,
+        relaySocketProvider: () => badSock,
+        execFn: async () => ({
+          exitCode: 0,
+          stdout: '',
+          stderr: '',
+          stdoutTruncated: false,
+          stderrTruncated: false,
+          timedOut: false,
+        }),
+      });
+      await assert.rejects(
+        () =>
+          strictRunner.openSession!({
+            tenantId: 't-relay',
+            sessionKey: 'run_bad',
+            claimEpoch: 1,
+            baseDir,
+          }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_RELAY_SOCKET_NOT_ALLOWED
+      );
+    } finally {
+      for (const srv of servers) {
+        await new Promise<void>((res) => srv.close(() => res()));
+      }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe(

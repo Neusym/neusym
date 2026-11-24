@@ -46,6 +46,8 @@ import {
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
   DEFAULT_SESSION_TTL_MS,
+  type RelaySocketCleanupFn,
+  type RelaySocketProvider,
 } from './sessions.js';
 
 export {
@@ -64,6 +66,9 @@ export {
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
   DEFAULT_MAX_SESSION_FILES,
   DEFAULT_SESSION_TTL_MS,
+  type RelaySocketCleanupFn,
+  type RelaySocketContext,
+  type RelaySocketProvider,
   type SessionExecutionHooks,
   type SessionManagerConfig,
   type StoredSessionMeta,
@@ -126,6 +131,10 @@ export interface DockerRunnerOptions {
   maxSessionArchiveBytes?: number;
   maxSessionFiles?: number;
   allowedRelaySocketDirs?: readonly string[];
+  /** Optional host-side provider allocating a per-session Unix socket bound to run/claim identity. */
+  relaySocketProvider?: RelaySocketProvider;
+  /** Optional host-side cleanup hook invoked after a session is closed or reaped. */
+  onSessionClosed?: RelaySocketCleanupFn;
   clock?: Clock;
   /**
    * Who the command runs as (review #40):
@@ -770,6 +779,8 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
       ...(options.allowedRelaySocketDirs !== undefined
         ? { allowedRelaySocketDirs: options.allowedRelaySocketDirs }
         : {}),
+      ...(options.relaySocketProvider !== undefined ? { relaySocketProvider: options.relaySocketProvider } : {}),
+      ...(options.onSessionClosed !== undefined ? { onSessionClosed: options.onSessionClosed } : {}),
       workspaces: configuredWorkspaces,
       clock: sessionClock,
     },
@@ -1009,6 +1020,14 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
   create(env, config) {
     const execFn =
       typeof env.runtime?.execFn === 'function' ? (env.runtime.execFn as DockerExecFn) : undefined;
+    const relaySocketProvider =
+      typeof env.runtime?.relaySocketProvider === 'function'
+        ? (env.runtime.relaySocketProvider as RelaySocketProvider)
+        : undefined;
+    const onSessionClosed =
+      typeof env.runtime?.onSessionClosed === 'function'
+        ? (env.runtime.onSessionClosed as RelaySocketCleanupFn)
+        : undefined;
     return createDockerRunnerEngine({
       network: config.network as 'none' | 'bridge',
       ...(typeof config.runtime === 'string' ? { runtime: config.runtime } : {}),
@@ -1040,6 +1059,8 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(Array.isArray(config.allowedRelaySocketDirs)
         ? { allowedRelaySocketDirs: config.allowedRelaySocketDirs as readonly string[] }
         : {}),
+      ...(relaySocketProvider ? { relaySocketProvider } : {}),
+      ...(onSessionClosed ? { onSessionClosed } : {}),
       clock: env.clock,
       ...(execFn ? { execFn } : {}),
     });
