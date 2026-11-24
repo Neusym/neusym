@@ -154,12 +154,12 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       },
     });
     const draftTurn = (instructions: string) => (request: { messages: { content: string }[] }) => {
-      const data = JSON.parse(request.messages[1]!.content) as { corrections: { feedbackId: string }[] };
+      const data = JSON.parse(request.messages[1]!.content) as { corrections: { sourceId: string }[] };
       return {
         modelId: 'scripted-v1',
         structured: {
           instructions,
-          addressed: data.corrections.map((c) => ({ feedbackId: c.feedbackId, rationale: 'Added explicit status rule.' })),
+          addressed: data.corrections.map((c) => ({ sourceId: c.sourceId, rationale: 'Added explicit status rule.' })),
         },
         toolCalls: [],
         usage: { inputTokens: 120, outputTokens: 40, costUsd: 0.001 },
@@ -320,12 +320,12 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
             { text: 'Weak answer.' },
             { text: 'Good answer.' },
             (request: { messages: { content: string }[] }) => {
-              const data = JSON.parse(request.messages[1]!.content) as { corrections: { feedbackId: string }[] };
+              const data = JSON.parse(request.messages[1]!.content) as { corrections: { sourceId: string }[] };
               return {
                 modelId: 'scripted-v1',
                 structured: {
                   instructions: 'Give detailed answers with citations.',
-                  addressed: data.corrections.map((c) => ({ feedbackId: c.feedbackId, rationale: 'Added citations rule.' })),
+                  addressed: data.corrections.map((c) => ({ sourceId: c.sourceId, rationale: 'Added citations rule.' })),
                 },
                 toolCalls: [],
                 usage: { inputTokens: 100, outputTokens: 30, costUsd: 0.001 },
