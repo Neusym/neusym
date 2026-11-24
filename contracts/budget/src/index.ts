@@ -128,11 +128,15 @@ export interface ReserveAttemptInput {
   readonly ttlMs?: number;
 }
 
+export const CODE_BUDGET_SCOPE_NOT_FOUND = 'BUDGET_SCOPE_NOT_FOUND' as const;
+
 export type ReserveAttemptCode =
   | 'KILL_SWITCH_ACTIVE'
   | 'FENCE_STALE'
   /** A run claim was given but the provider cannot check it (no `tasks@1`): refused, never skipped. */
   | 'FENCE_UNVERIFIABLE'
+  /** Scope has no ledger (and no `defaultLimits`): refused rather than running unmetered. */
+  | 'BUDGET_SCOPE_NOT_FOUND'
   | 'TOKENS_RESERVED'
   | 'BUDGET_TOKENS_EXCEEDED'
   | 'BUDGET_COST_EXCEEDED'
@@ -417,6 +421,16 @@ export function buildBudgetContractCases(
           if (!budget.reserveAttempt || !budget.settleAttempt || !budget.markAttemptUncertain || !budget.releaseAttempt) {
             return;
           }
+          // Missing ledger fails closed so an external proxy never meters nothing on an unknown scope.
+          const missingScope = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-missing',
+            attemptId: 'a-missing',
+            maxTokens: 100,
+            maxCostUsd: 0.1,
+          });
+          assert.equal(missingScope.ok, false);
+          if (!missingScope.ok) assert.equal(missingScope.code, CODE_BUDGET_SCOPE_NOT_FOUND);
+
           await budget.setScopeBudget(ctx, 'scope-att', { maxTokens: 1000, maxCostUsd: 1.0 });
 
           // Unpriced attempt on a cost-capped scope is refused
