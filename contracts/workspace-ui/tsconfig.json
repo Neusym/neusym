@@ -12,7 +12,13 @@
       "path": "../approvals"
     },
     {
+      "path": "../artifacts"
+    },
+    {
       "path": "../audit"
+    },
+    {
+      "path": "../blackboard"
     },
     {
       "path": "../diagnostics"

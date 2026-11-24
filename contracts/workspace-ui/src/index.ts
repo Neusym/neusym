@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import type { ApprovalRecord } from '@nsym/contract-approvals';
+import type { ArtifactKind } from '@nsym/contract-artifacts';
 import type { AuditAnchor } from '@nsym/contract-audit';
+import type { PathLease } from '@nsym/contract-blackboard';
 import type { FeedbackRecord, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
 import type { GoalRecord } from '@nsym/contract-goals';
 import type { OperationRecord } from '@nsym/contract-operations';
 import type { ProposalRecord } from '@nsym/contract-proposals';
 import type { ReleaseRecord } from '@nsym/contract-releases';
-import type { RunRecord, TaskRecord, TaskStatus } from '@nsym/contract-tasks';
+import type { RunRecord, RunUsageSummary, TaskRecord, TaskStatus } from '@nsym/contract-tasks';
 import type { TelemetrySpan } from '@nsym/contract-telemetry';
 import type { PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
@@ -106,6 +108,57 @@ export interface WorkspaceSnapshot {
   readonly audit?: WorkspaceAuditStatus;
 }
 
+export interface WorkspaceTaskTreeArtifactSummary {
+  readonly id: string;
+  readonly key: string;
+  readonly kind: ArtifactKind;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly trusted?: true;
+  readonly createdAt: string;
+}
+
+export interface WorkspaceTaskTreeNode {
+  readonly taskId: string;
+  readonly parentTaskId?: string;
+  readonly depth: number;
+  readonly status: TaskStatus;
+  readonly haltCode?: string;
+  readonly workerRole?: string;
+  readonly agentDefId?: string;
+  readonly actorId?: string;
+  readonly activeRunId?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  /** With `detail: 'full'` only. */
+  readonly usage?: RunUsageSummary;
+  readonly artifacts?: readonly WorkspaceTaskTreeArtifactSummary[];
+  readonly leases?: readonly PathLease[];
+}
+
+export interface WorkspaceTaskTreeOptions {
+  /** Maximum depth below the root (default 4, limit 8). */
+  readonly maxDepth?: number;
+  /** Maximum total nodes returned including the root (default 200, limit 1000). */
+  readonly maxNodes?: number;
+  /** `'status'` returns task and child structure only; `'full'` enriches with usage, artifacts and leases. */
+  readonly detail?: 'status' | 'full';
+}
+
+/**
+ * Breadth-first delegation tree rooted at `rootTaskId`.
+ *
+ * Note: The tree follows `DelegationRecord.parentTaskId -> childTaskId`. Planner step tasks belong
+ * to a plan rather than a parent task and do not appear in this tree.
+ */
+export interface WorkspaceTaskTree {
+  readonly rootTaskId: string;
+  /** Breadth-first from the root. */
+  readonly nodes: readonly WorkspaceTaskTreeNode[];
+  /** True when `maxDepth` or `maxNodes` cut the tree short. */
+  readonly truncated: boolean;
+}
+
 export interface WorkspaceUiPort {
   getWorkspaceSnapshot(ctx: RuntimeContext, options?: WorkspaceSnapshotOptions): Promise<WorkspaceSnapshot>;
   getTaskView(
@@ -119,6 +172,11 @@ export interface WorkspaceUiPort {
       }
     | undefined
   >;
+  getTaskTree?(
+    ctx: RuntimeContext,
+    rootTaskId: string,
+    options?: WorkspaceTaskTreeOptions
+  ): Promise<WorkspaceTaskTree | undefined>;
   getRunView(ctx: RuntimeContext, runId: string): Promise<WorkspaceRunView | undefined>;
   getWaitingView(ctx: RuntimeContext): Promise<WorkspaceWaitingView>;
   pruneActivity?(ctx: RuntimeContext, options: { readonly beforeIso: string }): Promise<PruneActivityResult>;
