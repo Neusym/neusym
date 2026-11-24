@@ -79,6 +79,8 @@ export interface WorkspaceSession {
   readonly kernel: Kernel;
   readonly level: WorkspaceLevel;
   readonly tenantId: string;
+  /** The workspace's per-kit configuration (`workspace.json` `kitConfigs`), keyed by kit id. */
+  readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Every span recorded while the session was open (also sent on to the bound telemetry engine). */
   readonly spans: readonly SpanRecord[];
   /**
@@ -238,6 +240,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     kernel,
     level: ws.level,
     tenantId,
+    kitConfigs: (ws.kitConfigs ?? {}) as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
     spans,
     ...(cliProducerToken !== undefined ? { cliProducerToken } : {}),
     newContext: (opts = {}) =>

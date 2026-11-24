@@ -40,7 +40,8 @@ import {
 import { TASKS_PORT, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
+import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
 import type { BusDeliveryFailure, PruneEventsResult, RuntimeContext } from '@nsym/sdk';
 import {
@@ -119,6 +120,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   },
   work: { values: ['interval'], switches: ['watch', 'json'] },
   waiting: { values: [], switches: ['json'] },
+  status: { values: ['role'], switches: ['json'] },
   approve: { values: ['as', 'reason', 'target-state'], switches: ['json'] },
   reject: { values: ['as', 'reason'], switches: ['json'] },
   reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
@@ -642,6 +644,45 @@ async function listSessions(session: WorkspaceSession, args: ParsedArgs): Promis
 }
 
 /** `nsym waiting <dir> [--json]`: unified view of pending approvals, unresolved operations, and delivery failures. */
+/** The roles a workspace's own configuration names: those its worker-pool serves and its tasks kit may create. */
+function configuredRoles(kitConfigs: WorkspaceSession['kitConfigs']): string[] {
+  const names = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
+  return [...names(kitConfigs['worker-pool']?.allowedRoles), ...names(kitConfigs.tasks?.allowedCreateRoles)];
+}
+
+function renderQueueDepths(tenantId: string, depths: readonly TaskQueueDepth[]): string {
+  const width = Math.max(5, ...depths.map((d) => d.queue.length));
+  return [
+    `task queues of tenant ${tenantId}:`,
+    `  ${'queue'.padEnd(width)}  ready  leased  dead`,
+    ...depths.map(
+      (d) => `  ${d.queue.padEnd(width)}  ${String(d.ready).padStart(5)}  ${String(d.leased).padStart(6)}  ${String(d.dead).padStart(4)}`
+    ),
+    'A queue whose ready count only grows has no worker serving its role.',
+  ].join('\n');
+}
+
+/**
+ * `nsym status <dir> [--role r]... [--json]`: the depth of the tenant's task queues (Step 1.3): the
+ * plain `tasks` queue and the queue of each role this workspace's worker-pool serves or its tasks kit
+ * may create, plus each `--role`. A task whose role no workspace serves waits for good; its queue's
+ * `ready` count is where that shows.
+ */
+async function showStatus(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const queue = session.port<QueueEngine>(QUEUE_PORT);
+  if (!queue) {
+    throw new Error('This workspace binds no queue@1 (no loaded kit uses it), so it has no task queues to report.');
+  }
+  const depths = await readTaskQueueDepths(queue, session.tenantId, [
+    ...configuredRoles(session.kitConfigs),
+    ...all(args, 'role'),
+  ]);
+  return args.switches.has('json')
+    ? json({ tenantId: session.tenantId, queues: depths })
+    : { exitCode: 0, stdout: renderQueueDepths(session.tenantId, depths) };
+}
+
 async function showWaiting(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const snapshot = await collectCliWaiting(session);
   return args.switches.has('json') ? json(snapshot) : { exitCode: 0, stdout: renderWaiting(snapshot) };
@@ -1336,6 +1377,7 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'events',
   'work',
   'waiting',
+  'status',
   'approve',
   'reject',
   'reconcile',
@@ -1380,6 +1422,8 @@ export async function executeCommand(
       return work(session, args);
     case 'waiting':
       return showWaiting(session, args);
+    case 'status':
+      return showStatus(session, args);
     case 'approve':
       return decideApproval(session, 'approved', args);
     case 'reject':

@@ -24,6 +24,9 @@
       "path": "../../contracts/tasks"
     },
     {
+      "path": "../../contracts/queue"
+    },
+    {
       "path": "../../contracts/tools"
     },
     {
