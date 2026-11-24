@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
+  computePackageDigest,
   instantiateEnginesFromProfile,
+  loadConnectorDefinition,
   loadKitDefinition,
   loadKitManifestByPackage,
   loadProfileBySpec,
@@ -496,5 +498,76 @@ export default {
       }),
       /VAULT_TOKEN/
     );
+  });
+
+  it('verifies deterministic package digests before dynamic import so unvetted or tampered code never executes', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-supply-chain-'));
+    try {
+      const markerFile = join(dir, 'executed.marker');
+      const connDir = join(dir, 'evil-conn');
+      mkdirSync(connDir, { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'test-conn',
+          version: '1.0.0',
+          requires: [],
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        })
+      );
+      const entryPath = join(connDir, 'index.mjs');
+      writeFileSync(
+        entryPath,
+        [
+          `import { writeFileSync } from 'node:fs';`,
+          `writeFileSync(${JSON.stringify(markerFile)}, 'RAN');`,
+          `export default { manifest: { id: 'test-conn', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } }, create: () => [] };`,
+        ].join('\n')
+      );
+
+      const digest1 = computePackageDigest(connDir, entryPath);
+      assert.match(digest1, /^sha256:[0-9a-f]{64}$/);
+
+      // Rejecting inside verifyPackage blocks import BEFORE top-level module code runs
+      let seenPkg: { kind: string; packageName: string; version: string; digest: string } | undefined;
+      await assert.rejects(
+        loadConnectorDefinition('./evil-conn/index.mjs', dir, [], {
+          verifyPackage: (pkg) => {
+            seenPkg = pkg;
+            return { allowed: false, code: 'PACKAGE_NOT_VETTED', reason: 'Connector not vetted.' };
+          },
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'PACKAGE_NOT_VETTED'
+      );
+      assert.equal(seenPkg?.kind, 'connector');
+      assert.equal(seenPkg?.packageName, 'test-conn');
+      assert.equal(seenPkg?.version, '1.0.0');
+      assert.equal(seenPkg?.digest, digest1);
+      assert.equal(existsSync(markerFile), false, 'refused connector module must NEVER execute');
+
+      // Modifying the connector changes its digest deterministically
+      writeFileSync(
+        entryPath,
+        [
+          `import { writeFileSync } from 'node:fs';`,
+          `writeFileSync(${JSON.stringify(markerFile)}, 'RAN_V2');`,
+          `export default { manifest: { id: 'test-conn', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } }, create: () => [] };`,
+        ].join('\n')
+      );
+      const digest2 = computePackageDigest(connDir, entryPath);
+      assert.notEqual(digest2, digest1);
+
+      // Allowing the exact matching digest lets the connector load
+      const loaded = await loadConnectorDefinition('./evil-conn/index.mjs', dir, [], {
+        verifyPackage: (pkg) =>
+          pkg.digest === digest2
+            ? { allowed: true }
+            : { allowed: false, code: 'DIGEST_MISMATCH', reason: 'Digest changed.' },
+      });
+      assert.equal(loaded.manifest.id, 'test-conn');
+      assert.equal(existsSync(markerFile), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

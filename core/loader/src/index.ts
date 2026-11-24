@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   mergeContractBundles,
@@ -11,6 +11,7 @@ import {
 } from '@nsym/kernel';
 import {
   compareWorkspaceLevel,
+  sha256Hex,
   stableJson,
   validateConfig,
   validateConfigSchemaDefaults,
@@ -344,16 +345,115 @@ export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOpti
   return mergeContractBundles(sources);
 }
 
+export interface PackageVerificationInput {
+  readonly kind: 'kit' | 'engine' | 'connector';
+  readonly packageName: string;
+  readonly version: string;
+  /** Deterministic `sha256:<64 hex>` digest computed from package files BEFORE dynamic `import()`. */
+  readonly digest: string;
+  readonly entryPath: string;
+}
+
+export interface PackageVerificationVerdict {
+  readonly allowed: boolean;
+  readonly code?: string;
+  readonly reason?: string;
+}
+
+export type VerifyPackageFn = (
+  pkg: PackageVerificationInput
+) => Promise<PackageVerificationVerdict> | PackageVerificationVerdict;
+
+export interface LoadPackageOptions {
+  /** Optional pre-import supply-chain/integrity verifier; rejecting blocks `import()` before code runs. */
+  readonly verifyPackage?: VerifyPackageFn;
+}
+
+const PACKAGE_DIGEST_EXTS = new Set(['.js', '.mjs', '.cjs', '.json']);
+const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git', 'test']);
+
+/**
+ * Computes a deterministic `sha256:<64 hex>` digest over a resolved package's manifest and
+ * runnable module files on disk BEFORE any code in the package is imported.
+ */
+export function computePackageDigest(packageDir: string, entryPath: string): string {
+  const root = resolve(packageDir);
+  const resolvedEntry = resolve(entryPath);
+  const files: Array<{ rel: string; full: string }> = [];
+  const seen = new Set<string>();
+
+  const walk = (dir: string): void => {
+    for (const dirent of readdirSync(dir, { withFileTypes: true })) {
+      if (PACKAGE_DIGEST_SKIP_DIRS.has(dirent.name)) continue;
+      const full = join(dir, dirent.name);
+      if (dirent.isDirectory()) {
+        walk(full);
+      } else if (dirent.isFile()) {
+        const dot = dirent.name.lastIndexOf('.');
+        const ext = dot >= 0 ? dirent.name.slice(dot) : '';
+        if (!PACKAGE_DIGEST_EXTS.has(ext) && full !== resolvedEntry) continue;
+        if (seen.has(full)) continue;
+        seen.add(full);
+        const rel = relative(root, full).split('\\').join('/');
+        files.push({ rel, full });
+      }
+    }
+  };
+
+  if (existsSync(root) && statSync(root).isDirectory()) {
+    walk(root);
+  }
+  if (!seen.has(resolvedEntry) && existsSync(resolvedEntry) && statSync(resolvedEntry).isFile()) {
+    files.push({ rel: '__entry__', full: resolvedEntry });
+  }
+
+  files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
+  const lines = files.map((f) => `${f.rel}\u0000${sha256Hex(readFileSync(f.full).toString('base64'))}`);
+  return `sha256:${sha256Hex(lines.join('\n'))}`;
+}
+
+async function runPackageVerification(
+  verifyPackage: VerifyPackageFn | undefined,
+  input: PackageVerificationInput
+): Promise<void> {
+  if (!verifyPackage) return;
+  const verdict = await verifyPackage(input);
+  if (!verdict.allowed) {
+    throw Object.assign(
+      new Error(
+        verdict.reason ??
+          `Package "${input.packageName}@${input.version}" (${input.kind}) refused by supply-chain verification.`
+      ),
+      { code: verdict.code ?? 'PACKAGE_INSTALL_DENIED', packageName: input.packageName, version: input.version }
+    );
+  }
+}
+
 export async function loadKitDefinition(
   spec: string,
   fromDir: string,
-  fallbackDirs: readonly string[] = []
+  fallbackDirs: readonly string[] = [],
+  options: LoadPackageOptions = {}
 ): Promise<KitDefinition> {
-  // Check the manifest version before importing so mismatched package code never executes.
-  if (parsePackageSpec(spec).version !== undefined) {
-    loadKitManifestByPackage(spec, fromDir, fallbackDirs);
+  // Check the manifest version and optional supply-chain verifier BEFORE importing so untrusted
+  // or mismatched package code never executes.
+  let manifestPath: string | undefined;
+  let manifest: KitManifest | undefined;
+  if (parsePackageSpec(spec).version !== undefined || options.verifyPackage) {
+    manifestPath = resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs);
+    manifest = readJsonFile<KitManifest>(manifestPath);
+    assertSpecVersion(spec, manifest.version, 'Kit');
   }
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
+  if (options.verifyPackage && manifest && manifestPath) {
+    await runPackageVerification(options.verifyPackage, {
+      kind: 'kit',
+      packageName: parsePackageSpec(spec).name,
+      version: manifest.version,
+      digest: computePackageDigest(dirname(manifestPath), entry),
+      entryPath: entry,
+    });
+  }
   const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
   const def = mod.default as Partial<KitDefinition> | undefined;
   if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
@@ -366,13 +466,28 @@ export async function loadKitDefinition(
 export async function loadEngineDefinition(
   spec: string,
   fromDir: string,
-  fallbackDirs: readonly string[] = []
+  fallbackDirs: readonly string[] = [],
+  options: LoadPackageOptions = {}
 ): Promise<EngineDefinition> {
-  // Check the manifest version before importing so mismatched package code never executes.
-  if (parsePackageSpec(spec).version !== undefined) {
-    loadEngineManifestByPackage(spec, fromDir, fallbackDirs);
+  // Check the manifest version and optional supply-chain verifier BEFORE importing so untrusted
+  // or mismatched package code never executes.
+  let manifestPath: string | undefined;
+  let manifest: EngineManifest | undefined;
+  if (parsePackageSpec(spec).version !== undefined || options.verifyPackage) {
+    manifestPath = resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs);
+    manifest = readJsonFile<EngineManifest>(manifestPath);
+    assertSpecVersion(spec, manifest.version, 'Engine');
   }
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Engine');
+  if (options.verifyPackage && manifest && manifestPath) {
+    await runPackageVerification(options.verifyPackage, {
+      kind: 'engine',
+      packageName: parsePackageSpec(spec).name,
+      version: manifest.version,
+      digest: computePackageDigest(dirname(manifestPath), entry),
+      entryPath: entry,
+    });
+  }
   const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
   const def = mod.default as Partial<EngineDefinition> | undefined;
   if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
@@ -382,21 +497,62 @@ export async function loadEngineDefinition(
   return def as EngineDefinition;
 }
 
+function locateConnectorManifestPath(
+  spec: string,
+  fromDir: string,
+  fallbackDirs: readonly string[]
+): { readonly manifestPath: string; readonly entry: string; readonly isPath: boolean } {
+  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+  if (!isPath) {
+    const manifestPath = resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs);
+    const entry = resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
+    return { manifestPath, entry, isPath: false };
+  }
+  const entry = resolve(fromDir, spec);
+  if (!existsSync(entry)) {
+    throw new Error(`Could not resolve connector entry "${spec}" from "${fromDir}".`);
+  }
+  const dir1 = dirname(entry);
+  const dir2 = dirname(dir1);
+  const dir3 = dirname(dir2);
+  for (const candidateDir of [dir1, dir2, dir3]) {
+    const manifestPath = join(candidateDir, 'manifest.json');
+    if (existsSync(manifestPath)) {
+      return { manifestPath, entry, isPath: true };
+    }
+  }
+  throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json.`);
+}
+
 export async function loadConnectorDefinition<TItem = unknown>(
   spec: string,
   fromDir: string,
-  fallbackDirs: readonly string[] = []
+  fallbackDirs: readonly string[] = [],
+  options: LoadPackageOptions = {}
 ): Promise<ConnectorDefinition<TItem>> {
   const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
-  if (!isPath && parsePackageSpec(spec).version !== undefined) {
-    const manifest = readJsonFile<{ version?: string }>(
-      resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
-    );
-    assertSpecVersion(spec, manifest.version, 'Connector');
+  let entry: string;
+  if (options.verifyPackage) {
+    const located = locateConnectorManifestPath(spec, fromDir, fallbackDirs);
+    const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
+    if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
+    entry = located.entry;
+    await runPackageVerification(options.verifyPackage, {
+      kind: 'connector',
+      packageName: located.isPath ? manifest.id : parsePackageSpec(spec).name,
+      version: manifest.version,
+      digest: computePackageDigest(dirname(located.manifestPath), entry),
+      entryPath: entry,
+    });
+  } else {
+    if (!isPath && parsePackageSpec(spec).version !== undefined) {
+      const manifest = readJsonFile<{ version?: string }>(
+        resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
+      );
+      assertSpecVersion(spec, manifest.version, 'Connector');
+    }
+    entry = isPath ? resolve(fromDir, spec) : resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
   }
-  const entry = isPath
-    ? resolve(fromDir, spec)
-    : resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
   const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
   const def = mod.default as Partial<ConnectorDefinition<TItem>> | undefined;
   if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
@@ -573,6 +729,8 @@ export function planWorkspacePacks(options: PlanWorkspacePacksOptions): PlannedW
 
 export interface LoadWorkspacePackConnectorsOptions extends PlanWorkspacePacksOptions {
   connectorRuntimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Optional pre-import verifier (e.g. wired to `supply-chain@1.checkInstall`). */
+  verifyPackage?: VerifyPackageFn;
 }
 
 /**
@@ -588,7 +746,9 @@ export async function loadWorkspacePackConnectors<TItem = unknown>(
   const items: TItem[] = [];
 
   for (const conn of planned.connectors) {
-    const def = await loadConnectorDefinition<TItem>(conn.spec, conn.packDir, [wsDir, ...fallbackDirs]);
+    const def = await loadConnectorDefinition<TItem>(conn.spec, conn.packDir, [wsDir, ...fallbackDirs], {
+      ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    });
     if (def.manifest.id !== conn.manifest.id) {
       throw new Error(
         `Connector manifest id mismatch for "${conn.spec}": expected "${conn.manifest.id}", got "${def.manifest.id}".`
@@ -1001,6 +1161,8 @@ export interface LoadEnginesFromProfileOptions {
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Optional pre-import verifier invoked before each engine driver package is imported. */
+  verifyPackage?: VerifyPackageFn;
 }
 
 /**
@@ -1027,7 +1189,9 @@ export async function loadEnginesFromProfile(
   for (const portName of selectedManifests.keys()) {
     const driver =
       options.bindingOverrides?.[portName]?.driver ?? options.profile.bindings[portName]!.driver;
-    const def = await loadEngineDefinition(driver, options.fromDir, fallbackDirs);
+    const def = await loadEngineDefinition(driver, options.fromDir, fallbackDirs, {
+      ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+    });
     definitions.set(portName, def);
   }
 
