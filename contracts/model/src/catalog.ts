@@ -182,7 +182,7 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = frozen
     provider: 'openai',
     contextWindow: 1_047_576,
     maxOutputTokens: 32_768,
-    pricing: { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4, cachedInputUsdPerMillion: 0.025 },
+    pricing: { inputUsdPerMillion: 0.1, outputUsdPerMillion: 0.4, cachedInputUsdPerMillion: 0.01 },
     capabilities: OPENAI_STANDARD_CAPS,
   },
   'gpt-4.1': {
@@ -377,7 +377,8 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = frozen
     pricing: { inputUsdPerMillion: 0.8, outputUsdPerMillion: 4.0, cachedInputUsdPerMillion: 0.08 },
     capabilities: { ...ANTHROPIC_CAPS, supportsReasoning: false },
   },
-  // Google Gemini family
+  // Google Gemini family (standard paid tier, text, as of 2026-11; Google routes gemini-2.5-flash to a
+  // newer model from 2026-12-01, but a caller naming it is still billed at its own rate until then)
   'gemini-2.5-pro': {
     provider: 'google',
     contextWindow: 1_048_576,
@@ -396,7 +397,7 @@ export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = frozen
     provider: 'google',
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
-    pricing: { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6, cachedInputUsdPerMillion: 0.0375 },
+    pricing: { inputUsdPerMillion: 0.3, outputUsdPerMillion: 2.5, cachedInputUsdPerMillion: 0.03 },
     capabilities: GOOGLE_CAPS,
   },
   'gemini-2.0-flash': {
