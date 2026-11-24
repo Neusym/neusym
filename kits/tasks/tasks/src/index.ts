@@ -1026,7 +1026,7 @@ export const tasksKit: KitDefinition = {
                   id: ev.id,
                   ...(signal.outcome !== undefined ? { outcome: signal.outcome } : {}),
                   ...(targetTaskId !== undefined ? { taskId: targetTaskId } : {}),
-                  ...(ev.actorId !== undefined ? { resolvedBy: ev.actorId } : {}),
+                  ...(ev.actorId !== undefined && signal.byClock !== true ? { resolvedBy: ev.actorId } : {}),
                 };
             const candidates =
               targetTaskId !== undefined
@@ -1081,7 +1081,7 @@ export const tasksKit: KitDefinition = {
                     kind,
                     ref,
                     ...(signal.outcome !== undefined ? { outcome: signal.outcome } : {}),
-                    ...(ev.actorId !== undefined ? { resolvedBy: ev.actorId } : {}),
+                    ...(ev.actorId !== undefined && signal.byClock !== true ? { resolvedBy: ev.actorId } : {}),
                     resolutionId: ev.id,
                   },
                 },
