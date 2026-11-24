@@ -453,3 +453,30 @@ export function validateConfigSchemaDefaults(schema: ConfigSchema, subject = 'co
   }
   return errors;
 }
+
+/** Valid dotted own-property path for structured evidence field checks (1 to 8 identifier segments). */
+export const EVIDENCE_FIELD_PATH_RE = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,7}$/;
+
+export interface EvidenceFieldCheck {
+  /** Dotted own-property path into a trusted JSON evidence document, for example `claim.verdict`. */
+  readonly path: string;
+  readonly equals: string | number | boolean;
+}
+
+/** Walks a dotted path across own properties only (never prototype properties). */
+export function readOwnDottedPath(
+  root: unknown,
+  dottedPath: string
+): { readonly found: boolean; readonly value: unknown } {
+  let cur: unknown = root;
+  for (const segment of dottedPath.split('.')) {
+    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
+      return { found: false, value: undefined };
+    }
+    if (!Object.hasOwn(cur, segment)) {
+      return { found: false, value: undefined };
+    }
+    cur = (cur as Record<string, unknown>)[segment];
+  }
+  return { found: true, value: cur };
+}

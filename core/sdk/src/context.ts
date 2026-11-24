@@ -72,6 +72,8 @@ export interface ActionProposal {
   goalRevision?: number;
   scopeId?: string;
   tainted?: boolean;
+  /** Model tool call identifier, when invoked from an executor turn. */
+  callId?: string;
   /**
    * SHA-256 of the current state of what the call would change, read by the tool gateway just before
    * authorization when the tool can read it (`readTargetState`). An approval bound to another state
