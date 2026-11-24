@@ -75,6 +75,21 @@ export interface BudgetLimits {
   maxTokens?: number;
 }
 
+export interface AttemptReservation {
+  readonly attemptId: string;
+  readonly runId?: string;
+  readonly claimEpoch?: number;
+  readonly tokens: number;
+  readonly costUsd?: number;
+  readonly modelId?: string;
+  /** `uncertain`: the attempt may have been billed and nobody has said. It keeps its hold. */
+  readonly state: 'active' | 'uncertain';
+  readonly reservedAtMs: number;
+  /** An `active` reservation not settled or released by now becomes `uncertain`. */
+  readonly expiresAtMs: number;
+  readonly uncertainReason?: string;
+}
+
 export interface BudgetLedger {
   scopeId: string;
   limits: BudgetLimits;
@@ -89,7 +104,43 @@ export interface BudgetLedger {
    * ask for the same tokens or the same money at once.
    */
   reservations?: Readonly<Record<string, TokenReservation>>;
+  /**
+   * Tokens and cost set aside for individual model call attempts (for example by an external proxy
+   * serving a CLI agent that makes concurrent calls), keyed by `attemptId`.
+   */
+  attemptReservations?: Readonly<Record<string, AttemptReservation>>;
 }
+
+export interface ReserveAttemptInput {
+  readonly scopeId: string;
+  readonly attemptId: string;
+  /**
+   * With `claimEpoch`: the reservation is refused unless this claim still holds the run
+   * (`FENCE_STALE`), or when the provider cannot read the run's claim (`FENCE_UNVERIFIABLE`).
+   * Alone, it only names the run the reservation is for.
+   */
+  readonly runId?: string;
+  /** Requires `runId`. */
+  readonly claimEpoch?: number;
+  readonly maxTokens: number;
+  readonly maxCostUsd?: number;
+  readonly modelId?: string;
+  readonly ttlMs?: number;
+}
+
+export type ReserveAttemptCode =
+  | 'KILL_SWITCH_ACTIVE'
+  | 'FENCE_STALE'
+  /** A run claim was given but the provider cannot check it (no `tasks@1`): refused, never skipped. */
+  | 'FENCE_UNVERIFIABLE'
+  | 'TOKENS_RESERVED'
+  | 'BUDGET_TOKENS_EXCEEDED'
+  | 'BUDGET_COST_EXCEEDED'
+  | 'BUDGET_COST_UNPRICED';
+
+export type ReserveAttemptResult =
+  | { readonly ok: true; readonly ledger?: BudgetLedger }
+  | { readonly ok: false; readonly code: ReserveAttemptCode; readonly reason: string };
 
 /** What one run has set aside on a scope for the model call it is about to make. */
 export interface TokenReservation {
@@ -108,11 +159,14 @@ export interface TokenReservation {
   readonly reservedAtMs: number;
 }
 
-/** Tokens (input and output) reserved on a scope by every run except `exceptRunId`. */
+/** Tokens (input and output) reserved on a scope by every run except `exceptRunId`, plus every attempt reservation. */
 export function reservedTokens(ledger: BudgetLedger, exceptRunId?: string): number {
   let total = 0;
   for (const [runId, r] of Object.entries(ledger.reservations ?? {})) {
     if (runId !== exceptRunId) total += r.tokens;
+  }
+  for (const a of Object.values(ledger.attemptReservations ?? {})) {
+    total += a.tokens;
   }
   return total;
 }
@@ -185,6 +239,19 @@ export interface BudgetPort {
   ): Promise<BudgetLedger | undefined>;
   /** Frees the tokens `ctx.runId` reserved on a scope, for a model call that failed and used none. */
   releaseTokenReservation(ctx: RuntimeContext, scopeId: string): Promise<void>;
+  /** Reserves tokens and cost for one model call attempt (idempotent per `attemptId`). */
+  reserveAttempt?(ctx: RuntimeContext, input: ReserveAttemptInput): Promise<ReserveAttemptResult>;
+  /** Charges actual usage for one attempt once (`attempt:<attemptId>`) and frees its reservation atomically. */
+  settleAttempt?(
+    ctx: RuntimeContext,
+    scopeId: string,
+    attemptId: string,
+    usage: ModelUsageRecord
+  ): Promise<BudgetLedger | undefined>;
+  /** Marks an active attempt reservation as `uncertain` (retaining its hold until reconciled). */
+  markAttemptUncertain?(ctx: RuntimeContext, scopeId: string, attemptId: string, reason: string): Promise<void>;
+  /** Releases an attempt reservation when the attempt never incurred usage. */
+  releaseAttempt?(ctx: RuntimeContext, scopeId: string, attemptId: string): Promise<void>;
 }
 
 export interface BudgetContractFixture {
@@ -342,6 +409,87 @@ export function buildBudgetContractCases(
           { inputTokens: 0, outputTokens: 2, costUsd: 0 }
         );
       },
+    },
+    {
+      name: 'attempt reservations reserve, settle once, mark uncertain, and release per scope when provided',
+      run: () =>
+        withFixture(async ({ budget, ctx }) => {
+          if (!budget.reserveAttempt || !budget.settleAttempt || !budget.markAttemptUncertain || !budget.releaseAttempt) {
+            return;
+          }
+          await budget.setScopeBudget(ctx, 'scope-att', { maxTokens: 1000, maxCostUsd: 1.0 });
+
+          // Unpriced attempt on a cost-capped scope is refused
+          const unpriced = await budget.reserveAttempt(ctx, { scopeId: 'scope-att', attemptId: 'a0', maxTokens: 100 });
+          assert.equal(unpriced.ok, false);
+          if (!unpriced.ok) assert.equal(unpriced.code, 'BUDGET_COST_UNPRICED');
+
+          // Reserve 600 tokens / $0.60
+          const r1 = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-att',
+            attemptId: 'a1',
+            maxTokens: 600,
+            maxCostUsd: 0.6,
+          });
+          assert.equal(r1.ok, true);
+          // Idempotent repeat of same attemptId succeeds
+          const r1Dup = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-att',
+            attemptId: 'a1',
+            maxTokens: 600,
+            maxCostUsd: 0.6,
+          });
+          assert.equal(r1Dup.ok, true);
+
+          // Second attempt competing for remaining $0.60 gets TOKENS_RESERVED (fits if a1 finishes)
+          const r2 = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-att',
+            attemptId: 'a2',
+            maxTokens: 600,
+            maxCostUsd: 0.6,
+          });
+          assert.equal(r2.ok, false);
+          if (!r2.ok) assert.equal(r2.code, 'TOKENS_RESERVED');
+
+          // Marking a1 uncertain retains its hold; an attempt that fits tokens but exceeds cost gets BUDGET_COST_EXCEEDED
+          await budget.markAttemptUncertain(ctx, 'scope-att', 'a1', 'PROXY_CRASHED');
+          const r2AfterUncertain = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-att',
+            attemptId: 'a2',
+            maxTokens: 200,
+            maxCostUsd: 0.6,
+          });
+          assert.equal(r2AfterUncertain.ok, false);
+          if (!r2AfterUncertain.ok) assert.equal(r2AfterUncertain.code, 'BUDGET_COST_EXCEEDED');
+
+          // Settle a1 twice -> charged once, reservation removed
+          const settled1 = await budget.settleAttempt(ctx, 'scope-att', 'a1', {
+            inputTokens: 200,
+            outputTokens: 50,
+            costUsd: 0.25,
+          });
+          assert.equal(settled1?.usedTokens, 250);
+          assert.equal(settled1?.usedCostUsd, 0.25);
+          assert.equal(settled1?.attemptReservations?.a1, undefined);
+
+          const settled2 = await budget.settleAttempt(ctx, 'scope-att', 'a1', {
+            inputTokens: 200,
+            outputTokens: 50,
+            costUsd: 0.25,
+          });
+          assert.equal(settled2?.usedTokens, 250);
+
+          // Now a2 fits, and releaseAttempt frees it cleanly
+          const r2Ok = await budget.reserveAttempt(ctx, {
+            scopeId: 'scope-att',
+            attemptId: 'a2',
+            maxTokens: 500,
+            maxCostUsd: 0.5,
+          });
+          assert.equal(r2Ok.ok, true);
+          await budget.releaseAttempt(ctx, 'scope-att', 'a2');
+          assert.equal((await budget.getScopeBudget(ctx, 'scope-att'))?.attemptReservations?.a2, undefined);
+        }),
     },
   ];
 }
