@@ -547,4 +547,105 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     assert.equal(badWait.code, 'CONTRACT_BREAKING_PAYLOAD');
     await h.stop();
   });
+
+  it('never leases credentials or invokes readTargetState when level ceiling or action.authorize denies a commit tool', async () => {
+    let leases = 0;
+    let targetReads = 0;
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leases++;
+        return { leaseId: `l${leases}`, refId: 'r1', target, secretValue: 'secret-val', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+
+    // 1. Level ceiling denial at review level
+    const reviewHost = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = reviewHost.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = reviewHost.kernel.createContext({ tenantId: 't1' });
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pay invoice',
+        effect: 'commit',
+        credentialTarget: 'bank-api',
+        inputSchema: { type: 'object', properties: {} },
+        readTargetState: () => {
+          targetReads++;
+          return { balance: 100 };
+        },
+        execute: () => ({ data: { paid: true } }),
+      });
+      const denied = await tools.invoke(ctx, { toolName: 'bank.pay', args: {} });
+      assert.equal(denied.status, 'denied');
+      assert.equal(denied.code, 'LEVEL_CEILING_DENIED');
+      assert.equal(leases, 0, 'level-denied commit must not lease credentials');
+      assert.equal(targetReads, 0, 'level-denied commit must not call readTargetState');
+    } finally {
+      await reviewHost.stop();
+    }
+
+    // 2. Policy guard denial at commit level
+    const commitDenyKit: KitDefinition = {
+      manifest: {
+        id: 'deny-commit-policy',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'deny-all', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          'deny-all': () => ({ decision: 'deny', code: 'KILL_SWITCH_ACTIVE', reason: 'Kill switch engaged.' }),
+        },
+      }),
+    };
+    const commitHost = await bootKitInIsolation(toolGatewayKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      extraKits: [commitDenyKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = commitHost.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = commitHost.kernel.createContext({ tenantId: 't1' });
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pay invoice',
+        effect: 'commit',
+        credentialTarget: 'bank-api',
+        inputSchema: { type: 'object', properties: {} },
+        readTargetState: () => {
+          targetReads++;
+          return { balance: 100 };
+        },
+        execute: () => ({ data: { paid: true } }),
+      });
+      const denied = await tools.invoke(ctx, { toolName: 'bank.pay', args: {} });
+      assert.equal(denied.status, 'denied');
+      assert.equal(denied.code, 'KILL_SWITCH_ACTIVE');
+      assert.equal(leases, 0, 'guard-denied commit must not lease credentials');
+      assert.equal(targetReads, 0, 'guard-denied commit must not call readTargetState');
+
+      const refusedEvents = (await commitHost.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'guard.refused');
+      assert.equal(refusedEvents.length, 1, 'denied precheck should emit guard.refused exactly once');
+    } finally {
+      await commitHost.stop();
+    }
+  });
 });

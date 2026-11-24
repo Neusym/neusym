@@ -359,22 +359,7 @@ export const toolGatewayKit: KitDefinition = {
         // the others (or the tool) see, and what executes is compared against exactly this copy.
         const authorizedArgs = deepFreeze(structuredClone(request.args));
         const authorizedArgsJson = stableJson(authorizedArgs);
-        // A commit that can read its target is authorized for the state it finds now: an approval
-        // given for another state does not answer it. A target that cannot be read refuses the call,
-        // since it could not be bound to what a person approves.
-        let targetStateHash: string | undefined;
-        try {
-          targetStateHash = (await readTarget(ctx, registered, authorizedArgs as Record<string, unknown>, request.callId))?.hash;
-        } catch (err) {
-          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
-          const raw = err instanceof Error ? err.message : String(err);
-          return {
-            status: 'error',
-            code: 'TARGET_STATE_UNREADABLE',
-            reason: `The state of what "${tool.name}" would change could not be read: ${secrets ? secrets.redactText(ctx, raw) : raw}`,
-          };
-        }
-        const proposal: ActionProposal = {
+        const baseProposal: ActionProposal = {
           toolName: tool.name,
           effect: tool.effect,
           args: authorizedArgs,
@@ -384,6 +369,39 @@ export const toolGatewayKit: KitDefinition = {
           goalRevision: request.goalRevision,
           scopeId: request.scopeId,
           tainted: request.tainted,
+        };
+        // A commit that can read its target is authorized for the state it finds now: an approval
+        // given for another state does not answer it. Run a read-only authorization precheck FIRST
+        // so level ceilings, kill switches, taint guards, revoked grants, budgets, and policy denials
+        // block the call BEFORE any credential is leased or live external target read occurs.
+        let targetStateHash: string | undefined;
+        if (registered.readTargetState && tool.effect === 'commit' && (ctx.mode ?? 'live') === 'live') {
+          const precheck = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, baseProposal, {
+            dryRun: true,
+            recordDeny: true,
+          });
+          if (precheck.decision === 'deny') {
+            return {
+              status: 'denied',
+              code: precheck.code ?? 'ACTION_DENIED',
+              reason: precheck.reason,
+              ...(precheck.decidedBy !== undefined ? { decidedBy: precheck.decidedBy } : {}),
+            };
+          }
+          try {
+            targetStateHash = (await readTarget(ctx, registered, authorizedArgs as Record<string, unknown>, request.callId))?.hash;
+          } catch (err) {
+            const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+            const raw = err instanceof Error ? err.message : String(err);
+            return {
+              status: 'error',
+              code: 'TARGET_STATE_UNREADABLE',
+              reason: `The state of what "${tool.name}" would change could not be read: ${secrets ? secrets.redactText(ctx, raw) : raw}`,
+            };
+          }
+        }
+        const proposal: ActionProposal = {
+          ...baseProposal,
           ...(targetStateHash !== undefined ? { targetStateHash } : {}),
         };
         const auth = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal);
