@@ -52,6 +52,14 @@ export const secretsKit: KitDefinition = {
     const activeSecretsByTenant = new Map<string, Set<string>>();
     /** When each dynamic value's lease ends: past it, the value is a revoked credential and is let go. */
     const dynamicExpiry = new Map<string, Map<string, number>>();
+    /**
+     * contract review #15: the dynamic leases this kit handed out and nobody released yet, by lease
+     * id, with their tenant (so a tenant releases only its own) and when they end on their own.
+     */
+    const openDynamicLeases = new Map<string, { readonly tenantId: string; readonly expiresAtMs: number }>();
+    const forgetEndedLeases = (nowMs: number): void => {
+      for (const [leaseId, lease] of openDynamicLeases) if (lease.expiresAtMs <= nowMs) openDynamicLeases.delete(leaseId);
+    };
 
     const secretsForTenant = (tenantId: string): ReadonlySet<string> =>
       activeSecretsByTenant.get(tenantId) ?? new Set<string>();
@@ -245,6 +253,10 @@ export const secretsKit: KitDefinition = {
         const lease = await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl);
         forgetExpired(store.tenantId, ctx.nowMs());
         remember(store.tenantId, lease.value, ref.dynamic === true ? lease.expiresAtMs : undefined);
+        if (ref.dynamic === true) {
+          forgetEndedLeases(ctx.nowMs());
+          openDynamicLeases.set(lease.leaseId, { tenantId: store.tenantId, expiresAtMs: lease.expiresAtMs });
+        }
         return {
           leaseId: lease.leaseId,
           refId: ref.id,
@@ -252,6 +264,16 @@ export const secretsKit: KitDefinition = {
           secretValue: lease.value,
           expiresAtMs: lease.expiresAtMs,
         };
+      },
+
+      async releaseLease(ctx, leaseId) {
+        const tenantId = handles.storeFor(ctx).tenantId;
+        const open = openDynamicLeases.get(leaseId);
+        // A static secret's lease, an unknown or released id, or another tenant's lease: nothing to end.
+        if (open === undefined || open.tenantId !== tenantId) return;
+        openDynamicLeases.delete(leaseId);
+        // The value stays in the redaction set until its lease would have ended (forgetExpired).
+        if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId);
       },
 
       redactText: (ctx, text) => redactTextFor(ctx, handles.storeFor(ctx).tenantId, text),

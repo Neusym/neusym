@@ -28,6 +28,7 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     return {
       secrets: h.kernel.requirePort<SecretsPort>(SECRETS_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
       vaultKey: 'API_TOKEN',
       expectedSecret: 'sk-test-999',
       cleanup: () => h.stop(),
@@ -128,6 +129,51 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
       assert.equal(otherFiltered[0]?.content, `guess=${SECRET}`);
     } finally {
       await second.stop();
+    }
+  });
+
+  it('contract review #15: releasing a dynamic lease revokes it at the vault, once and only for its tenant', async () => {
+    let issued = 0;
+    const revoked: string[] = [];
+    const dynamicVault: EngineDefinition = {
+      ...envVaultEngine,
+      create: (engineEnv) =>
+        ({
+          lease: async (key: string, ttlSeconds: number) => ({
+            leaseId: `l${++issued}`,
+            key,
+            value: `db-user-${issued}`,
+            expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+          }),
+          revoke: async (leaseId: string) => {
+            revoked.push(leaseId);
+          },
+          redact: (input: string) => input,
+        }) satisfies VaultEngine,
+    };
+    const h = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicVault]]),
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1' });
+      const t2 = h.kernel.createContext({ tenantId: 't2' });
+      await secrets.registerRef(t1, { id: 'd1', target: 'db', vaultKey: 'DB_CREDS', ttlSeconds: 600, dynamic: true });
+      await secrets.registerRef(t1, { id: 's1', target: 'api', vaultKey: 'API_KEY' });
+      const dynamic = await secrets.leaseForTarget(t1, 'db');
+      const fixed = await secrets.leaseForTarget(t1, 'api');
+
+      await secrets.releaseLease!(t2, dynamic.leaseId);
+      assert.deepEqual(revoked, [], "another tenant cannot end this tenant's lease");
+      await secrets.releaseLease!(t1, fixed.leaseId);
+      assert.deepEqual(revoked, [], 'a static secret is never revoked');
+      await secrets.releaseLease!(t1, dynamic.leaseId);
+      await secrets.releaseLease!(t1, dynamic.leaseId);
+      assert.deepEqual(revoked, [dynamic.leaseId]);
+      // Output written while it was live may still carry it: still redacted.
+      assert.equal(secrets.containsSecret(t1, `user ${dynamic.secretValue}`), true);
+    } finally {
+      await h.stop();
     }
   });
 

@@ -33,7 +33,20 @@ export interface LeasedCredential {
 
 export interface SecretsPort {
   registerRef(ctx: RuntimeContext, ref: CredentialRef): Promise<void>;
+  /**
+   * Leases the credential registered for `target`. A dynamic one is a fresh credential that lives
+   * until `expiresAtMs` unless released: a caller that leases for one call releases it when the call
+   * settles (`releaseLease`).
+   */
   leaseForTarget(ctx: RuntimeContext, target: string): Promise<LeasedCredential>;
+  /**
+   * Ends a lease the caller is done with (contract review #15): a dynamic credential is revoked at
+   * the vault now (when the vault can revoke) instead of living until its lease runs out; a static
+   * secret's lease needs nothing. An unknown id, an already released one, or another tenant's lease
+   * is ignored. The value stays redacted until its lease would have ended, since output written while
+   * it was live may still carry it. Optional for providers built before it; callers check for it.
+   */
+  releaseLease?(ctx: RuntimeContext, leaseId: string): Promise<void>;
   /** Scrubs every leased secret value the context may see from a string. */
   redactText(ctx: RuntimeContext, text: string): string;
   /** Scrubs leased secret values from every string in a value (nested values and object keys). */
@@ -44,6 +57,8 @@ export interface SecretsPort {
 export interface SecretsContractFixture {
   secrets: SecretsPort;
   ctx: RuntimeContext;
+  /** A context of another tenant, served by the same vault. */
+  otherTenantCtx: RuntimeContext;
   vaultKey: string;
   expectedSecret: string;
   cleanup?: () => Promise<void> | void;
@@ -90,6 +105,28 @@ export function buildSecretsContractCases(
           const scrubbed = secrets.redactValue(ctx, { nested: [expectedSecret, 'ok'] });
           assert.equal(scrubbed.nested[0], '[REDACTED]');
           assert.equal(scrubbed.nested[1], 'ok');
+
+          // contract review #15: releasing a lease never forgets a value output may still carry,
+          // and an unknown id is ignored.
+          if (secrets.releaseLease !== undefined) {
+            await secrets.releaseLease(ctx, lease.leaseId);
+            await secrets.releaseLease(ctx, lease.leaseId);
+            await secrets.releaseLease(ctx, 'no-such-lease');
+            assert.equal(secrets.containsSecret(ctx, `token=${expectedSecret}`), true);
+            assert.equal((await secrets.leaseForTarget(ctx, 'api-a')).secretValue, expectedSecret);
+          }
+        }),
+    },
+    {
+      name: 'contract review #15: another tenant neither leases nor detects this tenant\'s secrets',
+      run: () =>
+        withFixture(async ({ secrets, ctx, otherTenantCtx, vaultKey, expectedSecret }) => {
+          await secrets.registerRef(ctx, { id: 'ref-t1', target: 'api-t1', vaultKey });
+          const lease = await secrets.leaseForTarget(ctx, 'api-t1');
+          assert.equal(lease.secretValue, expectedSecret);
+          await assert.rejects(() => secrets.leaseForTarget(otherTenantCtx, 'api-t1'));
+          assert.equal(secrets.containsSecret(otherTenantCtx, `token=${expectedSecret}`), false);
+          assert.ok(secrets.redactText(otherTenantCtx, expectedSecret).includes(expectedSecret));
         }),
     },
   ];
