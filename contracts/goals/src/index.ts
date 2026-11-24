@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import {
+  EVIDENCE_FIELD_PATH_RE,
+  readOwnDottedPath,
+  type EvidenceFieldCheck,
+  type EventContract,
+  type PortContract,
+  type RuntimeContext,
+} from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
+
+export { EVIDENCE_FIELD_PATH_RE, readOwnDottedPath, type EvidenceFieldCheck };
 
 export const GOALS_PORT = 'goals@1' as const;
 
@@ -17,12 +26,6 @@ export const GOALS_EVENTS: readonly EventContract[] = contractJson.events as rea
 
 export type GoalKind = 'finite' | 'continuous';
 export type GoalStatus = 'active' | 'achieved' | 'paused' | 'cancelled';
-
-export interface EvidenceFieldCheck {
-  /** Dotted own-property path into a trusted JSON evidence document, for example `claim.verdict`. */
-  readonly path: string;
-  readonly equals: string | number | boolean;
-}
 
 export interface GoalCriterion {
   readonly id: string;
