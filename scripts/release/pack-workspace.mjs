@@ -1,0 +1,205 @@
+#!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { computePackageDigest, versionSatisfies } from '../../core/loader/dist/src/index.js';
+
+const execFileAsync = promisify(execFile);
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const dryRun = process.argv.includes('--dry-run');
+const CONCURRENCY = 8;
+
+function fail(msg) {
+  console.error(`FAIL pack-workspace: ${msg}`);
+  process.exit(1);
+}
+
+function expandWorkspacePattern(pattern) {
+  const parts = pattern.split('/');
+  let dirs = [ROOT];
+  for (const part of parts) {
+    const next = [];
+    for (const dir of dirs) {
+      if (part === '*') {
+        if (!existsSync(dir)) continue;
+        for (const entry of readdirSync(dir, { withFileTypes: true })) {
+          if (entry.isDirectory()) next.push(join(dir, entry.name));
+        }
+      } else {
+        const candidate = join(dir, part);
+        if (existsSync(candidate) && statSync(candidate).isDirectory()) {
+          next.push(candidate);
+        }
+      }
+    }
+    dirs = next;
+  }
+  return dirs.filter((d) => existsSync(join(d, 'package.json'))).sort();
+}
+
+/** Collects every file path target referenced by exports, main, types, and bin in package.json. */
+function collectDeclaredTargets(pkg) {
+  const targets = new Set();
+  const addTarget = (val) => {
+    if (typeof val !== 'string') return;
+    const norm = val.replace(/^\.\//, '');
+    if (norm.length > 0 && !norm.includes('*')) targets.add(norm);
+  };
+  addTarget(pkg.main);
+  addTarget(pkg.types);
+  if (typeof pkg.bin === 'string') {
+    addTarget(pkg.bin);
+  } else if (pkg.bin && typeof pkg.bin === 'object') {
+    for (const v of Object.values(pkg.bin)) addTarget(v);
+  }
+  const walkExports = (node) => {
+    if (typeof node === 'string') {
+      addTarget(node);
+    } else if (node && typeof node === 'object') {
+      for (const v of Object.values(node)) walkExports(v);
+    }
+  };
+  walkExports(pkg.exports);
+  return [...targets];
+}
+
+const rootPkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8'));
+const workspaceDirs = [...new Set((rootPkg.workspaces ?? []).flatMap(expandWorkspacePattern))].sort();
+
+const publishable = [];
+const versionByName = new Map();
+
+for (const dir of workspaceDirs) {
+  const pkgPath = join(dir, 'package.json');
+  const raw = readFileSync(pkgPath, 'utf8');
+  const pkg = JSON.parse(raw);
+  if (pkg.name && pkg.version) versionByName.set(pkg.name, pkg.version);
+  if (pkg.private === true) continue;
+  publishable.push({ dir, rel: relative(ROOT, dir).split('\\').join('/'), raw, pkg });
+}
+
+// Step 2: static metadata & dependency validation
+for (const { dir, rel, raw, pkg } of publishable) {
+  if (!pkg.name) fail(`${rel}/package.json is missing "name".`);
+  if (!pkg.version) fail(`${rel}/package.json is missing "version".`);
+  if (!pkg.license) fail(`${rel}/package.json is missing "license".`);
+  if (!Array.isArray(pkg.files) || pkg.files.length === 0) fail(`${rel}/package.json is missing non-empty "files".`);
+  if (raw.includes('workspace:')) fail(`${rel}/package.json contains forbidden "workspace:" protocol.`);
+
+  const expectsDistSrc = existsSync(join(dir, 'src')) || (typeof pkg.main === 'string' && pkg.main.startsWith('./dist/src/'));
+  if (expectsDistSrc && !existsSync(join(dir, 'dist', 'src'))) {
+    fail(`${rel} is missing built dist/src (run npm run build first).`);
+  }
+
+  for (const section of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const [dep, range] of Object.entries(pkg[section] ?? {})) {
+      if (!dep.startsWith('@nsym/')) continue;
+      const inTree = versionByName.get(dep);
+      if (!inTree) fail(`${rel} depends on "${dep}", which is not in the workspace tree.`);
+      if (!versionSatisfies(inTree, String(range))) {
+        fail(`${rel} depends on "${dep}@${range}", which is not satisfied by in-tree version ${inTree}.`);
+      }
+    }
+  }
+}
+
+const releaseDir = join(ROOT, 'release');
+const tarballsDir = join(releaseDir, 'tarballs');
+if (!dryRun) {
+  rmSync(releaseDir, { recursive: true, force: true });
+  mkdirSync(tarballsDir, { recursive: true });
+}
+
+async function packOne(entry) {
+  const { dir, rel, pkg } = entry;
+  const packArgs = dryRun
+    ? ['pack', '--json', '--dry-run']
+    : ['pack', '--json', '--pack-destination', tarballsDir];
+  const { stdout } = await execFileAsync('npm', packArgs, {
+    cwd: dir,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const parsed = JSON.parse(stdout);
+  const info = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!info || !Array.isArray(info.files)) {
+    throw new Error(`${rel}: unexpected npm pack --json output.`);
+  }
+
+  const packedPaths = new Set(info.files.map((f) => String(f.path).replace(/^\.\//, '')));
+  for (const p of packedPaths) {
+    if (p === 'src' || p.startsWith('src/') || p === 'dist/test' || p.startsWith('dist/test/')) {
+      throw new Error(`${rel}: packed tarball includes forbidden path "${p}".`);
+    }
+  }
+  for (const target of collectDeclaredTargets(pkg)) {
+    if (!packedPaths.has(target)) {
+      throw new Error(`${rel}: declared target "${target}" is missing from packed tarball.`);
+    }
+  }
+
+  let digest;
+  if (!dryRun) {
+    const tarballPath = join(tarballsDir, info.filename);
+    const extractBase = mkdtempSync(join(tmpdir(), 'nsym-pack-digest-'));
+    try {
+      await execFileAsync('tar', ['-xzf', tarballPath, '-C', extractBase]);
+      const unpackedDir = join(extractBase, 'package');
+      const mainRel = typeof pkg.main === 'string' ? pkg.main.replace(/^\.\//, '') : 'package.json';
+      const entryPath = existsSync(join(unpackedDir, mainRel))
+        ? join(unpackedDir, mainRel)
+        : join(unpackedDir, 'package.json');
+      digest = computePackageDigest(unpackedDir, entryPath);
+    } finally {
+      rmSync(extractBase, { recursive: true, force: true });
+    }
+  }
+
+  return {
+    name: pkg.name,
+    version: pkg.version,
+    filename: info.filename,
+    integrity: info.integrity,
+    digest,
+  };
+}
+
+const results = new Array(publishable.length);
+let cursor = 0;
+async function worker() {
+  while (true) {
+    const idx = cursor++;
+    if (idx >= publishable.length) return;
+    results[idx] = await packOne(publishable[idx]);
+  }
+}
+
+await Promise.all(Array.from({ length: Math.min(CONCURRENCY, publishable.length) }, () => worker()));
+
+results.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+
+if (dryRun) {
+  console.log(`PASS pack-workspace --dry-run (${results.length} packages verified, nothing written).`);
+  process.exit(0);
+}
+
+const digests = {};
+const manifest = [];
+for (const r of results) {
+  digests[`${r.name}@${r.version}`] = r.digest;
+  manifest.push({
+    name: r.name,
+    version: r.version,
+    filename: r.filename,
+    integrity: r.integrity,
+  });
+}
+
+writeFileSync(join(releaseDir, 'digests.json'), JSON.stringify({ packages: digests }, null, 2) + '\n', 'utf8');
+writeFileSync(join(releaseDir, 'manifest.json'), JSON.stringify({ packages: manifest }, null, 2) + '\n', 'utf8');
+
+console.log(
+  `PASS pack-workspace (${results.length} tarballs in ${relative(ROOT, tarballsDir)}, digests.json and manifest.json written).`
+);
