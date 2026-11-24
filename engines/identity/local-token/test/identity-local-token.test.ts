@@ -43,6 +43,8 @@ describe('@nsym/engine-identity-local-token (identity@1 contract + secrets wirin
       signWebhook: (timestampMs, eventId, rawBody, source = 'hook-a') =>
         signLocalWebhookPayload('whsec-123', timestampMs, rawBody, { source, eventId }),
       sameSecretWebhookSource: 'hook-b',
+      webhookTenantId: 't1',
+      sameSecretWebhookTenantId: 't2',
       otherSecretWebhookSource: 'hook-c',
       signWebhookWithOtherSecret: (timestampMs, eventId, rawBody, source = 'hook-a') =>
         signLocalWebhookPayload('whsec-456', timestampMs, rawBody, { source, eventId }),

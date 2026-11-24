@@ -39,7 +39,54 @@ export type WebhookVerifyResult =
 
 export interface IdentityEngine {
   verifyBearer(token: string): Promise<BearerAuthResult>;
+  /**
+   * Verifies a signed delivery and, when it is genuine and new, records its event id so a repeat is
+   * refused (`WEBHOOK_REPLAY`). It writes that record, so it is not a read member.
+   */
   verifyWebhook(input: WebhookVerifyInput): Promise<WebhookVerifyResult>;
+}
+
+/** Refusal when a source's replay record is full of deliveries still inside the window: retry later. */
+export const CODE_WEBHOOK_REPLAY_RECORD_FULL = 'WEBHOOK_REPLAY_RECORD_FULL' as const;
+
+export type WebhookReplayDecision = 'admitted' | 'replay' | 'full';
+
+/** Remembers which webhook event ids were admitted, for as long as a repeat could still be fresh. */
+export interface WebhookReplayRecord {
+  /**
+   * Admits `eventId` of `source` delivered with `timestampMs` at `nowMs` (a delivery already checked
+   * to be inside the window), or says why not. Deterministic: the caller passes the clock.
+   */
+  admit(source: string, eventId: string, timestampMs: number, nowMs: number): WebhookReplayDecision;
+}
+
+/**
+ * The replay record identity engines share (contract review #7). A delivery is fresh while its
+ * timestamp is within `windowMs` of now, so its event id is kept until `timestampMs + windowMs`, not
+ * `receivedAt + windowMs`: a delivery dated ahead of the receiver stays refused for as long as it
+ * stays fresh. Each source holds at most `maxEntriesPerSource` live ids; when a source's record is
+ * full of ids that could still be replayed, a new delivery is refused (`full`) instead of evicting
+ * one, so neither a busy source nor a flood can reopen a replay, and one source cannot crowd out
+ * another.
+ */
+export function createWebhookReplayRecord(options: { windowMs: number; maxEntriesPerSource?: number }): WebhookReplayRecord {
+  const windowMs = options.windowMs;
+  const cap = options.maxEntriesPerSource ?? 10_000;
+  const bySource = new Map<string, Map<string, number>>();
+  return {
+    admit(source, eventId, timestampMs, nowMs) {
+      let seen = bySource.get(source);
+      if (seen === undefined) {
+        seen = new Map<string, number>();
+        bySource.set(source, seen);
+      }
+      for (const [id, expiresAtMs] of seen) if (expiresAtMs < nowMs) seen.delete(id);
+      if (seen.has(eventId)) return 'replay';
+      if (seen.size >= cap) return 'full';
+      seen.set(eventId, Math.max(nowMs, timestampMs) + windowMs);
+      return 'admitted';
+    },
+  };
 }
 
 export interface IdentityContractFixture {
@@ -58,6 +105,10 @@ export interface IdentityContractFixture {
   otherSecretWebhookSource: string;
   /** Signs like `signWebhook`, but under `otherSecretWebhookSource`'s secret. */
   signWebhookWithOtherSecret: (timestampMs: number, eventId: string, rawBody: string, source?: string) => string;
+  /** The tenant a verified delivery from `webhookSource` belongs to. */
+  webhookTenantId: string;
+  /** The tenant a verified delivery from `sameSecretWebhookSource` belongs to (not `webhookTenantId`). */
+  sameSecretWebhookTenantId: string;
   /** A delivery whose timestamp is further than this from now, earlier or later, is refused. */
   webhookReplayWindowMs: number;
   nowMs: () => number;
@@ -107,7 +158,7 @@ export function buildIdentityContractCases(
     {
       name: 'verifies HMAC webhook signatures and rejects unknown source, bad signature, stale timestamp, and replay',
       run: () =>
-        withFixture(async ({ identity, webhookSource, signWebhook, nowMs, advanceMs }) => {
+        withFixture(async ({ identity, webhookSource, webhookTenantId, signWebhook, nowMs, advanceMs }) => {
           const ts = nowMs();
           const body = JSON.stringify({ event: 'sync', id: '1' });
           const sig = signWebhook(ts, 'ev-1', body, webhookSource);
@@ -121,6 +172,8 @@ export function buildIdentityContractCases(
           });
           assert.equal(valid.valid, true);
           assert.equal(valid.eventId, 'ev-1');
+          // contract review #7: a verified delivery belongs to its source's tenant.
+          assert.equal(valid.valid && valid.tenantId, webhookTenantId);
 
           // Replayed eventId is refused
           const replay = await identity.verifyWebhook({
@@ -208,7 +261,7 @@ export function buildIdentityContractCases(
     {
       name: 'review #15: refuses a webhook when its body, event id, timestamp, source, or any part of its signature changes',
       run: () =>
-        withFixture(async ({ identity, webhookSource, sameSecretWebhookSource, signWebhook, nowMs }) => {
+        withFixture(async ({ identity, webhookSource, sameSecretWebhookSource, sameSecretWebhookTenantId, webhookTenantId, signWebhook, nowMs }) => {
           const ts = nowMs();
           const body = JSON.stringify({ event: 'sync', id: '1' });
           let n = 0;
@@ -251,6 +304,9 @@ export function buildIdentityContractCases(
             signature: signWebhook(ts, 'ev-same-secret', body, sameSecretWebhookSource),
           });
           assert.equal(sameSecret.valid, true);
+          // contract review #7: and it is admitted for its own source's tenant, not the other's.
+          assert.notEqual(sameSecretWebhookTenantId, webhookTenantId);
+          assert.equal(sameSecret.valid && sameSecret.tenantId, sameSecretWebhookTenantId);
 
           // The signature must match whole: a provider that compares only part of it (a prefix, the
           // length) accepts one of these.
@@ -331,6 +387,50 @@ export function buildIdentityContractCases(
           assert.equal(later.valid, false);
           assert.equal(later.code, 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW');
         }),
+    },
+    {
+      name: 'contract review #7: refuses a replay for as long as the delivery stays fresh, even one dated ahead',
+      run: () =>
+        withFixture(async ({ identity, webhookSource, signWebhook, nowMs, advanceMs, webhookReplayWindowMs }) => {
+          const body = JSON.stringify({ event: 'sync', id: 'fwd' });
+          // Dated half a window ahead of the receiver (ordinary clock skew), so it is fresh until
+          // `ts + window`, half a window longer than `receivedAt + window`.
+          const ts = nowMs() + Math.floor(webhookReplayWindowMs / 2);
+          const delivery = {
+            source: webhookSource,
+            timestampMs: ts,
+            eventId: 'ev-forward-dated',
+            rawBody: body,
+            signature: signWebhook(ts, 'ev-forward-dated', body, webhookSource),
+          };
+          assert.equal((await identity.verifyWebhook(delivery)).valid, true);
+
+          // Past the receipt window, the timestamp is still fresh: the same delivery is a replay.
+          advanceMs(webhookReplayWindowMs + 1);
+          const again = await identity.verifyWebhook(delivery);
+          assert.equal(again.valid, false);
+          assert.equal(again.code, 'WEBHOOK_REPLAY');
+
+          // Once the timestamp itself is stale, the delivery is refused for that.
+          advanceMs(webhookReplayWindowMs);
+          const stale = await identity.verifyWebhook(delivery);
+          assert.equal(stale.valid, false);
+          assert.equal(stale.code, 'WEBHOOK_TIMESTAMP_OUT_OF_WINDOW');
+        }),
+    },
+    {
+      name: 'contract review #7: the shared replay record keeps ids until their timestamp is stale and never evicts a live one',
+      run: async () => {
+        const record = createWebhookReplayRecord({ windowMs: 1_000, maxEntriesPerSource: 2 });
+        assert.equal(record.admit('a', 'e1', 10_500, 10_000), 'admitted');
+        assert.equal(record.admit('a', 'e1', 10_500, 11_001), 'replay', 'kept past receipt + window');
+        assert.equal(record.admit('a', 'e1', 10_500, 11_500), 'replay', 'kept until timestamp + window');
+        assert.equal(record.admit('a', 'e2', 11_500, 11_500), 'admitted');
+        assert.equal(record.admit('a', 'e3', 11_500, 11_500), 'full', 'a full record refuses rather than evicts');
+        assert.equal(record.admit('b', 'e3', 11_500, 11_500), 'admitted', 'one source does not crowd out another');
+        assert.equal(record.admit('a', 'e3', 11_500, 11_501), 'admitted', 'e1 expired at 11_500');
+        assert.equal(record.admit('a', 'e1', 11_400, 11_502), 'full');
+      },
     },
   ];
 }

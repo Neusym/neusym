@@ -15,7 +15,9 @@
     "verifyBearer",
     "verifyWebhook"
   ],
-  "readMembers": ["verifyBearer", "verifyWebhook"],
+  "readMembers": [
+    "verifyBearer"
+  ],
   "tenantBinding": {
     "verifyBearer": "none",
     "verifyWebhook": "none"

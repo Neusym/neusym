@@ -1,5 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import {
+  CODE_WEBHOOK_REPLAY_RECORD_FULL,
+  createWebhookReplayRecord,
   IDENTITY_CONTRACT,
   type BearerAuthResult,
   type IdentityEngine,
@@ -60,15 +62,9 @@ export function createLocalTokenIdentityEngine(options: LocalTokenIdentityOption
   const webhooks = { ...(options.webhooks ?? {}) };
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const nowMs = (): number => (options.clock ? options.clock.nowMs() : Date.now());
-  const seenEvents = new Map<string, number>();
-
-  const pruneSeen = (cutoffMs: number): void => {
-    for (const [k, seenAt] of seenEvents) {
-      if (seenAt < cutoffMs) {
-        seenEvents.delete(k);
-      }
-    }
-  };
+  // contract review #7: ids are kept until the delivery's own timestamp is stale, per source, and a
+  // full record refuses instead of evicting an id that could still be replayed.
+  const replayRecord = createWebhookReplayRecord({ windowMs: replayWindowMs, maxEntriesPerSource: MAX_REPLAY_ENTRIES });
 
   return {
     async verifyBearer(token: string): Promise<BearerAuthResult> {
@@ -142,20 +138,21 @@ export function createLocalTokenIdentityEngine(options: LocalTokenIdentityOption
         };
       }
 
-      pruneSeen(now - replayWindowMs);
-      const replayKey = `${input.source}\u0000${input.eventId}`;
-      if (seenEvents.has(replayKey)) {
+      const decision = replayRecord.admit(input.source, input.eventId, ts, now);
+      if (decision === 'replay') {
         return {
           valid: false,
           code: 'WEBHOOK_REPLAY',
           reason: `Webhook event "${input.eventId}" was already processed for source "${input.source}".`,
         };
       }
-      if (seenEvents.size >= MAX_REPLAY_ENTRIES) {
-        const oldestKey = seenEvents.keys().next().value;
-        if (oldestKey !== undefined) seenEvents.delete(oldestKey);
+      if (decision === 'full') {
+        return {
+          valid: false,
+          code: CODE_WEBHOOK_REPLAY_RECORD_FULL,
+          reason: `Too many recent deliveries for source "${input.source}" to remember; retry later.`,
+        };
       }
-      seenEvents.set(replayKey, now);
 
       return {
         valid: true,
