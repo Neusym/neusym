@@ -386,37 +386,114 @@ export function buildRunnerContractCases(
 // Zero-secret sandbox input checks, shared by every kit that hands caller input to runner@1
 // (sandbox.exec, simulation evaluators).
 
-const FORBIDDEN_ENV_NAME_PATTERN =
-  /(?:^|_)(?:API_KEY|SECRET|TOKEN|PASSWORD|PASSWD|PRIVATE_KEY|CREDENTIAL|CREDENTIALS|AUTHORIZATION|COOKIE|SESSION_KEY)(?:$|_)|^DATABASE_URL$/i;
+/**
+ * Words that name a secret, as a whole word of a variable name or the end of one (`PGPASSWORD`,
+ * `ACCESSTOKEN`). `TOKENS` is not among them: `MAX_TOKENS` is a model setting, not a secret.
+ */
+const SECRET_WORDS: readonly string[] = [
+  'SECRET',
+  'SECRETS',
+  'TOKEN',
+  'PASSWORD',
+  'PASSWORDS',
+  'PASSWD',
+  'PWD',
+  'PASSPHRASE',
+  'APIKEY',
+  'APIKEYS',
+  'PRIVATEKEY',
+  'CREDENTIAL',
+  'CREDENTIALS',
+  'AUTHORIZATION',
+  'COOKIE',
+  'COOKIES',
+  'DSN',
+];
+/** Two consecutive words that name a secret or a connection string carrying one. */
+const SECRET_WORD_PAIRS: readonly (readonly [string, string])[] = [
+  ['API', 'KEY'],
+  ['API', 'KEYS'],
+  ['PRIVATE', 'KEY'],
+  ['ACCESS', 'KEY'],
+  ['SECRET', 'KEY'],
+  ['SESSION', 'KEY'],
+  ['SIGNING', 'KEY'],
+  ['CONNECTION', 'STRING'],
+  ['DATABASE', 'URL'],
+  ['DB', 'URL'],
+  ['REDIS', 'URL'],
+  ['MONGO', 'URL'],
+  ['MONGODB', 'URL'],
+  ['POSTGRES', 'URL'],
+  ['POSTGRESQL', 'URL'],
+  ['PG', 'URL'],
+  ['MYSQL', 'URL'],
+  ['AMQP', 'URL'],
+  ['RABBITMQ', 'URL'],
+];
+/** Whole names that only look like secrets: POSIX's current and previous directory. */
+const NOT_SECRET_NAMES: ReadonlySet<string> = new Set(['PWD', 'OLDPWD']);
+
+/** A variable name's words, upper case: camelCase, kebab-case and dotted names split like snake_case. */
+function envNameWords(name: string): string[] {
+  return name
+    .trim()
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toUpperCase()
+    .split(/[^A-Z0-9]+/)
+    .filter((w) => w.length > 0);
+}
 
 /**
  * Returns `true` when an environment variable name looks like a credential, token, secret, or
  * connection string that must never be injected into an untrusted sandbox runner (zero-secret
- * sandbox boundary).
+ * sandbox boundary). The name is split into words (`accessToken`, `X-API-KEY`, `PROD_DATABASE_URL`
+ * all count), a secret word may end a longer word (`PGPASSWORD`, `MYSQL_PWD`), and common
+ * two-word names are caught (contract review #17). It fails closed: a false alarm costs a renamed
+ * variable, a miss costs a leaked credential.
  */
 export function isForbiddenSecretEnvName(name: string): boolean {
-  return FORBIDDEN_ENV_NAME_PATTERN.test(name.trim());
+  const words = envNameWords(name);
+  if (words.length === 0) return false;
+  if (NOT_SECRET_NAMES.has(words.join('_'))) return false;
+  if (words.some((w) => SECRET_WORDS.some((s) => w === s || (w.length > s.length && w.endsWith(s))))) return true;
+  for (let i = 0; i + 1 < words.length; i++) {
+    if (SECRET_WORD_PAIRS.some(([a, b]) => words[i] === a && words[i + 1] === b)) return true;
+  }
+  return false;
 }
 
 export interface SandboxInputHygieneOptions {
+  /** The program to run; checked for leased secret values like every argument. */
+  readonly command?: string;
   readonly args?: readonly string[];
   readonly env?: Readonly<Record<string, string>>;
   readonly files?: Readonly<Record<string, string>>;
   /** Optional `secrets@1` redactor used to detect leased secret values before sandbox execution. */
   readonly redactText?: (text: string) => string;
-  /** When true, also rejects leased secret values in `args` and `files` (default `false`: checks `env` only). */
+  /**
+   * Also rejects leased secret values in the command, `args`, and `files` (paths and contents).
+   * Default `true` (contract review #17): a value passed as an argument or a staged file reaches the
+   * sandbox as surely as one passed in `env`. `false` checks `env` only.
+   */
   readonly checkArgsAndFiles?: boolean;
+}
+
+function secretInputForbidden(message: string): Error {
+  return Object.assign(new Error(message), { code: 'SANDBOX_SECRET_INPUT_FORBIDDEN' });
 }
 
 /**
  * Enforces the zero-secret sandbox environment boundary before `runner.exec` is invoked:
  * 1. Rejects credential/token/secret environment variable names (`SANDBOX_SECRET_ENV_FORBIDDEN`).
- * 2. When `redactText` is bound, rejects any environment variable value (and optionally `args` /
- *    `files` when `checkArgsAndFiles: true`) containing a leased secret
- *    (`SANDBOX_SECRET_INPUT_FORBIDDEN`).
+ * 2. When `redactText` is bound, rejects any leased secret value in an environment variable's name
+ *    or value, the command, an argument, a staged file's path or content
+ *    (`SANDBOX_SECRET_INPUT_FORBIDDEN`). Exact-match output redaction cannot catch a value the
+ *    sandbox re-encodes (`base64`, say), so the value must not get in at all.
  */
 export function assertZeroSecretSandboxInputs(input: SandboxInputHygieneOptions): void {
-  const { args = [], env, files, redactText, checkArgsAndFiles = false } = input;
+  const { command, args = [], env, files, redactText, checkArgsAndFiles = true } = input;
+  const carriesSecret = (text: string): boolean => redactText !== undefined && redactText(text) !== text;
 
   if (env) {
     for (const [key, value] of Object.entries(env)) {
@@ -426,31 +503,24 @@ export function assertZeroSecretSandboxInputs(input: SandboxInputHygieneOptions)
           { code: 'SANDBOX_SECRET_ENV_FORBIDDEN' }
         );
       }
-      if (redactText && redactText(value) !== value) {
-        throw Object.assign(
-          new Error(`Sandbox environment variable "${key}" contains a leased secret value.`),
-          { code: 'SANDBOX_SECRET_INPUT_FORBIDDEN' }
-        );
+      if (carriesSecret(key) || carriesSecret(value)) {
+        throw secretInputForbidden(`Sandbox environment variable "${key}" contains a leased secret value.`);
       }
     }
   }
 
-  if (redactText && checkArgsAndFiles) {
-    for (const arg of args) {
-      if (redactText(arg) !== arg) {
-        throw Object.assign(new Error('Sandbox command arguments contain a leased secret value.'), {
-          code: 'SANDBOX_SECRET_INPUT_FORBIDDEN',
-        });
-      }
-    }
-    if (files) {
-      for (const [path, content] of Object.entries(files)) {
-        if (redactText(content) !== content) {
-          throw Object.assign(
-            new Error(`Sandbox staged file "${path}" contains a leased secret value.`),
-            { code: 'SANDBOX_SECRET_INPUT_FORBIDDEN' }
-          );
-        }
+  if (!redactText || !checkArgsAndFiles) return;
+  if (command !== undefined && carriesSecret(command)) {
+    throw secretInputForbidden('Sandbox command contains a leased secret value.');
+  }
+  for (const arg of args) {
+    if (carriesSecret(arg)) throw secretInputForbidden('Sandbox command arguments contain a leased secret value.');
+  }
+  if (files) {
+    for (const [path, content] of Object.entries(files)) {
+      if (carriesSecret(path)) throw secretInputForbidden('A sandbox staged file path contains a leased secret value.');
+      if (carriesSecret(content)) {
+        throw secretInputForbidden(`Sandbox staged file "${path}" contains a leased secret value.`);
       }
     }
   }
