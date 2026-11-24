@@ -40,6 +40,12 @@
           ]
         },
         {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
+        },
+        {
           "name": "by_tenant",
           "fields": [
             "tenantId"

@@ -213,27 +213,67 @@ export const artifactsKit: KitDefinition = {
       },
 
       async listArtifacts(ctx: RuntimeContext, filter?: ListArtifactsFilter): Promise<readonly ArtifactRecord[]> {
+        if (filter?.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 1)) {
+          throw new Error(`listArtifacts limit must be a positive integer, got ${String(filter.limit)}.`);
+        }
         const store = handles.storeFor(ctx);
         const filterKey = filter?.key?.trim();
-        const docs =
+        const querySpec =
           filterKey !== undefined
-            ? await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_key', values: [filterKey] })
+            ? { index: 'by_key', values: [filterKey] as const }
             : filter?.taskId !== undefined
-              ? await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, { index: 'by_task', values: [filter.taskId] })
-              : await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, {
-                  index: 'by_tenant',
-                  values: [ctx.tenantId],
-                });
+              ? { index: 'by_task', values: [filter.taskId] as const }
+              : filter?.goalId !== undefined
+                ? { index: 'by_goal', values: [filter.goalId] as const }
+                : { index: 'by_tenant', values: [ctx.tenantId] as const };
 
+        const matches = (a: ArtifactRecord): boolean => {
+          if (filterKey !== undefined && a.key !== filterKey) return false;
+          if (filter?.taskId !== undefined && a.taskId !== filter.taskId) return false;
+          if (filter?.goalId !== undefined && a.goalId !== filter.goalId) return false;
+          if (filter?.kind !== undefined && a.kind !== filter.kind) return false;
+          return true;
+        };
+
+        const bounded = filter?.limit !== undefined || filter?.afterId !== undefined;
+        if (bounded) {
+          const limit = filter?.limit ?? 200;
+          const hasSecondaryFilter =
+            (filterKey !== undefined && (filter?.taskId !== undefined || filter?.goalId !== undefined)) ||
+            (filter?.taskId !== undefined && filter?.goalId !== undefined) ||
+            filter?.kind !== undefined;
+          const pageSize = hasSecondaryFilter ? Math.min(Math.max(limit * 2, 50), 256) : limit;
+          const out: ArtifactRecord[] = [];
+          let cursor = filter?.afterId;
+
+          for (;;) {
+            const docs = await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, {
+              index: querySpec.index,
+              values: querySpec.values,
+              order: 'desc',
+              ...(cursor !== undefined ? { afterId: cursor } : {}),
+              limit: pageSize,
+            });
+            if (docs.length === 0) break;
+            for (const doc of docs) {
+              if (matches(doc.data)) {
+                out.push(doc.data);
+                if (out.length >= limit) return out;
+              }
+            }
+            if (docs.length < pageSize) break;
+            cursor = docs[docs.length - 1]!.id;
+          }
+          return out;
+        }
+
+        const docs = await store.query<ArtifactRecord>(ARTIFACTS_COLLECTION, {
+          index: querySpec.index,
+          values: querySpec.values,
+        });
         return docs
           .map((d) => d.data)
-          .filter((a) => {
-            if (filterKey !== undefined && a.key !== filterKey) return false;
-            if (filter?.taskId !== undefined && a.taskId !== filter.taskId) return false;
-            if (filter?.goalId !== undefined && a.goalId !== filter.goalId) return false;
-            if (filter?.kind !== undefined && a.kind !== filter.kind) return false;
-            return true;
-          })
+          .filter(matches)
           .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : a.version - b.version));
       },
     };
