@@ -865,4 +865,48 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
       await h.stop();
     }
   });
+
+  it('reserveAttempt fails closed with BUDGET_SCOPE_NOT_FOUND without a ledger, and materializes defaultLimits when configured', async () => {
+    const noDefault = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = noDefault.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ctx = noDefault.kernel.createContext({ tenantId: 't1' });
+      const res = await budget.reserveAttempt!(ctx, {
+        scopeId: 'unconfigured-scope',
+        attemptId: 'att-no-ledger',
+        maxTokens: 100,
+        maxCostUsd: 0.1,
+      });
+      assert.equal(res.ok, false);
+      if (!res.ok) assert.equal(res.code, 'BUDGET_SCOPE_NOT_FOUND');
+      assert.equal(await budget.getScopeBudget(ctx, 'unconfigured-scope'), undefined);
+    } finally {
+      await noDefault.stop();
+    }
+
+    const withDefault = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { defaultLimits: { maxTokens: 1_000, maxCostUsd: 1.0 } },
+    });
+    try {
+      const budget = withDefault.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ctx = withDefault.kernel.createContext({ tenantId: 't1' });
+      const res = await budget.reserveAttempt!(ctx, {
+        scopeId: 'auto-scope',
+        attemptId: 'att-default-1',
+        maxTokens: 400,
+        maxCostUsd: 0.4,
+      });
+      assert.equal(res.ok, true);
+      const settled = await budget.settleAttempt!(ctx, 'auto-scope', 'att-default-1', {
+        inputTokens: 150,
+        outputTokens: 50,
+        costUsd: 0.12,
+      });
+      assert.equal(settled?.usedTokens, 200);
+      assert.ok(Math.abs((settled?.usedCostUsd ?? 0) - 0.12) < 1e-9);
+    } finally {
+      await withDefault.stop();
+    }
+  });
 });

@@ -3,6 +3,7 @@ import {
   BUDGET_EVENTS,
   BUDGET_PORT,
   budgetScopeFor,
+  CODE_BUDGET_SCOPE_NOT_FOUND,
   countableModelUsage,
   EVENT_BUDGET_EXCEEDED,
   EVENT_KILL_SWITCH_CHANGED,
@@ -529,7 +530,13 @@ export const budgetKit: KitDefinition = {
 
         for (let attempt = 1; ; attempt++) {
           const ledgerDoc = await ledgerFor(store, input.scopeId);
-          if (!ledgerDoc) return { ok: true };
+          if (!ledgerDoc) {
+            return {
+              ok: false,
+              code: CODE_BUDGET_SCOPE_NOT_FOUND,
+              reason: `Budget scope "${input.scopeId}" has no configured ledger; configure a scope budget or defaultLimits before reserving attempts.`,
+            };
+          }
           const nowMs = ctx.nowMs();
           const swept = sweepAttempts(ledgerDoc.data, nowMs);
 
