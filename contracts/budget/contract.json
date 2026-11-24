@@ -3,7 +3,7 @@
   "kind": "kit",
   "rules": [],
   "hasContractSuite": true,
-  "description": "Hierarchical step/time/cost limits, atomic reservations, and kill switch.",
+  "description": "Per-scope step, action, token and cost limits, reservations for model calls in flight, and a kill switch.",
   "capabilities": [],
   "events": [
     {
