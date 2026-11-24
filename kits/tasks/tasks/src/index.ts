@@ -1080,6 +1080,52 @@ export const tasksKit: KitDefinition = {
         }
         return { before, removedTasks, removedRuns, keptTasks };
       },
+
+      async haltTrialTasks(ctx, evalRunId, halt): Promise<readonly string[]> {
+        const store = handles.storeFor(ctx);
+        const halted: string[] = [];
+        const seen = new Set<string>();
+        for (const status of ACTIVE_STATUSES) {
+          for (const doc of await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] })) {
+            if (seen.has(doc.id) || doc.data.evalTrial?.evalRunId !== evalRunId) continue;
+            seen.add(doc.id);
+            for (let attempt = 0; attempt < SIGNAL_WAIT_RETRIES; attempt++) {
+              const current = await store.get<TaskRecord>('tasks', doc.id);
+              if (!current || !ACTIVE_STATUSES.includes(current.data.status) || current.data.evalTrial?.evalRunId !== evalRunId) {
+                break;
+              }
+              const { runId: _cause, sessionId: _causeSession, ...cause } = ctx;
+              const haltCtx: RuntimeContext = {
+                ...cause,
+                taskId: doc.id,
+                ...(current.data.activeRunId !== undefined ? { runId: current.data.activeRunId } : {}),
+                ...(current.data.mode !== undefined && current.data.mode !== 'live' ? { mode: current.data.mode } : {}),
+                capture: narrowestCapture(ctx.capture, current.data.capture),
+              };
+              try {
+                await applyTransition(
+                  haltCtx,
+                  doc.id,
+                  'halted',
+                  { haltCode: halt.haltCode, haltReason: halt.haltReason },
+                  undefined,
+                  ACTIVE_STATUSES
+                );
+                halted.push(doc.id);
+                break;
+              } catch (err) {
+                if (isCasConflict(err) || (err as { code?: unknown }).code === TASK_STATUS_CHANGED) {
+                  continue;
+                }
+                const after = await store.get<TaskRecord>('tasks', doc.id);
+                if (!after || !ACTIVE_STATUSES.includes(after.data.status)) break;
+                throw err;
+              }
+            }
+          }
+        }
+        return halted;
+      },
     };
 
     /** Halts every queued or waiting task of the context's tenant that `inScope` picks. */
