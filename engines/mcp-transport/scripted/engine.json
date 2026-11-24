@@ -1,0 +1,17 @@
+{
+  "id": "mcp-transport-scripted",
+  "version": "0.1.0",
+  "port": "mcp-transport@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "test-only"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "Deterministic scripted MCP transport driver for contract and acceptance tests."
+}

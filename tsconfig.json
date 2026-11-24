@@ -396,6 +396,9 @@
     },
     {
       "path": "./contracts/mcp-transport"
+    },
+    {
+      "path": "./engines/mcp-transport/scripted"
     }
   ]
 }
