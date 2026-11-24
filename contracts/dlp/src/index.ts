@@ -73,6 +73,10 @@ export function buildDlpContractCases(createFixture: DlpContractFixtureBuilder):
 
           await dlp.removeTenantMarkers(ctx, ['TENANT_MARKER_B', 'NEVER_REGISTERED']);
           assert.deepEqual(await dlp.listTenantMarkers(ctx), ['TENANT_MARKER_A']);
+
+          // contract review #33: another tenant naming this tenant's marker removes nothing of it.
+          await dlp.removeTenantMarkers(otherTenantCtx, ['TENANT_MARKER_A']);
+          assert.deepEqual(await dlp.listTenantMarkers(ctx), ['TENANT_MARKER_A']);
         }),
     },
     {
