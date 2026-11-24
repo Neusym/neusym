@@ -23,6 +23,7 @@ import {
   EVENT_TASK_CHANGED,
   POINT_OUTPUT_RELEASE,
   POINT_TASK_COMPLETE,
+  TASK_TRANSITIONS,
   TASKS_CONTRACT,
   TASKS_EVENTS,
   TASKS_POINTS,
@@ -62,21 +63,8 @@ import kitJson from '../kit.json' with { type: 'json' };
 
 export const TASKS_KIT: KitManifest = kitJson as KitManifest;
 
-/**
- * The task state machine. Terminal states have no way out. A signal wakes a `waiting` task back to
- * `queued`; the kill switch or an exhausted budget halts work that has not started (`queued`) or is
- * parked (`waiting`).
- */
-const ALLOWED_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = {
-  queued: ['running', 'halted', 'failed'],
-  running: ['queued', 'waiting', 'reconciling', 'completed', 'halted', 'blocked_output', 'failed'],
-  waiting: ['queued', 'running', 'halted', 'failed'],
-  reconciling: ['queued', 'running', 'halted', 'failed'],
-  completed: [],
-  halted: [],
-  blocked_output: [],
-  failed: [],
-};
+/** The task state machine (`TASK_TRANSITIONS` in `@nsym/contract-tasks`, contract review #21). */
+const ALLOWED_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = TASK_TRANSITIONS;
 
 /** Fields only `completeTask` may write: storing them anywhere else would skip the release guards. */
 const OUTPUT_FIELDS = ['output', 'structuredOutput', 'evidenceIds'] as const;
