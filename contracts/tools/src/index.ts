@@ -101,6 +101,8 @@ export interface ToolInvokeEnv {
   readonly secretValue?: string;
   /** Model's tool call id when the invocation came from a model turn, for correlation (e.g. wait signals). */
   readonly callId?: string;
+  /** Idempotency / operation key supplied for this invocation, for forwarding to remotely idempotent APIs. */
+  readonly opKey?: string;
 }
 
 export interface ToolDefinition {
@@ -110,6 +112,12 @@ export interface ToolDefinition {
   readonly inputSchema: ToolInputSchema;
   readonly dataContract?: ToolDataContract;
   readonly credentialTarget?: string;
+  /**
+   * Set to `true` ONLY when `execute()` forwards `env.opKey` to a remotely idempotent endpoint
+   * (e.g. an external API's `Idempotency-Key` header) so retrying after a timeout cannot duplicate
+   * the side effect. Non-read tools default to `false` (fail-safe: never auto-retried on ambiguous failure).
+   */
+  readonly idempotentByOpKey?: boolean;
   execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
   /**
    * Reads, without changing anything, the current state of what a call with `args` would change
