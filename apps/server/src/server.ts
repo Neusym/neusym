@@ -98,6 +98,10 @@ export interface WebhookSourceConfig {
   readonly actorId?: string;
   /** Optional server-side instruction prompt template (external webhook body stays in tainted contextItems). */
   readonly promptTemplate?: string;
+  /** Optional worker pool role routed on admitted tasks (validated against `WORKER_ROLE_RE` at startup). */
+  readonly workerRole?: string;
+  /** Optional agent definition id pinned on admitted tasks. */
+  readonly agentDefId?: string;
 }
 
 export interface ServerWorkerLoopOptions {
@@ -585,9 +589,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const webhooks = options.webhooks ?? {};
   // review #37: the signed string joins source, timestamp and event id with ".", so every request to
   // a source named with one is refused. Such a configuration is refused at startup instead.
-  for (const source of Object.keys(webhooks)) {
+  for (const [source, cfg] of Object.entries(webhooks)) {
     if (source.length === 0 || source.includes('.') || source.includes('/')) {
       throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
+    }
+    if (cfg.workerRole !== undefined && !WORKER_ROLE_RE.test(cfg.workerRole)) {
+      throw new Error(
+        `Webhook source "${source}" workerRole ${JSON.stringify(cfg.workerRole)} must match ${WORKER_ROLE_RE.source}.`
+      );
+    }
+    if (cfg.agentDefId !== undefined && cfg.agentDefId.trim().length === 0) {
+      throw new Error(`Webhook source "${source}" agentDefId must be a non-empty string when configured.`);
     }
   }
 
@@ -880,6 +892,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       eventTimestampMs: tsMs,
       prompt,
       ...(goalId !== undefined ? { goalId } : {}),
+      ...(cfg.workerRole !== undefined ? { workerRole: cfg.workerRole } : {}),
+      ...(cfg.agentDefId !== undefined ? { agentDefId: cfg.agentDefId.trim() } : {}),
       contextItems: [
         {
           id: `webhook:${source}:${eventId}`,

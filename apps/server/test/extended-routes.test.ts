@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { MEMORY_PORT, type MemoryPort } from '@nsym/contract-memory';
-import { createOperatorServer, openServerWorkspace } from '../src/index.js';
+import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -473,6 +474,102 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       assert.equal((auditVerify.body.verification as { valid: boolean }).valid, true);
     } finally {
       await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates and forwards WebhookSourceConfig workerRole and agentDefId into admitted tasks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-webhook-role-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          tasks: { allowedCreateRoles: ['coder'] },
+          intake: {
+            requireTrustedProducer: true,
+          },
+        },
+      })
+    );
+
+    const booted = await openServerWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+    const intake = booted.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    intake.registerTrustedProducer('github', 'prod-secret-gh');
+    const nowMs = 1_767_225_600_000;
+    const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const opToken = 'tok-op';
+
+    try {
+      assert.throws(
+        () =>
+          createOperatorServer({
+            kernel: booted.kernel,
+            clock,
+            webhooks: {
+              github: {
+                secret: 'wh-secret',
+                tenantId: 't1',
+                producerToken: 'prod-secret-gh',
+                workerRole: 'INVALID ROLE!',
+              },
+            },
+          }),
+        /workerRole/
+      );
+
+      const handle = createOperatorServer({
+        kernel: booted.kernel,
+        clock,
+        tokens: { [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] } },
+        webhooks: {
+          github: {
+            secret: 'wh-secret',
+            tenantId: 't1',
+            producerToken: 'prod-secret-gh',
+            workerRole: 'coder',
+            agentDefId: 'coder@v1',
+          },
+        },
+      });
+      const { url } = await handle.listen();
+      try {
+        const rawBody = JSON.stringify({ payload: { issue: 42 } });
+        const sig = signWebhookPayload('wh-secret', nowMs, rawBody, { source: 'github', eventId: 'evt-role-1' });
+        const resp = await fetch(`${url}/webhooks/github`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-nsym-timestamp': String(nowMs),
+            'x-nsym-event-id': 'evt-role-1',
+            'x-nsym-signature': sig,
+          },
+          body: rawBody,
+        });
+        assert.equal(resp.status, 202);
+        const accepted = (await resp.json()) as { taskId: string };
+        const fetched = await reqJson(url, 'GET', `/tasks/${accepted.taskId}`, opToken);
+        assert.equal(fetched.status, 200);
+        const task = fetched.body.task as { workerRole?: string; agentDefId?: string };
+        assert.equal(task.workerRole, 'coder');
+        assert.equal(task.agentDefId, 'coder@v1');
+      } finally {
+        await handle.close();
+      }
+    } finally {
       await booted.close();
       rmSync(dir, { recursive: true, force: true });
     }
