@@ -478,9 +478,13 @@ export const diagnosticsKit: KitDefinition = {
       options: ReportOptions = {}
     ): Promise<FailureReport> => {
       const includeShadow = options.includeShadow === true;
+      const includeTrials = options.includeTrials === true;
       const releaseFilter = options.releaseId;
       const runs = (await allSummaries(ctx)).filter(
-        (s) => (includeShadow || s.mode === 'live') && (releaseFilter === undefined || s.releaseId === releaseFilter)
+        (s) =>
+          (includeShadow || s.mode === 'live') &&
+          (includeTrials || s.evalRunId === undefined) &&
+          (releaseFilter === undefined || s.releaseId === releaseFilter)
       );
       const rows = new Map<string, ReportRow>();
       const rowFor = (key: string): ReportRow => {
@@ -632,6 +636,7 @@ export const diagnosticsKit: KitDefinition = {
           .filter(
             (s) =>
               (filter.includeShadow === true || s.mode === 'live') &&
+              (filter.includeTrials === true || s.evalRunId === undefined) &&
               (filter.status === undefined || s.status === filter.status) &&
               (filter.category === undefined || s.category === filter.category) &&
               (filter.manifestId === undefined || s.manifestId === filter.manifestId) &&
@@ -1030,6 +1035,7 @@ export const diagnosticsKit: KitDefinition = {
             ...(ownWork ? {} : { existingRunOnly: true }),
             run: (s) => {
               if (p.taskId !== undefined) s.taskId = p.taskId;
+              if (p.evalRunId !== undefined) s.evalRunId = p.evalRunId;
               s.status = status;
               if (p.haltCode !== undefined) s.haltCode = p.haltCode;
               else delete s.haltCode;
