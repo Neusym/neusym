@@ -63,6 +63,11 @@ export interface ActionProposal {
   effect: ActionEffectKind;
   args: Record<string, unknown>;
   opKey?: string;
+  /**
+   * True only when the registered tool declares that its connector forwards `env.opKey` to a
+   * remotely idempotent endpoint, making automatic retry after an ambiguous failure safe.
+   */
+  idempotentByOpKey?: boolean;
   goalId?: string;
   goalRevision?: number;
   scopeId?: string;
