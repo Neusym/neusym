@@ -172,6 +172,13 @@ export function buildOperationsContractCases(
           const before = await fixture.operations.getByOpKey(fixture.ctx, 'op-unknown-1');
           assert.equal(before?.status, 'UNKNOWN');
 
+          // contract review #33: another tenant can neither see nor settle it.
+          assert.equal(await fixture.operations.getByOpKey(fixture.otherTenantCtx, 'op-unknown-1'), undefined);
+          await assert.rejects(() =>
+            fixture.operations.reconcileOperation(fixture.otherTenantCtx, 'op-unknown-1', { status: 'REJECTED' })
+          );
+          assert.equal((await fixture.operations.getByOpKey(fixture.ctx, 'op-unknown-1'))?.status, 'UNKNOWN');
+
           const reconciled = await fixture.operations.reconcileOperation(fixture.ctx, 'op-unknown-1', {
             status: 'CONFIRMED',
             result: { data: { reconciled: true }, untrusted: false },
