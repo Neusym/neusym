@@ -38,17 +38,174 @@ import {
   type WorkspaceConfig,
   type WorkspaceLevel,
 } from '@nsym/sdk';
+import {
+  readConfigFile,
+  resolveDomainConfig,
+  resolveSafeDomainAssetPath,
+  resolveWorkspaceDomain,
+  type DomainAgentDefSeed,
+  type DomainDefectDefinitionSeed,
+  type DomainPolicyRuleSeed,
+  type ResolvedDomainBundle,
+  type ResolvedDomainSeeds,
+  type ResolvedWorkspaceDomain,
+} from './domain-packs.js';
+import {
+  parseMarkdownFrontmatter,
+  parseYaml,
+  type ParsedMarkdownDocument,
+} from './yaml.js';
+
+export {
+  parseMarkdownFrontmatter,
+  parseYaml,
+  readConfigFile,
+  resolveDomainConfig,
+  resolveSafeDomainAssetPath,
+  resolveWorkspaceDomain,
+  type DomainAgentDefSeed,
+  type DomainDefectDefinitionSeed,
+  type DomainPolicyRuleSeed,
+  type ParsedMarkdownDocument,
+  type ResolvedDomainBundle,
+  type ResolvedDomainSeeds,
+  type ResolvedWorkspaceDomain,
+};
 
 export function readJsonFile<T>(filePath: string): T {
   return JSON.parse(readFileSync(filePath, 'utf8')) as T;
 }
 
+const WORKSPACE_CONFIG_FILENAMES = ['workspace.json', 'workspace.yaml', 'workspace.yml'] as const;
+
+/**
+ * Locates the workspace configuration file in `workspaceDir` (`workspace.json`, `workspace.yaml`,
+ * or `workspace.yml`), refusing ambiguous directories that contain more than one.
+ */
+export function locateWorkspaceConfigFile(workspaceDir: string): string {
+  const found = WORKSPACE_CONFIG_FILENAMES.map((name) => join(workspaceDir, name)).filter((p) =>
+    existsSync(p)
+  );
+  if (found.length > 1) {
+    throw new Error(
+      `Workspace directory "${workspaceDir}" contains multiple workspace config files (${found.map((p) => basename(p)).join(', ')}); keep only one.`
+    );
+  }
+  return found[0] ?? join(workspaceDir, 'workspace.json');
+}
+
 export function loadWorkspaceConfig(workspaceDir: string): WorkspaceConfig {
-  return readJsonFile<WorkspaceConfig>(join(workspaceDir, 'workspace.json'));
+  return readConfigFile<WorkspaceConfig>(locateWorkspaceConfigFile(workspaceDir));
 }
 
 export function loadPackManifest(packPath: string): PackManifest {
-  return readJsonFile<PackManifest>(packPath);
+  return readConfigFile<PackManifest>(packPath);
+}
+
+const PACK_MANIFEST_FILENAMES = ['pack.json', 'pack.yaml', 'pack.yml'] as const;
+
+export interface LocatedPackManifest {
+  readonly spec: string;
+  readonly manifestPath: string;
+  readonly packDir: string;
+  readonly isPath: boolean;
+  readonly packageName?: string;
+}
+
+/**
+ * Resolves a pack reference from `workspace.packs`, supporting both local file paths
+ * (`./packs/legal/pack.yaml`, `../shared/pack.json`) and installed npm pack packages
+ * (`@acme/pack-legal@1.0.0`, exporting `./pack.json`, `./pack.yaml`, or `./pack.yml`).
+ */
+export function locatePackManifestPath(
+  spec: string,
+  workspaceDir: string,
+  fallbackDirs: readonly string[] = []
+): LocatedPackManifest {
+  const wsDir = resolve(workspaceDir);
+  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
+  if (isPath) {
+    const manifestPath = resolve(wsDir, spec);
+    return { spec, manifestPath, packDir: dirname(manifestPath), isPath: true };
+  }
+  const found: string[] = [];
+  let lastErr: unknown;
+  for (const filename of PACK_MANIFEST_FILENAMES) {
+    try {
+      found.push(resolvePackagePath(spec, filename, wsDir, fallbackDirs));
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (found.length > 1) {
+    throw new Error(
+      `Pack package "${spec}" exports multiple pack manifests (${found.map((p) => basename(p)).join(', ')}); expose only one.`
+    );
+  }
+  if (found.length === 0) {
+    const detail = lastErr instanceof Error ? lastErr.message : String(lastErr);
+    throw new Error(
+      `Could not resolve pack package "${spec}" (expected an exported ./pack.json, ./pack.yaml, or ./pack.yml) from "${workspaceDir}": ${detail}`
+    );
+  }
+  const manifestPath = found[0]!;
+  return {
+    spec,
+    manifestPath,
+    packDir: dirname(manifestPath),
+    isPath: false,
+    packageName: parsePackageSpec(spec).name,
+  };
+}
+
+export interface LoadedWorkspacePackManifest {
+  readonly spec: string;
+  readonly manifest: PackManifest;
+  readonly manifestPath: string;
+  readonly packDir: string;
+  readonly isPath: boolean;
+  readonly packageName?: string;
+}
+
+/** Loads all pack manifests listed by a workspace (local paths or npm pack packages) without executing code. */
+export function loadWorkspacePackManifests(
+  workspaceDir: string,
+  packs?: readonly string[],
+  fallbackDirs: readonly string[] = []
+): readonly LoadedWorkspacePackManifest[] {
+  return (packs ?? []).map((spec) => {
+    const located = locatePackManifestPath(spec, workspaceDir, fallbackDirs);
+    const manifest = loadPackManifest(located.manifestPath);
+    if (!located.isPath) {
+      assertSpecVersion(spec, manifest.version, 'Pack');
+    }
+    return {
+      spec,
+      manifest,
+      manifestPath: located.manifestPath,
+      packDir: located.packDir,
+      isPath: located.isPath,
+      ...(located.packageName !== undefined ? { packageName: located.packageName } : {}),
+    };
+  });
+}
+
+/** Runs `verifyPackage` (`kind: 'pack'`) on every npm-packaged Domain Pack before resolving its domain assets. */
+export async function verifyWorkspacePackPackages(
+  packs: readonly LoadedWorkspacePackManifest[],
+  verifyPackage: VerifyPackageFn | undefined
+): Promise<void> {
+  if (!verifyPackage) return;
+  for (const pack of packs) {
+    if (pack.isPath) continue;
+    await runPackageVerification(verifyPackage, {
+      kind: 'pack',
+      packageName: pack.packageName ?? pack.manifest.id,
+      version: pack.manifest.version,
+      digest: computePackageDigest(pack.packDir, pack.manifestPath),
+      entryPath: pack.manifestPath,
+    });
+  }
 }
 
 export function loadKitManifest(kitDir: string): KitManifest {
@@ -227,7 +384,7 @@ export function loadProfileBySpec(
   fallbackDirs: readonly string[] = []
 ): ProfileManifest {
   if (profileSpec.startsWith('./') || profileSpec.startsWith('../') || profileSpec.startsWith('/')) {
-    return readJsonFile<ProfileManifest>(resolve(fromDir, profileSpec));
+    return readConfigFile<ProfileManifest>(resolve(fromDir, profileSpec));
   }
   if (profileSpec.startsWith('@') || profileSpec.includes('/')) {
     const manifest = readJsonFile<ProfileManifest>(
@@ -436,9 +593,11 @@ export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
 export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
 export const CODE_PACKAGE_NOT_IN_LOCK = 'PACKAGE_NOT_IN_LOCK' as const;
 export const CODE_PACKAGE_DIGEST_MISMATCH = 'PACKAGE_DIGEST_MISMATCH' as const;
+export const CODE_DOMAIN_FILE_NOT_IN_LOCK = 'DOMAIN_FILE_NOT_IN_LOCK' as const;
+export const CODE_DOMAIN_FILE_DIGEST_MISMATCH = 'DOMAIN_FILE_DIGEST_MISMATCH' as const;
 
 export interface PackageVerificationInput {
-  readonly kind: 'kit' | 'engine' | 'connector' | 'contract';
+  readonly kind: 'kit' | 'engine' | 'connector' | 'contract' | 'pack';
   readonly packageName: string;
   readonly version: string;
   /** Deterministic `sha256:<64 hex>` digest computed from package files BEFORE dynamic `import()`. */
@@ -474,11 +633,13 @@ export function composePackageVerifiers(
 
 export interface PackageDigestLock {
   readonly packages: Readonly<Record<string, string>>;
+  /** Optional SHA-256 digests of local declarative domain asset files (relative to workspaceDir). */
+  readonly domainFiles?: Readonly<Record<string, string>>;
 }
 
 const LOCK_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
-/** Reads and validates a `PackageDigestLock` JSON file (`{ "packages": { "<name>@<version>": "sha256:..." } }`). */
+/** Reads and validates a `PackageDigestLock` JSON file (`{ "packages": { "<name>@<version>": "sha256:..." }, "domainFiles"?: { ... } }`). */
 export function readPackageDigestLock(lockPath: string): PackageDigestLock {
   const raw = readJsonFile<unknown>(lockPath);
   if (!isPlainObject(raw) || !isPlainObject(raw.packages)) {
@@ -491,7 +652,104 @@ export function readPackageDigestLock(lockPath: string): PackageDigestLock {
     }
     packages[key] = val;
   }
-  return { packages };
+  let domainFiles: Record<string, string> | undefined;
+  if (raw.domainFiles !== undefined) {
+    if (!isPlainObject(raw.domainFiles)) {
+      throw new Error(`Invalid "domainFiles" in package digest lock "${lockPath}": expected an object.`);
+    }
+    domainFiles = {};
+    for (const [relPath, val] of Object.entries(raw.domainFiles)) {
+      if (typeof val !== 'string' || !LOCK_DIGEST_RE.test(val)) {
+        throw new Error(`Invalid domainFiles digest for "${relPath}" in package digest lock "${lockPath}".`);
+      }
+      domainFiles[relPath] = val;
+    }
+  }
+  return {
+    packages,
+    ...(domainFiles !== undefined ? { domainFiles } : {}),
+  };
+}
+
+/**
+ * Computes deterministic `sha256:<64 hex>` digests for local declarative domain files residing
+ * inside `workspaceDir` (files belonging to npm-installed packs are covered by `packages`).
+ */
+export function computeLocalDomainFileDigests(
+  workspaceDir: string,
+  files: readonly string[]
+): Readonly<Record<string, string>> {
+  const realWs = realpathSync(resolve(workspaceDir));
+  const pairs: Array<[string, string]> = [];
+  for (const fullPath of files) {
+    const realFile = realpathSync(resolve(fullPath));
+    if (!isInsideDir(realWs, realFile)) continue;
+    const rel = relative(realWs, realFile).split('\\').join('/');
+    if (rel === 'node_modules' || rel.startsWith('node_modules/')) continue;
+    pairs.push([rel, `sha256:${sha256Hex(readFileSync(realFile).toString('base64'))}`]);
+  }
+  pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  const out: Record<string, string> = {};
+  for (const [k, v] of pairs) out[k] = v;
+  return out;
+}
+
+/**
+ * Collects every local declarative domain file (external domain assets, local pack manifests that
+ * declare `domain`, and the workspace config file when `workspace.domain` is set).
+ */
+export function collectWorkspaceDomainLockFiles(
+  workspaceDir: string,
+  workspace: WorkspaceConfig,
+  packs: readonly LoadedWorkspacePackManifest[],
+  resolvedFiles: readonly string[]
+): readonly string[] {
+  const out = new Set<string>(resolvedFiles);
+  if (workspace.domain) {
+    out.add(locateWorkspaceConfigFile(workspaceDir));
+  }
+  for (const pack of packs) {
+    if (pack.isPath && pack.manifest.domain) {
+      out.add(pack.manifestPath);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * Verifies local declarative domain files against `lock.domainFiles` when present on the lock.
+ * Locks without `domainFiles` (such as the platform-only `release/digests.json`) skip this check.
+ */
+export function verifyWorkspaceDomainLock(
+  lock: PackageDigestLock,
+  workspaceDir: string,
+  files: readonly string[]
+): void {
+  if (!lock.domainFiles) return;
+  const actual = computeLocalDomainFileDigests(workspaceDir, files);
+  for (const [relPath, digest] of Object.entries(actual)) {
+    const expected = Object.hasOwn(lock.domainFiles, relPath) ? lock.domainFiles[relPath] : undefined;
+    if (expected === undefined) {
+      throw Object.assign(
+        new Error(`Domain asset "${relPath}" is not present in the workspace digest lock.`),
+        { code: CODE_DOMAIN_FILE_NOT_IN_LOCK, path: relPath }
+      );
+    }
+    if (expected !== digest) {
+      throw Object.assign(
+        new Error(`Digest mismatch for domain asset "${relPath}": expected "${expected}", got "${digest}".`),
+        { code: CODE_DOMAIN_FILE_DIGEST_MISMATCH, path: relPath }
+      );
+    }
+  }
+  for (const relPath of Object.keys(lock.domainFiles)) {
+    if (!Object.hasOwn(actual, relPath)) {
+      throw Object.assign(
+        new Error(`Locked domain asset "${relPath}" is missing from the resolved workspace domain.`),
+        { code: CODE_DOMAIN_FILE_NOT_IN_LOCK, path: relPath }
+      );
+    }
+  }
 }
 
 /** Refuses a package absent from the lock (`PACKAGE_NOT_IN_LOCK`) or with another digest (`PACKAGE_DIGEST_MISMATCH`). */
@@ -842,9 +1100,12 @@ export function planWorkspacePacks(options: PlanWorkspacePacksOptions): PlannedW
   const connectors: PlannedWorkspaceConnector[] = [];
   const seenConnectorIds = new Set<string>();
 
-  for (const packRel of options.packs ?? []) {
-    const packPath = resolve(wsDir, packRel);
-    const pack = loadPackManifest(packPath);
+  for (const packSpec of options.packs ?? []) {
+    const located = locatePackManifestPath(packSpec, wsDir, fallbackDirs);
+    const pack = loadPackManifest(located.manifestPath);
+    if (!located.isPath) {
+      assertSpecVersion(packSpec, pack.version, 'Pack');
+    }
     if (pack.minLevel && compareWorkspaceLevel(options.level, pack.minLevel) < 0) {
       throw new Error(
         `Pack "${pack.id}" requires minimum level "${pack.minLevel}", but workspace level is "${options.level}".`
@@ -859,7 +1120,7 @@ export function planWorkspacePacks(options: PlanWorkspacePacksOptions): PlannedW
     }
     packs.push(pack);
 
-    const packDir = dirname(packPath);
+    const packDir = located.packDir;
     for (const [alias, spec] of Object.entries(pack.connectors ?? {})) {
       const searchFallback = [wsDir, ...fallbackDirs];
       const manifest = loadConnectorManifestByPackage(spec, packDir, searchFallback);
@@ -1496,13 +1757,18 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     recordContractDeps(pkgDir);
   }
 
-  for (const packRel of ws.packs ?? []) {
-    const packPath = resolve(wsDir, packRel);
-    const pack = loadPackManifest(packPath);
-    const packDir = dirname(packPath);
+  const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  for (const loadedPack of loadedPacks) {
+    if (!loadedPack.isPath) {
+      const packPkgName = loadedPack.packageName ?? loadedPack.manifest.id;
+      entries.set(
+        `${packPkgName}@${loadedPack.manifest.version}`,
+        computePackageDigest(loadedPack.packDir, loadedPack.manifestPath)
+      );
+    }
     const searchFallback = [wsDir, ...fallbackDirs];
-    for (const spec of Object.values(pack.connectors ?? {})) {
-      const located = locateConnectorManifestPath(spec, packDir, searchFallback);
+    for (const spec of Object.values(loadedPack.manifest.connectors ?? {})) {
+      const located = locateConnectorManifestPath(spec, loadedPack.packDir, searchFallback);
       const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
       if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
       const pkgName = located.isPath ? manifest.id : parsePackageSpec(spec).name;
@@ -1510,11 +1776,24 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     }
   }
 
+  const resolvedDomain = resolveWorkspaceDomain({
+    workspaceDir: wsDir,
+    workspace: ws,
+    packs: loadedPacks,
+  });
+  const localDomainFiles = computeLocalDomainFileDigests(
+    wsDir,
+    collectWorkspaceDomainLockFiles(wsDir, ws, loadedPacks, resolvedDomain.files)
+  );
+
   const sorted: Record<string, string> = {};
   for (const key of [...entries.keys()].sort()) {
     sorted[key] = entries.get(key)!;
   }
-  return { packages: sorted };
+  return {
+    packages: sorted,
+    ...(Object.keys(localDomainFiles).length > 0 ? { domainFiles: localDomainFiles } : {}),
+  };
 }
 
 /**

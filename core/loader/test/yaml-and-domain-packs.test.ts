@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  CODE_DOMAIN_FILE_DIGEST_MISMATCH,
+  CODE_PACKAGE_NOT_IN_LOCK,
+  collectWorkspaceDomainLockFiles,
+  computeWorkspaceDigestLock,
+  createDigestLockVerifier,
+  loadPackManifest,
+  loadWorkspaceConfig,
+  loadWorkspacePackManifests,
+  parseMarkdownFrontmatter,
+  parseYaml,
+  planWorkspacePacks,
+  resolveWorkspaceDomain,
+  verifyWorkspaceDomainLock,
+  verifyWorkspacePackPackages,
+} from '../src/index.js';
+import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
+
+describe('@nsym/loader YAML parser & declarative Domain Packs', () => {
+  it('parses block mappings, compact sequences, multiline flow collections, block scalars, and colons in values', () => {
+    const doc = parseYaml(`
+# Workspace config in YAML
+level: review
+profile: test
+url: https://api.example.com/v1
+secretRef: vault?:MODEL_API_KEY
+port: tools@1
+enabled: true
+disabled: false
+nothing: null
+count: 42
+ratio: 1.25
+tags:
+  - legal
+  - compliance
+flowList: [
+  "a, b",
+  'c''d',
+  10,
+  { nested: [true, false] }
+]
+rules:
+  - id: r1
+    when:
+      argIn:
+        contract.jurisdiction: [US-DE, UK]
+      argGte:
+        contract.valueUsd: 50000
+    notes: |-
+      Line one
+      Line two
+  - id: r2
+    summary: >-
+      Folded
+      paragraph
+      text
+`) as Record<string, unknown>;
+
+    assert.equal(doc.level, 'review');
+    assert.equal(doc.url, 'https://api.example.com/v1');
+    assert.equal(doc.secretRef, 'vault?:MODEL_API_KEY');
+    assert.equal(doc.port, 'tools@1');
+    assert.equal(doc.enabled, true);
+    assert.equal(doc.disabled, false);
+    assert.equal(doc.nothing, null);
+    assert.equal(doc.count, 42);
+    assert.equal(doc.ratio, 1.25);
+    assert.deepEqual(doc.tags, ['legal', 'compliance']);
+    assert.deepEqual(doc.flowList, ['a, b', "c'd", 10, { nested: [true, false] }]);
+    const rules = doc.rules as Record<string, unknown>[];
+    assert.equal(rules.length, 2);
+    assert.equal(rules[0]!.notes, 'Line one\nLine two');
+    assert.equal(rules[1]!.summary, 'Folded paragraph text');
+  });
+
+  it('refuses tabs, duplicate keys, prototype keys, and anchors/aliases/tags', () => {
+    assert.throws(() => parseYaml('a:\n\tb: 1'), /tabs/i);
+    assert.throws(() => parseYaml('a: 1\na: 2'), /duplicate mapping key/i);
+    assert.throws(() => parseYaml('__proto__: { polluted: true }'), /forbidden mapping key/i);
+    assert.throws(() => parseYaml('a: &anchor 1'), /anchor\/alias\/tag/i);
+    assert.throws(() => parseYaml('a: *alias'), /anchor\/alias\/tag/i);
+    assert.throws(() => parseYaml('a: !!js/function foo'), /anchor\/alias\/tag/i);
+  });
+
+  it('parses Markdown documents with YAML frontmatter', () => {
+    const parsed = parseMarkdownFrontmatter(`---
+name: contract-analyst
+model: gpt-legal
+toolAllowlist:
+  - dms.read
+  - dms.search
+maxSteps: 6
+activate: true
+---
+Review contracts carefully and cite clause numbers.
+`);
+    assert.equal(parsed.frontmatter.name, 'contract-analyst');
+    assert.deepEqual(parsed.frontmatter.toolAllowlist, ['dms.read', 'dms.search']);
+    assert.equal(parsed.frontmatter.maxSteps, 6);
+    assert.equal(parsed.frontmatter.activate, true);
+    assert.equal(parsed.body, 'Review contracts carefully and cite clause numbers.');
+  });
+
+  it('loads workspace.yaml, refuses ambiguous json+yaml directories, and rejects escaping/duplicate/dead domain assets', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-yaml-ws-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      const packDir = join(wsDir, 'packs', 'legal');
+      const outside = join(tmp, 'outside.yaml');
+      mkdirSync(join(packDir, 'rules'), { recursive: true });
+      mkdirSync(join(packDir, 'skills'), { recursive: true });
+      writeFileSync(outside, 'terms: []\n', 'utf8');
+
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+packs:
+  - ./packs/legal/pack.yaml
+kits:
+  - "@nsym/kit-ontology"
+  - "@nsym/kit-rules"
+  - "@nsym/kit-skills"
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'pack.yaml'),
+        `id: legal-pack
+version: 0.1.0
+minLevel: review
+needsPorts:
+  - tools@1
+connectors: {}
+line:
+  - review
+domain:
+  ontologyFiles:
+    - ./ontology.yaml
+  ruleFiles:
+    - ./rules/controls.yaml
+  skillFiles:
+    - ./skills/nda.md
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'ontology.yaml'),
+        `strictEntityTypes: true
+terms:
+  - canonical: Contract
+    aliases: [MSA, NDA]
+    requiredFields: [contractId]
+    fieldTypes:
+      valueUsd: number
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'rules', 'controls.yaml'),
+        `id: legal-controls
+domain: law
+rules:
+  - id: cap
+    point: action.authorize
+    decision: require_approval
+    code: LEGAL_APPROVAL
+    reason: High value contract requires partner sign-off.
+    when:
+      argGte:
+        contract.valueUsd: 50000
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'skills', 'nda.md'),
+        `---
+id: nda-review
+workKind: legal
+title: NDA Review
+triggers:
+  - nda
+  - confidentiality
+---
+Check mutual obligations and survival term.
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      assert.equal(ws.level, 'review');
+      const packs = loadWorkspacePackManifests(wsDir, ws.packs);
+      assert.equal(packs.length, 1);
+      assert.equal(loadPackManifest(join(packDir, 'pack.yaml')).id, 'legal-pack');
+
+      const resolved = resolveWorkspaceDomain({
+        workspaceDir: wsDir,
+        workspace: ws,
+        packs,
+        loadedKitIds: new Set(['ontology', 'rules', 'skills']),
+      });
+      assert.equal((resolved.kitConfigs.ontology?.terms as unknown[]).length, 1);
+      assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
+      assert.equal((resolved.kitConfigs.skills?.markdownPackages as unknown[]).length, 1);
+
+      // Missing target kit fails closed (no dead domain config)
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: ws,
+            packs,
+            loadedKitIds: new Set(['ontology']),
+          }),
+        /does not load kit "rules"/i
+      );
+
+      // Path traversal outside packDir is refused
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: { ...ws, domain: { ontologyFiles: ['../outside.yaml'] } },
+            loadedKitIds: new Set(['ontology']),
+          }),
+        /escapes/i
+      );
+
+      // Symlink pointing outside baseDir is refused
+      symlinkSync(outside, join(wsDir, 'escape-link.yaml'));
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: { ...ws, domain: { ontologyFiles: ['./escape-link.yaml'] } },
+            loadedKitIds: new Set(['ontology']),
+          }),
+        /points outside/i
+      );
+
+      // Ambiguous workspace.json + workspace.yaml fails closed
+      writeFileSync(join(wsDir, 'workspace.json'), '{"level":"empty","profile":"test","kits":[]}', 'utf8');
+      assert.throws(() => loadWorkspaceConfig(wsDir), /multiple workspace config files/i);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('loads npm-packaged Domain Packs, hashes them in digest locks, and refuses tampered local domainFiles', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-npm-domain-pack-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      const pkgDir = join(wsDir, 'node_modules', '@acme', 'pack-compliance');
+      mkdirSync(join(pkgDir, 'rules'), { recursive: true });
+      mkdirSync(join(wsDir, 'local-skills'), { recursive: true });
+
+      writeFileSync(
+        join(pkgDir, 'package.json'),
+        JSON.stringify(
+          {
+            name: '@acme/pack-compliance',
+            version: '1.2.0',
+            type: 'module',
+            exports: {
+              './pack.yaml': './pack.yaml',
+            },
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+      writeFileSync(
+        join(pkgDir, 'pack.yaml'),
+        `id: acme-compliance
+version: 1.2.0
+minLevel: review
+needsPorts:
+  - tools@1
+connectors: {}
+domain:
+  ruleFiles:
+    - ./rules/controls.yaml
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(pkgDir, 'rules', 'controls.yaml'),
+        `id: compliance-controls
+domain: finance
+rules:
+  - id: cap
+    point: action.authorize
+    decision: require_approval
+    code: FINANCE_CAP
+    reason: Transfers >= 10000 require approval.
+    when:
+      argGte:
+        amount: 10000
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'local-skills', 'audit.md'),
+        `---
+id: audit-checklist
+triggers: [audit]
+---
+Verify ledger reconciliation.
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+packs:
+  - "@acme/pack-compliance@1.2.0"
+kits: []
+domain:
+  skillFiles:
+    - ./local-skills/audit.md
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const loadedPacks = loadWorkspacePackManifests(wsDir, ws.packs);
+      assert.equal(loadedPacks.length, 1);
+      assert.equal(loadedPacks[0]!.isPath, false);
+      assert.equal(loadedPacks[0]!.packageName, '@acme/pack-compliance');
+      assert.equal(loadedPacks[0]!.manifest.id, 'acme-compliance');
+
+      // Wrong version spec fails closed
+      assert.throws(() => loadWorkspacePackManifests(wsDir, ['@acme/pack-compliance@9.0.0']), /version 1\.2\.0/i);
+
+      // planWorkspacePacks resolves npm pack manifests cleanly
+      const planned = planWorkspacePacks({
+        workspaceDir: wsDir,
+        level: 'review',
+        portProviders: new Set(['tools@1']),
+        packs: ws.packs,
+      });
+      assert.equal(planned.packs[0]!.id, 'acme-compliance');
+
+      // Resolved domain merges npm pack rules + workspace local skills
+      const resolved = resolveWorkspaceDomain({
+        workspaceDir: wsDir,
+        workspace: ws,
+        packs: loadedPacks,
+        loadedKitIds: new Set(['rules', 'skills']),
+      });
+      assert.equal((resolved.kitConfigs.rules?.tables as unknown[]).length, 1);
+      assert.equal((resolved.kitConfigs.skills?.markdownPackages as unknown[]).length, 1);
+
+      // Digest lock pins BOTH the npm pack package AND local workspace domainFiles
+      const repoRoot = join(import.meta.dirname, '../../../..');
+      const lock = computeWorkspaceDigestLock({
+        workspaceDir: wsDir,
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        fallbackDirs: [repoRoot],
+      });
+      assert.ok(lock.packages['@acme/pack-compliance@1.2.0'], 'npm domain pack must be in lock.packages');
+      assert.ok(lock.domainFiles?.['local-skills/audit.md'], 'local domain skill must be in lock.domainFiles');
+      assert.ok(lock.domainFiles?.['workspace.yaml'], 'workspace.yaml with inline domain must be in lock.domainFiles');
+
+      // Pack verification passes with lock, refuses without lock entry
+      await verifyWorkspacePackPackages(loadedPacks, createDigestLockVerifier(lock));
+      await assert.rejects(
+        () => verifyWorkspacePackPackages(loadedPacks, createDigestLockVerifier({ packages: {} })),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_PACKAGE_NOT_IN_LOCK
+      );
+
+      // Domain file lock passes cleanly, then refuses tampering
+      const lockFiles = collectWorkspaceDomainLockFiles(wsDir, ws, loadedPacks, resolved.files);
+      verifyWorkspaceDomainLock(lock, wsDir, lockFiles);
+
+      writeFileSync(
+        join(wsDir, 'local-skills', 'audit.md'),
+        `---
+id: audit-checklist
+triggers: [audit]
+---
+TAMPERED INSTRUCTIONS
+`,
+        'utf8'
+      );
+      assert.throws(
+        () => verifyWorkspaceDomainLock(lock, wsDir, lockFiles),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_DOMAIN_FILE_DIGEST_MISMATCH
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});
