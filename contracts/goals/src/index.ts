@@ -85,7 +85,7 @@ export interface GoalRevisedPayload {
 export interface GoalsPort {
   createGoal(ctx: RuntimeContext, input: CreateGoalInput): Promise<GoalRecord>;
   getGoal(ctx: RuntimeContext, goalId: string): Promise<GoalRecord | undefined>;
-  listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus }): Promise<readonly GoalRecord[]>;
+  listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus; limit?: number }): Promise<readonly GoalRecord[]>;
   reviseGoal(ctx: RuntimeContext, goalId: string, patch: ReviseGoalInput): Promise<GoalRecord>;
   setGoalStatus(ctx: RuntimeContext, goalId: string, status: GoalStatus): Promise<GoalRecord>;
 }
