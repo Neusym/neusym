@@ -70,4 +70,110 @@ describe('@nsym/kit-goals (standalone isolation & goals@1 contract)', () => {
       await h.stop();
     }
   });
+
+  it('stores a criterion without the structured evidence fields exactly as given, on create and revise', async () => {
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const oldStyle = [
+        { id: 'c1', description: 'Evidence and a draft', requiredEvidenceKinds: ['evidence', 'draft'], minEvidenceCount: 2 },
+        { id: 'c2', description: 'Described only' },
+      ];
+      const created = await goals.createGoal(ctx, { title: 'Old-style criteria', acceptanceCriteria: oldStyle });
+      assert.deepEqual(created.acceptanceCriteria, oldStyle);
+      assert.deepEqual((await goals.getGoal(ctx, created.id))?.acceptanceCriteria, oldStyle);
+
+      const revised = await goals.reviseGoal(ctx, created.id, { acceptanceCriteria: [oldStyle[1]!] });
+      assert.deepEqual(revised.acceptanceCriteria, [oldStyle[1]]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('validates and preserves requiredEvidenceFields and evidenceGoalRevisionPath on criteria', async () => {
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+
+      const valid = await goals.createGoal(ctx, {
+        title: 'Structured verification goal',
+        acceptanceCriteria: [
+          {
+            id: 'c-struct',
+            description: 'Must match trusted verdict and current goal revision',
+            requiredEvidenceFields: [
+              { path: 'claim.verdict', equals: 'pass' },
+              { path: 'metrics.score', equals: 100 },
+              { path: 'verified', equals: true },
+            ],
+            evidenceGoalRevisionPath: 'claim.goalRevision',
+          },
+        ],
+      });
+      assert.deepEqual(valid.acceptanceCriteria[0]?.requiredEvidenceFields, [
+        { path: 'claim.verdict', equals: 'pass' },
+        { path: 'metrics.score', equals: 100 },
+        { path: 'verified', equals: true },
+      ]);
+      assert.equal(valid.acceptanceCriteria[0]?.evidenceGoalRevisionPath, 'claim.goalRevision');
+
+      // Bad paths are rejected
+      for (const badPath of ['', '.leading', 'trailing.', 'a..b', 'a-b', 'a.b.c.d.e.f.g.h.i', 'claim[0]']) {
+        await assert.rejects(
+          goals.createGoal(ctx, {
+            title: 'Bad path',
+            acceptanceCriteria: [
+              { id: 'c1', description: 'bad', requiredEvidenceFields: [{ path: badPath, equals: 'x' }] },
+            ],
+          }),
+          /invalid evidence field path/i
+        );
+      }
+
+      // Bad evidenceGoalRevisionPath rejected
+      await assert.rejects(
+        goals.createGoal(ctx, {
+          title: 'Bad rev path',
+          acceptanceCriteria: [
+            { id: 'c1', description: 'bad rev', evidenceGoalRevisionPath: 'claim.rev!' },
+          ],
+        }),
+        /invalid evidenceGoalRevisionPath/i
+      );
+
+      // More than 16 checks rejected
+      await assert.rejects(
+        goals.createGoal(ctx, {
+          title: 'Too many checks',
+          acceptanceCriteria: [
+            {
+              id: 'c1',
+              description: 'too many',
+              requiredEvidenceFields: Array.from({ length: 17 }, (_, i) => ({ path: `f${i}`, equals: i })),
+            },
+          ],
+        }),
+        /cannot exceed 16/i
+      );
+
+      // Non-primitive equals rejected
+      await assert.rejects(
+        goals.createGoal(ctx, {
+          title: 'Non-primitive equals',
+          acceptanceCriteria: [
+            {
+              id: 'c1',
+              description: 'bad equals',
+              requiredEvidenceFields: [{ path: 'a', equals: { nested: 1 } as unknown as string }],
+            },
+          ],
+        }),
+        /string, boolean, or finite number/i
+      );
+    } finally {
+      await h.stop();
+    }
+  });
 });

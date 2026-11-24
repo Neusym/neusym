@@ -5,6 +5,7 @@ import {
   GOALS_EVENTS,
   GOALS_PORT,
   type CreateGoalInput,
+  type GoalCriterion,
   type GoalKind,
   type GoalRecord,
   type GoalRevisedPayload,
@@ -26,8 +27,10 @@ export const GOALS_KIT: KitManifest = kitJson as KitManifest;
 const GOALS_COLLECTION = 'goals' as const;
 const GOAL_KINDS: ReadonlySet<GoalKind> = new Set(['finite', 'continuous']);
 const GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
+const MAX_EVIDENCE_FIELD_CHECKS = 16;
+const EVIDENCE_FIELD_PATH_RE = /^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,7}$/;
 
-function validateCriteria(criteria: readonly { id: string; description: string; minEvidenceCount?: number }[] | undefined): void {
+function validateCriteria(criteria: readonly GoalCriterion[] | undefined): void {
   if (!criteria) return;
   const seen = new Set<string>();
   for (const c of criteria) {
@@ -38,7 +41,55 @@ function validateCriteria(criteria: readonly { id: string; description: string; 
     if (c.minEvidenceCount !== undefined && (!Number.isInteger(c.minEvidenceCount) || c.minEvidenceCount < 0)) {
       throw new Error(`Goal criterion "${c.id}" minEvidenceCount must be a non-negative integer.`);
     }
+    if (c.requiredEvidenceFields !== undefined) {
+      if (!Array.isArray(c.requiredEvidenceFields)) {
+        throw new Error(`Goal criterion "${c.id}" requiredEvidenceFields must be an array.`);
+      }
+      if (c.requiredEvidenceFields.length > MAX_EVIDENCE_FIELD_CHECKS) {
+        throw new Error(
+          `Goal criterion "${c.id}" requiredEvidenceFields cannot exceed ${MAX_EVIDENCE_FIELD_CHECKS} checks.`
+        );
+      }
+      for (const check of c.requiredEvidenceFields) {
+        if (check === null || typeof check !== 'object' || Array.isArray(check)) {
+          throw new Error(`Goal criterion "${c.id}" requiredEvidenceFields entries must be objects.`);
+        }
+        if (typeof check.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(check.path)) {
+          throw new Error(
+            `Goal criterion "${c.id}" has invalid evidence field path "${String(check.path)}" (must match ${EVIDENCE_FIELD_PATH_RE}).`
+          );
+        }
+        const eq = check.equals;
+        const validPrimitive =
+          typeof eq === 'string' || typeof eq === 'boolean' || (typeof eq === 'number' && Number.isFinite(eq));
+        if (!validPrimitive) {
+          throw new Error(
+            `Goal criterion "${c.id}" check "${check.path}" equals must be a string, boolean, or finite number.`
+          );
+        }
+      }
+    }
+    if (c.evidenceGoalRevisionPath !== undefined) {
+      if (typeof c.evidenceGoalRevisionPath !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(c.evidenceGoalRevisionPath)) {
+        throw new Error(
+          `Goal criterion "${c.id}" has invalid evidenceGoalRevisionPath "${String(c.evidenceGoalRevisionPath)}" (must match ${EVIDENCE_FIELD_PATH_RE}).`
+        );
+      }
+    }
   }
+}
+
+function cloneCriterion(c: GoalCriterion): GoalCriterion {
+  return {
+    id: c.id,
+    description: c.description,
+    ...(c.requiredEvidenceKinds !== undefined ? { requiredEvidenceKinds: [...c.requiredEvidenceKinds] } : {}),
+    ...(c.minEvidenceCount !== undefined ? { minEvidenceCount: c.minEvidenceCount } : {}),
+    ...(c.requiredEvidenceFields !== undefined
+      ? { requiredEvidenceFields: c.requiredEvidenceFields.map((f) => ({ path: f.path, equals: f.equals })) }
+      : {}),
+    ...(c.evidenceGoalRevisionPath !== undefined ? { evidenceGoalRevisionPath: c.evidenceGoalRevisionPath } : {}),
+  };
 }
 
 function isCasConflict(err: unknown): boolean {
@@ -77,7 +128,7 @@ export const goalsKit: KitDefinition = {
           status: 'active',
           revision: 1,
           scope: input.scope ? { ...input.scope } : {},
-          acceptanceCriteria: input.acceptanceCriteria ? input.acceptanceCriteria.map((c) => ({ ...c })) : [],
+          acceptanceCriteria: input.acceptanceCriteria ? input.acceptanceCriteria.map(cloneCriterion) : [],
           requireEvidence: input.requireEvidence ?? true,
           createdAt: now,
           updatedAt: now,
@@ -140,7 +191,7 @@ export const goalsKit: KitDefinition = {
             scope: patch.scope !== undefined ? { ...patch.scope } : existing.data.scope,
             acceptanceCriteria:
               patch.acceptanceCriteria !== undefined
-                ? patch.acceptanceCriteria.map((c) => ({ ...c }))
+                ? patch.acceptanceCriteria.map(cloneCriterion)
                 : existing.data.acceptanceCriteria,
             requireEvidence:
               patch.requireEvidence !== undefined ? patch.requireEvidence : existing.data.requireEvidence,
