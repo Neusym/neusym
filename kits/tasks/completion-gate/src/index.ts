@@ -7,10 +7,35 @@ import {
 import { GOALS_CONTRACT, GOALS_PORT, type GoalRecord, type GoalsPort } from '@nsym/contract-goals';
 import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_POINTS, type TaskCompleteInput } from '@nsym/contract-tasks';
-import type { KitDefinition, KitManifest } from '@nsym/sdk';
+import { compareText, type KitDefinition, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const COMPLETION_GATE_KIT: KitManifest = kitJson as KitManifest;
+
+/** Maximum trusted JSON evidence artifact size (bytes) inspected for structured criteria checks. */
+const MAX_EVIDENCE_JSON_BYTES = 262_144;
+/** Maximum newest trusted JSON evidence artifacts inspected per task completion. */
+const MAX_EVIDENCE_CANDIDATES = 20;
+
+function isJsonContentType(contentType: string): boolean {
+  const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
+  return mime === 'application/json' || mime.endsWith('+json');
+}
+
+/** Walks a dotted path across own properties only (never prototype properties). */
+function readOwnDottedPath(root: unknown, dottedPath: string): { readonly found: boolean; readonly value: unknown } {
+  let cur: unknown = root;
+  for (const segment of dottedPath.split('.')) {
+    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
+      return { found: false, value: undefined };
+    }
+    if (!Object.hasOwn(cur, segment)) {
+      return { found: false, value: undefined };
+    }
+    cur = (cur as Record<string, unknown>)[segment];
+  }
+  return { found: true, value: cur };
+}
 
 export const completionGateKit: KitDefinition = {
   manifest: COMPLETION_GATE_KIT,
@@ -97,6 +122,40 @@ export const completionGateKit: KitDefinition = {
                 : Math.max(citedObservations, evidenceArtifacts.length);
             const presentKinds = new Set<string>(taskArtifacts.map((a) => a.kind));
 
+            // Lazily load trusted JSON evidence artifacts only when at least one criterion checks fields/revision.
+            let parsedTrustedEvidence: unknown[] | undefined;
+            const loadTrustedEvidenceDocs = async (): Promise<readonly unknown[]> => {
+              if (parsedTrustedEvidence !== undefined) return parsedTrustedEvidence;
+              parsedTrustedEvidence = [];
+              if (!artifacts) return parsedTrustedEvidence;
+              const candidates = evidenceArtifacts
+                .filter(
+                  (a) =>
+                    a.trusted === true &&
+                    isJsonContentType(a.contentType) &&
+                    a.sizeBytes <= MAX_EVIDENCE_JSON_BYTES
+                )
+                .sort(
+                  (a, b) =>
+                    compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id)
+                )
+                .slice(0, MAX_EVIDENCE_CANDIDATES);
+              for (const candidate of candidates) {
+                const loaded = await artifacts.getArtifactContent(ctx, candidate.id);
+                if (!loaded) continue;
+                const rawText =
+                  loaded.text !== undefined
+                    ? loaded.text
+                    : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+                try {
+                  parsedTrustedEvidence.push(JSON.parse(rawText));
+                } catch {
+                  // Malformed JSON cannot satisfy a structured evidence criterion.
+                }
+              }
+              return parsedTrustedEvidence;
+            };
+
             for (const criterion of goal.acceptanceCriteria) {
               if (
                 criterion.minEvidenceCount !== undefined &&
@@ -115,6 +174,33 @@ export const completionGateKit: KitDefinition = {
                     decision: 'deny',
                     code: 'GOAL_CRITERIA_UNMET',
                     reason: `Goal "${goal.id}" criterion "${criterion.id}" requires artifact kind(s): ${missingKinds.join(', ')}.`,
+                  };
+                }
+              }
+              const fieldChecks = criterion.requiredEvidenceFields;
+              const revPath = criterion.evidenceGoalRevisionPath;
+              if ((fieldChecks && fieldChecks.length > 0) || revPath !== undefined) {
+                // Structural check on platform-vouched (`trusted: true`) JSON evidence; cryptographic
+                // signature verification over external claims is left to the product layer.
+                const docs = await loadTrustedEvidenceDocs();
+                const satisfied = docs.some((doc) => {
+                  if (fieldChecks) {
+                    for (const check of fieldChecks) {
+                      const res = readOwnDottedPath(doc, check.path);
+                      if (!res.found || res.value !== check.equals) return false;
+                    }
+                  }
+                  if (revPath !== undefined) {
+                    const rev = readOwnDottedPath(doc, revPath);
+                    if (!rev.found || rev.value !== goal.revision) return false;
+                  }
+                  return true;
+                });
+                if (!satisfied) {
+                  return {
+                    decision: 'deny',
+                    code: 'GOAL_CRITERIA_UNMET',
+                    reason: `Goal "${goal.id}" criterion "${criterion.id}" was not satisfied by any trusted JSON evidence artifact.`,
                   };
                 }
               }

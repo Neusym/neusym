@@ -36,7 +36,7 @@ function stubGoals(records: Map<string, GoalRecord>): GoalsPort {
   };
 }
 
-function stubArtifacts(records: ArtifactRecord[]): ArtifactsPort {
+function stubArtifacts(records: ArtifactRecord[], contents: Map<string, string> = new Map()): ArtifactsPort {
   return {
     async saveArtifact() {
       throw new Error('not used');
@@ -44,8 +44,11 @@ function stubArtifacts(records: ArtifactRecord[]): ArtifactsPort {
     async getArtifact(_ctx, id) {
       return records.find((a) => a.id === id);
     },
-    async getArtifactContent() {
-      return undefined;
+    async getArtifactContent(_ctx, id) {
+      const artifact = records.find((a) => a.id === id);
+      if (!artifact) return undefined;
+      const text = contents.get(id) ?? '{}';
+      return { artifact, content: new TextEncoder().encode(text), text };
     },
     async getLatestByKey() {
       return undefined;
@@ -297,6 +300,178 @@ describe('@nsym/kit-completion-gate (standalone isolation)', () => {
       });
       assert.equal(res.decision, 'deny');
       assert.equal(res.code, COMPLETION_NEEDS_RECONCILIATION);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a criterion without the structured evidence fields behaves as before: untrusted, non-JSON evidence counts and no content is read', async () => {
+    const goal: GoalRecord = {
+      id: 'goal-old',
+      tenantId: 'tenant-a',
+      title: 'Old-style criterion',
+      kind: 'finite',
+      status: 'active',
+      revision: 7,
+      scope: {},
+      acceptanceCriteria: [
+        { id: 'c-old', description: 'Two pieces of evidence', requiredEvidenceKinds: ['evidence'], minEvidenceCount: 2 },
+      ],
+      requireEvidence: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    // Neither artifact is trusted, and neither holds JSON a structured check could read.
+    const arts: ArtifactRecord[] = [];
+    const contents = new Map<string, string>();
+    const addArt = (id: string, contentType: string, text: string) => {
+      arts.push({
+        id,
+        key: `ev/${id}`,
+        version: 1,
+        tenantId: 'tenant-a',
+        kind: 'evidence',
+        contentType,
+        sha256: 'c'.repeat(64),
+        sizeBytes: text.length,
+        taskId: 't-old',
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      contents.set(id, text);
+    };
+    const base = stubArtifacts(arts, contents);
+    let contentReads = 0;
+    const spied: ArtifactsPort = {
+      ...base,
+      async getArtifactContent(ctx, id) {
+        contentReads++;
+        return base.getArtifactContent(ctx, id);
+      },
+    };
+
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      stubPorts: { [GOALS_PORT]: stubGoals(new Map([['goal-old', goal]])), [ARTIFACTS_PORT]: spied },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const check = () =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+          taskId: 't-old',
+          goalId: 'goal-old',
+          output: 'done',
+          evidenceIds: ['tc-1'],
+        });
+
+      addArt('art-md', 'text/markdown', '# notes');
+      const short = await check();
+      assert.equal(short.decision, 'deny');
+      assert.equal(short.code, 'GOAL_CRITERIA_UNMET');
+      assert.equal(
+        short.reason,
+        'Goal "goal-old" criterion "c-old" requires at least 2 evidence item(s); found 1.'
+      );
+
+      addArt('art-bad-json', 'application/json', '{not json');
+      const ok = await check();
+      assert.equal(ok.decision, 'allow');
+      assert.equal(contentReads, 0, 'a criterion with no field checks never reads artifact content');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('enforces requiredEvidenceFields and evidenceGoalRevisionPath strictly on trusted JSON evidence artifacts', async () => {
+    const goal: GoalRecord = {
+      id: 'goal-struct',
+      tenantId: 'tenant-a',
+      title: 'Verified check',
+      kind: 'finite',
+      status: 'active',
+      revision: 3,
+      scope: {},
+      acceptanceCriteria: [
+        {
+          id: 'c-verdict',
+          description: 'Trusted claim must have verdict=pass and revision=3',
+          requiredEvidenceFields: [
+            { path: 'claim.verdict', equals: 'pass' },
+            { path: 'claim.count', equals: 2 },
+          ],
+          evidenceGoalRevisionPath: 'claim.goalRevision',
+        },
+      ],
+      requireEvidence: true,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+
+    const goalsMap = new Map<string, GoalRecord>([['goal-struct', goal]]);
+    const arts: ArtifactRecord[] = [];
+    const contents = new Map<string, string>();
+    const addArt = (id: string, body: Record<string, unknown>, opts: { trusted?: true; createdAt?: string } = {}) => {
+      const text = JSON.stringify(body);
+      arts.push({
+        id,
+        key: `ev/${id}`,
+        version: 1,
+        tenantId: 'tenant-a',
+        kind: 'evidence',
+        contentType: 'application/json',
+        sha256: 'a'.repeat(64),
+        sizeBytes: text.length,
+        taskId: 't-s',
+        ...(opts.trusted ? { trusted: true } : {}),
+        createdAt: opts.createdAt ?? '2026-01-01T00:00:00.000Z',
+      });
+      contents.set(id, text);
+    };
+
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      stubPorts: {
+        [GOALS_PORT]: stubGoals(goalsMap),
+        [ARTIFACTS_PORT]: stubArtifacts(arts, contents),
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const check = () =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+          taskId: 't-s',
+          goalId: 'goal-struct',
+          output: 'done',
+          evidenceIds: ['proc:r1'],
+        });
+
+      // 1. Untrusted artifact with matching payload -> DENIED
+      addArt('art-untrusted', { claim: { verdict: 'pass', count: 2, goalRevision: 3 } });
+      const rUntrusted = await check();
+      assert.equal(rUntrusted.decision, 'deny');
+      assert.equal(rUntrusted.code, 'GOAL_CRITERIA_UNMET');
+
+      // 2. Trusted artifact with wrong verdict -> DENIED
+      addArt('art-bad-verdict', { claim: { verdict: 'fail', count: 2, goalRevision: 3 } }, { trusted: true });
+      const rBadVerdict = await check();
+      assert.equal(rBadVerdict.decision, 'deny');
+      assert.equal(rBadVerdict.code, 'GOAL_CRITERIA_UNMET');
+
+      // 3. Trusted artifact with stale goalRevision -> DENIED
+      addArt('art-stale-rev', { claim: { verdict: 'pass', count: 2, goalRevision: 2 } }, { trusted: true });
+      const rStaleRev = await check();
+      assert.equal(rStaleRev.decision, 'deny');
+      assert.equal(rStaleRev.code, 'GOAL_CRITERIA_UNMET');
+
+      // 4. Trusted artifact matching all checks AND current revision -> ALLOWED
+      addArt(
+        'art-good',
+        { claim: { verdict: 'pass', count: 2, goalRevision: 3 } },
+        { trusted: true, createdAt: '2026-01-01T00:01:00.000Z' }
+      );
+      const rOk = await check();
+      assert.equal(rOk.decision, 'allow');
     } finally {
       await h.stop();
     }
