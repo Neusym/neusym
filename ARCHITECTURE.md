@@ -130,6 +130,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 |---|---|---|---|---|
 | `blobs@1` | `blobs-fs` (local)<br>`blobs-memory` (test)<br>`blobs-s3` (self-host) | `blobs-s3` | — | — |
 | `bus@1` | `bus-inproc` (local)<br>`bus-postgres` (self-host) | `bus-postgres` | `bus-inproc` → `store@1`<br>`bus-postgres` → `store@1` [dialect:postgres] | — |
+| `cli-harness@1` | `cli-harness-scripted` (test) | none | `cli-harness-scripted` → `runner@1` [sessions] | — |
 | `embedding@1` | `embedding-openai-compat` (by-need) | `embedding-openai-compat` | — | — |
 | `identity@1` | `identity-local-token` (local)<br>`identity-oidc` (self-host) | `identity-oidc` | — | — |
 | `index@1` | `index-local-fts` (local)<br>`index-memory` (test)<br>`index-postgres` (self-host) | `index-postgres` | `index-postgres` → `store@1` [dialect:postgres] | — |

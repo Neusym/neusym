@@ -378,6 +378,9 @@
     },
     {
       "path": "./contracts/cli-harness"
+    },
+    {
+      "path": "./engines/cli-harness/scripted"
     }
   ]
 }

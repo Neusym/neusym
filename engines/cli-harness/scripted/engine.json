@@ -1,0 +1,42 @@
+{
+  "id": "cli-harness-scripted",
+  "version": "0.1.0",
+  "port": "cli-harness@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "streaming",
+    "multi-adapter",
+    "test-only"
+  ],
+  "requires": [
+    "runner@1"
+  ],
+  "requiresCapabilities": {
+    "runner@1": [
+      "sessions"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "adapters": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [
+          "default"
+        ]
+      },
+      "adapterVersion": {
+        "type": "string",
+        "minLength": 1,
+        "default": "scripted-1.0"
+      }
+    }
+  },
+  "description": "Deterministic scripted CLI harness driver for contract and acceptance scenarios."
+}
