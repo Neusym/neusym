@@ -19,6 +19,7 @@ export const INGESTION_EVENTS: readonly EventContract[] =
 export interface SourceChangedPayload {
   readonly sourceId: string;
   readonly action: 'added' | 'updated' | 'deleted';
+  /** The source record's `version`, as text. */
   readonly version: string;
   readonly contentHash?: string;
   readonly chunkIds?: readonly string[];
