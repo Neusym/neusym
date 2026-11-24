@@ -56,6 +56,12 @@ export interface TriggerInput {
   contextItems?: readonly ContextItem[];
   /** The goal the task works toward. When present, a non-blank id (`MALFORMED_TRIGGER` otherwise). */
   goalId?: string;
+  /** Optional worker role routing target forwarded to `tasks@1.createTask`. */
+  workerRole?: string;
+  /** Optional pinned agent definition id forwarded to `tasks@1.createTask`. */
+  agentDefId?: string;
+  /** Optional structured executor input forwarded to `tasks@1.createTask`. */
+  procedureInput?: Readonly<Record<string, unknown>>;
   meta?: Record<string, unknown>;
 }
 
