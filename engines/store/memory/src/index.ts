@@ -333,9 +333,24 @@ export class MemoryStore implements StoreEngine {
     if (options?.limit !== undefined && (!Number.isInteger(options.limit) || options.limit < 0)) {
       throw new Error(`readEvents limit must be a non-negative integer, got ${options.limit}.`);
     }
+    const order = options?.order ?? 'asc';
+    if (order !== 'asc' && order !== 'desc') {
+      throw new Error(`readEvents order must be "asc" or "desc", got ${String(order)}.`);
+    }
     const afterSeq = options?.afterSeq ?? 0;
     const out: StoredEvent[] = [];
     if (options?.limit === 0) return out;
+    if (order === 'desc') {
+      for (let i = this.events.length - 1; i >= 0; i--) {
+        const ev = this.events[i]!;
+        if (ev.seq <= afterSeq) break;
+        if (options?.tenantId !== undefined && ev.tenantId !== options.tenantId) continue;
+        if (!matchesEventFilter(ev, options)) continue;
+        out.push(structuredClone(ev));
+        if (options?.limit !== undefined && out.length >= options.limit) break;
+      }
+      return out;
+    }
     for (const ev of this.events) {
       if (ev.seq <= afterSeq) continue;
       if (options?.tenantId !== undefined && ev.tenantId !== options.tenantId) continue;
