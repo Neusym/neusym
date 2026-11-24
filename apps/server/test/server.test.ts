@@ -1313,4 +1313,95 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsDir, { recursive: true, force: true });
     }
   });
+
+  it('parseWebhookConfig preserves and validates workerRole and agentDefId and forwards them to admitted tasks', async () => {
+    const parsed = parseWebhookConfig(
+      JSON.stringify({
+        github: {
+          secret: 'whsec-role',
+          producerToken: 'prod-role-1',
+          promptTemplate: 'Triage repository event',
+          workerRole: 'triage',
+          agentDefId: '  def-triage-v2  ',
+        },
+      }),
+      'tenant-a'
+    );
+    assert.equal(parsed.github?.workerRole, 'triage');
+    assert.equal(parsed.github?.agentDefId, 'def-triage-v2');
+
+    assert.throws(
+      () =>
+        parseWebhookConfig(
+          JSON.stringify({ bad: { producerToken: 'p', workerRole: 'BAD ROLE!' } }),
+          'tenant-a'
+        ),
+      /workerRole/
+    );
+    assert.throws(
+      () =>
+        parseWebhookConfig(
+          JSON.stringify({ bad: { producerToken: 'p', agentDefId: '   ' } }),
+          'tenant-a'
+        ),
+      /agentDefId/
+    );
+
+    let nowMs = 1_750_000_000_000;
+    const fakeClock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-wh-role-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: { tasks: { allowedCreateRoles: ['triage'] } },
+      })
+    );
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      clock: fakeClock,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    assert.equal(registerWebhookProducers(ws.kernel, parsed), 1);
+    const srv = createOperatorServer({ kernel: ws.kernel, clock: fakeClock, webhooks: parsed });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const rawBody = JSON.stringify({ payload: { issue: 42 } });
+      const ts = String(nowMs);
+      const sig = signWebhookPayload('whsec-role', ts, rawBody, { source: 'github', eventId: 'evt-role-1' });
+      const res = await fetch(`${url}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': ts,
+          'x-nsym-event-id': 'evt-role-1',
+          'x-nsym-signature': sig,
+        },
+        body: rawBody,
+      });
+      assert.equal(res.status, 202);
+      const { taskId } = (await res.json()) as { taskId: string };
+      const tasks = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.getTask(ws.kernel.createContext({ tenantId: 'tenant-a' }), taskId);
+      assert.equal(task?.workerRole, 'triage');
+      assert.equal(task?.agentDefId, 'def-triage-v2');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
 });

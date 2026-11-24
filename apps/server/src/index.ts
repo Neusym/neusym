@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import { WORKER_ROLE_RE } from '@nsym/contract-tasks';
 import type { Kernel } from '@nsym/kernel';
 import {
   createOperatorServer,
@@ -80,6 +81,22 @@ export function parseWebhookConfig(
     if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0)) {
       throw new Error(`Webhook source "${source}" secret must be a non-empty string when provided.`);
     }
+    let workerRole: string | undefined;
+    if (cfg.workerRole !== undefined) {
+      if (typeof cfg.workerRole !== 'string' || !WORKER_ROLE_RE.test(cfg.workerRole)) {
+        throw new Error(
+          `Webhook source "${source}" workerRole ${JSON.stringify(cfg.workerRole)} must match ${WORKER_ROLE_RE.source}.`
+        );
+      }
+      workerRole = cfg.workerRole;
+    }
+    let agentDefId: string | undefined;
+    if (cfg.agentDefId !== undefined) {
+      if (typeof cfg.agentDefId !== 'string' || cfg.agentDefId.trim().length === 0) {
+        throw new Error(`Webhook source "${source}" agentDefId must be a non-empty string when provided.`);
+      }
+      agentDefId = cfg.agentDefId.trim();
+    }
     out[source] = {
       tenantId,
       producerToken: cfg.producerToken,
@@ -88,6 +105,8 @@ export function parseWebhookConfig(
       ...(typeof cfg.promptTemplate === 'string' && cfg.promptTemplate.trim().length > 0
         ? { promptTemplate: cfg.promptTemplate }
         : {}),
+      ...(workerRole !== undefined ? { workerRole } : {}),
+      ...(agentDefId !== undefined ? { agentDefId } : {}),
     };
   }
   return out;
