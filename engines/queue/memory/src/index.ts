@@ -81,7 +81,12 @@ export class MemoryQueue implements QueueEngine {
     const limit = options.limit ?? 1;
     const leaseMs = options.leaseMs ?? this.leaseMs;
     const due = this.jobs
-      .filter((j) => j.queue === queue && isLeasable(j, nowMs))
+      .filter(
+        (j) =>
+          j.queue === queue &&
+          (options.tenantId === undefined || j.tenantId === options.tenantId) &&
+          isLeasable(j, nowMs)
+      )
       .sort((a, b) => a.availableAtMs - b.availableAtMs);
     const leases: JobLease<T>[] = [];
     for (const job of due) {
