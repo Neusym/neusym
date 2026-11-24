@@ -185,6 +185,23 @@ if (dryRun) {
   process.exit(0);
 }
 
+async function readGitProvenance() {
+  try {
+    const { stdout: commitOut } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: ROOT });
+    const commit = commitOut.trim();
+    if (!/^[0-9a-f]{40}$/.test(commit)) return undefined;
+    const { stdout: statusOut } = await execFileAsync('git', ['status', '--porcelain', '--untracked-files=no'], {
+      cwd: ROOT,
+    });
+    const dirty = statusOut.trim().length > 0;
+    return { commit, ...(dirty ? { dirty: true } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+const provenance = await readGitProvenance();
+
 const digests = {};
 const manifest = [];
 for (const r of results) {
@@ -198,8 +215,12 @@ for (const r of results) {
 }
 
 writeFileSync(join(releaseDir, 'digests.json'), JSON.stringify({ packages: digests }, null, 2) + '\n', 'utf8');
-writeFileSync(join(releaseDir, 'manifest.json'), JSON.stringify({ packages: manifest }, null, 2) + '\n', 'utf8');
+writeFileSync(
+  join(releaseDir, 'manifest.json'),
+  JSON.stringify({ ...(provenance ?? {}), packages: manifest }, null, 2) + '\n',
+  'utf8'
+);
 
 console.log(
-  `PASS pack-workspace (${results.length} tarballs in ${relative(ROOT, tarballsDir)}, digests.json and manifest.json written).`
+  `PASS pack-workspace (${results.length} tarballs in ${relative(ROOT, tarballsDir)}, digests.json and manifest.json written${provenance ? `, commit ${provenance.commit.slice(0, 12)}${provenance.dirty ? ' [dirty]' : ''}` : ''}).`
 );
