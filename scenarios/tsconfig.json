@@ -352,6 +352,15 @@
     },
     {
       "path": "../kits/tools/simulation"
+    },
+    {
+      "path": "../contracts/cli-harness"
+    },
+    {
+      "path": "../engines/cli-harness/scripted"
+    },
+    {
+      "path": "../kits/runtime/cli-executor"
     }
   ],
   "include": [
