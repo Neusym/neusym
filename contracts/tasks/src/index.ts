@@ -51,6 +51,8 @@ export const WORKER_ROLE_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 export const CODE_INVALID_WORKER_ROLE = 'INVALID_WORKER_ROLE' as const;
 export const CODE_WORKER_ROLE_NOT_CREATABLE = 'WORKER_ROLE_NOT_CREATABLE' as const;
 export const CODE_INVALID_PROCEDURE_INPUT = 'INVALID_PROCEDURE_INPUT' as const;
+/** Refused by `runTask` when a trial-marked task reaches a workspace whose level is above `draft`. */
+export const CODE_EVAL_TRIAL_LEVEL_DENIED = 'EVAL_TRIAL_LEVEL_DENIED' as const;
 /**
  * `createTask` refused the rest of its input: an `outputSchema` it cannot enforce, a context item
  * posing as the prompt, or a malformed `agentDefId`.
@@ -190,6 +192,18 @@ export interface RunCheckpoint {
   executorState?: Readonly<Record<string, unknown>>;
 }
 
+/**
+ * Trial marker set at creation on tasks started by `evals@1` live sandbox trials (inherited by
+ * child tasks). Excludes the run from default diagnostics/proposals views and prevents workspaces
+ * above level `draft` from executing the task (`EVAL_TRIAL_LEVEL_DENIED`).
+ */
+export interface EvalTrialRef {
+  readonly evalRunId: string;
+  readonly caseId: string;
+  readonly attempt: number;
+  readonly arm?: 'candidate' | 'baseline';
+}
+
 export interface TaskRecord {
   id: string;
   tenantId: string;
@@ -261,6 +275,8 @@ export interface TaskRecord {
    * has its tool calls answered from the recording and never reaches a live tool.
    */
   mode?: ExecutionMode;
+  /** Live sandbox evaluation trial marker (set once at creation, inherited by children). */
+  readonly evalTrial?: EvalTrialRef;
   createdAt: string;
   updatedAt: string;
 }
@@ -296,6 +312,8 @@ export interface CreateTaskInput {
   procedureInput?: Readonly<Record<string, unknown>>;
   /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
   outputSchema?: JsonSchema;
+  /** Optional live sandbox evaluation trial marker (immutable once set). */
+  evalTrial?: EvalTrialRef;
 }
 
 export interface CompleteTaskPayload {
@@ -349,6 +367,8 @@ export interface TaskChangedPayload {
   readonly scopeId?: string;
   /** For display only; worker-pool routes from the persisted task record. */
   readonly workerRole?: string;
+  /** Present when the task belongs to a live sandbox evaluation trial run. */
+  readonly evalRunId?: string;
 }
 
 export interface SignalResolvedPayload {
