@@ -163,7 +163,7 @@ export function buildSchedulerContractCases(
 
           assert.equal((await scheduler.getTimer(ctx, timer.id))?.status, 'fired');
           assert.deepEqual(await signals(ctx.tenantId), [
-            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-1', outcome: TIMER_FIRED },
+            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-1', outcome: TIMER_FIRED, byClock: true },
           ]);
         }),
     },
@@ -303,7 +303,7 @@ export function buildSchedulerContractCases(
           assert.equal(await fireDue(), 0);
 
           assert.deepEqual(await signals(ctx.tenantId), [
-            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-once', outcome: TIMER_FIRED },
+            { kind: TIMER_SIGNAL_KIND, ref: timer.id, taskId: 'task-once', outcome: TIMER_FIRED, byClock: true },
           ]);
           assert.deepEqual(await scheduler.getTimer(ctx, timer.id), fired, 'a fired timer never changes again');
         }),
