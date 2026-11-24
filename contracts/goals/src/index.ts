@@ -18,11 +18,25 @@ export const GOALS_EVENTS: readonly EventContract[] = contractJson.events as rea
 export type GoalKind = 'finite' | 'continuous';
 export type GoalStatus = 'active' | 'achieved' | 'paused' | 'cancelled';
 
+export interface EvidenceFieldCheck {
+  /** Dotted own-property path into a trusted JSON evidence document, for example `claim.verdict`. */
+  readonly path: string;
+  readonly equals: string | number | boolean;
+}
+
 export interface GoalCriterion {
   readonly id: string;
   readonly description: string;
   readonly requiredEvidenceKinds?: readonly string[];
   readonly minEvidenceCount?: number;
+  /**
+   * Every check must hold in one trusted (`trusted: true`) JSON evidence artifact of the task.
+   * This is a structural check on a document the platform vouched for; cryptographic signature
+   * verification over external claims belongs to the product layer.
+   */
+  readonly requiredEvidenceFields?: readonly EvidenceFieldCheck[];
+  /** A dotted own-property path that must hold the goal's current `revision`. */
+  readonly evidenceGoalRevisionPath?: string;
 }
 
 export interface GoalRecord {
