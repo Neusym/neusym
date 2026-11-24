@@ -193,6 +193,8 @@ export interface RunSummary {
   feedback: { up: number; down: number; last?: 'up' | 'down' };
   /** The session the run belongs to, when it has one. */
   sessionId?: string;
+  /** Set when the run belonged to a live sandbox evaluation trial (`evals@1`); hidden from default views. */
+  evalRunId?: string;
   /**
    * The lowest capture any of the run's events carried, when below `content`. At `metadata`, no
    * content (such as model error messages or feedback text) is kept for the run.
@@ -261,6 +263,8 @@ export interface RunFilter {
   feedback?: 'up' | 'down';
   /** Include shadow and simulation runs (default: live runs only). */
   includeShadow?: boolean;
+  /** Include live sandbox evaluation trial runs (default: false). */
+  includeTrials?: boolean;
   /** Most recent first; default 50. */
   limit?: number;
 }
@@ -347,6 +351,8 @@ export interface FeedbackRecord {
 
 export interface ReportOptions {
   includeShadow?: boolean;
+  /** Include live sandbox evaluation trial runs (default: false). */
+  includeTrials?: boolean;
   /** Optional release filter (counts only runs and defect tags belonging to this release). */
   releaseId?: string;
 }
