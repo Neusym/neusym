@@ -67,6 +67,12 @@ export interface ActionProposal {
   goalRevision?: number;
   scopeId?: string;
   tainted?: boolean;
+  /**
+   * SHA-256 of the current state of what the call would change, read by the tool gateway just before
+   * authorization when the tool can read it (`readTargetState`). An approval bound to another state
+   * does not answer the call.
+   */
+  targetStateHash?: string;
   meta?: Record<string, unknown>;
 }
 
