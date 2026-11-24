@@ -71,6 +71,12 @@ export interface AuditPort {
    * the chain is empty.
    */
   getAnchor(ctx: RuntimeContext): Promise<AuditAnchor | undefined>;
+  /**
+   * O(1) lookup of the tenant's latest recorded chain head without scanning or re-hashing the
+   * ledger. For fast status views (`verifyAudit: false`); use `getAnchor` or `verifyChain` whenever
+   * integrity verification is required.
+   */
+  getHead?(ctx: RuntimeContext): Promise<AuditAnchor | undefined>;
 }
 
 export interface AuditContractFixture {
