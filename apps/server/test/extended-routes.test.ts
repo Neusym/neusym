@@ -574,4 +574,89 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('exposes operator-only Step 6.2 trial suite routes and diagnostics includeTrials filter', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-trials-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        name: 'trial-routes-ws',
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-diagnostics@0.1.0',
+          '@nsym/kit-evals@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          tasks: { allowedCreateRoles: ['eval'] },
+        },
+      })
+    );
+
+    const booted = await openServerWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+    const opToken = 'tok-trial-op';
+    const clientToken = 'tok-trial-client';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
+        [clientToken]: { tenantId: 't1', actorId: 'cli-1', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // Clients are forbidden from trial suite routes.
+      const forbidden = await reqJson(url, 'GET', '/evals/suites/s1/trial-cases', clientToken);
+      assert.equal(forbidden.status, 403);
+
+      // Create and list trial cases.
+      const created = await reqJson(url, 'POST', '/evals/suites/s1/trial-cases', opToken, {
+        name: 'Check API',
+        input: { prompt: 'Say hello.' },
+        check: { expect: { status: 'completed' } },
+      });
+      assert.equal(created.status, 201);
+      const list = await reqJson(url, 'GET', '/evals/suites/s1/trial-cases', opToken);
+      assert.equal(list.status, 200);
+      assert.equal((list.body.cases as unknown[]).length, 1);
+
+      // Missing limits.maxCostUsd returns 400 EVAL_TRIAL_BUDGET_REQUIRED.
+      const noBudget = await reqJson(url, 'POST', '/evals/suites/s1/trial-runs', opToken, {});
+      assert.equal(noBudget.status, 400);
+      assert.equal(noBudget.body.error, 'EVAL_TRIAL_BUDGET_REQUIRED');
+
+      // Start trial run -> 202 running -> cancel -> 200 cancelled.
+      const started = await reqJson(url, 'POST', '/evals/suites/s1/trial-runs', opToken, {
+        limits: { maxCostUsd: 0.5 },
+      });
+      assert.equal(started.status, 202);
+      const evalRunId = (started.body.report as { id: string; state: string }).id;
+      assert.equal((started.body.report as { state: string }).state, 'running');
+
+      const cancelled = await reqJson(url, 'POST', `/evals/runs/${evalRunId}/cancel`, opToken, {});
+      assert.equal(cancelled.status, 200);
+      assert.equal((cancelled.body.report as { state: string }).state, 'cancelled');
+
+      // Diagnostics includeTrials query param accepted on runs & reports.
+      const runsDefault = await reqJson(url, 'GET', '/diagnostics/runs', opToken);
+      assert.equal(runsDefault.status, 200);
+      const runsAll = await reqJson(url, 'GET', '/diagnostics/runs?includeTrials=true', opToken);
+      assert.equal(runsAll.status, 200);
+      const reportAll = await reqJson(url, 'GET', '/diagnostics/reports?by=defect&includeTrials=true', opToken);
+      assert.equal(reportAll.status, 200);
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

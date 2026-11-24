@@ -47,6 +47,10 @@ export interface ServerRoutePolicy {
     | 'evals.capture'
     | 'evals.suites.run'
     | 'evals.runs.get'
+    | 'evals.trial_cases.list'
+    | 'evals.trial_cases.create'
+    | 'evals.trial_runs.start'
+    | 'evals.trial_runs.cancel'
     | 'diagnostics.runs.list'
     | 'diagnostics.runs.get'
     | 'diagnostics.reports.get'
@@ -442,6 +446,42 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'read',
     port: 'evals@1',
   },
+  {
+    id: 'evals.trial_cases.list',
+    method: 'GET',
+    segments: ['evals', 'suites', ':suite', 'trial-cases'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.trial_cases.create',
+    method: 'POST',
+    segments: ['evals', 'suites', ':suite', 'trial-cases'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.trial_runs.start',
+    method: 'POST',
+    segments: ['evals', 'suites', ':suite', 'trial-runs'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
+  {
+    id: 'evals.trial_runs.cancel',
+    method: 'POST',
+    segments: ['evals', 'runs', ':id', 'cancel'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
   // diagnostics@1
   {
     id: 'diagnostics.runs.list',
@@ -585,8 +625,14 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'BUDGET_SCOPE_NOT_FOUND',
   'CAS_CONFLICT',
   'EVAL_AGENT_DEF_MISMATCH',
+  'EVAL_CAPTURE_NOT_ALLOWED',
   'EVAL_GATE_REQUIRED',
   'EVAL_RUN_NOT_FOUND',
+  'EVAL_SUITE_IS_TRIAL',
+  'EVAL_SUITE_NOT_TRIAL',
+  'EVAL_TRIAL_BUDGET_REQUIRED',
+  'EVAL_TRIAL_EVIDENCE_UNAVAILABLE',
+  'EVAL_TRIAL_NOT_CAPTURABLE',
   'FORBIDDEN',
   'GOAL_NOT_FOUND',
   'IDENTITY_PROVIDER_UNAVAILABLE',
@@ -598,6 +644,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_CURSOR',
   'INVALID_DECISION',
   'INVALID_EVAL_CAPTURE',
+  'INVALID_EVAL_TRIAL',
   'INVALID_FEEDBACK',
   'INVALID_JSON',
   'INVALID_KILL_SWITCH',
@@ -663,10 +710,20 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
  * free-text fields (such as `reason`, `outcome`, or `errorMessage`) are never streamed.
  */
 export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
-  'task.changed': Object.freeze(['taskId', 'status', 'runId', 'haltCode', 'goalId', 'scopeId', 'workerRole']),
+  'task.changed': Object.freeze(['taskId', 'status', 'runId', 'haltCode', 'goalId', 'scopeId', 'workerRole', 'evalRunId']),
   'signal.resolved': Object.freeze(['kind', 'ref', 'taskId', 'byClock']),
   'budget.exceeded': Object.freeze(['scopeId', 'usedTokens', 'usedCostUsd']),
   'kill_switch.changed': Object.freeze(['enabled']),
+  'eval.completed': Object.freeze([
+    'evalRunId',
+    'suite',
+    'cases',
+    'passRate',
+    'passAllRate',
+    'regressed',
+    'fixed',
+    'trial',
+  ]),
   'model.called': Object.freeze([
     'taskId',
     'runId',

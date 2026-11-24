@@ -20,7 +20,14 @@ import {
   type ReportGrouping,
   type RunCategory,
 } from '@nsym/contract-diagnostics';
-import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
+import {
+  EVALS_PORT,
+  type CreateTrialCaseInput,
+  type EvalExpectation,
+  type EvalsPort,
+  type PruneRecordingsResult,
+  type StartTrialRunOptions,
+} from '@nsym/contract-evals';
 import { GOALS_PORT, type GoalStatus, type GoalsPort } from '@nsym/contract-goals';
 import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
@@ -455,6 +462,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'TASK_ACTOR_MISMATCH':
       return new HttpError(403, code, msg);
     case 'APPROVAL_NOT_FOUND':
+    case 'EVAL_RUN_NOT_FOUND':
     case 'GOAL_NOT_FOUND':
     case 'MEMORY_CLAIM_NOT_FOUND':
     case 'OPERATION_NOT_FOUND':
@@ -468,6 +476,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_EXPIRED':
     case 'CAS_CONFLICT':
     case 'EVAL_GATE_REQUIRED':
+    case 'EVAL_SUITE_IS_TRIAL':
+    case 'EVAL_SUITE_NOT_TRIAL':
     case 'OPERATION_ALREADY_TERMINAL':
     case 'PROPOSAL_CLAIM_LOST':
     case 'PROPOSAL_CLOSED':
@@ -479,6 +489,10 @@ export function mapDomainError(err: unknown): HttpError {
     case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
     case 'EVAL_AGENT_DEF_MISMATCH':
+    case 'EVAL_CAPTURE_NOT_ALLOWED':
+    case 'EVAL_TRIAL_BUDGET_REQUIRED':
+    case 'EVAL_TRIAL_EVIDENCE_UNAVAILABLE':
+    case 'EVAL_TRIAL_NOT_CAPTURABLE':
     case 'INVALID_DECISION':
     case 'INVALID_APPROVAL_REQUEST':
     case 'INVALID_RECONCILE_STATUS':
@@ -1966,6 +1980,81 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
+      case 'evals.trial_cases.list': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals?.listTrialCases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" does not support trial suites.`);
+        const cases = await evals.listTrialCases(makeContext(principal, req), params.suite!);
+        sendJson(res, 200, { cases });
+        return;
+      }
+
+      case 'evals.trial_cases.create': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals?.createTrialCase) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" does not support trial suites.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_EVAL_TRIAL', 'Trial case name must be a non-empty string.');
+        }
+        const rawInput = body.input as Record<string, unknown> | undefined;
+        if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput) || typeof rawInput.prompt !== 'string') {
+          throw new HttpError(400, 'INVALID_EVAL_TRIAL', 'Trial case input.prompt must be a string.');
+        }
+        const rawCheck = body.check as Record<string, unknown> | undefined;
+        if (!rawCheck || typeof rawCheck !== 'object' || Array.isArray(rawCheck)) {
+          throw new HttpError(400, 'INVALID_EVAL_TRIAL', 'Trial case check must be an object.');
+        }
+        const trialCase = await evals.createTrialCase(
+          makeContext(principal, req),
+          params.suite!,
+          {
+            name: body.name,
+            input: rawInput as unknown as CreateTrialCaseInput['input'],
+            check: rawCheck as unknown as CreateTrialCaseInput['check'],
+          }
+        );
+        await kernel.settleEvents();
+        sendJson(res, 201, { trialCase });
+        return;
+      }
+
+      case 'evals.trial_runs.start': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals?.startTrialRun) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" does not support trial runs.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const rawLimits = body.limits as Record<string, unknown> | undefined;
+        if (!rawLimits || typeof rawLimits !== 'object' || Array.isArray(rawLimits) || typeof rawLimits.maxCostUsd !== 'number') {
+          throw new HttpError(400, 'EVAL_TRIAL_BUDGET_REQUIRED', 'startTrialRun requires limits.maxCostUsd.');
+        }
+        const options: StartTrialRunOptions = {
+          limits: {
+            maxCostUsd: rawLimits.maxCostUsd,
+            ...(typeof rawLimits.maxTokens === 'number' ? { maxTokens: rawLimits.maxTokens } : {}),
+            ...(typeof rawLimits.maxSteps === 'number' ? { maxSteps: rawLimits.maxSteps } : {}),
+          },
+          ...(typeof body.repeats === 'number' ? { repeats: body.repeats } : {}),
+          ...(typeof body.agentDefId === 'string' ? { agentDefId: body.agentDefId } : {}),
+          ...(typeof body.pairWith === 'string' ? { pairWith: body.pairWith } : {}),
+          ...(typeof body.deadlineMs === 'number' ? { deadlineMs: body.deadlineMs } : {}),
+          ...(typeof body.costIncreaseThresholdRatio === 'number'
+            ? { costIncreaseThresholdRatio: body.costIncreaseThresholdRatio }
+            : {}),
+          ...(typeof body.maxJudgeCostUsd === 'number' ? { maxJudgeCostUsd: body.maxJudgeCostUsd } : {}),
+        };
+        const report = await evals.startTrialRun(makeContext(principal, req), params.suite!, options);
+        await kernel.settleEvents();
+        sendJson(res, 202, { report });
+        return;
+      }
+
+      case 'evals.trial_runs.cancel': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals?.cancelTrialRun) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" does not support trial runs.`);
+        const report = await evals.cancelTrialRun(makeContext(principal, req), params.id!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { report });
+        return;
+      }
+
       // diagnostics@1
       case 'diagnostics.runs.list': {
         const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
@@ -1975,6 +2064,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const feedback = parsedUrl.searchParams.get('feedback') ?? undefined;
         const limitRaw = parsedUrl.searchParams.get('limit');
         const includeShadow = parsedUrl.searchParams.get('includeShadow') === 'true';
+        const includeTrials = parsedUrl.searchParams.get('includeTrials') === 'true';
         const runs = await diagnostics.listRuns(makeContext(principal, req), {
           ...(status ? { status } : {}),
           ...(category && RUN_CATEGORIES.includes(category as RunCategory)
@@ -1983,6 +2073,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           ...(feedback === 'up' || feedback === 'down' ? { feedback } : {}),
           ...(limitRaw && /^\d+$/.test(limitRaw) ? { limit: Number(limitRaw) } : {}),
           includeShadow,
+          ...(includeTrials ? { includeTrials: true } : {}),
         });
         sendJson(res, 200, { runs });
         return;
@@ -2007,9 +2098,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           throw new HttpError(400, 'INVALID_REPORT_GROUPING', `Invalid report grouping "${by}".`);
         }
         const includeShadow = parsedUrl.searchParams.get('includeShadow') === 'true';
+        const includeTrials = parsedUrl.searchParams.get('includeTrials') === 'true';
         const releaseId = parsedUrl.searchParams.get('releaseId')?.trim() || undefined;
         const report = await diagnostics.report(makeContext(principal, req), by as ReportGrouping, {
           includeShadow,
+          ...(includeTrials ? { includeTrials: true } : {}),
           ...(releaseId !== undefined ? { releaseId } : {}),
         });
         sendJson(res, 200, { report });
