@@ -3,19 +3,37 @@ import { describe, it } from 'node:test';
 import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
 import {
   buildDelegationContractCases,
+  CODE_DELEGATION_NOT_OWNED,
+  DELEGATION_AWAIT_TOOL,
+  DELEGATION_BARRIER_WAIT_KIND,
   DELEGATION_DELEGATE_TOOL,
   DELEGATION_PORT,
   DELEGATION_SIGNAL_KIND,
+  DELEGATION_START_MANY_TOOL,
+  DELEGATION_START_TOOL,
+  HALT_SIBLING_RESOLVED,
+  POINT_DELEGATION_SPAWN,
   type DelegationPort,
 } from '@nsym/contract-delegation';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import {
+  EVENT_SIGNAL_RESOLVED,
+  EVENT_TASK_CHANGED,
+  TASKS_PORT,
+  type SignalResolvedPayload,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import budgetKit from '@nsym/kit-budget';
 import tasksKit from '@nsym/kit-tasks';
 import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
+import {
+  EMPTY_CONFIG_SCHEMA,
+  type EngineDefinition,
+  type KitDefinition,
+  type StoreSlot,
+} from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import delegationKit from '../src/index.js';
 
@@ -168,5 +186,447 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
     assert.equal(resumed.data?.status, 'completed');
     assert.equal(resumed.data?.output, 'clean findings');
     await h.stop();
+  });
+
+  it('survives a crash after Phase A before creating child #2, deduplicates across different callIds, and rejects partial guard refusal atomically', async () => {
+    let failOnChildIndex: number | undefined;
+    let taskCreateCount = 0;
+
+    const crashStoreDef: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, cfg) {
+        const inner = (await memoryStoreEngine.create(env, cfg)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const val = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof val !== 'function') return val;
+            const bound = (val as (...a: unknown[]) => unknown).bind(target);
+            if (prop !== 'commit') return bound;
+            return async (batch: Parameters<StoreSlot['commit']>[0]) => {
+              const taskPut = batch.writes?.find((w) => w.kind === 'put' && w.collection === 'tasks');
+              if (taskPut && taskPut.id.includes(':d:')) {
+                const idx = Number(taskPut.id.split(':').at(-1));
+                if (failOnChildIndex !== undefined && idx === failOnChildIndex) {
+                  failOnChildIndex = undefined;
+                  throw new Error('SIMULATED_CRASH_BEFORE_SECOND_CHILD');
+                }
+              }
+              const res = await target.commit(batch);
+              if (taskPut && taskPut.id.includes(':d:')) {
+                taskCreateCount++;
+              }
+              return res;
+            };
+          },
+        });
+      },
+    };
+
+    let guardRefuseAt: number | undefined;
+    let guardCalls = 0;
+    const itemGuardKit: KitDefinition = {
+      manifest: {
+        id: 'batch-item-guard',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_DELEGATION_SPAWN, kind: 'guard', stage: 'item-gate', phase: 'budget' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return {
+          guards: {
+            'item-gate': () => {
+              guardCalls++;
+              if (guardRefuseAt !== undefined && guardCalls === guardRefuseAt) {
+                return { decision: 'deny' as const, code: 'ITEM_2_REFUSED', reason: 'second item refused' };
+              }
+              return { decision: 'allow' as const };
+            },
+          },
+        };
+      },
+    };
+
+    const h = await bootKitInIsolation(delegationKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', crashStoreDef],
+        ['bus', inprocBusEngine],
+      ]),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, itemGuardKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+      const parent = await tasks.createTask(ctx, { prompt: 'Batch parent' });
+
+      // 1. Item 2 of 3 refused by guard -> no batch, no records, no tasks.
+      guardCalls = 0;
+      guardRefuseAt = 2;
+      await assert.rejects(
+        delegation.spawnBatch!(ctx, {
+          parentTaskId: parent.id,
+          items: [{ prompt: 'A' }, { prompt: 'B' }, { prompt: 'C' }],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'ITEM_2_REFUSED'
+      );
+      guardRefuseAt = undefined;
+      assert.deepEqual(await delegation.listForParent(ctx, parent.id), []);
+      assert.equal(taskCreateCount, 0);
+
+      // 2. Crash after Phase A and child 0, before child 1 is created -> retry creates missing children with no duplicates.
+      const items = [{ prompt: 'Child 0' }, { prompt: 'Child 1' }, { prompt: 'Child 2' }];
+      failOnChildIndex = 1;
+      await assert.rejects(
+        delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items }),
+        /SIMULATED_CRASH_BEFORE_SECOND_CHILD/
+      );
+
+      // Retry completes the same batch (3 records, 3 tasks, no duplicates).
+      const retried = await delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items });
+      assert.equal(retried.batch.status, 'dispatched');
+      assert.equal(retried.delegations.length, 3);
+      assert.equal((await delegation.listForParent(ctx, parent.id)).length, 3);
+      for (const id of retried.batch.childTaskIds) {
+        assert.ok(await tasks.getTask(ctx, id));
+      }
+      assert.equal(taskCreateCount, 3);
+
+      // 3. Same tool call retried under a different callId returns the exact same batch (no duplicate).
+      const runCtx = { ...ctx, taskId: parent.id, runId: 'run-p1' };
+      const t1 = await tools.invoke(runCtx, {
+        toolName: DELEGATION_START_MANY_TOOL,
+        args: { items: [{ prompt: 'Tool child 1' }, { prompt: 'Tool child 2' }] },
+        callId: 'call-first',
+      });
+      const t2 = await tools.invoke(runCtx, {
+        toolName: DELEGATION_START_MANY_TOOL,
+        args: { items: [{ prompt: 'Tool child 1' }, { prompt: 'Tool child 2' }] },
+        callId: 'call-second-after-crash',
+      });
+      assert.equal(t1.status, 'ok');
+      assert.equal(t2.status, 'ok');
+      assert.equal(t1.data?.batchId, t2.data?.batchId);
+      assert.deepEqual(t1.data?.delegationIds, t2.data?.delegationIds);
+
+      // Bounded listForParent pagination works cleanly.
+      const page1 = await delegation.listForParent(ctx, parent.id, { limit: 2 });
+      assert.equal(page1.length, 2);
+      const page2 = await delegation.listForParent(ctx, parent.id, { limit: 2, afterId: page1[1]!.id });
+      assert.equal(page2.length, 2);
+      assert.notEqual(page1[0]!.id, page2[0]!.id);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a batch item the tasks kit would refuse refuses the batch before anything is written, and a refused item in an older batch fails instead of blocking its parent', async () => {
+    const h = await bootKitInIsolation(delegationKit, {
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+      const parent = await tasks.createTask(ctx, { prompt: 'Batch parent' });
+
+      // The tasks kit allows no roles by default.
+      await assert.rejects(
+        delegation.spawnBatch!(ctx, {
+          parentTaskId: parent.id,
+          items: [{ prompt: 'Fine' }, { prompt: 'Publish it', workerRole: 'publisher' }],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'WORKER_ROLE_NOT_CREATABLE'
+      );
+      assert.deepEqual(await delegation.listForParent(ctx, parent.id), []);
+      assert.deepEqual(await h.store.query('t1', 'delegation_batches', { index: 'by_parent', values: [parent.id] }), []);
+      const single = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'Bad role', workerRole: 'publisher' });
+      assert.equal(single.admitted, false);
+      assert.equal(single.admitted === false ? single.code : undefined, 'WORKER_ROLE_NOT_CREATABLE');
+
+      // A batch written before items were checked: Phase A done, the refused child never created.
+      const now = ctx.nowIso();
+      const batchId = 'bat_legacy';
+      const okChild = `${parent.id}:d:legacy:0`;
+      const badChild = `${parent.id}:d:legacy:1`;
+      const record = (id: string, childTaskId: string) => ({
+        id,
+        tenantId: 't1',
+        parentTaskId: parent.id,
+        childTaskId,
+        scopeId: `task:${parent.id}`,
+        depth: 1,
+        status: 'active',
+        createdAt: now,
+        updatedAt: now,
+      });
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'delegation_batches',
+            id: batchId,
+            data: {
+              id: batchId,
+              tenantId: 't1',
+              parentTaskId: parent.id,
+              batchKey: 'legacy',
+              delegationIds: ['del_ok', 'del_bad'],
+              childTaskIds: [okChild, badChild],
+              status: 'dispatching',
+              items: [{ prompt: 'Fine' }, { prompt: 'Publish it', workerRole: 'publisher' }],
+              createdAt: now,
+            },
+            expectedVersion: 0,
+          },
+          { kind: 'put', collection: 'delegation_records', id: 'del_ok', data: record('del_ok', okChild), expectedVersion: 0 },
+          { kind: 'put', collection: 'delegation_records', id: 'del_bad', data: record('del_bad', badChild), expectedVersion: 0 },
+        ],
+      });
+
+      // The parent's next delegation finishes the old batch first; the refused item no longer blocks it.
+      const next = await delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items: [{ prompt: 'Next' }] });
+      assert.equal(next.batch.status, 'dispatched');
+      const oldBatch = await h.store.get<{ status: string }>('t1', 'delegation_batches', batchId);
+      assert.equal(oldBatch?.data.status, 'dispatched');
+      assert.ok(await tasks.getTask(ctx, okChild));
+      assert.equal(await tasks.getTask(ctx, badChild), undefined);
+      const bad = await delegation.getDelegation(ctx, 'del_bad');
+      assert.equal(bad?.status, 'failed');
+      assert.equal(bad?.haltCode, 'WORKER_ROLE_NOT_CREATABLE');
+      assert.equal((await delegation.getDelegation(ctx, 'del_ok'))?.status, 'active');
+
+      // The parent is told: the failed delegation resolves its signal.
+      const events = await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] });
+      assert.ok(
+        events.some((e) => {
+          const p = e.payload as SignalResolvedPayload;
+          return p.kind === DELEGATION_SIGNAL_KIND && p.ref === 'del_bad' && p.outcome === 'failed';
+        })
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('supports all/any barriers, early/raced completions, redelivery dedupe, sibling halting races, and ownership checks', async () => {
+    let interceptAfterBarrierCommit: (() => Promise<void>) | undefined;
+    const raceStoreDef: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, cfg) {
+        const inner = (await memoryStoreEngine.create(env, cfg)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const val = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof val !== 'function') return val;
+            const bound = (val as (...a: unknown[]) => unknown).bind(target);
+            if (prop !== 'commit') return bound;
+            return async (batch: Parameters<StoreSlot['commit']>[0]) => {
+              const res = await target.commit(batch);
+              if (
+                interceptAfterBarrierCommit &&
+                batch.writes?.some((w) => w.kind === 'put' && w.collection === 'delegation_barriers' && w.expectedVersion === 0)
+              ) {
+                const hook = interceptAfterBarrierCommit;
+                interceptAfterBarrierCommit = undefined;
+                await hook();
+              }
+              return res;
+            };
+          },
+        });
+      },
+    };
+
+    const h = await bootKitInIsolation(delegationKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', raceStoreDef],
+        ['bus', inprocBusEngine],
+      ]),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt.startsWith('FAIL:')) {
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'CHILD_FAIL', haltReason: 'boom' });
+        }
+        const done = await tasks.completeTask(runCtx, task.id, { output: `out:${task.prompt}` });
+        return done.task;
+      });
+
+      // 1. Child completes BEFORE awaitDelegations -> resolved immediately, no park.
+      const pEarly = await tasks.createTask(ctx, { prompt: 'Early parent' });
+      const bEarly = await delegation.spawnBatch!(ctx, { parentTaskId: pEarly.id, items: [{ prompt: 'fast' }] });
+      await tasks.runTask(ctx, bEarly.batch.childTaskIds[0]!);
+      await h.kernel.drainEvents('t1');
+
+      const earlyAwait = await delegation.awaitDelegations!(
+        { ...ctx, taskId: pEarly.id },
+        { delegationIds: bEarly.batch.delegationIds, mode: 'all' }
+      );
+      assert.equal(earlyAwait.barrier.status, 'resolved');
+      assert.equal(earlyAwait.barrier.outcome, 'all_settled');
+      assert.equal(earlyAwait.delegations[0]!.output, 'out:fast');
+
+      // 2. Ownership check: another task cannot await pEarly's delegation.
+      const otherTask = await tasks.createTask(ctx, { prompt: 'Other parent' });
+      await assert.rejects(
+        delegation.awaitDelegations!(
+          { ...ctx, taskId: otherTask.id },
+          { delegationIds: bEarly.batch.delegationIds, mode: 'all' }
+        ),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_DELEGATION_NOT_OWNED
+      );
+
+      // 3. Child completes BETWEEN first read and barrier commit -> caught by the second read!
+      const pRace = await tasks.createTask(ctx, { prompt: 'Race parent' });
+      const bRace = await delegation.spawnBatch!(ctx, { parentTaskId: pRace.id, items: [{ prompt: 'racer' }] });
+      interceptAfterBarrierCommit = async () => {
+        await tasks.runTask(ctx, bRace.batch.childTaskIds[0]!);
+        // Mark delegation record completed directly in store as if listener ran before second read
+        const delDoc = (await h.store.get('t1', 'delegation_records', bRace.batch.delegationIds[0]!))!;
+        await h.store.commit({
+          tenantId: 't1',
+          writes: [
+            {
+              kind: 'put',
+              collection: 'delegation_records',
+              id: delDoc.id,
+              data: { ...(delDoc.data as Record<string, unknown>), status: 'completed', output: 'out:racer' },
+              expectedVersion: delDoc.version,
+            },
+          ],
+        });
+      };
+      const raceAwait = await delegation.awaitDelegations!(
+        { ...ctx, taskId: pRace.id },
+        { delegationIds: bRace.batch.delegationIds, mode: 'all' }
+      );
+      assert.equal(raceAwait.barrier.status, 'resolved');
+      assert.equal(raceAwait.barrier.outcome, 'all_settled');
+      await h.kernel.drainEvents('t1');
+
+      // 4. `all` with 3 children -> ONE barrier signal.resolved; duplicate terminal event -> still ONE.
+      const pAll = await tasks.createTask(ctx, { prompt: 'All-3 parent' });
+      const bAll = await delegation.spawnBatch!(ctx, {
+        parentTaskId: pAll.id,
+        items: [{ prompt: 'c1' }, { prompt: 'c2' }, { prompt: 'c3' }],
+      });
+      const waitAll = await delegation.awaitDelegations!(
+        { ...ctx, taskId: pAll.id },
+        { delegationIds: bAll.batch.delegationIds, mode: 'all' }
+      );
+      assert.equal(waitAll.barrier.status, 'waiting');
+
+      for (const childId of bAll.batch.childTaskIds) {
+        await tasks.runTask(ctx, childId);
+      }
+      await h.kernel.drainEvents('t1');
+
+      // Re-deliver terminal event for last child -> idempotent, no duplicate barrier signal.
+      await h.store.commit({
+        tenantId: 't1',
+        events: [
+          {
+            type: EVENT_TASK_CHANGED,
+            source: 'test-redelivery',
+            traceId: ctx.traceId,
+            payload: { taskId: bAll.batch.childTaskIds[2]!, status: 'completed' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('t1');
+
+      const barrierSignals = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] })).filter((e) => {
+        const p = e.payload as SignalResolvedPayload;
+        return p.kind === DELEGATION_BARRIER_WAIT_KIND && p.ref === waitAll.barrier.id;
+      });
+      assert.equal(barrierSignals.length, 1);
+      assert.equal((barrierSignals[0]!.payload as SignalResolvedPayload).outcome, 'all_settled');
+
+      // 5. `any` with first child completing -> sibling ends halted with SIBLING_RESOLVED;
+      //    plus test sibling finishing concurrently while being halted (no listener throw!).
+      const pAny = await tasks.createTask(ctx, { prompt: 'Any parent' });
+      const bAny = await delegation.spawnBatch!(ctx, {
+        parentTaskId: pAny.id,
+        items: [{ prompt: 'winner' }, { prompt: 'slow-sibling' }, { prompt: 'already-done-sibling' }],
+      });
+      const waitAny = await delegation.awaitDelegations!(
+        { ...ctx, taskId: pAny.id },
+        { delegationIds: bAny.batch.delegationIds, mode: 'any' }
+      );
+      assert.equal(waitAny.barrier.status, 'waiting');
+
+      // Run winner AND already-done-sibling before draining events so sibling #2 is already completed when halt tries it!
+      await tasks.runTask(ctx, bAny.batch.childTaskIds[0]!);
+      await tasks.runTask(ctx, bAny.batch.childTaskIds[2]!);
+      await h.kernel.drainEvents('t1');
+
+      const slowSibling = (await tasks.getTask(ctx, bAny.batch.childTaskIds[1]!))!;
+      assert.equal(slowSibling.status, 'halted');
+      assert.equal(slowSibling.haltCode, HALT_SIBLING_RESOLVED);
+      const alreadyDone = (await tasks.getTask(ctx, bAny.batch.childTaskIds[2]!))!;
+      assert.equal(alreadyDone.status, 'completed');
+
+      // 6. `any` where every child fails -> resolves with `none_completed`.
+      const pAnyFail = await tasks.createTask(ctx, { prompt: 'Any-fail parent' });
+      const bAnyFail = await delegation.spawnBatch!(ctx, {
+        parentTaskId: pAnyFail.id,
+        items: [{ prompt: 'FAIL:1' }, { prompt: 'FAIL:2' }],
+      });
+      const waitAnyFail = await delegation.awaitDelegations!(
+        { ...ctx, taskId: pAnyFail.id },
+        { delegationIds: bAnyFail.batch.delegationIds, mode: 'any' }
+      );
+      assert.equal(waitAnyFail.barrier.status, 'waiting');
+      await tasks.runTask(ctx, bAnyFail.batch.childTaskIds[0]!);
+      await tasks.runTask(ctx, bAnyFail.batch.childTaskIds[1]!);
+      await h.kernel.drainEvents('t1');
+
+      const anyFailSignals = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] })).filter((e) => {
+        const p = e.payload as SignalResolvedPayload;
+        return p.kind === DELEGATION_BARRIER_WAIT_KIND && p.ref === waitAnyFail.barrier.id;
+      });
+      assert.equal(anyFailSignals.length, 1);
+      assert.equal((anyFailSignals[0]!.payload as SignalResolvedPayload).outcome, 'none_completed');
+
+      // 7. `delegation.start` + `delegation.await` tools mark results untrusted.
+      const pTool = await tasks.createTask(ctx, { prompt: 'Tool parent' });
+      const pToolCtx = { ...ctx, taskId: pTool.id, runId: 'r-tool' };
+      const started = await tools.invoke(pToolCtx, {
+        toolName: DELEGATION_START_TOOL,
+        args: { prompt: 'tool-work' },
+        callId: 'c-start',
+      });
+      assert.equal(started.status, 'ok');
+      assert.equal(started.wait, undefined);
+      await tasks.runTask(ctx, started.data!.childTaskId as string);
+      await h.kernel.drainEvents('t1');
+      const awaited = await tools.invoke(pToolCtx, {
+        toolName: DELEGATION_AWAIT_TOOL,
+        args: { delegationIds: [started.data!.delegationId as string], mode: 'all' },
+        callId: 'c-await',
+      });
+      assert.equal(awaited.status, 'ok');
+      assert.equal(awaited.untrusted, true);
+      assert.equal(awaited.data?.status, 'resolved');
+    } finally {
+      await h.stop();
+    }
   });
 });

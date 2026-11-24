@@ -16,7 +16,9 @@
   ],
   "owns": [
     "delegation_record",
-    "delegation_dispute"
+    "delegation_dispute",
+    "delegation_batch",
+    "delegation_barrier"
   ],
   "collections": [
     {
@@ -52,6 +54,28 @@
           ]
         }
       ]
+    },
+    {
+      "name": "delegation_batches",
+      "indexes": [
+        {
+          "name": "by_parent",
+          "fields": [
+            "parentTaskId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "delegation_barriers",
+      "indexes": [
+        {
+          "name": "by_parent",
+          "fields": [
+            "parentTaskId"
+          ]
+        }
+      ]
     }
   ],
   "runs": [
@@ -78,6 +102,12 @@
       "defaultArbiterId": {
         "type": "string",
         "minLength": 1
+      },
+      "maxBatchSize": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 32,
+        "default": 8
       }
     }
   }
