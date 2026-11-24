@@ -148,6 +148,25 @@ export function buildWorkspaceUiContractCases(
           const html = await workspaceUi.renderSnapshotHtml(ctx, xssSnapshot);
           assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
           assert.equal(html.includes('<script>alert(1)</script>'), false);
+
+          // contract review #31: everything a model, a tool or a producer can write is escaped too, not
+          // only the tenant id: task ids and prompts, tool names, op keys, release and proposal names.
+          const hostile = (n: number) => `"><img src=x onerror=alert(${n})>`;
+          const loaded = {
+            ...snapshot,
+            tasks: [{ id: hostile(2), status: 'queued', prompt: hostile(3) }],
+            waiting: {
+              ...snapshot.waiting,
+              approvals: [{ id: hostile(4), toolName: hostile(5), status: 'pending' }],
+              operations: [{ opKey: hostile(6), toolName: hostile(7), status: 'UNKNOWN' }],
+            },
+            releases: [{ id: hostile(8), name: hostile(9), version: 1, state: 'candidate', agentDefId: hostile(10) }],
+            proposals: [{ id: hostile(11), agentDefName: hostile(12), baseVersion: 1, state: 'evaluated' }],
+          } as unknown as WorkspaceSnapshot;
+          const page = await workspaceUi.renderSnapshotHtml(ctx, loaded);
+          assert.equal(/<img/i.test(page), false, 'no injected element survives rendering');
+          assert.equal(/onerror=/i.test(page.replace(/&[a-z#0-9]+;/gi, '')) && /<[^>]*onerror=/i.test(page), false);
+          assert.ok(page.includes('&lt;img src=x onerror=alert(3)&gt;'), 'the prompt is shown, escaped');
         }),
     },
   ];
