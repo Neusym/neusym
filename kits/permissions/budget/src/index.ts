@@ -387,6 +387,17 @@ export const budgetKit: KitDefinition = {
             return { decision: 'abstain' };
           }
 
+          // A model the engine knows no price for is recorded at $0, so maxCostUsd would never stop
+          // it. The step is refused rather than left under a cap that cannot trip; configuring the
+          // model's price on the engine binding lets it run.
+          if (l.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
+            return {
+              decision: 'deny',
+              code: 'BUDGET_COST_UNPRICED',
+              reason: `Scope "${scopeId}" caps cost at maxCostUsd ${l.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model engine's binding.`,
+            };
+          }
+
           // §7 #13: the step's model call reserves what it may spend, in the same write as the step, so
           // runs sharing the scope never ask for the same tokens or money: its estimated input, an
           // output cap, and their cost when the model's prices are known. A reservation never freed

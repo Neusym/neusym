@@ -318,6 +318,30 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     }
   });
 
+  it('refuses a step on a model with no known price when the scope caps cost, and only then', async () => {
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1' });
+      const run = { ...base, taskId: 'task-a', runId: 'run-a' };
+      const step = (goalId: string, ctx = run) =>
+        h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId, step: 0, estimatedInputTokens: 100, modelUnpriced: true });
+
+      // Its calls would be recorded at $0, so the cap could never stop them.
+      await budget.setScopeBudget(base, 'g-capped', { maxCostUsd: 1 });
+      const refused = await step('g-capped');
+      assert.deepEqual([refused.decision, refused.code], ['deny', 'BUDGET_COST_UNPRICED']);
+      // No cost cap: nothing to hold the call to, and it runs as before.
+      await budget.setScopeBudget(base, 'g-tokens', { maxTokens: 1_000 });
+      assert.equal((await step('g-tokens')).decision, 'allow');
+      // Replays and simulations spend no live money.
+      const shadow = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
+      assert.equal((await step('g-capped', { ...shadow, taskId: 'task-s', runId: 'run-s' })).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('refuses to spawn sub-tasks under the kill switch or once any limit of the scope is spent', async () => {
     const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
