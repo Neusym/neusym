@@ -24,6 +24,18 @@ export interface PackageInstallInput {
 
 export type PackageVettingStatus = 'vetted' | 'revoked' | 'blocked';
 
+/**
+ * `registerVetting` for a package version whose vetting was revoked or blocked: refused. A revoked
+ * or blocked version stays so (contract review #8), as a revoked scope id does; a fixed package
+ * ships as a new version and is vetted as such.
+ */
+export const CODE_PACKAGE_VETTING_FINAL = 'PACKAGE_VETTING_FINAL' as const;
+/**
+ * `registerVetting` naming another digest for a version already vetted: refused. A published
+ * version has one content; another digest under the same version is a re-publish or a tampered copy.
+ */
+export const CODE_PACKAGE_DIGEST_CHANGED = 'PACKAGE_DIGEST_CHANGED' as const;
+
 export interface PackageVettingRecord {
   readonly id: string;
   readonly tenantId: string;
@@ -55,6 +67,12 @@ export interface PackageInstallDecision {
 }
 
 export interface SupplyChainPort {
+  /**
+   * Records a vetting decision for one package version. It may vet a new version, block one, or
+   * repeat a vetting with the same digest; it never reopens a revoked or blocked version
+   * (`CODE_PACKAGE_VETTING_FINAL`) and never changes a vetted version's digest
+   * (`CODE_PACKAGE_DIGEST_CHANGED`).
+   */
   registerVetting(ctx: RuntimeContext, input: RegisterVettingInput): Promise<PackageVettingRecord>;
   revokeVetting(
     ctx: RuntimeContext,
@@ -149,6 +167,48 @@ export function buildSupplyChainContractCases(
           });
           assert.equal(revoked.allowed, false);
           assert.equal(revoked.code, 'PACKAGE_REVOKED');
+        }),
+    },
+    {
+      name: 'contract review #8: a revoked or blocked version stays so, and a vetted version keeps its digest',
+      run: () =>
+        withFixture(async ({ supplyChain, ctx }) => {
+          const digestA = 'sha256:' + 'a'.repeat(64);
+          const digestB = 'sha256:' + 'b'.repeat(64);
+          const refusedWith = (code: string) => (err: unknown) => (err as { code?: unknown }).code === code;
+
+          await supplyChain.registerVetting(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestA });
+          // Repeating the same vetting is fine; another digest for the same version is not.
+          await supplyChain.registerVetting(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestA });
+          await assert.rejects(
+            supplyChain.registerVetting(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestB }),
+            refusedWith(CODE_PACKAGE_DIGEST_CHANGED)
+          );
+
+          await supplyChain.revokeVetting(ctx, '@acme/pack', '1.0.0', 'advisory');
+          await assert.rejects(
+            supplyChain.registerVetting(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestB }),
+            refusedWith(CODE_PACKAGE_VETTING_FINAL)
+          );
+          await assert.rejects(
+            supplyChain.registerVetting(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestA }),
+            refusedWith(CODE_PACKAGE_VETTING_FINAL)
+          );
+          assert.equal((await supplyChain.getVetting(ctx, '@acme/pack', '1.0.0'))?.status, 'revoked');
+          const stillRevoked = await supplyChain.checkInstall(ctx, { packageName: '@acme/pack', version: '1.0.0', digest: digestA });
+          assert.equal(stillRevoked.code, 'PACKAGE_REVOKED');
+
+          // Blocking is final too; a fixed version is vetted as a new version.
+          await supplyChain.registerVetting(ctx, { packageName: '@acme/bad', version: '2.0.0', digest: digestA, status: 'blocked' });
+          await assert.rejects(
+            supplyChain.registerVetting(ctx, { packageName: '@acme/bad', version: '2.0.0', digest: digestA }),
+            refusedWith(CODE_PACKAGE_VETTING_FINAL)
+          );
+          await supplyChain.registerVetting(ctx, { packageName: '@acme/bad', version: '2.0.1', digest: digestB });
+          assert.equal(
+            (await supplyChain.checkInstall(ctx, { packageName: '@acme/bad', version: '2.0.1', digest: digestB })).allowed,
+            true
+          );
         }),
     },
   ];
