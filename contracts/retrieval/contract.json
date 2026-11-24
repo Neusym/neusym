@@ -17,7 +17,7 @@
         ]
       },
       "requiresAuthority": false,
-      "description": "Collectors contributing candidate facts to retrieval search. Input: { query, limit?, scope?, kinds?, sourceIds? }."
+      "description": "Collectors contributing candidate facts to retrieval search. Input: { query, limit, kinds?, sourceIds? }; the caller's scope comes from the context, and retrieval drops any hit it does not admit."
     }
   ]
 }
