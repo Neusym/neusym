@@ -18,7 +18,10 @@
     "telemetry@1",
     "proposals@1",
     "releases@1",
-    "audit@1"
+    "audit@1",
+    "delegation@1",
+    "artifacts@1",
+    "blackboard@1"
   ],
   "owns": [
     "ui_task_activity"

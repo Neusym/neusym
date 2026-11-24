@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { BLACKBOARD_PORT, type BlackboardPort, type PathLease } from '@nsym/contract-blackboard';
+import { DELEGATION_PORT, type DelegationPort, type DelegationRecord } from '@nsym/contract-delegation';
 import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
 import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
@@ -511,6 +514,263 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       assert.equal(verifiedSnap.audit?.chainValid, true);
       assert.equal(verifiedSnap.audit?.latestAnchor?.seq, 42);
       assert.deepEqual([headCalls, verifyCalls, anchorCalls], [2, 1, 0]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('builds a bounded BFS delegation tree via getTaskTree without leaking executorState or child outputs', async () => {
+    const root: TaskRecord = {
+      id: 't-root',
+      tenantId: 'tenant-a',
+      status: 'running',
+      prompt: 'Root prompt',
+      contextItems: [],
+      workerRole: 'lead',
+      agentDefId: 'lead@v1',
+      actorId: 'actor-1',
+      activeRunId: 'run-root',
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+    };
+    const child1: TaskRecord = {
+      ...root,
+      id: 't-c1',
+      status: 'completed',
+      workerRole: 'coder',
+      activeRunId: 'run-c1',
+    };
+    const child2: TaskRecord = {
+      ...root,
+      id: 't-c2',
+      status: 'queued',
+      workerRole: 'tester',
+      activeRunId: undefined,
+    };
+    const grandchild: TaskRecord = {
+      ...root,
+      id: 't-gc1',
+      status: 'running',
+      workerRole: 'coder',
+      activeRunId: undefined,
+    };
+
+    const runRoot: RunRecord = {
+      id: 'run-root',
+      taskId: 't-root',
+      tenantId: 'tenant-a',
+      status: 'running',
+      checkpoint: {
+        step: 2,
+        tainted: false,
+        usage: { inputTokens: 120, outputTokens: 30, costUsd: 0.01, modelCalls: 2 },
+        executorState: { secretConversation: 'NEVER_EXPOSE_THIS_CONVERSATION' },
+      },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:01.000Z',
+    };
+
+    let getLatestRunCalls = 0;
+    const tasksPort: TasksPort = {
+      ...stubTasks({ tasks: [root, child1, child2, grandchild], runs: [runRoot] }),
+      async getLatestRunForTask() {
+        getLatestRunCalls++;
+        throw new Error('getTaskTree must never call getLatestRunForTask');
+      },
+    };
+
+    const delegations: DelegationRecord[] = [
+      {
+        id: 'del-1',
+        tenantId: 'tenant-a',
+        parentTaskId: 't-root',
+        childTaskId: 't-c1',
+        scopeId: 't-root',
+        assignee: 'coder',
+        depth: 1,
+        status: 'completed',
+        output: 'NEVER_EXPOSE_CHILD_OUTPUT',
+        structuredOutput: { secret: 'NEVER_EXPOSE_STRUCTURED' },
+        createdAt: '2026-01-01T00:00:01.000Z',
+        updatedAt: '2026-01-01T00:00:02.000Z',
+      },
+      {
+        id: 'del-2',
+        tenantId: 'tenant-a',
+        parentTaskId: 't-root',
+        childTaskId: 't-c2',
+        scopeId: 't-root',
+        assignee: 'tester',
+        depth: 1,
+        status: 'active',
+        createdAt: '2026-01-01T00:00:01.000Z',
+        updatedAt: '2026-01-01T00:00:01.000Z',
+      },
+      {
+        id: 'del-3',
+        tenantId: 'tenant-a',
+        parentTaskId: 't-c1',
+        childTaskId: 't-gc1',
+        scopeId: 't-root',
+        assignee: 'coder',
+        depth: 2,
+        status: 'active',
+        createdAt: '2026-01-01T00:00:02.000Z',
+        updatedAt: '2026-01-01T00:00:02.000Z',
+      },
+    ];
+
+    const delegationStub: DelegationPort = {
+      async spawn() {
+        throw new Error('read-only');
+      },
+      async getDelegation() {
+        return undefined;
+      },
+      async listForParent(_ctx, parentTaskId, opts) {
+        const list = delegations.filter((d) => d.parentTaskId === parentTaskId);
+        return opts?.limit !== undefined ? list.slice(0, opts.limit) : list;
+      },
+      async getByChildTask() {
+        return undefined;
+      },
+      async raiseDispute() {
+        throw new Error('read-only');
+      },
+      async getDispute() {
+        return undefined;
+      },
+      async listDisputes() {
+        return [];
+      },
+      async resolveDispute() {
+        throw new Error('read-only');
+      },
+    };
+
+    const artifactRec: ArtifactRecord = {
+      id: 'art-1',
+      key: 'evidence/test.json',
+      version: 1,
+      tenantId: 'tenant-a',
+      kind: 'evidence',
+      contentType: 'application/json',
+      sha256: 'abc',
+      sizeBytes: 42,
+      taskId: 't-root',
+      trusted: true,
+      createdAt: '2026-01-01T00:00:01.000Z',
+    };
+    const artifactsStub: ArtifactsPort = {
+      async saveArtifact() {
+        throw new Error('read-only');
+      },
+      async getArtifact() {
+        return undefined;
+      },
+      async getArtifactContent() {
+        return undefined;
+      },
+      async getLatestByKey() {
+        return undefined;
+      },
+      async listVersions() {
+        return [];
+      },
+      async listArtifacts(_ctx, filter) {
+        return filter?.taskId === 't-root' ? [artifactRec] : [];
+      },
+    };
+
+    const leaseRec: PathLease = {
+      id: 'lease-1',
+      resourceScope: 'repo:main',
+      holderRunId: 'run-root',
+      holderTaskId: 't-root',
+      paths: ['packages/auth'],
+      acquiredAtMs: 1000,
+      expiresAtMs: 999999,
+    };
+    const blackboardStub: BlackboardPort = {
+      async acquireLease() {
+        throw new Error('read-only');
+      },
+      async renewLease() {
+        throw new Error('read-only');
+      },
+      async releaseLease() {
+        throw new Error('read-only');
+      },
+      async listLeases(_ctx, filter) {
+        return filter.holderTaskId === 't-root' ? [leaseRec] : [];
+      },
+    };
+
+    const h = await bootKitInIsolation(workspaceUiKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: {
+        [TASKS_PORT]: tasksPort,
+        [DELEGATION_PORT]: delegationStub,
+        [ARTIFACTS_PORT]: artifactsStub,
+        [BLACKBOARD_PORT]: blackboardStub,
+      },
+      extraContracts: { events: [...TASKS_EVENTS] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+
+      // Missing root -> undefined
+      assert.equal(await ui.getTaskTree!(ctx, 'missing'), undefined);
+
+      // Full detail BFS order + enrichment + redaction
+      const fullTree = (await ui.getTaskTree!(ctx, 't-root', { detail: 'full' }))!;
+      assert.equal(fullTree.rootTaskId, 't-root');
+      assert.equal(fullTree.truncated, false);
+      assert.deepEqual(
+        fullTree.nodes.map((n) => [n.taskId, n.parentTaskId, n.depth]),
+        [
+          ['t-root', undefined, 0],
+          ['t-c1', 't-root', 1],
+          ['t-c2', 't-root', 1],
+          ['t-gc1', 't-c1', 2],
+        ]
+      );
+      assert.deepEqual(fullTree.nodes[0]?.usage, {
+        inputTokens: 120,
+        outputTokens: 30,
+        costUsd: 0.01,
+        modelCalls: 2,
+      });
+      assert.equal(fullTree.nodes[0]?.artifacts?.length, 1);
+      assert.equal(fullTree.nodes[0]?.artifacts?.[0]?.trusted, true);
+      assert.equal(fullTree.nodes[0]?.leases?.length, 1);
+      assert.equal(fullTree.nodes[0]?.leases?.[0]?.id, 'lease-1');
+
+      const serialized = JSON.stringify(fullTree);
+      assert.equal(serialized.includes('NEVER_EXPOSE'), false);
+      assert.equal(serialized.includes('executorState'), false);
+      assert.equal(getLatestRunCalls, 0);
+
+      // Status-only detail omits usage, artifacts, and leases
+      const statusTree = (await ui.getTaskTree!(ctx, 't-root', { detail: 'status' }))!;
+      assert.equal(statusTree.nodes[0]?.usage, undefined);
+      assert.equal(statusTree.nodes[0]?.artifacts, undefined);
+      assert.equal(statusTree.nodes[0]?.leases, undefined);
+
+      // maxNodes truncation
+      const limitedNodes = (await ui.getTaskTree!(ctx, 't-root', { maxNodes: 2 }))!;
+      assert.equal(limitedNodes.nodes.length, 2);
+      assert.equal(limitedNodes.truncated, true);
+
+      // maxDepth truncation
+      const limitedDepth = (await ui.getTaskTree!(ctx, 't-root', { maxDepth: 1 }))!;
+      assert.deepEqual(
+        limitedDepth.nodes.map((n) => n.taskId),
+        ['t-root', 't-c1', 't-c2']
+      );
+      assert.equal(limitedDepth.truncated, true);
     } finally {
       await h.stop();
     }

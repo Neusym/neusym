@@ -12,7 +12,16 @@
       "path": "../../../contracts/approvals"
     },
     {
+      "path": "../../../contracts/artifacts"
+    },
+    {
       "path": "../../../contracts/audit"
+    },
+    {
+      "path": "../../../contracts/blackboard"
+    },
+    {
+      "path": "../../../contracts/delegation"
     },
     {
       "path": "../../../contracts/diagnostics"

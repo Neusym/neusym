@@ -1,5 +1,21 @@
 import { APPROVALS_CONTRACT, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import {
+  ARTIFACTS_CONTRACT,
+  ARTIFACTS_PORT,
+  type ArtifactRecord,
+  type ArtifactsPort,
+} from '@nsym/contract-artifacts';
 import { AUDIT_CONTRACT, AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import {
+  BLACKBOARD_CONTRACT,
+  BLACKBOARD_PORT,
+  type BlackboardPort,
+} from '@nsym/contract-blackboard';
+import {
+  DELEGATION_CONTRACT,
+  DELEGATION_PORT,
+  type DelegationPort,
+} from '@nsym/contract-delegation';
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_PORT,
@@ -31,6 +47,7 @@ import {
   TASKS_CONTRACT,
   TASKS_EVENTS,
   TASKS_PORT,
+  type RunUsageSummary,
   type TaskChangedPayload,
   type TaskRecord,
   type TasksPort,
@@ -50,6 +67,10 @@ import {
   type WorkspaceSnapshot,
   type WorkspaceSnapshotOptions,
   type WorkspaceTaskActivityRecord,
+  type WorkspaceTaskTree,
+  type WorkspaceTaskTreeArtifactSummary,
+  type WorkspaceTaskTreeNode,
+  type WorkspaceTaskTreeOptions,
   type WorkspaceUiPort,
   type WorkspaceWaitingView,
 } from '@nsym/contract-workspace-ui';
@@ -59,6 +80,34 @@ import kitJson from '../kit.json' with { type: 'json' };
 export const WORKSPACE_UI_KIT: KitManifest = kitJson as KitManifest;
 
 const ACTIVITY_COLLECTION = 'ui_task_activity' as const;
+const DEFAULT_TREE_MAX_DEPTH = 4;
+const LIMIT_TREE_MAX_DEPTH = 8;
+const DEFAULT_TREE_MAX_NODES = 200;
+const LIMIT_TREE_MAX_NODES = 1_000;
+const TREE_NODE_ENRICH_LIMIT = 100;
+
+function projectUsage(raw: RunUsageSummary | undefined): RunUsageSummary | undefined {
+  if (!raw) return undefined;
+  return {
+    inputTokens: raw.inputTokens,
+    outputTokens: raw.outputTokens,
+    costUsd: raw.costUsd,
+    modelCalls: raw.modelCalls,
+    ...(raw.modelIds !== undefined ? { modelIds: [...raw.modelIds] } : {}),
+  };
+}
+
+function projectArtifactSummary(artifact: ArtifactRecord): WorkspaceTaskTreeArtifactSummary {
+  return {
+    id: artifact.id,
+    key: artifact.key,
+    kind: artifact.kind,
+    contentType: artifact.contentType,
+    sizeBytes: artifact.sizeBytes,
+    ...(artifact.trusted === true ? { trusted: true as const } : {}),
+    createdAt: artifact.createdAt,
+  };
+}
 
 function escapeHtml(raw: string): string {
   return raw
@@ -83,6 +132,9 @@ export const workspaceUiKit: KitDefinition = {
       PROPOSALS_CONTRACT,
       RELEASES_CONTRACT,
       AUDIT_CONTRACT,
+      DELEGATION_CONTRACT,
+      ARTIFACTS_CONTRACT,
+      BLACKBOARD_CONTRACT,
     ],
     events: [...TASKS_EVENTS],
   },
@@ -340,6 +392,118 @@ export const workspaceUiKit: KitDefinition = {
           task,
           ...(run !== undefined ? { run } : {}),
           activity,
+        };
+      },
+
+      async getTaskTree(
+        ctx: RuntimeContext,
+        rootTaskId: string,
+        options?: WorkspaceTaskTreeOptions
+      ): Promise<WorkspaceTaskTree | undefined> {
+        const rawMaxDepth = options?.maxDepth ?? DEFAULT_TREE_MAX_DEPTH;
+        if (!Number.isInteger(rawMaxDepth) || rawMaxDepth < 0) {
+          throw new Error(`getTaskTree maxDepth must be a non-negative integer, got ${String(rawMaxDepth)}.`);
+        }
+        const maxDepth = Math.min(rawMaxDepth, LIMIT_TREE_MAX_DEPTH);
+
+        const rawMaxNodes = options?.maxNodes ?? DEFAULT_TREE_MAX_NODES;
+        if (!Number.isInteger(rawMaxNodes) || rawMaxNodes < 1) {
+          throw new Error(`getTaskTree maxNodes must be a positive integer, got ${String(rawMaxNodes)}.`);
+        }
+        const maxNodes = Math.min(rawMaxNodes, LIMIT_TREE_MAX_NODES);
+
+        const detail = options?.detail ?? 'status';
+        if (detail !== 'status' && detail !== 'full') {
+          throw new Error(`getTaskTree detail must be "status" or "full", got ${String(detail)}.`);
+        }
+
+        const tasksPort = handles.requirePort<TasksPort>(TASKS_PORT);
+        const rootTask = await tasksPort.getTask(ctx, rootTaskId);
+        if (!rootTask) return undefined;
+
+        const delegationPort = handles.getPort<DelegationPort>(DELEGATION_PORT);
+        const artifactsPort = detail === 'full' ? handles.getPort<ArtifactsPort>(ARTIFACTS_PORT) : undefined;
+        const blackboardPort = detail === 'full' ? handles.getPort<BlackboardPort>(BLACKBOARD_PORT) : undefined;
+
+        const queue: Array<{ task: TaskRecord; parentTaskId?: string; depth: number }> = [
+          { task: rootTask, depth: 0 },
+        ];
+        const visited = new Set<string>([rootTask.id]);
+        const nodes: WorkspaceTaskTreeNode[] = [];
+        let truncated = false;
+
+        while (queue.length > 0) {
+          const entry = queue.shift()!;
+          const { task, parentTaskId, depth } = entry;
+
+          let usage: RunUsageSummary | undefined;
+          let artifacts: readonly WorkspaceTaskTreeArtifactSummary[] | undefined;
+          let leases: Awaited<ReturnType<BlackboardPort['listLeases']>> | undefined;
+
+          if (detail === 'full') {
+            const [run, artifactRecords, leaseRecords] = await Promise.all([
+              task.activeRunId ? tasksPort.getRun(ctx, task.activeRunId) : Promise.resolve(undefined),
+              artifactsPort
+                ? artifactsPort.listArtifacts(ctx, { taskId: task.id, limit: TREE_NODE_ENRICH_LIMIT })
+                : Promise.resolve(undefined),
+              blackboardPort
+                ? blackboardPort.listLeases(ctx, { holderTaskId: task.id, limit: TREE_NODE_ENRICH_LIMIT })
+                : Promise.resolve(undefined),
+            ]);
+            // Project checkpoint.usage strictly — never expose run.checkpoint.executorState.
+            usage = projectUsage(run?.checkpoint?.usage);
+            if (artifactRecords !== undefined) {
+              artifacts = artifactRecords.map(projectArtifactSummary);
+            }
+            if (leaseRecords !== undefined) {
+              leases = leaseRecords;
+            }
+          }
+
+          nodes.push({
+            taskId: task.id,
+            ...(parentTaskId !== undefined ? { parentTaskId } : {}),
+            depth,
+            status: task.status,
+            ...(task.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
+            ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
+            ...(task.agentDefId !== undefined ? { agentDefId: task.agentDefId } : {}),
+            ...(task.actorId !== undefined ? { actorId: task.actorId } : {}),
+            ...(task.activeRunId !== undefined ? { activeRunId: task.activeRunId } : {}),
+            createdAt: task.createdAt,
+            updatedAt: task.updatedAt,
+            ...(usage !== undefined ? { usage } : {}),
+            ...(artifacts !== undefined ? { artifacts } : {}),
+            ...(leases !== undefined ? { leases } : {}),
+          });
+
+          if (!delegationPort) continue;
+
+          const remainingSlots = maxNodes - (nodes.length + queue.length);
+          if (depth >= maxDepth || remainingSlots <= 0) {
+            const peek = await delegationPort.listForParent(ctx, task.id, { limit: 1 });
+            if (peek.length > 0) truncated = true;
+            continue;
+          }
+
+          const children = await delegationPort.listForParent(ctx, task.id, { limit: remainingSlots + 1 });
+          for (const child of children) {
+            if (visited.has(child.childTaskId)) continue;
+            if (nodes.length + queue.length >= maxNodes) {
+              truncated = true;
+              break;
+            }
+            const childTask = await tasksPort.getTask(ctx, child.childTaskId);
+            if (!childTask) continue;
+            visited.add(childTask.id);
+            queue.push({ task: childTask, parentTaskId: task.id, depth: depth + 1 });
+          }
+        }
+
+        return {
+          rootTaskId: rootTask.id,
+          nodes,
+          truncated,
         };
       },
 

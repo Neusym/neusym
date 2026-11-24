@@ -14,7 +14,10 @@
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-approvals": "^0.1.0",
+    "@nsym/contract-artifacts": "^0.1.0",
     "@nsym/contract-audit": "^0.1.0",
+    "@nsym/contract-blackboard": "^0.1.0",
+    "@nsym/contract-delegation": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-goals": "^0.1.0",
     "@nsym/contract-operations": "^0.1.0",
