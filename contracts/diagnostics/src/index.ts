@@ -19,9 +19,59 @@ export const DIAGNOSTICS_CONTRACT: PortContract = {
 };
 
 export const EVENT_FEEDBACK_RECORDED = 'feedback.recorded' as const;
+export const CODE_DEFECT_NOT_DEFINED = 'DEFECT_NOT_DEFINED' as const;
 
 /** The events this contract owns. */
 export const DIAGNOSTICS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+export type DefectSeverity = 'low' | 'medium' | 'high' | 'critical';
+export const DEFECT_SEVERITIES: readonly DefectSeverity[] = ['low', 'medium', 'high', 'critical'];
+
+export type RunDefectSource = 'validator' | 'verifier' | 'tool' | 'person';
+export const RUN_DEFECT_SOURCES: readonly RunDefectSource[] = ['validator', 'verifier', 'tool', 'person'];
+
+export interface DefectDefinition {
+  readonly id: string;
+  readonly title: string;
+  readonly severity: DefectSeverity;
+  readonly remediationTarget?: string;
+  readonly description?: string;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export type RegisterDefectDefinitionInput = Omit<DefectDefinition, 'createdAt' | 'createdBy'>;
+
+export interface RunDefectRecord {
+  readonly id: string;
+  readonly runId: string;
+  readonly taskId?: string;
+  readonly defectId: string;
+  readonly source: RunDefectSource;
+  readonly summary?: string;
+  readonly evidenceArtifactId?: string;
+  readonly manifestId?: string;
+  readonly agentDefId?: string;
+  readonly releaseId?: string;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export interface TagRunDefectInput {
+  readonly runId: string;
+  readonly defectId: string;
+  readonly source: RunDefectSource;
+  readonly summary?: string;
+  readonly evidenceArtifactId?: string;
+  readonly dedupeKey?: string;
+}
+
+export interface ListRunDefectsFilter {
+  readonly runId?: string;
+  readonly defectId?: string;
+  readonly limit?: number;
+  readonly afterId?: string;
+}
 
 /** Who rated a run: a person, or an automated scorer (a rule or a model judging the answer). */
 export type FeedbackSource = 'person' | 'scorer';
@@ -119,6 +169,10 @@ export interface RunSummary {
   category: RunCategory;
   /** The run manifest the run's model calls ran under (same id = same setup). */
   manifestId?: string;
+  /** The agent definition the run's model calls ran under, when known. */
+  agentDefId?: string;
+  /** The release id the run's model calls ran under, when known. */
+  releaseId?: string;
   modelIds: string[];
   /** Model steps taken (highest step seen + 1). */
   steps: number;
@@ -211,9 +265,17 @@ export interface RunFilter {
   limit?: number;
 }
 
-export type ReportGrouping = 'category' | 'haltCode' | 'tool' | 'refusal' | 'manifest' | 'model';
+export type ReportGrouping = 'category' | 'haltCode' | 'tool' | 'refusal' | 'manifest' | 'model' | 'defect';
 
-export const REPORT_GROUPINGS: readonly ReportGrouping[] = ['category', 'haltCode', 'tool', 'refusal', 'manifest', 'model'];
+export const REPORT_GROUPINGS: readonly ReportGrouping[] = [
+  'category',
+  'haltCode',
+  'tool',
+  'refusal',
+  'manifest',
+  'model',
+  'defect',
+];
 
 /**
  * One group in a report. For `tool`, `total` and `failed` count calls. For `refusal` (one row per
@@ -237,6 +299,11 @@ export interface FailureReport {
   failedRuns: number;
   /** Most failures first. */
   rows: ReportRow[];
+  /**
+   * Set when the report counted only the newest rows a provider reads for it (the `defect` grouping
+   * reads a bounded number of the newest tags): older rows exist that are not counted.
+   */
+  truncated?: boolean;
 }
 
 export interface FeedbackInput {
@@ -280,6 +347,8 @@ export interface FeedbackRecord {
 
 export interface ReportOptions {
   includeShadow?: boolean;
+  /** Optional release filter (counts only runs and defect tags belonging to this release). */
+  releaseId?: string;
 }
 
 export interface PruneFeedbackOptions {
@@ -317,6 +386,11 @@ export interface DiagnosticsPort {
    * and aggregate feedback counts intact.
    */
   pruneFeedback?(ctx: RuntimeContext, options: PruneFeedbackOptions): Promise<PruneFeedbackResult>;
+  registerDefectDefinition?(ctx: RuntimeContext, input: RegisterDefectDefinitionInput): Promise<DefectDefinition>;
+  listDefectDefinitions?(ctx: RuntimeContext): Promise<readonly DefectDefinition[]>;
+  tagRunDefect?(ctx: RuntimeContext, input: TagRunDefectInput): Promise<RunDefectRecord>;
+  /** Newest first; page with `afterId` set to the last record's id. */
+  listRunDefects?(ctx: RuntimeContext, filter?: ListRunDefectsFilter): Promise<readonly RunDefectRecord[]>;
 }
 
 /** An event the contract suite publishes, as the kit that owns it (or, for `guard.refused`, the kernel) would. */
