@@ -19,6 +19,7 @@ import {
 } from '@nsym/contract-operations';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  CODE_EVAL_TRIAL_LEVEL_DENIED,
   CODE_INVALID_PROCEDURE_INPUT,
   CODE_INVALID_TASK_INPUT,
   CODE_INVALID_WORKER_ROLE,
@@ -42,6 +43,7 @@ import {
   type CompleteTaskPayload,
   type CompleteTaskResult,
   type CreateTaskInput,
+  type EvalTrialRef,
   type OutputReleaseInput,
   type PruneTasksOptions,
   type PruneTasksResult,
@@ -57,6 +59,7 @@ import {
 } from '@nsym/contract-tasks';
 import {
   compareText,
+  compareWorkspaceLevel,
   findUnsupportedJsonSchema,
   stableJson,
   StoreError,
@@ -210,7 +213,11 @@ export const tasksKit: KitDefinition = {
      */
     const checkedCreateInput = (
       input: CreateTaskInput
-    ): { readonly workerRole?: string; readonly procedureInput?: Readonly<Record<string, unknown>> } => {
+    ): {
+      readonly workerRole?: string;
+      readonly procedureInput?: Readonly<Record<string, unknown>>;
+      readonly evalTrial?: EvalTrialRef;
+    } => {
       if (input.outputSchema !== undefined) {
         const issues = findUnsupportedJsonSchema(input.outputSchema);
         if (issues.length > 0) {
@@ -265,9 +272,38 @@ export const tasksKit: KitDefinition = {
       }
       const procedureInput =
         input.procedureInput !== undefined ? validateProcedureInput(input.procedureInput) : undefined;
+      let evalTrial: EvalTrialRef | undefined;
+      if (input.evalTrial !== undefined) {
+        const raw = input.evalTrial;
+        if (
+          raw === null ||
+          typeof raw !== 'object' ||
+          Array.isArray(raw) ||
+          typeof raw.evalRunId !== 'string' ||
+          raw.evalRunId.trim().length === 0 ||
+          typeof raw.caseId !== 'string' ||
+          raw.caseId.trim().length === 0 ||
+          typeof raw.attempt !== 'number' ||
+          !Number.isInteger(raw.attempt) ||
+          raw.attempt < 1 ||
+          (raw.arm !== undefined && raw.arm !== 'candidate' && raw.arm !== 'baseline')
+        ) {
+          throw Object.assign(
+            new Error('Task evalTrial must carry non-empty evalRunId, caseId, positive integer attempt, and optional arm ("candidate" | "baseline").'),
+            { code: CODE_INVALID_TASK_INPUT }
+          );
+        }
+        evalTrial = {
+          evalRunId: raw.evalRunId.trim(),
+          caseId: raw.caseId.trim(),
+          attempt: raw.attempt,
+          ...(raw.arm !== undefined ? { arm: raw.arm } : {}),
+        };
+      }
       return {
         ...(workerRole !== undefined ? { workerRole } : {}),
         ...(procedureInput !== undefined ? { procedureInput } : {}),
+        ...(evalTrial !== undefined ? { evalTrial } : {}),
       };
     };
     let registeredExecutor: TaskExecutorFn | undefined;
@@ -437,6 +473,7 @@ export const tasksKit: KitDefinition = {
         ...(updated.goalId !== undefined ? { goalId: updated.goalId } : {}),
         ...(updated.scopeId !== undefined ? { scopeId: updated.scopeId } : {}),
         ...(updated.workerRole !== undefined ? { workerRole: updated.workerRole } : {}),
+        ...(updated.evalTrial !== undefined ? { evalRunId: updated.evalTrial.evalRunId } : {}),
       };
       await store.commit({
         writes,
@@ -481,6 +518,14 @@ export const tasksKit: KitDefinition = {
           ),
           { code: TASK_ACTOR_MISMATCH }
         );
+      }
+
+      // Live sandbox evaluation trials may only execute in workspaces at or below level `draft`.
+      if (task.evalTrial !== undefined && compareWorkspaceLevel(handles.deployment.level, 'draft') > 0) {
+        return applyTransition(ctx, taskId, 'failed', {
+          haltCode: CODE_EVAL_TRIAL_LEVEL_DENIED,
+          haltReason: `Evaluation trial task "${taskId}" cannot run in a "${handles.deployment.level}" workspace (maximum allowed level is "draft").`,
+        });
       }
 
       // Resume existing in-flight run from its persisted checkpoint if present (v5-29)
@@ -584,6 +629,7 @@ export const tasksKit: KitDefinition = {
                       ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
                       ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
                       ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
+                      ...(task.evalTrial !== undefined ? { evalRunId: task.evalTrial.evalRunId } : {}),
                     } satisfies TaskChangedPayload,
                   },
                 ],
@@ -616,6 +662,7 @@ export const tasksKit: KitDefinition = {
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
           ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
+          ...(task.evalTrial !== undefined ? { evalRunId: task.evalTrial.evalRunId } : {}),
         };
         await store.commit({
           writes: [
@@ -661,7 +708,21 @@ export const tasksKit: KitDefinition = {
       },
 
       async createTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<TaskRecord> {
-        const { workerRole, procedureInput } = checkedCreateInput(input);
+        const checked = checkedCreateInput(input);
+        let workerRole = checked.workerRole;
+        const procedureInput = checked.procedureInput;
+        let evalTrial = checked.evalTrial;
+        // Children created inside a live trial inherit the parent's trial marker (and trial role
+        // when none was explicitly requested) so every sub-task stays marked and routed at `draft`.
+        if (evalTrial === undefined && ctx.taskId !== undefined) {
+          const parentDoc = await handles.storeFor(ctx).get<TaskRecord>('tasks', ctx.taskId);
+          if (parentDoc?.data.evalTrial !== undefined) {
+            evalTrial = parentDoc.data.evalTrial;
+            if (workerRole === undefined && parentDoc.data.workerRole !== undefined) {
+              workerRole = parentDoc.data.workerRole;
+            }
+          }
+        }
         const agentDefId = input.agentDefId?.trim();
         const nowIso = ctx.nowIso();
         const id = input.id ?? ctx.nextId('task');
@@ -678,9 +739,11 @@ export const tasksKit: KitDefinition = {
           ...(procedureInput !== undefined ? { procedureInput } : {}),
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
-          ...(ctx.sessionId !== undefined ? { sessionId: ctx.sessionId } : {}),
+          // A trial belongs to no person's session, so session summaries never count it.
+          ...(ctx.sessionId !== undefined && evalTrial === undefined ? { sessionId: ctx.sessionId } : {}),
           ...(ctx.capture !== undefined && ctx.capture !== 'content' ? { capture: ctx.capture } : {}),
           ...(ctx.mode !== undefined && ctx.mode !== 'live' ? { mode: ctx.mode } : {}),
+          ...(evalTrial !== undefined ? { evalTrial } : {}),
           createdAt: nowIso,
           updatedAt: nowIso,
         };
@@ -691,6 +754,7 @@ export const tasksKit: KitDefinition = {
           ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
           ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
           ...(task.workerRole !== undefined ? { workerRole: task.workerRole } : {}),
+          ...(task.evalTrial !== undefined ? { evalRunId: task.evalTrial.evalRunId } : {}),
         };
         await handles.storeFor(ctx).commit({
           writes: [
