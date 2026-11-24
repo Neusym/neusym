@@ -321,12 +321,123 @@ export default {
     'utf8'
   );
 
+  // Phase 3 fixture: external npm-packaged Domain Pack + pure-YAML workspace + packaged CLI binary.
+  const consumerDomainPackDir = join(workDir, 'node_modules', '@consumer', 'pack-legal');
+  mkdirSync(join(consumerDomainPackDir, 'rules'), { recursive: true });
+  mkdirSync(join(consumerDomainPackDir, 'agents'), { recursive: true });
+  writeFileSync(
+    join(consumerDomainPackDir, 'package.json'),
+    JSON.stringify(
+      {
+        name: '@consumer/pack-legal',
+        version: '1.0.0',
+        type: 'module',
+        exports: { './pack.yaml': './pack.yaml' },
+      },
+      null,
+      2
+    ) + '\n',
+    'utf8'
+  );
+  writeFileSync(
+    join(consumerDomainPackDir, 'pack.yaml'),
+    `id: consumer-legal-pack
+version: 1.0.0
+minLevel: review
+needsPorts:
+  - tools@1
+  - executor@1
+connectors: {}
+domain:
+  ruleFiles:
+    - ./rules/controls.yaml
+  seeds:
+    agentDefFiles:
+      - ./agents/counsel.md
+`,
+    'utf8'
+  );
+  writeFileSync(
+    join(consumerDomainPackDir, 'rules', 'controls.yaml'),
+    `id: legal-controls
+domain: law
+rules:
+  - id: cap-review
+    point: action.authorize
+    decision: require_approval
+    code: LEGAL_PARTNER_REQUIRED
+    reason: Contracts >= $50,000 require partner sign-off.
+    when:
+      argGte:
+        contract.valueUsd: 50000
+`,
+    'utf8'
+  );
+  writeFileSync(
+    join(consumerDomainPackDir, 'agents', 'counsel.md'),
+    `---
+name: counsel
+maxSteps: 4
+activate: true
+---
+Review commercial agreements concisely and cite clauses.
+`,
+    'utf8'
+  );
+
+  const legalYamlWsDir = join(workDir, 'workspaces', 'legal-yaml');
+  mkdirSync(join(legalYamlWsDir, 'skills'), { recursive: true });
+  writeFileSync(
+    join(legalYamlWsDir, 'skills', 'local-note.md'),
+    `---
+id: nda-local
+triggers:
+  - nda
+---
+Verify mutual confidentiality and governing law.
+`,
+    'utf8'
+  );
+  writeFileSync(
+    join(legalYamlWsDir, 'turns.yaml'),
+    `- text: "Clean-room YAML legal review passed."
+`,
+    'utf8'
+  );
+  writeFileSync(
+    join(legalYamlWsDir, 'workspace.yaml'),
+    `level: review
+profile: test
+packs:
+  - "@consumer/pack-legal@1.0.0"
+kits:
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-injection-guard@0.1.0"
+  - "@nsym/kit-tasks@0.1.0"
+  - "@nsym/kit-budget@0.1.0"
+  - "@nsym/kit-secrets@0.1.0"
+  - "@nsym/kit-harness@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@nsym/kit-rules@0.1.0"
+  - "@nsym/kit-skills@0.1.0"
+grants:
+  systemStore:
+    - tenancy
+domain:
+  skillFiles:
+    - ./skills/local-note.md
+`,
+    'utf8'
+  );
+
   const mergedLockPath = join(workDir, 'merged-digests.json');
 
   writeFileSync(
     join(workDir, 'run.mjs'),
     `import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { TASKS_PORT } from '@nsym/contract-tasks';
 import { TOOLS_PORT } from '@nsym/contract-tools';
@@ -346,6 +457,8 @@ import { openServerWorkspace } from '@nsym/server';
 
 const wsDir = ${JSON.stringify(wsDir)};
 const consumerWsDir = ${JSON.stringify(consumerWsDir)};
+const legalYamlWsDir = ${JSON.stringify(legalYamlWsDir)};
+const workRoot = ${JSON.stringify(workDir)};
 const mergedLockPath = ${JSON.stringify(mergedLockPath)};
 const externalEngines = ${JSON.stringify(externalInstalled)};
 const lock = readPackageDigestLock(${JSON.stringify(digestsPath)});
@@ -455,6 +568,58 @@ try {
   console.log('PASS smoke-consumer: booted consumer engine, connector, and pack under merged digest lock (' + done.output + ')');
 } finally {
   await consumerWs.close();
+}
+
+// Phase 3: pure-YAML workspace + npm-packaged Domain Pack + packaged CLI binary + domainFiles tamper check + real MCP engines.
+const nsymBin = join(workRoot, 'node_modules', '@nsym', 'cli', 'dist', 'src', 'index.js');
+execFileSync(process.execPath, [nsymBin, 'plan', legalYamlWsDir], { cwd: workRoot, stdio: 'pipe' });
+execFileSync(process.execPath, [nsymBin, 'lock', legalYamlWsDir, '--write'], { cwd: workRoot, stdio: 'pipe' });
+const legalLockPath = join(legalYamlWsDir, 'nsym.lock.json');
+const legalLock = JSON.parse(readFileSync(legalLockPath, 'utf8'));
+assert.ok(legalLock.packages['@consumer/pack-legal@1.0.0'], 'npm Domain Pack missing from nsym.lock.json');
+assert.ok(legalLock.domainFiles?.['skills/local-note.md'], 'local domain skill missing from nsym.lock.json domainFiles');
+
+const cliRunOut = execFileSync(
+  process.execPath,
+  [
+    nsymBin,
+    'run',
+    legalYamlWsDir,
+    'Review this NDA',
+    '--agent-def',
+    'counsel@v1',
+    '--model-turns',
+    join(legalYamlWsDir, 'turns.yaml'),
+    '--json',
+  ],
+  {
+    cwd: workRoot,
+    env: { ...process.env, NSYM_PACKAGE_LOCK: legalLockPath },
+    encoding: 'utf8',
+  }
+);
+const cliRunParsed = JSON.parse(cliRunOut);
+assert.equal(cliRunParsed.task?.status, 'completed');
+assert.equal(cliRunParsed.task?.agentDefId, 'counsel@v1');
+assert.equal(cliRunParsed.task?.output, 'Clean-room YAML legal review passed.');
+
+// Tampering with a locked local domain skill fails closed under NSYM_PACKAGE_LOCK.
+writeFileSync(join(legalYamlWsDir, 'skills', 'local-note.md'), '---\\nid: nda-local\\n---\\nTAMPERED\\n', 'utf8');
+assert.throws(
+  () =>
+    execFileSync(process.execPath, [nsymBin, 'plan', legalYamlWsDir], {
+      cwd: workRoot,
+      env: { ...process.env, NSYM_PACKAGE_LOCK: legalLockPath },
+      stdio: 'pipe',
+    }),
+  /Digest mismatch for domain asset/i
+);
+console.log('PASS smoke-consumer: verified npm-packaged YAML Domain Pack, nsym CLI binary, and domainFiles digest lock');
+
+for (const mcpDriver of ['@nsym/engine-mcp-transport-stdio', '@nsym/engine-mcp-transport-http']) {
+  const def = await loadEngineDefinition(mcpDriver, wsDir, [], { verifyPackage, verifiedContracts });
+  assert.equal(typeof def.create, 'function');
+  console.log('PASS smoke-consumer: verified and imported ' + mcpDriver + ' (' + def.manifest.id + ')');
 }
 
 // Engines with external npm dependencies need a database or an API key to start, so they are
