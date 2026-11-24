@@ -1,6 +1,7 @@
 import {
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
+  CODE_EVENT_TIMESTAMP_IN_FUTURE,
   INTAKE_CONTRACT,
   INTAKE_EVENTS,
   INTAKE_POINTS,
@@ -85,6 +86,8 @@ export const intakeKit: KitDefinition = {
   },
   create(handles, config) {
     const requireTrustedProducer = config.requireTrustedProducer as boolean;
+    /** contract review #9: how far ahead of this receiver a producer's event timestamp may be. */
+    const maxEventClockSkewMs = ((config.maxEventClockSkewSeconds as number | undefined) ?? 300) * 1000;
     const rawTrustedContextProducers = config.trustedContextProducers as readonly string[];
     for (const producer of rawTrustedContextProducers) {
       if (producer.startsWith(EVENT_TRIGGER_SOURCE_PREFIX)) {
@@ -201,11 +204,13 @@ export const intakeKit: KitDefinition = {
           !isNonEmptyString(trigger.eventId) ||
           typeof trigger.prompt !== 'string' ||
           (trigger.eventTimestampMs !== undefined && !Number.isFinite(trigger.eventTimestampMs)) ||
+          // contract review #1: a blank goal id would stand in for the task's own budget scope.
+          (trigger.goalId !== undefined && (typeof trigger.goalId !== 'string' || trigger.goalId.trim().length === 0)) ||
           contextItemsInvalid
         ) {
           return reject(
             'MALFORMED_TRIGGER',
-            'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, and contextItems as a list of objects if any.'
+            'Trigger must carry a non-empty source and eventId, a prompt, a numeric eventTimestampMs if any, a non-blank goalId if any, and contextItems as a list of objects if any.'
           );
         }
 
@@ -254,17 +259,26 @@ export const intakeKit: KitDefinition = {
           return deduplicated(existing.data);
         }
 
-        // 4. Stale out-of-order event check for the same intentKey (v5-06)
+        // contract review #9: a timestamp far ahead of this receiver, once accepted, would mark
+        // every later event of its intent stale. Ordinary clock skew is allowed.
+        if (trigger.eventTimestampMs !== undefined && trigger.eventTimestampMs > nowMs + maxEventClockSkewMs) {
+          return reject(
+            CODE_EVENT_TIMESTAMP_IN_FUTURE,
+            `Event timestamp ${trigger.eventTimestampMs} is more than ${maxEventClockSkewMs} ms ahead of the receiver.`
+          );
+        }
+
+        // 4. Stale out-of-order event check for the same intentKey (v5-06). contract review #9: only
+        //    against the same producer's events, whose timestamps come from the same clock.
         const intentKey = trigger.intentKey ?? `${trigger.source}:${trigger.eventId}`;
         if (trigger.intentKey) {
           const intentDocs = await store.query<StoredIntakeRecord>('intake_records', {
             index: 'by_intent',
             values: [trigger.intentKey],
           });
-          const newest = intentDocs.reduce(
-            (max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max),
-            -Infinity
-          );
+          const newest = intentDocs
+            .filter((d) => d.data.source === trigger.source)
+            .reduce((max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max), -Infinity);
           if (eventTs < newest) {
             return reject(
               'STALE_EVENT',

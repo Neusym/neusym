@@ -67,6 +67,11 @@
         },
         "default": []
       },
+      "maxEventClockSkewSeconds": {
+        "type": "integer",
+        "minimum": 0,
+        "default": 300
+      },
       "triggers": {
         "description": "Event triggers: each rule admits a task when a live event of type `on` matching every `where` path is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}); the payload reaches the task as a tainted context item.",
         "type": "array",
