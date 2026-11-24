@@ -38,6 +38,9 @@ export function createCliNotifierEngine(options: CliNotifierOptions = {}): Notif
     async notify(input: NoticeInput): Promise<NoticeRecord> {
       assertNoticeTenantId(input?.tenantId, 'notify');
       const id = input.id?.trim() || nextId();
+      // An id the tenant already has names that notice: a retry changes nothing.
+      const existing = inboxOf(input.tenantId).get(id);
+      if (existing) return existing;
       const record: NoticeRecord = {
         id,
         tenantId: input.tenantId,
