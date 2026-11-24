@@ -249,6 +249,9 @@ export function buildPlannerContractCases(
           assert.ok(afterTimer.activeTaskId);
           assert.notEqual(afterTimer.activeTaskId, firstTaskId);
           assert.equal(afterTimer.nextTimerId, undefined);
+          // contract review #19: a check a timer started acts for the actor who set the plan up, so
+          // revoking that actor's scopes stops their plan's later checks too.
+          assert.equal((await tasks.getTask(ctx, afterTimer.activeTaskId!))?.actorId, ctx.actorId);
         }),
     },
     {
