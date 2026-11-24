@@ -101,6 +101,67 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
     }
   });
 
+  it('a result a person settles through reconcileOperation is stored and replayed untrusted, whatever it claims', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'person-1', taskId: 'task-1', runId: 'run-1' });
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const call = (opKey: string, args: Record<string, unknown>, inner: () => Promise<ActionExecuteOutput>) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args, opKey },
+          inner
+        );
+      const timeout = async (): Promise<ActionExecuteOutput> => {
+        throw new Error('upstream timeout');
+      };
+      const neverRuns = async (): Promise<ActionExecuteOutput> => {
+        throw new Error('the connector must not run again');
+      };
+
+      // An envelope claiming `untrusted: false` keeps its data but is stored untrusted.
+      await assert.rejects(call('op-env', { n: 1 }, timeout));
+      const env = await operations.reconcileOperation(ctx, 'op-env', {
+        status: 'CONFIRMED',
+        result: { data: { verdict: 'pass' }, untrusted: false, wait: { kind: 'signal', ref: 'x' } },
+      });
+      assert.deepEqual(env.result, { data: { verdict: 'pass' }, untrusted: true });
+      assert.equal(typeof env.reconciledAt, 'string');
+      assert.deepEqual((await operations.getByOpKey(ctx, 'op-env'))?.result, { data: { verdict: 'pass' }, untrusted: true });
+      // A retry under the same opKey replays the settled result, untrusted, without running the connector.
+      const replay = await call('op-env', { n: 1 }, neverRuns);
+      assert.equal(replay.untrusted, true);
+      assert.deepEqual(replay.data, { verdict: 'pass' });
+
+      // A plain object becomes the data of an untrusted envelope, so it replays as a well-formed result.
+      await assert.rejects(call('op-plain', { n: 2 }, timeout));
+      const plain = await operations.reconcileOperation(ctx, 'op-plain', {
+        status: 'CONFIRMED',
+        result: { receiptId: 'rcpt-9', untrusted: false },
+      });
+      assert.deepEqual(plain.result, { data: { receiptId: 'rcpt-9', untrusted: false }, untrusted: true });
+      const plainReplay = await call('op-plain', { n: 2 }, neverRuns);
+      assert.equal(plainReplay.untrusted, true);
+      assert.deepEqual(plainReplay.data, { receiptId: 'rcpt-9', untrusted: false });
+
+      // CONFIRMED with no result: the stand-in result is untrusted too.
+      await assert.rejects(call('op-none', { n: 3 }, timeout));
+      const none = await operations.reconcileOperation(ctx, 'op-none', { status: 'CONFIRMED' });
+      assert.deepEqual(none.result, { data: { reconciled: true, opKey: 'op-none' }, untrusted: true });
+      assert.equal((await call('op-none', { n: 3 }, neverRuns)).untrusted, true);
+
+      // A tool's own confirmed result is untouched: it is the gateway's to judge, not reconcile's.
+      const own = await call('op-own', { n: 4 }, async () => ({ untrusted: false, data: { receipt: 'rcpt-own' } }));
+      assert.equal(own.untrusted, false);
+      const ownRecord = await operations.getByOpKey(ctx, 'op-own');
+      assert.equal(ownRecord?.reconciledAt, undefined);
+      assert.equal((await call('op-own', { n: 4 }, neverRuns)).untrusted, false);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('deduplicates repeated opKey across runs, rejects param changes, blocks restore writes, and gates completion on UNKNOWN', async () => {
     const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
     try {

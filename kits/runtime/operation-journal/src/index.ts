@@ -56,6 +56,39 @@ function isWriteEffect(effect: ActionAuthorizeInput['effect']): boolean {
   return effect === 'execute' || effect === 'commit';
 }
 
+const ACTION_OUTPUT_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['data', 'untrusted', 'fetchedAtMs', 'wait']);
+
+/** A record `reconcileOperation` settled; older ones carry only `reconciledBy` or `reconciledNote`. */
+function wasReconciled(op: OperationRecord): boolean {
+  return op.reconciledAt !== undefined || op.reconciledBy !== undefined || op.reconciledNote !== undefined;
+}
+
+/**
+ * The stored form of a result a person settled through `reconcileOperation`: an action-output
+ * envelope with `untrusted: true`. A person's account of an outcome is not a tool output the
+ * gateway judged, so the `untrusted` it carries is overridden; honouring `untrusted: false` would
+ * let a reconcile mint trusted evidence that completion checks on trusted artifacts accept. An
+ * envelope keeps its `data` (and `fetchedAtMs`); any other object becomes the `data` whole, so a
+ * retry replays a well-formed tool result. A `wait` is dropped: a settled operation awaits nothing.
+ */
+function untrustedReconciledResult(
+  result: Readonly<Record<string, unknown>> | undefined,
+  opKey: string
+): Readonly<Record<string, unknown>> {
+  if (result === undefined) return { data: { reconciled: true, opKey }, untrusted: true };
+  const data = result.data;
+  const isEnvelope =
+    Object.hasOwn(result, 'data') &&
+    data !== null &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    Object.keys(result).every((k) => ACTION_OUTPUT_ENVELOPE_KEYS.has(k));
+  if (!isEnvelope) return { data: { ...result }, untrusted: true };
+  const fetchedAtMs =
+    typeof result.fetchedAtMs === 'number' && Number.isFinite(result.fetchedAtMs) ? result.fetchedAtMs : undefined;
+  return { data, untrusted: true, ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}) };
+}
+
 export const operationJournalKit: KitDefinition = {
   manifest: OPERATION_JOURNAL_KIT,
   contracts: {
@@ -113,14 +146,14 @@ export const operationJournalKit: KitDefinition = {
         }
         const store = handles.storeFor(ctx);
         const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const redactedResult =
+          input.result !== undefined && secrets
+            ? (secrets.redactValue(ctx, input.result) as Readonly<Record<string, unknown>>)
+            : input.result;
         const safeResult =
-          input.result !== undefined
-            ? secrets
-              ? (secrets.redactValue(ctx, input.result) as Readonly<Record<string, unknown>>)
-              : input.result
-            : input.status === 'CONFIRMED'
-              ? ({ untrusted: false, data: { reconciled: true, opKey } } as Readonly<Record<string, unknown>>)
-              : undefined;
+          redactedResult !== undefined || input.status === 'CONFIRMED'
+            ? untrustedReconciledResult(redactedResult, opKey)
+            : undefined;
         const safeErrorMessage =
           input.errorMessage !== undefined
             ? secrets
@@ -143,6 +176,7 @@ export const operationJournalKit: KitDefinition = {
               { code: 'OPERATION_ALREADY_TERMINAL' }
             );
           }
+          const now = ctx.nowIso();
           const updated: OperationRecord = {
             ...existing.data,
             status: input.status,
@@ -151,7 +185,8 @@ export const operationJournalKit: KitDefinition = {
             ...(safeErrorMessage !== undefined ? { errorMessage: safeErrorMessage } : {}),
             ...(ctx.actorId !== undefined ? { reconciledBy: ctx.actorId } : {}),
             ...(safeNote !== undefined ? { reconciledNote: safeNote } : {}),
-            updatedAt: ctx.nowIso(),
+            reconciledAt: now,
+            updatedAt: now,
           };
           const payload: OperationChangedPayload = {
             opKey: updated.opKey,
@@ -205,7 +240,12 @@ export const operationJournalKit: KitDefinition = {
         );
       }
       if (existing.status === 'CONFIRMED') {
-        return (existing.result ?? { untrusted: false, data: { reconciled: true, opKey: existing.opKey } }) as unknown as ActionExecuteOutput;
+        // A settled record replays untrusted, including one stored before reconcile marked it so.
+        if (wasReconciled(existing)) {
+          return untrustedReconciledResult(existing.result, existing.opKey) as unknown as ActionExecuteOutput;
+        }
+        return (existing.result ??
+          untrustedReconciledResult(undefined, existing.opKey)) as unknown as ActionExecuteOutput;
       }
       if (existing.status === 'REJECTED') {
         throw Object.assign(
