@@ -3,7 +3,7 @@
   "kind": "kit",
   "rules": [],
   "hasContractSuite": true,
-  "description": "Task & run state machine, checkpoints, dependencies, and wait/signal wakeups.",
+  "description": "Task & run state machine, checkpoints, and wait/signal wakeups.",
   "capabilities": [],
   "points": [
     {
