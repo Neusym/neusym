@@ -63,6 +63,8 @@ export interface ServerWorkspace {
   readonly clock: Clock;
   readonly ids: IdGenerator;
   readonly identityDriver?: string;
+  /** Roles named by the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles` (for queue depths). */
+  readonly queueRoles: readonly string[];
   close(): Promise<void>;
 }
 
@@ -169,12 +171,19 @@ export async function openServerWorkspace(
   }
 
   const identityDriver = ws.bindingOverrides?.identity?.driver ?? profile.bindings.identity?.driver;
+  const roleNames = (value: unknown): string[] =>
+    Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string' && v !== '*') : [];
+  const kitConfigs = (ws.kitConfigs ?? {}) as Readonly<Record<string, Readonly<Record<string, unknown>> | undefined>>;
+  const queueRoles = [
+    ...new Set([...roleNames(kitConfigs['worker-pool']?.allowedRoles), ...roleNames(kitConfigs.tasks?.allowedCreateRoles)]),
+  ];
 
   return {
     kernel,
     level: ws.level,
     clock,
     ids,
+    queueRoles,
     ...(identityDriver !== undefined ? { identityDriver } : {}),
     close: () => kernel.stop(),
   };

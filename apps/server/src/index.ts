@@ -174,6 +174,7 @@ async function main(): Promise<void> {
     tokens,
     clock: ws.clock,
     ids: ws.ids,
+    queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
     ...(watch
       ? {

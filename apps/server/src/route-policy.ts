@@ -10,6 +10,7 @@ export interface ServerRoutePolicy {
     | 'tasks.get'
     | 'tasks.run'
     | 'workers.run_pending'
+    | 'workers.queues'
     | 'approvals.list'
     | 'approvals.get'
     | 'approvals.target_state'
@@ -104,6 +105,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator'],
     access: 'write',
     port: 'workers@1',
+  },
+  {
+    id: 'workers.queues',
+    method: 'GET',
+    segments: ['workers', 'queues'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'queue@1',
   },
   {
     id: 'approvals.list',
@@ -600,6 +610,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_TASK',
   'INVALID_URL',
   'INVALID_WEBHOOK_EVENT_ID',
+  'INVALID_WORKER_ROLE',
   'MEMORY_CLAIM_NOT_FOUND',
   'MISSING_EVENT_ID',
   'NOT_FOUND',

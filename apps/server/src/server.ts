@@ -54,10 +54,11 @@ import {
   type ReleasesPort,
 } from '@nsym/contract-releases';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
+import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
+import { readTaskQueueDepths, WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import {
   WORKSPACE_UI_PORT,
   type WorkspaceTaskTreeNode,
@@ -163,6 +164,11 @@ export interface OperatorServerOptions {
   readonly eventStreamKeepAliveMs?: number;
   /** Maximum time an SSE stream may stall waiting for `drain` before its socket is destroyed (default: 30_000). */
   readonly eventStreamDrainTimeoutMs?: number;
+  /**
+   * Roles whose task queues `GET /workers/queues` always reports, besides the plain queue and each
+   * `?role=` (the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles`).
+   */
+  readonly queueRoles?: readonly string[];
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
@@ -1228,6 +1234,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           ...(limitRaw && /^\d+$/.test(limitRaw) ? { limit: Number(limitRaw) } : {}),
         });
         sendJson(res, 200, { entries });
+        return;
+      }
+
+      case 'workers.queues': {
+        // Per-role queues (plan Step 1.3): a task whose role no workspace serves waits on its queue
+        // for good. The depths are the caller's tenant's only.
+        const queue = kernel.getPort<QueueEngine>(QUEUE_PORT);
+        if (!queue) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${QUEUE_PORT}" is not loaded.`);
+        const asked = parsedUrl.searchParams.getAll('role');
+        const bad = asked.find((role) => !WORKER_ROLE_RE.test(role));
+        if (bad !== undefined) {
+          throw new HttpError(400, 'INVALID_WORKER_ROLE', `Role ${JSON.stringify(bad)} must match ${WORKER_ROLE_RE.source}.`);
+        }
+        const queues = await readTaskQueueDepths(queue, principal.tenantId, [...(options.queueRoles ?? []), ...asked]);
+        sendJson(res, 200, { tenantId: principal.tenantId, queues });
         return;
       }
 

@@ -14,6 +14,7 @@ Operator HTTP server entrypoint for Neusym workspaces (implemented in **M4 · Le
 - `GET /approvals` · `GET /approvals/:id` · `POST /approvals/:id/decide` — human approval inbox and decision API (`403` on self-approval or insufficient role, `409` on stale/expired/target-state-changed approvals)
 - `GET /operations` · `POST /operations/:opKey/reconcile` — external operation inspection & reconciliation
 - `GET /audit` · `GET /audit/verify[?anchor=<seq>:<hash>]` · `GET /audit/anchor` — hash-chained audit ledger queries, chain verification, and the chain head as an anchor to keep outside the store (verification checks anchors given back)
+- `GET /workers/queues[?role=<role>]...` — operator-only depth (ready, leased, dead jobs) of the caller tenant's task queues: the plain `tasks` queue and each role queue the workspace's `worker-pool` `allowedRoles` and `tasks` `allowedCreateRoles` name, plus each `?role=` (`400 INVALID_WORKER_ROLE` for a malformed one). A task whose role no workspace serves waits on its queue for good; a `ready` count that only grows shows it
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Nsym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Nsym-Timestamp`), replay-checked (`X-Nsym-Event-Id`) trigger intake receiver
 
 ## M4 routes: error codes

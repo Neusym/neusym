@@ -38,6 +38,7 @@
     "@nsym/contract-secrets": "^0.1.0",
     "@nsym/contract-supply-chain": "^0.1.0",
     "@nsym/contract-timers": "^0.1.0",
+    "@nsym/contract-queue": "^0.1.0",
     "@nsym/contract-workers": "^0.1.0",
     "@nsym/contract-workspace-ui": "^0.1.0"
   },
