@@ -211,7 +211,9 @@ export const workspaceUiKit: KitDefinition = {
         const loadAuditStatus = async (): Promise<WorkspaceAuditStatus | undefined> => {
           if (!auditPort) return undefined;
           if (!verifyAudit) {
-            const latestAnchor = await auditPort.getAnchor(ctx);
+            const latestAnchor = auditPort.getHead
+              ? await auditPort.getHead(ctx)
+              : await auditPort.getAnchor(ctx);
             return {
               entryCount: latestAnchor?.seq ?? 0,
               verified: false,
@@ -220,7 +222,11 @@ export const workspaceUiKit: KitDefinition = {
           }
           const verification = await auditPort.verifyChain(ctx);
           const latestAnchor =
-            verification.valid && verification.count > 0 ? await auditPort.getAnchor(ctx) : undefined;
+            verification.valid && verification.count > 0
+              ? auditPort.getHead
+                ? await auditPort.getHead(ctx)
+                : await auditPort.getAnchor(ctx)
+              : undefined;
           return {
             entryCount: verification.count,
             verified: true,

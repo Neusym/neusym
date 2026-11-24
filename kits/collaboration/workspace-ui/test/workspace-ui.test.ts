@@ -461,4 +461,57 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('uses O(1) audit.getHead by default and verifies the chain only once when verifyAudit is true', async () => {
+    let headCalls = 0;
+    let anchorCalls = 0;
+    let verifyCalls = 0;
+    const stubAudit: AuditPort = {
+      async listEntries() {
+        return [];
+      },
+      async getEntry() {
+        return undefined;
+      },
+      async verifyChain() {
+        verifyCalls++;
+        return { valid: true, count: 42 };
+      },
+      async getAnchor() {
+        anchorCalls++;
+        throw new Error('getAnchor must not be called when getHead is provided');
+      },
+      async getHead(ctx) {
+        headCalls++;
+        return { tenantId: ctx.tenantId, seq: 42, hash: 'h42' };
+      },
+    };
+    const h = await bootKitInIsolation(workspaceUiKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: {
+        [TASKS_PORT]: stubTasks({ tasks: [], runs: [] }),
+        [AUDIT_PORT]: stubAudit,
+      },
+      extraContracts: { events: [...TASKS_EVENTS] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+
+      const fastSnap = await ui.getWorkspaceSnapshot(ctx);
+      assert.equal(fastSnap.audit?.verified, false);
+      assert.equal(fastSnap.audit?.entryCount, 42);
+      assert.equal(fastSnap.audit?.latestAnchor?.hash, 'h42');
+      assert.deepEqual([headCalls, verifyCalls, anchorCalls], [1, 0, 0]);
+
+      const verifiedSnap = await ui.getWorkspaceSnapshot(ctx, { verifyAudit: true });
+      assert.equal(verifiedSnap.audit?.verified, true);
+      assert.equal(verifiedSnap.audit?.chainValid, true);
+      assert.equal(verifiedSnap.audit?.latestAnchor?.seq, 42);
+      assert.deepEqual([headCalls, verifyCalls, anchorCalls], [2, 1, 0]);
+    } finally {
+      await h.stop();
+    }
+  });
 });
