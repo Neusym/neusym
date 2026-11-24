@@ -279,9 +279,11 @@ export const memoryKit: KitDefinition = {
           };
         }
 
-        if (recalled.length > 0) {
+        // A claim derived from an unverified claim echoes it as much as one recalling it does.
+        const cited = [...new Set([...recalled, ...derivedFrom])];
+        if (cited.length > 0) {
           const incomingHash = sha256Hex(stableJson(input.content));
-          for (const recalledId of recalled) {
+          for (const recalledId of cited) {
             const recalledDoc = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, recalledId);
             if (
               recalledDoc &&
