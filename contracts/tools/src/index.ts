@@ -111,6 +111,21 @@ export interface ToolDefinition {
   readonly dataContract?: ToolDataContract;
   readonly credentialTarget?: string;
   execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
+  /**
+   * Reads, without changing anything, the current state of what a call with `args` would change
+   * (the invoice it would pay, the record it would overwrite). Commit tools that can read it should:
+   * the gateway binds the approval it opens to that state's digest and reads it again before the
+   * approved call runs, so a call whose target changed after a person approved it asks again
+   * instead of acting on what nobody saw. Only called in live work.
+   */
+  readTargetState?(args: Record<string, unknown>, env: ToolInvokeEnv): unknown;
+}
+
+/** A tool's target state as read now, and its digest (`ActionProposal.targetStateHash`). */
+export interface TargetStateReading {
+  /** The state, with leased secret values redacted for display. */
+  readonly state: unknown;
+  readonly hash: string;
 }
 
 /**
@@ -118,7 +133,10 @@ export interface ToolDefinition {
  * through `invoke`, so argument checks, the level ceiling, `action.authorize`, `action.execute`
  * intercepts, data-contract checks and secret redaction can never be skipped.
  */
-export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute'>>;
+export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTargetState'>> & {
+  /** The tool can read its target's state (`readTargetState`), and its approvals are bound to it. */
+  readonly bindsTargetState?: boolean;
+};
 
 export interface ToolInvocationRequest {
   toolName: string;
@@ -200,6 +218,12 @@ export interface ToolsPort {
   /** @platformScope Reads the platform-wide tool registry, which holds no tenant data. */
   getTool(name: string): ToolDescriptor | undefined;
   invoke(ctx: RuntimeContext, request: ToolInvocationRequest): Promise<ToolInvocationResult>;
+  /**
+   * The current state of what a commit tool's call with `args` would change, so the person deciding
+   * its approval can see it and present its `hash` (`currentTargetStateHash`). Undefined when the
+   * tool cannot read its target. Optional, so providers without target reads keep compiling.
+   */
+  readTargetState?(ctx: RuntimeContext, toolName: string, args: Record<string, unknown>): Promise<TargetStateReading | undefined>;
 }
 
 export interface ToolsContractFixture {
