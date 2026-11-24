@@ -405,6 +405,65 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
     }
   });
 
+  it('binds an approval to the state its payment would act on, and asks again when that state changed', async () => {
+    const h = await bootCommitWorkspace();
+    try {
+      const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-9' });
+      const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      // The invoice the payment settles: what a person approving the payment is shown.
+      const invoice = { id: 'INV-9', vendor: 'acme', amount: 640, bankAccount: 'DE00 1111' };
+      let payments = 0;
+      tools.registerTool({
+        name: 'bank.pay_invoice',
+        description: 'Pay an invoice',
+        effect: 'commit',
+        inputSchema: {
+          type: 'object',
+          required: ['invoiceId'],
+          additionalProperties: false,
+          properties: { invoiceId: { type: 'string', minLength: 1 } },
+        },
+        readTargetState: () => ({ ...invoice }),
+        execute: () => {
+          payments++;
+          return { untrusted: false, data: { paid: invoice.amount, to: invoice.bankAccount } };
+        },
+      });
+      assert.equal(tools.getTool('bank.pay_invoice')?.bindsTargetState, true);
+      const call = { toolName: 'bank.pay_invoice', args: { invoiceId: 'INV-9' } };
+
+      // The request is bound to the invoice as the agent found it, and a person can see that state.
+      const first = await tools.invoke(agentCtx, call);
+      assert.equal(first.status, 'require_approval');
+      const requested = (await approvals.getApproval(agentCtx, first.wait!.ref))!;
+      const seen = (await tools.readTargetState!(approverCtx, 'bank.pay_invoice', call.args))!;
+      assert.deepEqual(seen.state, invoice);
+      assert.equal(requested.targetStateHash, seen.hash);
+      await approvals.decideApproval(approverCtx, requested.id, { decision: 'approved', currentTargetStateHash: seen.hash });
+
+      // Before the payment runs, someone changes the invoice's bank account.
+      invoice.bankAccount = 'XX99 6666';
+      const changed = await tools.invoke(agentCtx, call);
+      assert.equal(changed.status, 'require_approval');
+      assert.equal(payments, 0, 'the approval was for another account: nothing is paid');
+      // The old approval cannot apply any more; the new request shows the state as it now is.
+      assert.equal((await approvals.getApproval(agentCtx, requested.id))?.status, 'stale');
+      const second = (await approvals.getApproval(agentCtx, changed.wait!.ref))!;
+      assert.notEqual(second.id, requested.id);
+      const now = (await tools.readTargetState!(approverCtx, 'bank.pay_invoice', call.args))!;
+      assert.equal(second.targetStateHash, now.hash);
+
+      // Approved for the state as it is now, the payment runs once.
+      await approvals.decideApproval(approverCtx, second.id, { decision: 'approved', currentTargetStateHash: now.hash });
+      assert.equal((await tools.invoke(agentCtx, call)).status, 'ok');
+      assert.equal(payments, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('opens one approval request for a commit that needs one, tells the inbox once, and opens none for a replay', async () => {
     const h = await bootCommitWorkspace();
     try {
