@@ -23,8 +23,8 @@ const SCALE_MULTIPLIERS: Readonly<Record<string, number>> = {
  */
 export function extractNumericClaims(text: string): ExtractedNumber[] {
   const results: ExtractedNumber[] = [];
-  // Matches optional `-` and `$`, digits with optional comma groups and decimals, optional K/M/B or `%`.
-  const pattern = /(?<![A-Za-z0-9_])(-?)(\$?)(-?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?([KMBkmb])?(%?)(?![A-Za-z0-9_])/g;
+  // Matches optional `-` and currency symbol (`$`, `€`, `£`, `¥`, `₺`), digits with optional comma groups and decimals, optional K/M/B or `%`.
+  const pattern = /(?<![A-Za-z0-9_])(-?)([$€£¥₺]?)(-?)(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?([KMBkmb])?(%?)(?![A-Za-z0-9_])/g;
   for (const match of text.matchAll(pattern)) {
     const raw = match[0];
     const neg = (match[1] === '-' || match[3] === '-') && !(match[1] === '-' && match[3] === '-');

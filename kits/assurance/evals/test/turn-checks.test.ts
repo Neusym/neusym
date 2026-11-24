@@ -37,6 +37,18 @@ describe('@nsym/kit-evals deterministic turn-checks module', () => {
     assert.equal(na.status, 'na');
   });
 
+  it('grounded_numbers supports non-USD currency symbols (€, £, ¥, ₺)', () => {
+    const pass = checkGroundedNumbers(
+      'Regional settlements: €1.25M in Frankfurt, £840K in London, ¥50M in Tokyo, and ₺250K in Istanbul.',
+      [{ eur: 1250000, gbp: 840000, jpy: 50000000, try: 250000 }]
+    );
+    assert.equal(pass.status, 'pass', pass.note);
+
+    const fail = checkGroundedNumbers('Settlement cap is €9.9M.', [{ eur: 1250000 }]);
+    assert.equal(fail.status, 'fail');
+    assert.ok((fail.ungrounded ?? []).includes('€9.9M'));
+  });
+
   it('errors_handled passes when failed tool was retried successfully or disclosed, and fails when swallowed', () => {
     const retriedTools: RecordedToolCall[] = [
       { toolName: 'inventory.read', args: { id: '1' }, status: 'error', reason: 'timeout' },
