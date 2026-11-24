@@ -712,14 +712,21 @@ export const tasksKit: KitDefinition = {
         let workerRole = checked.workerRole;
         const procedureInput = checked.procedureInput;
         let evalTrial = checked.evalTrial;
-        // Children created inside a live trial inherit the parent's trial marker (and trial role
-        // when none was explicitly requested) so every sub-task stays marked and routed at `draft`.
-        if (evalTrial === undefined && ctx.taskId !== undefined) {
+        let goalId = input.goalId;
+        let scopeId = input.scopeId;
+        // Children created inside a live trial ALWAYS inherit the parent's trial marker, trial
+        // role, and trial budget scope (clearing any goalId that would override `eval:<evalRunId>`),
+        // so a trial task cannot escape its sandbox role or budget cap via delegation/subtasks.
+        if (ctx.taskId !== undefined) {
           const parentDoc = await handles.storeFor(ctx).get<TaskRecord>('tasks', ctx.taskId);
           if (parentDoc?.data.evalTrial !== undefined) {
             evalTrial = parentDoc.data.evalTrial;
-            if (workerRole === undefined && parentDoc.data.workerRole !== undefined) {
+            if (parentDoc.data.workerRole !== undefined) {
               workerRole = parentDoc.data.workerRole;
+            }
+            if (parentDoc.data.scopeId !== undefined) {
+              scopeId = parentDoc.data.scopeId;
+              goalId = undefined;
             }
           }
         }
@@ -732,8 +739,8 @@ export const tasksKit: KitDefinition = {
           status: 'queued',
           prompt: input.prompt,
           contextItems: input.contextItems ? [...input.contextItems] : [],
-          goalId: input.goalId,
-          ...(input.scopeId !== undefined ? { scopeId: input.scopeId } : {}),
+          goalId,
+          ...(scopeId !== undefined ? { scopeId } : {}),
           ...(agentDefId !== undefined ? { agentDefId } : {}),
           ...(workerRole !== undefined ? { workerRole } : {}),
           ...(procedureInput !== undefined ? { procedureInput } : {}),
