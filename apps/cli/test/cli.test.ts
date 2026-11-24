@@ -3,6 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort, type FailureReport } from '@nsym/contract-diagnostics';
 import type { EvalRunReport, EvalSuiteSummary } from '@nsym/contract-evals';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
@@ -407,9 +408,72 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
       const report = await runCli(['report', dir, '--by', 'haltCode'], repoRoot);
       assert.match(report.stdout, /MODEL_CALL_FAILED\s+1\s+1\s+100%/);
 
+      const defectReport = await runCli(['report', dir, '--by', 'defect'], repoRoot);
+      assert.equal(defectReport.exitCode, 0, defectReport.stdout);
+      assert.match(defectReport.stdout, /defect report · 2 run\(s\) · 1 failed/);
+      assert.match(defectReport.stdout, /No defects recorded\./);
+
       const usage = await runCli(['nope'], repoRoot);
       assert.equal(usage.exitCode, 1);
       assert.match(usage.stdout, /nsym eval run <dir> <suite>/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports defect tags by defect across several runs: tagged runs, failures, sources and example runs', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-defects-'));
+    try {
+      cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
+      const wsPath = join(dir, 'workspace.json');
+      const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
+      ws.bindingOverrides = { store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      writeFileSync(wsPath, JSON.stringify(ws));
+      const turnsFile = join(dir, 'turns.json');
+      writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
+      assert.equal((await runCli(['run', dir, 'Inspect item-1', '--model-turns', turnsFile], repoRoot)).exitCode, 0);
+      // No turns left: this run fails (interrupted by a model error).
+      assert.equal((await runCli(['run', dir, 'Inspect item-2'], repoRoot)).exitCode, 1);
+      const runs = JSON.parse((await runCli(['runs', dir, '--json'], repoRoot)).stdout) as { runId: string; category: string }[];
+      const okRun = runs.find((r) => r.category === 'ok')!.runId;
+      const failedRun = runs.find((r) => r.category === 'model_error')!.runId;
+
+      // Tags come from validators, verifiers and people through the port; the CLI only reports them.
+      const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+      try {
+        const diagnostics = session.port<DiagnosticsPort>(DIAGNOSTICS_PORT)!;
+        const ctx = session.newContext({ actorId: 'reviewer-1' });
+        await diagnostics.registerDefectDefinition!(ctx, { id: 'wrong-total', title: 'Wrong total', severity: 'high' });
+        await diagnostics.registerDefectDefinition!(ctx, { id: 'missing-citation', title: 'Missing citation', severity: 'medium' });
+        await diagnostics.tagRunDefect!(ctx, { runId: okRun, defectId: 'wrong-total', source: 'validator' });
+        await diagnostics.tagRunDefect!(ctx, { runId: failedRun, defectId: 'wrong-total', source: 'verifier' });
+        // A second verifier finding on the same run counts as a source, not as another run.
+        await diagnostics.tagRunDefect!(ctx, { runId: failedRun, defectId: 'wrong-total', source: 'verifier', dedupeKey: 'second-check' });
+        await diagnostics.tagRunDefect!(ctx, { runId: okRun, defectId: 'missing-citation', source: 'person', summary: 'No source given.' });
+      } finally {
+        await session.close();
+      }
+
+      const report = await runCli(['report', dir, '--by', 'defect'], repoRoot);
+      assert.equal(report.exitCode, 0, report.stdout);
+      const lines = report.stdout.split('\n');
+      assert.equal(lines[0], 'defect report · 2 run(s) · 1 failed');
+      assert.match(lines[1]!, /^defect\s+tagged\s+failed\s+rate\s+cost\s+what went wrong\s+examples$/);
+      // Most failures first: the defect seen on the failed run leads.
+      assert.equal(lines.length, 4, report.stdout);
+      assert.match(lines[2]!, /^wrong-total\s+2\s+1\s+50%\s+\$\d+\.\d{4}\s+verifier×2 validator×1\s+\S+ \S+$/);
+      assert.deepEqual(lines[2]!.split(/\s+/).slice(-2).sort(), [okRun, failedRun].sort());
+      assert.match(lines[3]!, new RegExp(`^missing-citation\\s+1\\s+0\\s+0%\\s+\\$\\d+\\.\\d{4}\\s+person×1\\s+${okRun}$`));
+
+      const json = JSON.parse((await runCli(['report', dir, '--by', 'defect', '--json'], repoRoot)).stdout) as FailureReport;
+      assert.deepEqual(
+        json.rows.map((r) => [r.key, r.total, r.failed, r.codes]),
+        [
+          ['wrong-total', 2, 1, { verifier: 2, validator: 1 }],
+          ['missing-citation', 1, 0, { person: 1 }],
+        ]
+      );
+      assert.equal(json.truncated, undefined);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

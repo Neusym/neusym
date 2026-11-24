@@ -179,7 +179,7 @@ export const USAGE = [
   '  nsym lock <dir> [--write]',
   '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--full] [--json]',
   '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
-  '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model] [--shadow] [--json]',
+  '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]',
   '  nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
   '  nsym session <dir> <sessionId> [--limit n] [--full] [--json]',
   '  nsym sessions <dir> [--limit n] [--json]',

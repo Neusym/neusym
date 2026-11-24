@@ -487,12 +487,16 @@ async function listRuns(session: WorkspaceSession, args: ParsedArgs): Promise<Co
   return args.switches.has('json') ? json(runs) : { exitCode: 0, stdout: renderRuns(runs) };
 }
 
-/** `nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model] [--shadow] [--json]` */
+/** `nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]` */
 async function report(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
   const by = one(args, 'by') ?? 'category';
   if (!REPORT_GROUPINGS.includes(by as ReportGrouping)) throw new Error(`--by must be one of ${REPORT_GROUPINGS.join(', ')}.`);
-  const result = await diagnostics.report(session.newContext(), by as ReportGrouping, { includeShadow: args.switches.has('shadow') });
+  const releaseId = one(args, 'release');
+  const result = await diagnostics.report(session.newContext(), by as ReportGrouping, {
+    includeShadow: args.switches.has('shadow'),
+    ...(releaseId !== undefined ? { releaseId } : {}),
+  });
   return args.switches.has('json') ? json(result) : { exitCode: 0, stdout: renderReport(result) };
 }
 

@@ -49,7 +49,7 @@ Events reach their listeners as they are committed (the kernel's automatic deliv
 
 With `worker-pool` loaded (the demo workspace loads it, with `grants.contextIssuer`), `nsym run` sends the new task through the queue too: the worker runs it as the same actor and in the same trace, and the command waits for it. `--resume` always runs inline.
 | `nsym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up\|down] [--limit n] [--shadow] [--json]` | Recorded runs, most recent first (replays are left out unless `--shadow`); `--run` prints one summary with its feedback and its spans. |
-| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model] [--shadow] [--json]` | What went wrong, grouped: failure rate, cost, codes and example runs per group. |
+| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model\|defect] [--release <id>] [--shadow] [--json]` | What went wrong, grouped: failure rate, cost, codes and example runs per group. |
 | `nsym feedback <dir> (<runId> \| --task <taskId>) <up\|down> [--comment t] [--correction t] [--label l]... [--source person\|scorer]` | Rates a run in the run's session (text redacted through `secrets@1`, and not kept when the run's capture is below `content`) and reports when an auto-capturing `evals` turned it into a case. |
 | `nsym eval capture <dir> --suite s (--run r \| --task t) [--expect-includes t]... [--expect-excludes t]... [--expect-status s] [--max-steps n]` | Captures a recorded run as an eval case. |
 | `nsym eval run <dir> <suite> [--repeats k] [--json]` | Replays the suite in shadow mode against recorded tool results; exit code 1 when a case regressed. |

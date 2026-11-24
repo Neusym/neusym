@@ -162,10 +162,25 @@ export function renderRuns(runs: readonly RunSummary[]): string {
 }
 
 export function renderReport(report: FailureReport): string {
-  const unit = report.groupBy === 'tool' ? 'calls' : report.groupBy === 'refusal' ? 'refusals' : 'runs';
-  const header = `${report.groupBy} report · ${report.runs} run(s) · ${report.failedRuns} failed`;
+  const unit =
+    report.groupBy === 'tool'
+      ? 'calls'
+      : report.groupBy === 'refusal'
+        ? 'refusals'
+        : report.groupBy === 'defect'
+          ? 'tagged'
+          : 'runs';
+  const header =
+    `${report.groupBy} report · ${report.runs} run(s) · ${report.failedRuns} failed` +
+    (report.truncated === true ? '\nCounted only the newest records: older ones were left out of this report.' : '');
   if (report.rows.length === 0) {
-    return `${header}\n${report.groupBy === 'refusal' && report.runs > 0 ? 'No refusals recorded.' : 'No recorded runs.'}`;
+    const empty =
+      report.groupBy === 'refusal' && report.runs > 0
+        ? 'No refusals recorded.'
+        : report.groupBy === 'defect' && report.runs > 0
+          ? 'No defects recorded.'
+          : 'No recorded runs.';
+    return `${header}\n${empty}`;
   }
   const codes = (c: Record<string, number>) =>
     Object.entries(c)
