@@ -97,6 +97,12 @@ export {
 
 export const HARNESS_KIT: KitManifest = kitJson as KitManifest;
 
+/** What a step's model costs: its prices when known, and whether a model it may call has none (§7 #13). */
+interface StepPricing {
+  readonly prices?: ModelPrices;
+  readonly unpriced: boolean;
+}
+
 /** Span names this kit opens. */
 const STEP_SPAN = 'agent.step';
 const MODEL_CALL_SPAN = 'model.call';
@@ -934,22 +940,32 @@ export const harnessKit: KitDefinition = {
       // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. When
       // `model-router@1` is bound with multiple fallback candidates, reserve at the worst-case rate
       // across the candidate chain so failover to a pricier fallback never overshoots `maxCostUsd`.
+      // An engine that answers `pricing` but knows no price for a model would report its calls at $0,
+      // so a cost cap could never stop them: such a step is `unpriced`, and a budget with maxCostUsd
+      // refuses it. An engine without `pricing` cannot say, and its steps are not marked.
       const defaultModelPrices = !modelRouter && model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
-      const pricingForStep = async (stepCtx: RuntimeContext, route?: ModelRouteDecision): Promise<ModelPrices | undefined> => {
-        if (!model.pricing) return undefined;
-        if (!modelRouter) return defaultModelPrices;
+      const pricingForStep = async (stepCtx: RuntimeContext, route?: ModelRouteDecision): Promise<StepPricing> => {
+        if (!model.pricing) return { unpriced: false };
+        if (!modelRouter) {
+          return defaultModelPrices !== undefined ? { prices: defaultModelPrices, unpriced: false } : { unpriced: true };
+        }
         const candidates = route && route.candidates.length > 0 ? route.candidates : [pinnedAgentDef?.model];
         let maxInput: number | undefined;
         let maxOutput: number | undefined;
+        let unpriced = false;
         for (const candidate of candidates) {
           const p = await model.pricing(stepCtx, candidate);
-          if (!p) continue;
+          // A fallback without a price could spend without bound once the chain fails over to it.
+          if (!p) {
+            unpriced = true;
+            continue;
+          }
           maxInput = maxInput === undefined ? p.inputUsdPerToken : Math.max(maxInput, p.inputUsdPerToken);
           maxOutput = maxOutput === undefined ? p.outputUsdPerToken : Math.max(maxOutput, p.outputUsdPerToken);
         }
         return maxInput !== undefined && maxOutput !== undefined
-          ? { inputUsdPerToken: maxInput, outputUsdPerToken: maxOutput }
-          : undefined;
+          ? { prices: { inputUsdPerToken: maxInput, outputUsdPerToken: maxOutput }, unpriced }
+          : { unpriced: true };
       };
       const selectStepRoute = async (
         stepCtx: RuntimeContext,
@@ -1228,7 +1244,7 @@ export const harnessKit: KitDefinition = {
       const stepGuardInput = (
         currentStep: number,
         estimatedInputTokens: number,
-        stepModelPrices?: ModelPrices
+        pricing: StepPricing
       ): HarnessStepInput => ({
         taskId: task.id,
         goalId: task.goalId,
@@ -1239,7 +1255,8 @@ export const harnessKit: KitDefinition = {
         ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id, agentDefVersion: pinnedAgentDef.version } : {}),
         ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
         estimatedInputTokens,
-        ...(stepModelPrices !== undefined ? { modelPrices: stepModelPrices } : {}),
+        ...(pricing.prices !== undefined ? { modelPrices: pricing.prices } : {}),
+        ...(pricing.unpriced ? { modelUnpriced: true } : {}),
       });
 
       /**
@@ -1263,13 +1280,13 @@ export const harnessKit: KitDefinition = {
       const checkStep = async (
         span: ActiveSpan,
         estimatedInputTokens: number,
-        stepModelPrices?: ModelPrices
+        pricing: StepPricing
       ): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
         const stepGuard = await handles.runGuards(
           POINT_HARNESS_STEP,
           stepCtx,
-          stepGuardInput(step, estimatedInputTokens, stepModelPrices)
+          stepGuardInput(step, estimatedInputTokens, pricing)
         );
         if (stepGuard.decision === 'allow') {
           // The step went ahead: contention before it no longer counts toward the requeue limit.

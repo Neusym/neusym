@@ -529,6 +529,34 @@ describe('@nsym/kit-harness (standalone)', () => {
     await h.stop();
   });
 
+  it('marks a step unpriced when the engine knows no price for its model, and not when it knows one', async () => {
+    const ledger: BudgetLedger = { scopeId: 's', limits: { maxTokens: 1_000 }, usedSteps: 0, usedActions: 0, usedTokens: 0, usedCostUsd: 0 };
+    const budget: BudgetPort = {
+      setScopeBudget: async () => ledger,
+      getScopeBudget: async () => ledger,
+      setKillSwitch: async () => {},
+      isKillSwitchEnabled: async () => false,
+      recordModelUsage: async () => ledger,
+      releaseTokenReservation: async () => {},
+    };
+    for (const [modelRuntime, unpriced] of [
+      [{ prices: () => undefined }, true],
+      [{ prices: { inputUsdPerToken: 0.000001, outputUsdPerToken: 0.000002 } }, undefined],
+    ] as const) {
+      const seen: HarnessStepInput[] = [];
+      const stubs = createStubs();
+      const { h, ctx } = await bootHarness(stubs, [{ text: 'done' }], {
+        stubPorts: { [BUDGET_PORT]: budget },
+        extraKits: [captureStepGuardKit(seen)],
+        modelRuntime,
+      });
+      const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Summarize.' });
+      assert.equal((await stubs.tasksPort.runTask(ctx, task.id)).status, 'completed');
+      assert.equal(seen[0]!.modelUnpriced, unpriced);
+      await h.stop();
+    }
+  });
+
   it('§7 #13: raises its input estimate by what the previous call read beyond it, and never lowers it', async () => {
     const seen: HarnessStepInput[] = [];
     const reads = [80, -5, 0];
