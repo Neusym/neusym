@@ -534,6 +534,8 @@ export class Kernel {
   private readonly retryStreaks = new Map<string, number>();
   /** Set once the bus has registered its subscriptions; automatic delivery starts then. */
   private deliveryStarted = false;
+  /** Stop handle for the bus's background multi-process watcher (`bus.watch`), when active. */
+  private stopBusWatch?: () => Promise<void>;
   private stopping = false;
   private booted = false;
   /** Set once stop() ran: engines are closed and registrations stay behind, so this kernel never boots again (review #10). */
@@ -655,17 +657,21 @@ export class Kernel {
       // (and lets the events behind it through) by being retried.
       const retryInMs = leftWorkBehind(report, threw) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
       if (issue) {
-        try {
-          const returned: unknown = this.options.onDeliveryIssue?.(retryInMs !== undefined ? { ...issue, retryInMs } : issue);
-          // An async listener's rejection is swallowed too.
-          if (returned instanceof Promise) returned.catch(() => undefined);
-        } catch {
-          // A failing listener must not turn into an unhandled rejection; the next drain reports again.
-        }
+        this.reportDeliveryIssue(retryInMs !== undefined ? { ...issue, retryInMs } : issue);
       }
     });
     this.activeDeliveries.add(delivery);
     void delivery.then(() => this.activeDeliveries.delete(delivery));
+  }
+
+  private reportDeliveryIssue(issue: DeliveryIssue): void {
+    try {
+      const returned: unknown = this.options.onDeliveryIssue?.(issue);
+      // An async listener's rejection is swallowed too.
+      if (returned instanceof Promise) returned.catch(() => undefined);
+    } catch {
+      // A failing listener must not turn into an unhandled rejection; the next drain reports again.
+    }
   }
 
   /**
@@ -948,6 +954,27 @@ export class Kernel {
       await instance.start?.();
     }
 
+    // 6. Start multi-process bus watcher (e.g. Postgres LISTEN/NOTIFY + leased fallback sweep) when
+    //    automatic delivery is enabled, so events committed in peer processes or left behind before
+    //    boot are delivered automatically without manual drain calls.
+    if (this.options.eventDelivery === 'auto' && typeof this.bus.watch === 'function') {
+      this.stopBusWatch = await this.bus.watch({
+        onReport: (tenantId, report) => {
+          if (this.stopping) return;
+          const retryInMs = leftWorkBehind(report, false) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
+          if (report.failed > 0 || report.roundLimitReached) {
+            this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
+          }
+        },
+        onError: (error, tenantId) => {
+          if (this.stopping) return;
+          const tid = tenantId ?? '*';
+          const retryInMs = tenantId !== undefined ? this.scheduleRetry(tenantId) : undefined;
+          this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId: tid, error, retryInMs } : { tenantId: tid, error });
+        },
+      });
+    }
+
     this.booted = true;
     return this;
   }
@@ -959,9 +986,6 @@ export class Kernel {
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
     this.retryStreaks.clear();
-    await this.settleEvents();
-    // One failing kit or engine must not leave the rest running or open (the store closes last):
-    // every step runs, and the failures are thrown together at the end.
     const errors: unknown[] = [];
     const attempt = async (step: () => unknown): Promise<void> => {
       try {
@@ -970,6 +994,14 @@ export class Kernel {
         errors.push(err);
       }
     };
+    if (this.stopBusWatch) {
+      const stopWatch = this.stopBusWatch;
+      this.stopBusWatch = undefined;
+      await attempt(() => stopWatch());
+    }
+    await this.settleEvents();
+    // One failing kit or engine must not leave the rest running or open (the store closes last):
+    // every step runs, and the failures are thrown together at the end.
     for (const instance of [...this.kitInstances.values()].reverse()) {
       await attempt(() => instance.stop?.());
     }
