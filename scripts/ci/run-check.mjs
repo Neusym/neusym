@@ -229,6 +229,12 @@ for (const c of listDirs('contracts')) {
   if (cj.audience !== undefined && (cj.kind !== 'kit' || !['kits', 'host'].includes(cj.audience))) {
     fail(`${cjRel}: "audience" must be "kits" or "host", on a kit port contract`);
   }
+  if (
+    cj.hostMembers !== undefined &&
+    (cj.kind !== 'kit' || !Array.isArray(cj.hostMembers) || cj.hostMembers.some((m) => typeof m !== 'string' || m.length === 0))
+  ) {
+    fail(`${cjRel}: "hostMembers" must be a list of method names, on a kit port contract`);
+  }
   const cPkg = readJson(`contracts/${c}/package.json`);
   if (!cPkg.exports || !cPkg.exports['./contract.json']) {
     fail(`contracts/${c}/package.json must export "./contract.json"`);
