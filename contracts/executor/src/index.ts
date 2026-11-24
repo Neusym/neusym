@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
-import type { RunRecord, TaskRecord } from '@nsym/contract-tasks';
+import type { RunCheckpoint, RunRecord, TaskRecord } from '@nsym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const EXECUTOR_PORT = 'executor@1' as const;
@@ -198,7 +198,12 @@ export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
  * so planning fails when nothing can run them.
  *
  * An executor keeps its own resume state in `run.checkpoint.executorState` and must refuse to resume
- * from state it does not recognise.
+ * from state it does not recognise: it fails the task, with a `haltCode`, without calling its model.
+ *
+ * Before each model call it runs the `harness.step` guards. A refusal halts the task with the guard's
+ * code; `HALT_LEASE_LOST` instead leaves the task as it is and rejects with that code, so the worker
+ * that lost the run lets it go (a transient refusal such as `TOKENS_RESERVED` requeues it, as
+ * `tasks@1` describes). Every model call, answered or failed, is recorded as one `model.called` event.
  */
 export interface ExecutorPort {
   executeTask(ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord>;
@@ -213,8 +218,25 @@ export interface ExecutorPort {
 export interface ExecutorContractFixture {
   executor: ExecutorPort;
   ctx: RuntimeContext;
-  /** A task and run in the state `runTask` would hand to the executor. */
-  prepare(): Promise<{ task: TaskRecord; run: RunRecord }>;
+  /** A context of another tenant. */
+  otherTenantCtx: RuntimeContext;
+  /**
+   * A new task (no output schema) and its run, in the state `runTask` hands them to the executor:
+   * the task `running`, the run fresh, or carrying `checkpoint` as a run being resumed does.
+   */
+  prepare(options?: { readonly checkpoint?: RunCheckpoint }): Promise<{ task: TaskRecord; run: RunRecord }>;
+  /** The task as `tasks@1` holds it now. */
+  getTask(taskId: string): Promise<TaskRecord | undefined>;
+  /**
+   * How many calls the executor made to its model so far. The model answers each with a final text
+   * answer and no tool calls, until `failModel` makes every later call throw.
+   */
+  modelCallCount(): number;
+  failModel(): void;
+  /** Makes a `harness.step` guard the fixture installed refuse every later step with `code`. */
+  refuseSteps(code: string): void;
+  /** The `model.called` payloads of `ctx`'s tenant so far, oldest first. */
+  modelCalledEvents(): Promise<readonly ModelCalledPayload[]>;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -226,19 +248,173 @@ export interface ExecutorContractCase {
 export function buildExecutorContractCases(
   createFixture: () => Promise<ExecutorContractFixture> | ExecutorContractFixture
 ): readonly ExecutorContractCase[] {
+  const withFixture = async (body: (f: ExecutorContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+  const isCount = (n: unknown): boolean => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+
   return [
     {
-      name: 'executes the given task and returns that same task',
-      run: async () => {
-        const fixture = await createFixture();
-        try {
+      name: 'executes the given task and returns that same task, as tasks@1 holds it afterwards',
+      run: () =>
+        withFixture(async (fixture) => {
           const { task, run } = await fixture.prepare();
           const result = await fixture.executor.executeTask(fixture.ctx, task, run);
           assert.equal(result.id, task.id);
-        } finally {
-          await fixture.cleanup?.();
-        }
-      },
+          // The model gave a final answer, so the run ended, and what came back is the stored task.
+          assert.equal(result.status, 'completed');
+          assert.equal((await fixture.getTask(task.id))?.status, result.status);
+        }),
+    },
+    {
+      name: 'records every model call, answered or failed, as one model.called event of its run',
+      run: () =>
+        withFixture(async (fixture) => {
+          const { task, run } = await fixture.prepare();
+          await fixture.executor.executeTask(fixture.ctx, task, run);
+          const answered = await fixture.modelCalledEvents();
+          assert.ok(fixture.modelCallCount() >= 1);
+          assert.equal(answered.length, fixture.modelCallCount());
+          for (const call of answered) {
+            assert.equal(call.taskId, task.id);
+            assert.equal(call.runId, run.id);
+            assert.notEqual(call.status, 'error');
+            assert.ok(typeof call.modelId === 'string' && call.modelId.length > 0);
+            assert.ok(isCount(call.inputTokens) && isCount(call.outputTokens) && isCount(call.costUsd));
+            assert.ok(isCount(call.durationMs));
+            assert.ok(typeof call.finishReason === 'string' && call.finishReason.length > 0);
+            assert.ok(typeof call.manifestId === 'string' && call.manifestId.length > 0);
+          }
+
+          // A call that throws is recorded too, and the task does not complete.
+          fixture.failModel();
+          const failing = await fixture.prepare();
+          await fixture.executor.executeTask(fixture.ctx, failing.task, failing.run).catch(() => undefined);
+          assert.notEqual((await fixture.getTask(failing.task.id))?.status, 'completed');
+          const all = await fixture.modelCalledEvents();
+          assert.equal(all.length, fixture.modelCallCount());
+          const failed = all.slice(answered.length);
+          assert.ok(failed.length >= 1);
+          for (const call of failed) {
+            assert.equal(call.runId, failing.run.id);
+            assert.equal(call.status, 'error');
+          }
+        }),
+    },
+    {
+      name: 'refuses to resume from executor state it does not recognise, without calling the model',
+      run: () =>
+        withFixture(async (fixture) => {
+          const { task, run } = await fixture.prepare({
+            checkpoint: { step: 2, tainted: false, executorState: { format: 'another-executor/7', cursor: 41 } },
+          });
+          const result = await fixture.executor.executeTask(fixture.ctx, task, run);
+          assert.equal(result.status, 'failed');
+          assert.ok(typeof result.haltCode === 'string' && result.haltCode.length > 0);
+          assert.equal((await fixture.getTask(task.id))?.status, 'failed');
+          assert.equal(fixture.modelCallCount(), 0);
+          assert.deepEqual(await fixture.modelCalledEvents(), []);
+        }),
+    },
+    {
+      name: "halts the task with a harness.step guard's own code, before any model call",
+      run: () =>
+        withFixture(async (fixture) => {
+          fixture.refuseSteps('CONTRACT_STEP_REFUSED');
+          const { task, run } = await fixture.prepare();
+          const result = await fixture.executor.executeTask(fixture.ctx, task, run);
+          assert.equal(result.status, 'halted');
+          assert.equal(result.haltCode, 'CONTRACT_STEP_REFUSED');
+          assert.equal((await fixture.getTask(task.id))?.haltCode, 'CONTRACT_STEP_REFUSED');
+          assert.equal(fixture.modelCallCount(), 0);
+        }),
+    },
+    {
+      name: 'a lost lease stops the run with LEASE_LOST and leaves the task to the worker that holds it',
+      run: () =>
+        withFixture(async (fixture) => {
+          fixture.refuseSteps(HALT_LEASE_LOST);
+          const { task, run } = await fixture.prepare();
+          await assert.rejects(
+            fixture.executor.executeTask(fixture.ctx, task, run),
+            (err: unknown) => (err as { code?: unknown }).code === HALT_LEASE_LOST
+          );
+          const after = await fixture.getTask(task.id);
+          assert.equal(after?.status, task.status);
+          assert.equal(after?.haltCode, undefined);
+          assert.equal(fixture.modelCallCount(), 0);
+        }),
+    },
+    {
+      name: 'agent definitions, when provided, are versioned per name and kept per tenant',
+      run: () =>
+        withFixture(async ({ executor, ctx, otherTenantCtx }) => {
+          // Optional members: an executor without agent definitions has nothing to check here.
+          if (
+            !executor.registerAgentDef ||
+            !executor.getAgentDef ||
+            !executor.listAgentDefs ||
+            !executor.setActiveAgentDef ||
+            !executor.getActiveAgentDef
+          ) {
+            return;
+          }
+
+          const v1 = await executor.registerAgentDef(ctx, { name: 'triage', instructions: 'Sort incoming tickets.' });
+          const v2 = await executor.registerAgentDef(ctx, { name: 'triage', instructions: 'Sort and label tickets.' });
+          assert.equal(v1.version, 1);
+          assert.equal(v2.version, 2);
+          assert.notEqual(v1.id, v2.id);
+          assert.notEqual(v1.specHash, v2.specHash);
+          // The same spec hashes the same, whatever its version.
+          const v3 = await executor.registerAgentDef(ctx, { name: 'triage', instructions: 'Sort incoming tickets.' });
+          assert.equal(v3.specHash, v1.specHash);
+          assert.equal((await executor.getAgentDef(ctx, v2.id))?.instructions, 'Sort and label tickets.');
+          assert.deepEqual(
+            (await executor.listAgentDefs(ctx, 'triage')).map((d) => d.version).sort((a, b) => a - b),
+            [1, 2, 3]
+          );
+          const active = await executor.setActiveAgentDef(ctx, { agentDefId: v2.id });
+          assert.equal(active.agentDefId, v2.id);
+          assert.equal((await executor.getActiveAgentDef(ctx, 'triage'))?.agentDefId, v2.id);
+
+          // Another tenant sees none of it, and cannot activate this tenant's definition.
+          assert.equal(await executor.getAgentDef(otherTenantCtx, v2.id), undefined);
+          assert.deepEqual(await executor.listAgentDefs(otherTenantCtx, 'triage'), []);
+          assert.equal(await executor.getActiveAgentDef(otherTenantCtx, 'triage'), undefined);
+          await assert.rejects(async () => executor.setActiveAgentDef!(otherTenantCtx, { agentDefId: v1.id }));
+          assert.equal((await executor.getActiveAgentDef(ctx, 'triage'))?.agentDefId, v2.id);
+          // Its own definition under the same name starts at version 1.
+          assert.equal((await executor.registerAgentDef(otherTenantCtx, { name: 'triage', instructions: 'x' })).version, 1);
+        }),
+    },
+    {
+      name: 'run manifests, when provided, name the run, match its model calls, and repeat for the same setup',
+      run: () =>
+        withFixture(async (fixture) => {
+          const { executor } = fixture;
+          // Optional member: an executor that keeps no manifests has nothing to check here.
+          if (!executor.getRunManifest) return;
+          const manifestOf = (ctx: RuntimeContext, runId: string) => executor.getRunManifest!(ctx, runId);
+
+          const first = await fixture.prepare();
+          await fixture.executor.executeTask(fixture.ctx, first.task, first.run);
+          const manifest = await manifestOf(fixture.ctx, first.run.id);
+          assert.equal(manifest?.runId, first.run.id);
+          assert.equal(manifest?.taskId, first.task.id);
+          assert.ok((await fixture.modelCalledEvents()).every((e) => e.manifestId === manifest?.manifestId));
+
+          // Same deployment, model, tools, schema and limits: the same manifest id.
+          const second = await fixture.prepare();
+          await fixture.executor.executeTask(fixture.ctx, second.task, second.run);
+          assert.equal((await manifestOf(fixture.ctx, second.run.id))?.manifestId, manifest?.manifestId);
+          assert.equal(await manifestOf(fixture.otherTenantCtx, first.run.id), undefined);
+        }),
     },
   ];
 }

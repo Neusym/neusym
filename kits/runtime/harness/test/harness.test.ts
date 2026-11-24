@@ -242,24 +242,78 @@ function captureStepGuardKit(seen: HarnessStepInput[]): KitDefinition {
 describe('@nsym/kit-harness (standalone)', () => {
   for (const tc of buildExecutorContractCases(async () => {
     const stubs = createStubs();
-    const { h, ctx } = await bootHarness(stubs, [{ text: 'Contract answer.' }]);
+    // The model answers every call until the suite fails it; the step guard refuses once told to.
+    let modelCalls = 0;
+    let modelFails = false;
+    let refusal: string | undefined;
+    const answer: ScriptedTurn = () => {
+      modelCalls++;
+      if (modelFails) throw Object.assign(new Error('Model unavailable.'), { code: 'MODEL_UNAVAILABLE' });
+      return {
+        modelId: 'scripted-v1',
+        text: 'Contract answer.',
+        toolCalls: [],
+        usage: { inputTokens: 100, outputTokens: 40, costUsd: 0.0005 },
+        finishReason: 'stop',
+      };
+    };
+    const refusingGuard: KitDefinition = {
+      manifest: {
+        id: 'contract-step-refusal',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'refuse', phase: 'plan' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create: () => ({
+        guards: {
+          refuse: () =>
+            refusal === undefined
+              ? { decision: 'abstain' }
+              : { decision: 'deny', code: refusal, reason: 'Refused by the contract suite.' },
+        },
+      }),
+    };
+    const { h, ctx } = await bootHarness(stubs, Array.from({ length: 20 }, () => answer), {
+      extraKits: [refusingGuard],
+    });
+    let runs = 0;
     return {
       executor: h.kernel.requirePort<Executor>(EXECUTOR_PORT),
       ctx,
-      async prepare() {
-        const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2' }),
+      async prepare(options) {
+        const created = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+        const task = await stubs.tasksPort.transitionTask(ctx, created.id, 'running');
         const run: RunRecord = {
-          id: 'run-contract',
+          id: `run-contract-${++runs}`,
           taskId: task.id,
           tenantId: 't1',
           status: 'running',
-          checkpoint: { step: 0, tainted: false },
+          checkpoint: options?.checkpoint ?? { step: 0, tainted: false },
           createdAt: ctx.nowIso(),
           updatedAt: ctx.nowIso(),
         };
         stubs.runsMap.set(run.id, run);
         return { task, run };
       },
+      getTask: (taskId) => stubs.tasksPort.getTask(ctx, taskId),
+      modelCallCount: () => modelCalls,
+      failModel: () => {
+        modelFails = true;
+      },
+      refuseSteps: (code) => {
+        refusal = code;
+      },
+      modelCalledEvents: async () =>
+        (await h.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_CALLED] })).map((e) => e.payload as ModelCalledPayload),
       cleanup: () => h.stop(),
     };
   })) {
