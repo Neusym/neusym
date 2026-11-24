@@ -8,13 +8,36 @@
   "capabilities": [
     "offline-container",
     "microvm",
-    "test-only"
+    "test-only",
+    "sessions"
   ],
   "members": [
-    "exec"
+    "exec",
+    "openSession",
+    "execInSession",
+    "exportSessionArchive",
+    "closeSession",
+    "reapExpiredSessions"
   ],
   "readMembers": [],
   "tenantBinding": {
-    "exec": "none"
+    "exec": "none",
+    "openSession": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "execInSession": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "exportSessionArchive": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "closeSession": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "reapExpiredSessions": "platform"
   }
 }

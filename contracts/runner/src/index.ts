@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, PortContract } from '@nsym/sdk';
+import { sha256Hex, type EngineInstance, type PortContract } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RUNNER_PORT = 'runner@1' as const;
@@ -85,8 +85,285 @@ export interface RunnerExecResult {
   readonly patchesTruncated?: boolean;
 }
 
+export const RUNNER_RELAY_SOCKET_TARGET = '/run/nsym-relay/proxy.sock' as const;
+export const RUNNER_SESSION_ARCHIVE_FORMAT = 'nsym-tree-delta-v1' as const;
+
+export const CODE_FENCE_STALE = 'FENCE_STALE' as const;
+export const CODE_SESSION_NOT_FOUND = 'SESSION_NOT_FOUND' as const;
+export const CODE_SESSION_EXPIRED = 'SESSION_EXPIRED' as const;
+export const CODE_SESSION_BUSY = 'SESSION_BUSY' as const;
+export const CODE_SESSION_BASE_CHANGED = 'SESSION_BASE_CHANGED' as const;
+export const CODE_SESSION_ARCHIVE_TOO_LARGE = 'SESSION_ARCHIVE_TOO_LARGE' as const;
+export const CODE_SESSION_UNREPRESENTABLE_ENTRY = 'SESSION_UNREPRESENTABLE_ENTRY' as const;
+export const CODE_SESSION_UNSAFE_SYMLINK = 'SESSION_UNSAFE_SYMLINK' as const;
+/** Relay sockets are off, or the path is not a socket inside `allowedRelaySocketDirs`: a policy refusal. */
+export const CODE_RELAY_SOCKET_NOT_ALLOWED = 'RELAY_SOCKET_NOT_ALLOWED' as const;
+/** Nothing is at `relaySocketPath` (yet): the relay may still be starting, so a later attempt can succeed. */
+export const CODE_RELAY_SOCKET_UNAVAILABLE = 'RELAY_SOCKET_UNAVAILABLE' as const;
+/** `workspace` names no workspace the engine is configured with. */
+export const CODE_UNKNOWN_RUNNER_WORKSPACE = 'UNKNOWN_RUNNER_WORKSPACE' as const;
+/**
+ * An openSession source the engine will never accept as given: both `workspace` and `baseDir`, a
+ * base or mount folder that is missing, not a folder, or outside `allowedMountRoots` (or none are
+ * configured), a bad or duplicate mount target, or a writable mount the engine does not allow.
+ */
+export const CODE_SESSION_SOURCE_INVALID = 'SESSION_SOURCE_INVALID' as const;
+/** The image reference is malformed or not on the engine's `allowedImages`. */
+export const CODE_RUNNER_IMAGE_NOT_ALLOWED = 'RUNNER_IMAGE_NOT_ALLOWED' as const;
+
+export interface RunnerOpenSessionRequest {
+  /** Filled by the kernel from the caller's context. A session belongs to one tenant. */
+  readonly tenantId?: string;
+  /** Names the session within the tenant (a run id). Opening the same key again finds the same session. */
+  readonly sessionKey: string;
+  /** The caller's run claim epoch: a positive integer. */
+  readonly claimEpoch: number;
+  /** One of the two: an operator-configured workspace name, or a host folder under `allowedMountRoots`. */
+  readonly workspace?: string;
+  readonly baseDir?: string;
+  readonly excludeDirs?: readonly string[];
+  readonly excludePatterns?: readonly string[];
+  /** Folder names left out of the exported archive (default `DEFAULT_PATCH_IGNORE_DIRS`). */
+  readonly exportIgnoreDirs?: readonly string[];
+  /** What a higher epoch does to an existing session: start again from the base (default), or keep its files. */
+  readonly onTakeover?: 'reset' | 'adopt';
+  /** With a fresh snapshot: refuse (`SESSION_BASE_CHANGED`) unless the base has this digest. */
+  readonly expectedBaseDigestSha256?: string;
+  readonly image?: string;
+  readonly mounts?: readonly RunnerMountSpec[];
+  /** A host Unix socket, mounted read-only in the guest at `RUNNER_RELAY_SOCKET_TARGET`. */
+  readonly relaySocketPath?: string;
+  readonly ttlMs?: number;
+}
+
+export interface RunnerSessionHandle {
+  readonly sessionId: string;
+  readonly sessionKey: string;
+  readonly claimEpoch: number;
+  readonly baseDigestSha256: string;
+  readonly expiresAtMs: number;
+}
+
+export interface RunnerSessionExecRequest {
+  readonly tenantId?: string;
+  readonly sessionId: string;
+  readonly claimEpoch: number;
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
+  readonly maxOutputBytes?: number;
+  /** Stops the command; the result reports `timedOut: false` and a null exit code. Never persisted. */
+  readonly signal?: AbortSignal;
+  /** Called with output as it arrives, for callers that parse a stream. */
+  readonly onStdout?: (chunk: string) => void;
+}
+
+/**
+ * One entry in a runner session tree snapshot.
+ * Not represented (and therefore not part of lossless archive round-trips): empty folders,
+ * folder modes, owners, timestamps, and hard-link identity.
+ */
+export interface RunnerTreeEntry {
+  readonly path: string;
+  readonly kind: 'file' | 'symlink';
+  /** Permission bits of a file (`mode & 0o777`). */
+  readonly mode?: number;
+  /** Lower-case hex SHA-256 of a file's bytes, or of a symlink's target string as UTF-8. */
+  readonly sha256: string;
+  readonly symlinkTarget?: string;
+}
+
+export interface RunnerArchiveEntry {
+  readonly path: string;
+  readonly kind: 'file' | 'symlink' | 'deleted';
+  readonly mode?: number;
+  readonly sha256?: string;
+  readonly symlinkTarget?: string;
+  /** A file's bytes, present when they differ from the base. Absent for a mode-only change. */
+  readonly contentBase64?: string;
+}
+
+export interface RunnerSessionArchive {
+  readonly format: typeof RUNNER_SESSION_ARCHIVE_FORMAT;
+  readonly sessionId: string;
+  readonly claimEpoch: number;
+  readonly baseDigestSha256: string;
+  readonly resultDigestSha256: string;
+  readonly entries: readonly RunnerArchiveEntry[];
+}
+
 export interface RunnerEngine extends EngineInstance {
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
+  openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
+  execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
+  exportSessionArchive?(request: {
+    tenantId?: string;
+    sessionId: string;
+    claimEpoch: number;
+  }): Promise<RunnerSessionArchive>;
+  closeSession?(request: { tenantId?: string; sessionId: string; claimEpoch: number }): Promise<void>;
+  reapExpiredSessions?(): Promise<{ readonly removed: number }>;
+}
+
+const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
+/**
+ * Computes the deterministic SHA-256 digest of a session tree:
+ * entries sorted by `path` (JS default string order), each formatted as
+ * `path\0kind\0modeOctalOrEmpty\0sha256`, joined by `\n`.
+ */
+export function computeTreeDigest(entries: readonly RunnerTreeEntry[]): string {
+  const sorted = [...entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const lines = sorted.map((e) => {
+    const modeOctal = e.kind === 'file' && e.mode !== undefined ? (e.mode & 0o777).toString(8) : '';
+    return `${e.path}\0${e.kind}\0${modeOctal}\0${e.sha256}`;
+  });
+  return sha256Hex(lines.join('\n'));
+}
+
+/** Validates the structural integrity of a `RunnerSessionArchive` without touching the file system. */
+export function validateSessionArchive(archive: RunnerSessionArchive): void {
+  if (!archive || typeof archive !== 'object') {
+    throw new Error('Invalid runner session archive: expected object.');
+  }
+  if (archive.format !== RUNNER_SESSION_ARCHIVE_FORMAT) {
+    throw new Error(`Unsupported runner session archive format "${String(archive.format)}".`);
+  }
+  if (typeof archive.sessionId !== 'string' || archive.sessionId.length === 0) {
+    throw new Error('Invalid runner session archive: missing sessionId.');
+  }
+  if (!Number.isInteger(archive.claimEpoch) || archive.claimEpoch < 1) {
+    throw new Error(`Invalid runner session archive: claimEpoch must be a positive integer.`);
+  }
+  if (typeof archive.baseDigestSha256 !== 'string' || !HEX_SHA256_RE.test(archive.baseDigestSha256)) {
+    throw new Error('Invalid runner session archive: malformed baseDigestSha256.');
+  }
+  if (typeof archive.resultDigestSha256 !== 'string' || !HEX_SHA256_RE.test(archive.resultDigestSha256)) {
+    throw new Error('Invalid runner session archive: malformed resultDigestSha256.');
+  }
+  if (!Array.isArray(archive.entries)) {
+    throw new Error('Invalid runner session archive: entries must be an array.');
+  }
+  const seenPaths = new Set<string>();
+  for (const entry of archive.entries) {
+    if (!entry || typeof entry !== 'object') {
+      throw new Error('Invalid runner session archive entry: expected object.');
+    }
+    assertSafeRelativePath(entry.path);
+    if (seenPaths.has(entry.path)) {
+      throw new Error(`Invalid runner session archive: duplicate entry for "${entry.path}".`);
+    }
+    seenPaths.add(entry.path);
+    if (entry.kind === 'file') {
+      if (typeof entry.sha256 !== 'string' || !HEX_SHA256_RE.test(entry.sha256)) {
+        throw new Error(`Invalid file archive entry "${entry.path}": malformed sha256.`);
+      }
+      if (
+        entry.mode === undefined ||
+        typeof entry.mode !== 'number' ||
+        !Number.isInteger(entry.mode) ||
+        entry.mode < 0 ||
+        entry.mode > 0o777
+      ) {
+        throw new Error(`Invalid file archive entry "${entry.path}": mode must be an integer in 0..0o777.`);
+      }
+      if (entry.contentBase64 !== undefined) {
+        if (typeof entry.contentBase64 !== 'string' || !STRICT_BASE64_RE.test(entry.contentBase64)) {
+          throw new Error(`Invalid file archive entry "${entry.path}": malformed contentBase64.`);
+        }
+      }
+      if (entry.symlinkTarget !== undefined) {
+        throw new Error(`Invalid file archive entry "${entry.path}": unexpected symlinkTarget.`);
+      }
+    } else if (entry.kind === 'symlink') {
+      if (
+        typeof entry.symlinkTarget !== 'string' ||
+        entry.symlinkTarget.length === 0 ||
+        entry.symlinkTarget.includes('\0')
+      ) {
+        throw new Error(`Invalid symlink archive entry "${entry.path}": missing or unsafe symlinkTarget.`);
+      }
+      const expectedHash = sha256Hex(entry.symlinkTarget);
+      if (entry.sha256 !== expectedHash) {
+        throw new Error(`Invalid symlink archive entry "${entry.path}": sha256 does not match symlinkTarget.`);
+      }
+      if (entry.contentBase64 !== undefined) {
+        throw new Error(`Invalid symlink archive entry "${entry.path}": unexpected contentBase64.`);
+      }
+    } else if (entry.kind === 'deleted') {
+      if (entry.contentBase64 !== undefined || entry.symlinkTarget !== undefined) {
+        throw new Error(`Invalid deleted archive entry "${entry.path}": unexpected content or symlinkTarget.`);
+      }
+    } else {
+      throw new Error(`Invalid runner session archive entry kind "${String((entry as { kind?: unknown }).kind)}".`);
+    }
+  }
+}
+
+/**
+ * Purely applies a validated `RunnerSessionArchive` onto a base tree entry list and verifies both
+ * `baseDigestSha256` and `resultDigestSha256`.
+ */
+export function applyArchiveToTree(
+  base: readonly RunnerTreeEntry[],
+  archive: RunnerSessionArchive
+): readonly RunnerTreeEntry[] {
+  validateSessionArchive(archive);
+  const actualBaseDigest = computeTreeDigest(base);
+  if (actualBaseDigest !== archive.baseDigestSha256) {
+    throw new Error(
+      `Archive base digest mismatch: expected "${archive.baseDigestSha256}", got "${actualBaseDigest}".`
+    );
+  }
+  const map = new Map<string, RunnerTreeEntry>();
+  for (const entry of base) {
+    map.set(entry.path, entry);
+  }
+  for (const entry of archive.entries) {
+    if (entry.kind === 'deleted') {
+      map.delete(entry.path);
+    } else if (entry.kind === 'symlink') {
+      map.set(entry.path, {
+        path: entry.path,
+        kind: 'symlink',
+        sha256: entry.sha256!,
+        symlinkTarget: entry.symlinkTarget!,
+      });
+    } else {
+      if (entry.contentBase64 === undefined) {
+        const existing = map.get(entry.path);
+        if (!existing || existing.kind !== 'file' || existing.sha256 !== entry.sha256) {
+          throw new Error(
+            `Mode-only archive entry "${entry.path}" requires matching file in base tree.`
+          );
+        }
+        map.set(entry.path, {
+          path: entry.path,
+          kind: 'file',
+          mode: entry.mode! & 0o777,
+          sha256: existing.sha256,
+        });
+      } else {
+        map.set(entry.path, {
+          path: entry.path,
+          kind: 'file',
+          mode: entry.mode! & 0o777,
+          sha256: entry.sha256!,
+        });
+      }
+    }
+  }
+  const result = [...map.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  const actualResultDigest = computeTreeDigest(result);
+  if (actualResultDigest !== archive.resultDigestSha256) {
+    throw new Error(
+      `Archive result digest mismatch: expected "${archive.resultDigestSha256}", got "${actualResultDigest}".`
+    );
+  }
+  return result;
 }
 
 /** Validates that a workspace-relative file path cannot escape the sandbox directory. */
@@ -428,7 +705,286 @@ export function buildRunnerContractCases(
   ];
 }
 
-// Zero-secret sandbox input checks, shared by every kit that hands caller input to runner@1
+export interface RunnerSessionContractFixture {
+  runner: RunnerEngine;
+  /** Host directory configured under `allowedMountRoots` containing initial files (`keep.txt`, `chmod-me.sh`, `delete-me.txt`). */
+  baseDir: string;
+  /** Mutates `baseDir` on disk (used to prove `SESSION_BASE_CHANGED`). */
+  mutateBase(): void;
+  /**
+   * Copies the original base into a fresh folder, applies `archive`, and returns the applied files'
+   * bytes/modes/symlink targets plus the resulting tree digest.
+   */
+  applyArchiveToFreshBase(archive: RunnerSessionArchive): {
+    readonly resultDigestSha256: string;
+    readonly binaryHex: string;
+    readonly chmodMode: number;
+    readonly symlinkTarget: string;
+    readonly deletedExists: boolean;
+  };
+  /** Advances the runner's injected clock by `ms` milliseconds. */
+  advanceClock(ms: number): void;
+  /** Configured `maxSessionArchiveBytes` for the oversized-archive test. */
+  maxSessionArchiveBytes: number;
+  nodeCommand?: string;
+  image?: string;
+  cleanup?: () => Promise<void> | void;
+}
+
+export function buildRunnerSessionContractCases(
+  createFixture: () => Promise<RunnerSessionContractFixture> | RunnerSessionContractFixture
+): readonly RunnerContractCase[] {
+  const withFixture = async (body: (f: RunnerSessionContractFixture) => Promise<void>): Promise<void> => {
+    const f = await createFixture();
+    try {
+      await body(f);
+    } finally {
+      await f.cleanup?.();
+    }
+  };
+  const codeOf = (err: unknown): unknown => (err as { code?: unknown } | null)?.code;
+
+  return [
+    {
+      name: 'sessions: lossless binary, mode-only, relative symlink, and delete round-trip',
+      run: () =>
+        withFixture(async (f) => {
+          assert.ok(f.runner.openSession && f.runner.execInSession && f.runner.exportSessionArchive && f.runner.closeSession);
+          const handle = await f.runner.openSession({
+            tenantId: 't1',
+            sessionKey: 'run-roundtrip',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const res = await f.runner.execInSession({
+            tenantId: 't1',
+            sessionId: handle.sessionId,
+            claimEpoch: 1,
+            command: f.nodeCommand ?? process.execPath,
+            args: [
+              '-e',
+              [
+                "const fs = require('fs');",
+                'fs.writeFileSync("bin.dat", Buffer.from([0xff, 0x00, 0xfe]));',
+                'fs.chmodSync("chmod-me.sh", 0o755);',
+                'fs.symlinkSync("keep.txt", "rel-link.txt");',
+                'fs.unlinkSync("delete-me.txt");',
+              ].join(' '),
+            ],
+          });
+          assert.equal(res.exitCode, 0, res.stderr);
+
+          const archive = await f.runner.exportSessionArchive({
+            tenantId: 't1',
+            sessionId: handle.sessionId,
+            claimEpoch: 1,
+          });
+          validateSessionArchive(archive);
+          assert.equal(archive.baseDigestSha256, handle.baseDigestSha256);
+
+          const modeEntry = archive.entries.find((e) => e.path === 'chmod-me.sh');
+          assert.equal(modeEntry?.kind, 'file');
+          assert.equal(modeEntry?.mode, 0o755);
+          assert.equal(modeEntry?.contentBase64, undefined, 'mode-only change must omit contentBase64');
+
+          const applied = f.applyArchiveToFreshBase(archive);
+          assert.equal(applied.resultDigestSha256, archive.resultDigestSha256);
+          assert.equal(applied.binaryHex, 'ff00fe');
+          assert.equal(applied.chmodMode, 0o755);
+          assert.equal(applied.symlinkTarget, 'keep.txt');
+          assert.equal(applied.deletedExists, false);
+
+          await f.runner.closeSession({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+        }),
+    },
+    {
+      name: 'sessions: oversized change throws SESSION_ARCHIVE_TOO_LARGE with no partial archive',
+      run: () =>
+        withFixture(async (f) => {
+          const handle = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-oversize',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const res = await f.runner.execInSession!({
+            tenantId: 't1',
+            sessionId: handle.sessionId,
+            claimEpoch: 1,
+            command: f.nodeCommand ?? process.execPath,
+            args: ['-e', `require('fs').writeFileSync('huge.bin', Buffer.alloc(${f.maxSessionArchiveBytes + 128}, 0x41));`],
+          });
+          assert.equal(res.exitCode, 0, res.stderr);
+          await assert.rejects(
+            () => f.runner.exportSessionArchive!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_TOO_LARGE
+          );
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+        }),
+    },
+    {
+      name: 'sessions: epoch takeover fences out stale epoch on exec, export, and close; same epoch is idempotent',
+      run: () =>
+        withFixture(async (f) => {
+          const h1 = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-fence',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          // Same key, same epoch, opened twice returns one session.
+          const h1Again = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-fence',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          assert.equal(h1Again.sessionId, h1.sessionId);
+          assert.equal(h1Again.claimEpoch, 1);
+
+          // Take over at epoch 2
+          const h2 = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-fence',
+            claimEpoch: 2,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          assert.equal(h2.sessionId, h1.sessionId);
+          assert.equal(h2.claimEpoch, 2);
+
+          // Epoch 1 is fenced out everywhere
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-fence',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+              }),
+            (err: unknown) => codeOf(err) === CODE_FENCE_STALE
+          );
+          await assert.rejects(
+            () =>
+              f.runner.execInSession!({
+                tenantId: 't1',
+                sessionId: h1.sessionId,
+                claimEpoch: 1,
+                command: f.nodeCommand ?? process.execPath,
+                args: ['-e', 'console.log(1)'],
+              }),
+            (err: unknown) => codeOf(err) === CODE_FENCE_STALE
+          );
+          await assert.rejects(
+            () => f.runner.exportSessionArchive!({ tenantId: 't1', sessionId: h1.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_FENCE_STALE
+          );
+          await assert.rejects(
+            () => f.runner.closeSession!({ tenantId: 't1', sessionId: h1.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_FENCE_STALE
+          );
+
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: h2.sessionId, claimEpoch: 2 });
+        }),
+    },
+    {
+      name: 'sessions: reset with changed base and expectedBaseDigestSha256 throws SESSION_BASE_CHANGED',
+      run: () =>
+        withFixture(async (f) => {
+          const h1 = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-base-check',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          f.mutateBase();
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-base-check',
+                claimEpoch: 2,
+                baseDir: f.baseDir,
+                onTakeover: 'reset',
+                expectedBaseDigestSha256: h1.baseDigestSha256,
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_BASE_CHANGED
+          );
+        }),
+    },
+    {
+      name: 'sessions: isolates sessions strictly per tenant (SESSION_NOT_FOUND for other tenant)',
+      run: () =>
+        withFixture(async (f) => {
+          const h1 = await f.runner.openSession!({
+            tenantId: 'tenant-a',
+            sessionKey: 'shared-key',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          await assert.rejects(
+            () =>
+              f.runner.execInSession!({
+                tenantId: 'tenant-b',
+                sessionId: h1.sessionId,
+                claimEpoch: 1,
+                command: f.nodeCommand ?? process.execPath,
+                args: ['-e', 'console.log(1)'],
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_NOT_FOUND
+          );
+          await assert.rejects(
+            () => f.runner.exportSessionArchive!({ tenantId: 'tenant-b', sessionId: h1.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_NOT_FOUND
+          );
+          await assert.rejects(
+            () => f.runner.closeSession!({ tenantId: 'tenant-b', sessionId: h1.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_NOT_FOUND
+          );
+          await f.runner.closeSession!({ tenantId: 'tenant-a', sessionId: h1.sessionId, claimEpoch: 1 });
+        }),
+    },
+    {
+      name: 'sessions: expired session throws SESSION_EXPIRED and reapExpiredSessions removes it',
+      run: () =>
+        withFixture(async (f) => {
+          const h1 = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-expire',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ttlMs: 1_000,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          f.advanceClock(2_000);
+          await assert.rejects(
+            () =>
+              f.runner.execInSession!({
+                tenantId: 't1',
+                sessionId: h1.sessionId,
+                claimEpoch: 1,
+                command: f.nodeCommand ?? process.execPath,
+                args: ['-e', 'console.log(1)'],
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_EXPIRED
+          );
+          const reaped = await f.runner.reapExpiredSessions!();
+          assert.ok(reaped.removed >= 1);
+          await assert.rejects(
+            () => f.runner.exportSessionArchive!({ tenantId: 't1', sessionId: h1.sessionId, claimEpoch: 1 }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_NOT_FOUND
+          );
+        }),
+    },
+  ];
+}
 // (sandbox.exec, simulation evaluators).
 
 /**
