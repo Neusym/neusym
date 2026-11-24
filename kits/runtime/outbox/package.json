@@ -10,5 +10,9 @@
   },
   "exports": {
     "./kit.json": "./kit.json"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "kit.json"
+  ]
 }
