@@ -69,8 +69,8 @@
       "driver": "@nsym/engine-identity-local-token",
       "config": {},
       "secrets": {
-        "token": "vault:LOCAL_API_TOKEN",
-        "webhookSecret": "vault:WEBHOOK_SECRET"
+        "token": "vault?:LOCAL_API_TOKEN",
+        "webhookSecret": "vault?:WEBHOOK_SECRET"
       }
     },
     "notifier": {
