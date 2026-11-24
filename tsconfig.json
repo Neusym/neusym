@@ -401,6 +401,9 @@
       "path": "./engines/mcp-transport/scripted"
     },
     {
+      "path": "./engines/mcp-transport/stdio"
+    },
+    {
       "path": "./engines/mcp-transport/http"
     },
     {

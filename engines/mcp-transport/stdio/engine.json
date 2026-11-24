@@ -1,0 +1,99 @@
+{
+  "id": "mcp-transport-stdio",
+  "version": "0.1.0",
+  "port": "mcp-transport@1",
+  "profile": "by-need",
+  "network": false,
+  "capabilities": [
+    "stdio"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "clientName": {
+        "type": "string",
+        "minLength": 1,
+        "default": "neusym"
+      },
+      "clientVersion": {
+        "type": "string",
+        "minLength": 1,
+        "default": "0.1.0"
+      },
+      "servers": {
+        "type": "object",
+        "default": {},
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "cwd": {
+              "type": "string",
+              "minLength": 1
+            },
+            "envAllowlist": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": []
+            },
+            "staticEnv": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "secretEnv": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string",
+                "minLength": 1
+              },
+              "default": {}
+            },
+            "startupTimeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "default": 15000
+            },
+            "requestTimeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "default": 30000
+            },
+            "maxResponseBytes": {
+              "type": "integer",
+              "minimum": 1024,
+              "default": 4194304
+            },
+            "protocolVersion": {
+              "type": "string",
+              "minLength": 1,
+              "default": "2025-03-26"
+            }
+          }
+        }
+      }
+    }
+  },
+  "description": "Production stdio MCP transport driver (JSON-RPC 2.0 over newline-delimited child-process stdio with scrubbed environment, bounded buffers, and pagination)."
+}

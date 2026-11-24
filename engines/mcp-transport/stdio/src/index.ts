@@ -1,0 +1,516 @@
+import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { resolve } from 'node:path';
+import {
+  CODE_MCP_SERVER_UNKNOWN,
+  CODE_MCP_TOOL_NOT_FOUND,
+  computeMcpSchemaSha256,
+  MCP_TRANSPORT_CONTRACT,
+  type McpCallToolRequest,
+  type McpCallToolResult,
+  type McpListToolsRequest,
+  type McpRemoteToolDescriptor,
+  type McpTransportEngine,
+} from '@nsym/contract-mcp-transport';
+import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+import engineJson from '../engine.json' with { type: 'json' };
+
+export const STDIO_MCP_TRANSPORT_MANIFEST: EngineManifest = engineJson as EngineManifest;
+
+export const CODE_MCP_TIMEOUT = 'MCP_TIMEOUT' as const;
+export const CODE_MCP_PROTOCOL_ERROR = 'MCP_PROTOCOL_ERROR' as const;
+export const CODE_MCP_TRANSPORT_CLOSED = 'MCP_TRANSPORT_CLOSED' as const;
+export const CODE_MCP_RESPONSE_TOO_LARGE = 'MCP_RESPONSE_TOO_LARGE' as const;
+export const CODE_MCP_ABORTED = 'MCP_ABORTED' as const;
+export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
+
+const DEFAULT_SAFE_ENV_KEYS = ['PATH', 'HOME', 'TMPDIR', 'TEMP', 'TMP', 'LANG', 'LC_ALL', 'SYSTEMROOT'] as const;
+const MAX_LIST_PAGES = 50;
+const MAX_STDERR_BYTES = 4096;
+
+export interface StdioMcpServerConfig {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  /** Host environment variable names explicitly forwarded into the child process. */
+  readonly envAllowlist?: readonly string[];
+  /** Static non-secret environment variables passed to the child process. */
+  readonly staticEnv?: Readonly<Record<string, string>>;
+  /** Maps child env var name -> key in leased `secrets` (from profile/vault). */
+  readonly secretEnv?: Readonly<Record<string, string>>;
+  readonly startupTimeoutMs?: number;
+  readonly requestTimeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly protocolVersion?: string;
+}
+
+export interface StdioMcpTransportOptions {
+  readonly servers?: Readonly<Record<string, StdioMcpServerConfig>>;
+  readonly secrets?: Readonly<Record<string, string>>;
+  readonly hostEnv?: Readonly<Record<string, string | undefined>>;
+  readonly clientName?: string;
+  readonly clientVersion?: string;
+}
+
+export interface StdioMcpTransportEngine extends McpTransportEngine {
+  close(): Promise<void>;
+}
+
+interface PendingRpc {
+  readonly resolve: (result: unknown) => void;
+  readonly reject: (err: Error) => void;
+  readonly timer?: ReturnType<typeof setTimeout>;
+  readonly onAbort?: () => void;
+  readonly signal?: AbortSignal;
+}
+
+interface JsonRpcMessage {
+  readonly jsonrpc?: unknown;
+  readonly id?: unknown;
+  readonly result?: unknown;
+  readonly error?: { readonly code?: unknown; readonly message?: unknown; readonly data?: unknown };
+}
+
+function codedError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function mapRpcError(
+  serverName: string,
+  method: string,
+  error: { readonly code?: unknown; readonly message?: unknown }
+): Error {
+  const rpcCode = typeof error.code === 'number' ? error.code : undefined;
+  const msg = typeof error.message === 'string' && error.message.length > 0 ? error.message : 'MCP JSON-RPC error';
+  if (
+    method === 'tools/call' &&
+    (rpcCode === -32601 || (rpcCode === -32602 && /unknown tool|tool.*not found|not found/i.test(msg)))
+  ) {
+    return codedError(CODE_MCP_TOOL_NOT_FOUND, `MCP server "${serverName}": ${msg}`);
+  }
+  return codedError(
+    CODE_MCP_PROTOCOL_ERROR,
+    `MCP server "${serverName}" ${method} failed${rpcCode !== undefined ? ` (${rpcCode})` : ''}: ${msg}`
+  );
+}
+
+class StdioMcpSession {
+  private readonly proc: ChildProcessWithoutNullStreams;
+  private readonly pending = new Map<number, PendingRpc>();
+  private nextId = 1;
+  private buffer: Buffer = Buffer.alloc(0);
+  private stderrTail = '';
+  private closed = false;
+  private readyPromise: Promise<void> | undefined;
+
+  constructor(
+    private readonly serverName: string,
+    private readonly spec: StdioMcpServerConfig,
+    private readonly clientName: string,
+    private readonly clientVersion: string,
+    childEnv: Record<string, string>,
+    private readonly onClosed: () => void
+  ) {
+    const cwd = spec.cwd ? resolve(spec.cwd) : undefined;
+    this.proc = spawn(spec.command, [...(spec.args ?? [])], {
+      ...(cwd !== undefined ? { cwd } : {}),
+      env: childEnv,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: false,
+    });
+
+    const maxBytes = spec.maxResponseBytes ?? 4 * 1024 * 1024;
+    this.proc.stdout.on('data', (chunk: Buffer) => {
+      this.onStdout(chunk, maxBytes);
+    });
+    this.proc.stderr.on('data', (chunk: Buffer) => {
+      const next = this.stderrTail + chunk.toString('utf8');
+      this.stderrTail = next.length > MAX_STDERR_BYTES ? next.slice(-MAX_STDERR_BYTES) : next;
+    });
+    this.proc.on('error', (err) => {
+      this.failAll(
+        codedError(CODE_MCP_TRANSPORT_CLOSED, `MCP stdio server "${this.serverName}" spawn error: ${err.message}`)
+      );
+    });
+    this.proc.on('close', (code, signal) => {
+      const suffix = this.stderrTail.trim() ? ` (stderr: ${this.stderrTail.trim()})` : '';
+      this.failAll(
+        codedError(
+          CODE_MCP_TRANSPORT_CLOSED,
+          `MCP stdio server "${this.serverName}" exited (code=${String(code)}, signal=${String(signal)})${suffix}`
+        )
+      );
+    });
+  }
+
+  private onStdout(chunk: Buffer, maxBytes: number): void {
+    if (this.closed) return;
+    if (this.buffer.length + chunk.length > maxBytes) {
+      const err = codedError(
+        CODE_MCP_RESPONSE_TOO_LARGE,
+        `MCP stdio server "${this.serverName}" exceeded maxResponseBytes (${maxBytes}).`
+      );
+      this.failAll(err);
+      this.terminateNow();
+      return;
+    }
+    this.buffer = this.buffer.length === 0 ? chunk : Buffer.concat([this.buffer, chunk]);
+
+    let nl = this.buffer.indexOf(0x0a);
+    while (nl >= 0) {
+      const lineBuf = this.buffer.subarray(0, nl);
+      this.buffer = this.buffer.subarray(nl + 1);
+      const line = lineBuf.toString('utf8').trim();
+      if (line.length > 0) {
+        this.handleLine(line);
+      }
+      nl = this.buffer.indexOf(0x0a);
+    }
+  }
+
+  private handleLine(line: string): void {
+    let parsed: JsonRpcMessage;
+    try {
+      parsed = JSON.parse(line) as JsonRpcMessage;
+    } catch {
+      return;
+    }
+    if (!isPlainObject(parsed) || typeof parsed.id !== 'number') return;
+    const entry = this.pending.get(parsed.id);
+    if (!entry) return;
+    this.pending.delete(parsed.id);
+    if (entry.timer) clearTimeout(entry.timer);
+    if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+    if (parsed.error && isPlainObject(parsed.error)) {
+      entry.reject(mapRpcError(this.serverName, 'rpc', parsed.error));
+      return;
+    }
+    entry.resolve(parsed.result);
+  }
+
+  private failAll(err: Error): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.onClosed();
+    for (const [id, entry] of this.pending.entries()) {
+      this.pending.delete(id);
+      if (entry.timer) clearTimeout(entry.timer);
+      if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+      entry.reject(err);
+    }
+  }
+
+  private terminateNow(): void {
+    try {
+      this.proc.kill('SIGTERM');
+    } catch {
+      // already exited
+    }
+    const force = setTimeout(() => {
+      try {
+        this.proc.kill('SIGKILL');
+      } catch {
+        // already exited
+      }
+    }, 500);
+    force.unref();
+  }
+
+  async ensureInitialized(signal?: AbortSignal): Promise<void> {
+    if (this.readyPromise) return this.readyPromise;
+    const protocolVersion = this.spec.protocolVersion ?? '2025-03-26';
+    const startupTimeoutMs = this.spec.startupTimeoutMs ?? 15_000;
+    this.readyPromise = (async () => {
+      await this.request(
+        'initialize',
+        {
+          protocolVersion,
+          capabilities: {},
+          clientInfo: { name: this.clientName, version: this.clientVersion },
+        },
+        startupTimeoutMs,
+        signal
+      );
+      this.notify('notifications/initialized', {});
+    })();
+    try {
+      await this.readyPromise;
+    } catch (err) {
+      this.readyPromise = undefined;
+      await this.close();
+      throw err;
+    }
+  }
+
+  private notify(method: string, params: Record<string, unknown>): void {
+    if (this.closed) return;
+    const payload = JSON.stringify({ jsonrpc: '2.0', method, params }) + '\n';
+    try {
+      this.proc.stdin.write(payload);
+    } catch {
+      // ignore if pipe already closed
+    }
+  }
+
+  request(
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<unknown> {
+    if (this.closed) {
+      return Promise.reject(
+        codedError(CODE_MCP_TRANSPORT_CLOSED, `MCP stdio server "${this.serverName}" is closed.`)
+      );
+    }
+    if (signal?.aborted) {
+      return Promise.reject(codedError(CODE_MCP_ABORTED, `MCP request "${method}" aborted.`));
+    }
+
+    const id = this.nextId++;
+    const payload = JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n';
+
+    return new Promise<unknown>((resolvePromise, rejectPromise) => {
+      const cleanup = (entry: PendingRpc) => {
+        this.pending.delete(id);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort);
+      };
+
+      const onAbort = () => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        cleanup(entry);
+        rejectPromise(codedError(CODE_MCP_ABORTED, `MCP request "${method}" aborted.`));
+      };
+
+      const timer = setTimeout(() => {
+        const entry = this.pending.get(id);
+        if (!entry) return;
+        cleanup(entry);
+        rejectPromise(
+          codedError(
+            CODE_MCP_TIMEOUT,
+            `MCP stdio server "${this.serverName}" timed out on "${method}" after ${timeoutMs}ms.`
+          )
+        );
+      }, timeoutMs);
+      timer.unref();
+
+      const entry: PendingRpc = {
+        resolve: resolvePromise,
+        reject: (err) => {
+          // Re-tag rpc error with specific method context for unknown tools
+          if (
+            method === 'tools/call' &&
+            (err as { code?: unknown }).code === CODE_MCP_PROTOCOL_ERROR &&
+            /(-32601|unknown tool|tool.*not found|not found)/i.test(err.message)
+          ) {
+            rejectPromise(codedError(CODE_MCP_TOOL_NOT_FOUND, err.message));
+            return;
+          }
+          rejectPromise(err);
+        },
+        timer,
+        ...(signal ? { signal, onAbort } : {}),
+      };
+
+      if (signal) signal.addEventListener('abort', onAbort, { once: true });
+      this.pending.set(id, entry);
+
+      this.proc.stdin.write(payload, (writeErr) => {
+        if (writeErr) {
+          const cur = this.pending.get(id);
+          if (!cur) return;
+          cleanup(cur);
+          rejectPromise(
+            codedError(
+              CODE_MCP_TRANSPORT_CLOSED,
+              `Failed writing "${method}" to MCP stdio server "${this.serverName}": ${writeErr.message}`
+            )
+          );
+        }
+      });
+    });
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.failAll(codedError(CODE_MCP_TRANSPORT_CLOSED, `MCP stdio server "${this.serverName}" closed.`));
+    await new Promise<void>((resolveDone) => {
+      if (this.proc.exitCode !== null || this.proc.signalCode !== null) {
+        resolveDone();
+        return;
+      }
+      const done = () => resolveDone();
+      this.proc.once('close', done);
+      this.terminateNow();
+      const guard = setTimeout(done, 1000);
+      guard.unref();
+    });
+  }
+}
+
+function buildChildEnv(
+  serverName: string,
+  spec: StdioMcpServerConfig,
+  hostEnv: Readonly<Record<string, string | undefined>>,
+  secrets: Readonly<Record<string, string>>
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const key of DEFAULT_SAFE_ENV_KEYS) {
+    const val = hostEnv[key];
+    if (typeof val === 'string') out[key] = val;
+  }
+  for (const key of spec.envAllowlist ?? []) {
+    const val = hostEnv[key];
+    if (typeof val === 'string') out[key] = val;
+  }
+  for (const [k, v] of Object.entries(spec.staticEnv ?? {})) {
+    out[k] = v;
+  }
+  for (const [envVar, secretKey] of Object.entries(spec.secretEnv ?? {})) {
+    const val = Object.hasOwn(secrets, secretKey) ? secrets[secretKey] : undefined;
+    if (typeof val !== 'string' || val.length === 0) {
+      throw codedError(
+        CODE_MCP_SECRET_MISSING,
+        `MCP stdio server "${serverName}" requires secret "${secretKey}" for env "${envVar}".`
+      );
+    }
+    out[envVar] = val;
+  }
+  return out;
+}
+
+export function createStdioMcpTransportEngine(
+  options: StdioMcpTransportOptions = {}
+): StdioMcpTransportEngine {
+  const servers = options.servers ?? {};
+  const secrets = options.secrets ?? {};
+  const hostEnv = options.hostEnv ?? process.env;
+  const clientName = options.clientName ?? 'neusym';
+  const clientVersion = options.clientVersion ?? '0.1.0';
+  const sessions = new Map<string, StdioMcpSession>();
+
+  const getServerSpec = (serverName: string): StdioMcpServerConfig => {
+    if (!Object.hasOwn(servers, serverName)) {
+      throw codedError(CODE_MCP_SERVER_UNKNOWN, `Unknown MCP server "${serverName}".`);
+    }
+    return servers[serverName]!;
+  };
+
+  const getSession = async (
+    tenantId: string | undefined,
+    serverName: string,
+    signal?: AbortSignal
+  ): Promise<{ session: StdioMcpSession; spec: StdioMcpServerConfig }> => {
+    const spec = getServerSpec(serverName);
+    const key = `${tenantId ?? 'default'}\u0000${serverName}`;
+    let session = sessions.get(key);
+    if (!session) {
+      const childEnv = buildChildEnv(serverName, spec, hostEnv, secrets);
+      session = new StdioMcpSession(serverName, spec, clientName, clientVersion, childEnv, () => {
+        if (sessions.get(key) === session) sessions.delete(key);
+      });
+      sessions.set(key, session);
+    }
+    await session.ensureInitialized(signal);
+    return { session, spec };
+  };
+
+  return {
+    async listTools(request: McpListToolsRequest): Promise<readonly McpRemoteToolDescriptor[]> {
+      const { session, spec } = await getSession(request.tenantId, request.server, request.signal);
+      const timeoutMs = spec.requestTimeoutMs ?? 30_000;
+      const descriptors: McpRemoteToolDescriptor[] = [];
+      let cursor: string | undefined;
+
+      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+        const result = await session.request(
+          'tools/list',
+          cursor !== undefined ? { cursor } : {},
+          timeoutMs,
+          request.signal
+        );
+        if (!isPlainObject(result) || !Array.isArray(result.tools)) {
+          throw codedError(
+            CODE_MCP_PROTOCOL_ERROR,
+            `MCP stdio server "${request.server}" returned invalid tools/list payload.`
+          );
+        }
+        for (const rawTool of result.tools) {
+          if (!isPlainObject(rawTool) || typeof rawTool.name !== 'string' || rawTool.name.length === 0) {
+            continue;
+          }
+          const inputSchema = isPlainObject(rawTool.inputSchema)
+            ? rawTool.inputSchema
+            : { type: 'object', properties: {} };
+          descriptors.push({
+            name: rawTool.name,
+            ...(typeof rawTool.description === 'string' ? { description: rawTool.description } : {}),
+            inputSchema,
+            schemaSha256: computeMcpSchemaSha256(inputSchema),
+          });
+        }
+        const nextCursor = typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined;
+        if (!nextCursor) break;
+        cursor = nextCursor;
+      }
+
+      return descriptors;
+    },
+
+    async callTool(request: McpCallToolRequest): Promise<McpCallToolResult> {
+      const { session, spec } = await getSession(request.tenantId, request.server, request.signal);
+      const timeoutMs = request.timeoutMs ?? spec.requestTimeoutMs ?? 30_000;
+      const result = await session.request(
+        'tools/call',
+        { name: request.name, arguments: request.args },
+        timeoutMs,
+        request.signal
+      );
+      if (!isPlainObject(result)) {
+        throw codedError(
+          CODE_MCP_PROTOCOL_ERROR,
+          `MCP stdio server "${request.server}" returned invalid tools/call payload.`
+        );
+      }
+      const content = Array.isArray(result.content)
+        ? result.content
+        : result.structuredContent !== undefined
+          ? [{ type: 'json', data: result.structuredContent }]
+          : [];
+      return {
+        content,
+        isError: result.isError === true,
+      };
+    },
+
+    async close(): Promise<void> {
+      const active = [...sessions.values()];
+      sessions.clear();
+      await Promise.all(active.map((s) => s.close()));
+    },
+  };
+}
+
+export const stdioMcpTransportEngine: EngineDefinition<StdioMcpTransportEngine> = {
+  manifest: STDIO_MCP_TRANSPORT_MANIFEST,
+  contract: MCP_TRANSPORT_CONTRACT,
+  create(env, config) {
+    const servers = (config.servers as Readonly<Record<string, StdioMcpServerConfig>> | undefined) ?? {};
+    const clientName = typeof config.clientName === 'string' ? config.clientName : 'neusym';
+    const clientVersion = typeof config.clientVersion === 'string' ? config.clientVersion : '0.1.0';
+    return createStdioMcpTransportEngine({
+      servers,
+      secrets: env.secrets,
+      clientName,
+      clientVersion,
+    });
+  },
+};
+
+export default stdioMcpTransportEngine;
