@@ -153,12 +153,26 @@ export const goalsKit: KitDefinition = {
         return doc?.data;
       },
 
-      async listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus }): Promise<readonly GoalRecord[]> {
+      async listGoals(
+        ctx: RuntimeContext,
+        filter?: { status?: GoalStatus; limit?: number }
+      ): Promise<readonly GoalRecord[]> {
+        if (filter?.limit !== undefined && (!Number.isInteger(filter.limit) || filter.limit < 1)) {
+          throw new Error(`listGoals limit must be a positive integer, got ${String(filter.limit)}.`);
+        }
         const store = handles.storeFor(ctx);
         const docs =
           filter?.status !== undefined
-            ? await store.query<GoalRecord>(GOALS_COLLECTION, { index: 'by_status', values: [filter.status] })
-            : await store.query<GoalRecord>(GOALS_COLLECTION, { index: 'by_tenant', values: [ctx.tenantId] });
+            ? await store.query<GoalRecord>(GOALS_COLLECTION, {
+                index: 'by_status',
+                values: [filter.status],
+                ...(filter.limit !== undefined ? { order: 'desc' as const, limit: filter.limit } : {}),
+              })
+            : await store.query<GoalRecord>(GOALS_COLLECTION, {
+                index: 'by_tenant',
+                values: [ctx.tenantId],
+                ...(filter?.limit !== undefined ? { order: 'desc' as const, limit: filter.limit } : {}),
+              });
         return docs.map((d) => d.data);
       },
 
