@@ -9,5 +9,9 @@
   },
   "exports": {
     "./engine.json": "./engine.json"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "engine.json"
+  ]
 }
