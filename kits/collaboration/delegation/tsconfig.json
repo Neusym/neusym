@@ -9,6 +9,7 @@
     { "path": "../../../core/testkit" },
     { "path": "../../../contracts/budget" },
     { "path": "../../../contracts/delegation" },
+    { "path": "../../../contracts/scheduler" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
     { "path": "../../tasks/tasks" },

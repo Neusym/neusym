@@ -12,7 +12,8 @@
     "budget@1"
   ],
   "optional": [
-    "tools@1"
+    "tools@1",
+    "scheduler@1"
   ],
   "owns": [
     "delegation_record",
@@ -87,7 +88,8 @@
       "signal.resolved"
     ],
     "listens": [
-      "task.changed"
+      "task.changed",
+      "signal.resolved"
     ]
   },
   "configSchema": {

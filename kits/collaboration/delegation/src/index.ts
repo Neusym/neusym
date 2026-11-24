@@ -31,6 +31,12 @@ import {
   type SpawnDelegationResult,
 } from '@nsym/contract-delegation';
 import {
+  SCHEDULER_CONTRACT,
+  SCHEDULER_PORT,
+  TIMER_SIGNAL_KIND,
+  type SchedulerPort,
+} from '@nsym/contract-scheduler';
+import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   TASKS_CONTRACT,
@@ -63,6 +69,7 @@ const DELEGATIONS_COLLECTION = 'delegation_records' as const;
 const DISPUTES_COLLECTION = 'delegation_disputes' as const;
 const BATCHES_COLLECTION = 'delegation_batches' as const;
 const BARRIERS_COLLECTION = 'delegation_barriers' as const;
+const DISPUTE_TIMER_PREFIX = 'dispute:' as const;
 const MAX_CAS_RETRIES = 6;
 const SIGNAL_WAITING = 'waiting' as const;
 
@@ -148,7 +155,7 @@ function validateBatchItem(raw: unknown, index: number): BatchItem {
 export const delegationKit: KitDefinition = {
   manifest: DELEGATION_KIT,
   contracts: {
-    ports: [DELEGATION_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, TOOLS_CONTRACT],
+    ports: [DELEGATION_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, TOOLS_CONTRACT, SCHEDULER_CONTRACT],
     points: DELEGATION_POINTS,
     events: TASKS_EVENTS,
   },
@@ -683,6 +690,59 @@ export const delegationKit: KitDefinition = {
       }
     };
 
+    /** Resolves an open dispute automatically when its expiry timer fires (no arbiter check). */
+    const resolveDisputeOnTimeout = async (ctx: RuntimeContext, disputeId: string): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        const doc = await store.get<DisputeRecord>(DISPUTES_COLLECTION, disputeId);
+        if (!doc) return;
+        const d = doc.data;
+        if (d.status !== 'open' || d.expiresAtMs === undefined || ctx.nowMs() < d.expiresAtMs) return;
+
+        const now = ctx.nowIso();
+        const decision = d.timeoutDecision ?? 'timeout';
+        const updated: DisputeRecord = {
+          ...d,
+          status: 'resolved',
+          decision,
+          timedOut: true,
+          updatedAt: now,
+          resolvedAt: now,
+        };
+        const signalPayload: SignalResolvedPayload = {
+          kind: DISPUTE_SIGNAL_KIND,
+          ref: updated.id,
+          taskId: updated.taskId,
+          outcome: decision,
+          byClock: true,
+        };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: DISPUTES_COLLECTION,
+                id: updated.id,
+                data: updated as unknown as Record<string, unknown>,
+                expectedVersion: doc.version,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_SIGNAL_RESOLVED,
+                source: DELEGATION_KIT.id,
+                traceId: ctx.traceId,
+                payload: signalPayload,
+              },
+            ],
+          });
+          return;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+        }
+      }
+    };
+
     const delegationPort: DelegationPort = {
       async spawn(ctx: RuntimeContext, input: SpawnDelegationInput): Promise<SpawnDelegationResult> {
         const { parentTaskId, batchKey, ...item } = input;
@@ -904,6 +964,20 @@ export const delegationKit: KitDefinition = {
           throw codedError('ARBITER_REQUIRED', 'Dispute requires an arbiterId or configured defaultArbiterId.');
         }
 
+        let expiresAtMs: number | undefined;
+        if (input.expiresAtMs !== undefined) {
+          if (typeof input.expiresAtMs !== 'number' || !Number.isFinite(input.expiresAtMs) || input.expiresAtMs <= 0) {
+            throw codedError('INVALID_DISPUTE', 'Dispute expiresAtMs must be a positive finite timestamp.');
+          }
+          expiresAtMs = Math.floor(input.expiresAtMs);
+        }
+        let timeoutDecision: string | undefined;
+        if (input.timeoutDecision !== undefined) {
+          timeoutDecision = requireNonEmptyString(input.timeoutDecision, 'timeoutDecision', 'INVALID_DISPUTE');
+        } else if (expiresAtMs !== undefined) {
+          timeoutDecision = 'timeout';
+        }
+
         const now = ctx.nowIso();
         const dispute: DisputeRecord = {
           id: ctx.nextId('dsp'),
@@ -913,6 +987,8 @@ export const delegationKit: KitDefinition = {
           positions: normalizedPositions,
           arbiterId,
           status: 'open',
+          ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+          ...(timeoutDecision !== undefined ? { timeoutDecision } : {}),
           createdAt: now,
           updatedAt: now,
         };
@@ -928,6 +1004,17 @@ export const delegationKit: KitDefinition = {
             },
           ],
         });
+
+        const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+        if (scheduler && dispute.expiresAtMs !== undefined) {
+          await scheduler
+            .scheduleTimer(ctx, {
+              id: `${DISPUTE_TIMER_PREFIX}${dispute.id}`,
+              dueAtMs: dispute.expiresAtMs,
+              purpose: 'dispute-timeout',
+            })
+            .catch(() => undefined);
+        }
 
         if (input.parkTask === true) {
           await tasks.transitionTask(ctx, task.id, SIGNAL_WAITING, {
@@ -1064,6 +1151,12 @@ export const delegationKit: KitDefinition = {
           if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
           if (!isTerminalTaskStatus(payload.status)) return;
           await finalizeChildDelegations(ctx, payload.taskId, payload.haltCode);
+        },
+        [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
+          const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
+          if (signal.kind !== TIMER_SIGNAL_KIND || typeof signal.ref !== 'string') return;
+          if (!signal.ref.startsWith(DISPUTE_TIMER_PREFIX)) return;
+          await resolveDisputeOnTimeout(ctx, signal.ref.slice(DISPUTE_TIMER_PREFIX.length));
         },
       },
       start() {

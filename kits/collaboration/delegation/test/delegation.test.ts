@@ -11,10 +11,12 @@ import {
   DELEGATION_SIGNAL_KIND,
   DELEGATION_START_MANY_TOOL,
   DELEGATION_START_TOOL,
+  DISPUTE_SIGNAL_KIND,
   HALT_SIBLING_RESOLVED,
   POINT_DELEGATION_SPAWN,
   type DelegationPort,
 } from '@nsym/contract-delegation';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -34,7 +36,7 @@ import {
   type KitDefinition,
   type StoreSlot,
 } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import delegationKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -419,7 +421,7 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
     }
   });
 
-  it('supports all/any barriers, early/raced completions, redelivery dedupe, sibling halting races, and ownership checks', async () => {
+  it('supports all/any barriers, early/raced completions, redelivery dedupe, sibling halting races, ownership checks, and dispute timeout', async () => {
     let interceptAfterBarrierCommit: (() => Promise<void>) | undefined;
     const raceStoreDef: EngineDefinition = {
       ...memoryStoreEngine,
@@ -448,12 +450,42 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
       },
     };
 
+    const scheduledTimers: Array<{ id: string; dueAtMs: number; purpose?: string }> = [];
+    const stubScheduler: SchedulerPort = {
+      async scheduleTimer(ctx, input) {
+        const id = input.id ?? ctx.nextId('tmr');
+        const dueAtMs = input.dueAtMs ?? ctx.nowMs() + (input.delayMs ?? 0);
+        scheduledTimers.push({ id, dueAtMs, purpose: input.purpose });
+        return {
+          id,
+          tenantId: ctx.tenantId,
+          dueAtMs,
+          status: 'scheduled',
+          ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+          createdAt: ctx.nowIso(),
+          updatedAt: ctx.nowIso(),
+        };
+      },
+      async getTimer() {
+        return undefined;
+      },
+      async listTimers() {
+        return [];
+      },
+      async cancelTimer() {
+        return undefined;
+      },
+    };
+
+    const clock = new FakeClock(1_767_225_600_000);
     const h = await bootKitInIsolation(delegationKit, {
+      clock,
       engineDefinitions: new Map<string, EngineDefinition>([
         ['store', raceStoreDef],
         ['bus', inprocBusEngine],
       ]),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
+      stubPorts: { [SCHEDULER_PORT]: stubScheduler },
     });
     try {
       const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
@@ -625,6 +657,50 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
       assert.equal(awaited.status, 'ok');
       assert.equal(awaited.untrusted, true);
       assert.equal(awaited.data?.status, 'resolved');
+
+      // 8. Dispute with expiresAtMs and no decision -> resolved on timer signal with timeoutDecision + byClock: true.
+      const disputeTask = await tasks.createTask(ctx, { prompt: 'Disputed task' });
+      const dueMs = clock.nowMs() + 5_000;
+      const dispute = await delegation.raiseDispute(ctx, {
+        taskId: disputeTask.id,
+        topic: 'Approach',
+        positions: [
+          { agentId: 'a1', proposal: 'P1' },
+          { agentId: 'a2', proposal: 'P2' },
+        ],
+        arbiterId: 'arbiter-1',
+        expiresAtMs: dueMs,
+        timeoutDecision: 'fallback-default',
+      });
+      assert.ok(scheduledTimers.some((t) => t.id === `dispute:${dispute.id}` && t.dueAtMs === dueMs));
+
+      clock.advance(5_000);
+      await h.store.commit({
+        tenantId: 't1',
+        events: [
+          {
+            type: EVENT_SIGNAL_RESOLVED,
+            source: 'scheduler',
+            traceId: ctx.traceId,
+            payload: { kind: TIMER_SIGNAL_KIND, ref: `dispute:${dispute.id}`, outcome: 'fired', byClock: true },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('t1');
+
+      const resolvedDispute = (await delegation.getDispute(ctx, dispute.id))!;
+      assert.equal(resolvedDispute.status, 'resolved');
+      assert.equal(resolvedDispute.decision, 'fallback-default');
+      assert.equal(resolvedDispute.resolvedBy, undefined);
+      assert.equal(resolvedDispute.timedOut, true);
+
+      const disputeSig = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] })).find((e) => {
+        const p = e.payload as SignalResolvedPayload;
+        return p.kind === DISPUTE_SIGNAL_KIND && p.ref === dispute.id;
+      });
+      assert.ok(disputeSig);
+      assert.equal((disputeSig.payload as SignalResolvedPayload).byClock, true);
+      assert.equal((disputeSig.payload as SignalResolvedPayload).outcome, 'fallback-default');
     } finally {
       await h.stop();
     }
