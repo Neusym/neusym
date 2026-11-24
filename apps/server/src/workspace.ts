@@ -45,6 +45,7 @@ export interface ServerWorkspace {
   readonly level: WorkspaceLevel;
   readonly clock: Clock;
   readonly ids: IdGenerator;
+  readonly identityDriver?: string;
   close(): Promise<void>;
 }
 
@@ -125,11 +126,14 @@ export async function openServerWorkspace(
     throw err;
   }
 
+  const identityDriver = ws.bindingOverrides?.identity?.driver ?? profile.bindings.identity?.driver;
+
   return {
     kernel,
     level: ws.level,
     clock,
     ids,
+    ...(identityDriver !== undefined ? { identityDriver } : {}),
     close: () => kernel.stop(),
   };
 }

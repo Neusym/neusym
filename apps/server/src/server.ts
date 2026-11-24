@@ -98,6 +98,15 @@ export interface ServerWorkerLoopOptions {
   readonly onError?: (err: unknown) => void;
 }
 
+export interface ServerRateLimitOptions {
+  /** Sliding window length in ms (default: 60_000). */
+  readonly windowMs?: number;
+  /** Maximum requests per bucket within `windowMs` (default: 600). */
+  readonly maxRequests?: number;
+  /** Maximum distinct buckets kept in memory (default: 10_000). */
+  readonly maxBuckets?: number;
+}
+
 export interface OperatorServerOptions {
   readonly kernel: Kernel;
   /** Bearer token -> authenticated principal mapping. */
@@ -116,6 +125,12 @@ export interface OperatorServerOptions {
   readonly maxWebhookReplayEntriesPerSource?: number;
   /** Maximum request body size in bytes (default: 1 MiB). */
   readonly maxBodyBytes?: number;
+  /** Maximum task prompt length in characters on POST /tasks (default: 32_768). */
+  readonly maxPromptChars?: number;
+  /** Maximum concurrent in-flight non-health HTTP requests before answering 503 (default: 256). */
+  readonly maxConcurrentRequests?: number;
+  /** Per-client fixed-window rate limit (default: 600 req / 60s; pass `false` to disable). */
+  readonly rateLimit?: ServerRateLimitOptions | false;
   /** Session-owner bindings remembered per tenant before the least recently used goes (default 10_000). */
   readonly maxTrackedSessionsPerTenant?: number;
   /** HTTP server headersTimeout in ms (default: 15_000). */
@@ -124,6 +139,8 @@ export interface OperatorServerOptions {
   readonly requestTimeoutMs?: number;
   /** HTTP server keepAliveTimeout in ms (default: 5_000). */
   readonly keepAliveTimeoutMs?: number;
+  /** Grace period in ms before `close()` force-closes remaining active sockets (default: 10_000). */
+  readonly shutdownTimeoutMs?: number;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
@@ -161,9 +178,15 @@ export interface OperatorServerHandle {
 const DEFAULT_REPLAY_WINDOW_MS = 300_000;
 const DEFAULT_MAX_WEBHOOK_REPLAY_ENTRIES_PER_SOURCE = 10_000;
 const DEFAULT_MAX_BODY_BYTES = 1_048_576;
+const DEFAULT_MAX_PROMPT_CHARS = 32_768;
+const DEFAULT_MAX_CONCURRENT_REQUESTS = 256;
+const DEFAULT_RATE_LIMIT_WINDOW_MS = 60_000;
+const DEFAULT_RATE_LIMIT_MAX_REQUESTS = 600;
+const DEFAULT_RATE_LIMIT_MAX_BUCKETS = 10_000;
 const DEFAULT_HEADERS_TIMEOUT_MS = 15_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'x-content-type-options': 'nosniff',
@@ -338,6 +361,50 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const ids = options.ids ?? createServerIds();
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxPromptChars = Math.max(1, options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS);
+  const maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS);
+  const shutdownTimeoutMs = Math.max(50, options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
+  const rateLimitCfg =
+    options.rateLimit === false
+      ? undefined
+      : {
+          windowMs: Math.max(1, options.rateLimit?.windowMs ?? DEFAULT_RATE_LIMIT_WINDOW_MS),
+          maxRequests: Math.max(1, options.rateLimit?.maxRequests ?? DEFAULT_RATE_LIMIT_MAX_REQUESTS),
+          maxBuckets: Math.max(1, options.rateLimit?.maxBuckets ?? DEFAULT_RATE_LIMIT_MAX_BUCKETS),
+        };
+  const rateBuckets = new Map<string, { windowStartMs: number; count: number }>();
+  let inFlightRequests = 0;
+
+  const checkRateLimit = (bucketKey: string, res: ServerResponse): void => {
+    if (!rateLimitCfg) return;
+    const now = clock.nowMs();
+    const existing = rateBuckets.get(bucketKey);
+    if (existing && now - existing.windowStartMs < rateLimitCfg.windowMs) {
+      if (existing.count >= rateLimitCfg.maxRequests) {
+        const retryAfterSec = Math.max(1, Math.ceil((existing.windowStartMs + rateLimitCfg.windowMs - now) / 1000));
+        res.setHeader('retry-after', String(retryAfterSec));
+        throw new HttpError(429, 'RATE_LIMITED', 'Too many requests; retry later.');
+      }
+      existing.count++;
+      // Refresh LRU order
+      rateBuckets.delete(bucketKey);
+      rateBuckets.set(bucketKey, existing);
+      return;
+    }
+    if (existing) rateBuckets.delete(bucketKey);
+    if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
+      for (const [k, v] of rateBuckets) {
+        if (now - v.windowStartMs >= rateLimitCfg.windowMs) rateBuckets.delete(k);
+        if (rateBuckets.size < rateLimitCfg.maxBuckets) break;
+      }
+      if (rateBuckets.size >= rateLimitCfg.maxBuckets) {
+        const oldest = rateBuckets.keys().next().value;
+        if (oldest !== undefined) rateBuckets.delete(oldest);
+      }
+    }
+    rateBuckets.set(bucketKey, { windowStartMs: now, count: 1 });
+  };
+
   const webhooks = options.webhooks ?? {};
   // review #37: the signed string joins source, timestamp and event id with ".", so every request to
   // a source named with one is refused. Such a configuration is refused at startup instead.
@@ -503,12 +570,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const makeContext = (
     principal: ServerPrincipal,
     req: IncomingMessage,
-    opts?: { sessionId?: string }
+    opts?: { sessionId?: string; actorId?: string | null }
   ): RuntimeContext => {
     const capture = parseCapture(req);
+    const resolvedActorId = opts?.actorId === null ? undefined : (opts?.actorId ?? principal.actorId);
     return kernel.createContext({
       tenantId: principal.tenantId,
-      actorId: principal.actorId,
+      ...(resolvedActorId !== undefined ? { actorId: resolvedActorId } : {}),
       ...(opts?.sessionId !== undefined ? { sessionId: opts.sessionId } : {}),
       ...(capture !== undefined ? { capture } : {}),
     });
@@ -675,24 +743,57 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       return;
     }
 
-    if (policy.auth === 'webhook_hmac') {
-      await handleWebhook(req, res, params.source!);
-      return;
+    if (inFlightRequests >= maxConcurrentRequests) {
+      res.setHeader('retry-after', '1');
+      throw new HttpError(503, 'SERVER_OVERLOADED', 'Too many concurrent requests in flight; retry later.');
     }
+    inFlightRequests++;
+    try {
+      const clientIp = req.socket?.remoteAddress ?? 'unknown';
+      if (policy.auth === 'webhook_hmac') {
+        checkRateLimit(`webhook:${params.source!}:${clientIp}`, res);
+        await handleWebhook(req, res, params.source!);
+        return;
+      }
 
-    // All remaining endpoints require Bearer auth and any roles declared in SERVER_ROUTES.
-    const principal = await authenticate(req);
-    if (policy.roles && policy.roles.length > 0) {
-      requireRole(principal, policy.roles);
+      // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
+      // then apply a principal-scoped bucket once authenticated.
+      checkRateLimit(`ip:${clientIp}`, res);
+      const principal = await authenticate(req);
+      checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, res);
+      if (policy.roles && policy.roles.length > 0) {
+        requireRole(principal, policy.roles);
+      }
+
+      await dispatchAuthenticated(policy.id, principal, req, res, parsedUrl, params, method);
+    } finally {
+      inFlightRequests--;
     }
+  };
 
-    switch (policy.id) {
+  const dispatchAuthenticated = async (
+    routeId: NonNullable<ReturnType<typeof matchRoutePolicy>>['policy']['id'],
+    principal: ServerPrincipal,
+    req: IncomingMessage,
+    res: ServerResponse,
+    parsedUrl: URL,
+    params: Readonly<Record<string, string>>,
+    method: string
+  ): Promise<void> => {
+    switch (routeId) {
       case 'tasks.create': {
         const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
         if (typeof body.prompt !== 'string' || body.prompt.trim().length === 0) {
           throw new HttpError(400, 'INVALID_TASK', 'Task prompt must be a non-empty string.');
+        }
+        if (body.prompt.length > maxPromptChars) {
+          throw new HttpError(
+            400,
+            'INVALID_TASK',
+            `Task prompt exceeds maximum allowed length of ${maxPromptChars} characters.`
+          );
         }
         const requestedSession =
           (typeof body.sessionId === 'string' ? body.sessionId : undefined) ?? headerValue(req, 'x-session-id');
@@ -736,15 +837,19 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       case 'tasks.run': {
         const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
-        const ctx = makeContext(principal, req);
-        if (!isPrivilegedPrincipal(principal)) {
-          const existing = await tasks.getTask(ctx, params.id!);
-          if (!existing) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
-          if (existing.actorId !== principal.actorId) {
-            throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot run another actor's task.`);
-          }
+        const lookupCtx = makeContext(principal, req);
+        const existing = await tasks.getTask(lookupCtx, params.id!);
+        if (!existing) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        if (!isPrivilegedPrincipal(principal) && existing.actorId !== principal.actorId) {
+          throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot run another actor's task.`);
         }
-        const task = await tasks.runTask(ctx, params.id!);
+        // Run under the task's own actor (mirroring worker-pool) so an operator triggering a
+        // client's task neither hits TASK_ACTOR_MISMATCH nor escalates the task's permissions.
+        const runCtx =
+          existing.actorId !== lookupCtx.actorId
+            ? makeContext(principal, req, { actorId: existing.actorId ?? null })
+            : lookupCtx;
+        const task = await tasks.runTask(runCtx, params.id!);
         await kernel.settleEvents();
         sendJson(res, 200, { task });
         return;
@@ -1579,7 +1684,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
 
       default: {
-        const _never: never = policy.id;
+        const _never: never = routeId;
         throw new HttpError(404, 'NOT_FOUND', `Unhandled route ${String(_never)}.`);
       }
     }
@@ -1651,7 +1756,17 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           resolvePromise();
           return;
         }
-        server.close((err) => (err ? reject(err) : resolvePromise()));
+        // Close idle keep-alive sockets immediately and enforce a hard drain deadline on active sockets.
+        server.closeIdleConnections?.();
+        const forceTimer = setTimeout(() => {
+          server.closeAllConnections?.();
+        }, shutdownTimeoutMs);
+        forceTimer.unref?.();
+        server.close((err) => {
+          clearTimeout(forceTimer);
+          if (err) reject(err);
+          else resolvePromise();
+        });
       });
     },
   };

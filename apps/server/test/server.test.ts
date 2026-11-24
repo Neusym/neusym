@@ -10,7 +10,14 @@ import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/con
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { createLocalTokenIdentityEngine } from '@nsym/engine-identity-local-token';
-import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
+import {
+  assertServerAuthConfigured,
+  createOperatorServer,
+  openServerWorkspace,
+  parseWebhookConfig,
+  registerWebhookProducers,
+  signWebhookPayload,
+} from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
@@ -943,6 +950,155 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       });
       assert.equal(decideStale.status, 409);
       assert.equal(((await decideStale.json()) as { error: string }).error, 'APPROVAL_TARGET_STATE_CHANGED');
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('allows operators to run client-owned tasks under the task actor, enforces rate limits/prompt cap, and validates CLI auth & webhooks', async () => {
+    // 1. CLI startup auth guard rejects empty local-token boot but permits OIDC or set tokens
+    const dummyIdentity = createLocalTokenIdentityEngine({});
+    assert.throws(
+      () =>
+        assertServerAuthConfigured({
+          identity: dummyIdentity,
+          identityDriver: '@nsym/engine-identity-local-token',
+        }),
+      /NSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN/
+    );
+    assert.doesNotThrow(() =>
+      assertServerAuthConfigured({
+        identity: dummyIdentity,
+        identityDriver: '@nsym/engine-identity-local-token',
+        localApiToken: 'local-secret',
+      })
+    );
+    assert.doesNotThrow(() =>
+      assertServerAuthConfigured({
+        identity: dummyIdentity,
+        identityDriver: '@nsym/engine-identity-oidc',
+      })
+    );
+
+    // 2. CLI webhook JSON parsing + producer registration + operator running client task + rate limiting + prompt cap
+    let nowMs = 1_750_000_000_000;
+    const fakeClock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-review-'));
+    writeFileSync(
+      join(wsDir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      })
+    );
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      clock: fakeClock,
+      runtimeOverrides: { model: { turns: [{ text: 'done' }] }, vault: { env: {} } },
+    });
+    const webhooks = parseWebhookConfig(
+      JSON.stringify({
+        github: { secret: 'whsec-cli', producerToken: 'prod-gh-1', promptTemplate: 'Handle GitHub event' },
+      }),
+      'tenant-a'
+    );
+    assert.equal(registerWebhookProducers(ws.kernel, webhooks), 1);
+
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      clock: fakeClock,
+      webhooks,
+      maxPromptChars: 40,
+      rateLimit: { windowMs: 10_000, maxRequests: 6 },
+      shutdownTimeoutMs: 250,
+      tokens: {
+        'tok-alice': { tenantId: 'tenant-a', actorId: 'alice', roles: ['client'] },
+        'tok-op': { tenantId: 'tenant-a', actorId: 'operator', roles: ['operator'] },
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+
+      // Prompt cap rejects oversized prompt with 400
+      const tooLong = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-alice', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'x'.repeat(41), run: false }),
+      });
+      assert.equal(tooLong.status, 400);
+
+      // Client creates queued task (owned by alice)
+      const createRes = await fetch(`${url}/tasks`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-alice', 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt: 'Client queued task', run: false }),
+      });
+      assert.equal(createRes.status, 201);
+      const { task: created } = (await createRes.json()) as { task: { id: string; actorId?: string } };
+      assert.equal(created.actorId, 'alice');
+
+      // Operator triggers POST /tasks/:id/run on alice's task -> succeeds without TASK_ACTOR_MISMATCH
+      // and keeps the task owned/executed by alice.
+      const runRes = await fetch(`${url}/tasks/${created.id}/run`, {
+        method: 'POST',
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(runRes.status, 200);
+      const { task: ran } = (await runRes.json()) as { task: { id: string; status: string; actorId?: string } };
+      assert.equal(ran.status, 'completed');
+      assert.equal(ran.actorId, 'alice');
+
+      // CLI-parsed & registered webhook succeeds end-to-end
+      const rawBody = JSON.stringify({ payload: { pr: 7 } });
+      const ts = String(nowMs);
+      const sig = signWebhookPayload('whsec-cli', ts, rawBody, { source: 'github', eventId: 'evt-cli-1' });
+      const whRes = await fetch(`${url}/webhooks/github`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': ts,
+          'x-nsym-event-id': 'evt-cli-1',
+          'x-nsym-signature': sig,
+        },
+        body: rawBody,
+      });
+      assert.equal(whRes.status, 202);
+
+      // Rate limit triggers 429 + Retry-After after 6 requests in the 10s window, then recovers once window passes
+      let limitedStatus = 0;
+      let retryAfter: string | null = null;
+      for (let i = 0; i < 10; i++) {
+        const r = await fetch(`${url}/tasks/${created.id}`, {
+          headers: { authorization: 'Bearer tok-op' },
+        });
+        if (r.status === 429) {
+          limitedStatus = r.status;
+          retryAfter = r.headers.get('retry-after');
+          break;
+        }
+      }
+      assert.equal(limitedStatus, 429);
+      assert.ok(retryAfter && Number(retryAfter) >= 1);
+
+      nowMs += 10_000;
+      const recovered = await fetch(`${url}/tasks/${created.id}`, {
+        headers: { authorization: 'Bearer tok-op' },
+      });
+      assert.equal(recovered.status, 200);
     } finally {
       await srv.close();
       await ws.close();

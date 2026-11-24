@@ -1,9 +1,15 @@
 #!/usr/bin/env node
-import { realpathSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
-import { createOperatorServer, type ServerPrincipal } from './server.js';
+import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+import type { Kernel } from '@nsym/kernel';
+import {
+  createOperatorServer,
+  type ServerPrincipal,
+  type WebhookSourceConfig,
+} from './server.js';
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
@@ -11,16 +17,110 @@ export * from './server.js';
 export * from './route-policy.js';
 export * from './waiting.js';
 
+const LOCAL_TOKEN_DRIVER = '@nsym/engine-identity-local-token';
+
+/**
+ * Verifies that `nsym-server` will actually be able to authenticate at least one Bearer caller.
+ * Prevents the silent footgun where `local.profile.json` loads `identity-local-token` with an
+ * unset optional `LOCAL_API_TOKEN` and boots with zero valid tokens.
+ */
+export function assertServerAuthConfigured(input: {
+  readonly operatorToken?: string;
+  readonly identity?: IdentityEngine;
+  readonly identityDriver?: string;
+  readonly localApiToken?: string;
+}): void {
+  const hasOperatorToken = typeof input.operatorToken === 'string' && input.operatorToken.trim().length > 0;
+  if (hasOperatorToken) return;
+  if (!input.identity) {
+    throw new Error(
+      'NSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start nsym-server.'
+    );
+  }
+  const hasLocalToken = typeof input.localApiToken === 'string' && input.localApiToken.trim().length > 0;
+  if (input.identityDriver === LOCAL_TOKEN_DRIVER && !hasLocalToken) {
+    throw new Error(
+      'NSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN must be set when starting nsym-server with @nsym/engine-identity-local-token.'
+    );
+  }
+}
+
+/**
+ * Parses a JSON object mapping webhook `:source` names to `WebhookSourceConfig` entries.
+ * Each entry requires a non-empty `producerToken`, defaults `tenantId` to `defaultTenantId`, and
+ * optionally supplies an inline `secret` (if omitted, `identity@1.verifyWebhook` verifies requests).
+ */
+export function parseWebhookConfig(
+  rawJson: string,
+  defaultTenantId: string
+): Readonly<Record<string, WebhookSourceConfig>> {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch (err) {
+    throw new Error(`Invalid webhooks JSON configuration: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Webhooks configuration must be a JSON object keyed by webhook source name.');
+  }
+  const out: Record<string, WebhookSourceConfig> = {};
+  for (const [source, value] of Object.entries(parsed as Record<string, unknown>)) {
+    if (source.length === 0 || source.includes('.') || source.includes('/')) {
+      throw new Error(`Webhook source "${source}" must be a non-empty path segment without "." or "/".`);
+    }
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      throw new Error(`Webhook source "${source}" configuration must be an object.`);
+    }
+    const cfg = value as Record<string, unknown>;
+    if (typeof cfg.producerToken !== 'string' || cfg.producerToken.trim().length === 0) {
+      throw new Error(`Webhook source "${source}" requires a non-empty string "producerToken".`);
+    }
+    const tenantId =
+      typeof cfg.tenantId === 'string' && cfg.tenantId.trim().length > 0 ? cfg.tenantId.trim() : defaultTenantId;
+    if (cfg.secret !== undefined && (typeof cfg.secret !== 'string' || cfg.secret.trim().length === 0)) {
+      throw new Error(`Webhook source "${source}" secret must be a non-empty string when provided.`);
+    }
+    out[source] = {
+      tenantId,
+      producerToken: cfg.producerToken,
+      ...(typeof cfg.secret === 'string' ? { secret: cfg.secret } : {}),
+      ...(typeof cfg.actorId === 'string' && cfg.actorId.trim().length > 0 ? { actorId: cfg.actorId.trim() } : {}),
+      ...(typeof cfg.promptTemplate === 'string' && cfg.promptTemplate.trim().length > 0
+        ? { promptTemplate: cfg.promptTemplate }
+        : {}),
+    };
+  }
+  return out;
+}
+
+/** Registers every configured webhook source's producer token on `intake@1` when loaded. */
+export function registerWebhookProducers(
+  kernel: Kernel,
+  webhooks: Readonly<Record<string, WebhookSourceConfig>>
+): number {
+  const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
+  if (!intake) return 0;
+  let count = 0;
+  for (const [source, cfg] of Object.entries(webhooks)) {
+    intake.registerTrustedProducer(source, cfg.producerToken);
+    count++;
+  }
+  return count;
+}
+
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const wsDir = args[0];
   if (!wsDir) {
-    console.error('Usage: nsym-server <workspace-dir> [--port 3000] [--host 127.0.0.1]');
+    console.error(
+      'Usage: nsym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json]'
+    );
     process.exit(1);
   }
   const portIdx = args.indexOf('--port');
   const hostIdx = args.indexOf('--host');
   const intervalIdx = args.indexOf('--worker-interval-ms');
+  const webhooksIdx = args.indexOf('--webhooks');
   const watch = args.includes('--watch');
   const port = portIdx >= 0 && args[portIdx + 1] ? Number(args[portIdx + 1]) : 3000;
   const host = hostIdx >= 0 && args[hostIdx + 1] ? args[hostIdx + 1]! : '127.0.0.1';
@@ -28,29 +128,53 @@ async function main(): Promise<void> {
     intervalIdx >= 0 && args[intervalIdx + 1] && /^\d+$/.test(args[intervalIdx + 1]!)
       ? Number(args[intervalIdx + 1]!)
       : undefined;
+  const webhooksFile = webhooksIdx >= 0 ? args[webhooksIdx + 1] : undefined;
 
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
   const ws = await openServerWorkspace(resolve(wsDir), { fallbackRoot });
 
   const token = process.env.NSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT);
-  if (!token && !identity) {
+  try {
+    assertServerAuthConfigured({
+      operatorToken: token,
+      identity,
+      identityDriver: ws.identityDriver,
+      localApiToken: process.env.LOCAL_API_TOKEN,
+    });
+  } catch (err) {
     await ws.close();
-    console.error(
-      'NSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start nsym-server.'
-    );
+    console.error(err instanceof Error ? err.message : String(err));
     process.exit(1);
   }
+
   const tenantId = process.env.NSYM_TENANT_ID ?? 'default';
   const tokens: Record<string, ServerPrincipal> = token
     ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
     : {};
+
+  let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
+  const rawWebhooksJson =
+    webhooksFile !== undefined
+      ? readFileSync(resolve(webhooksFile), 'utf8')
+      : process.env.NSYM_WEBHOOKS_JSON?.trim();
+  if (rawWebhooksJson) {
+    try {
+      webhooks = parseWebhookConfig(rawWebhooksJson, tenantId);
+      registerWebhookProducers(ws.kernel, webhooks);
+    } catch (err) {
+      await ws.close();
+      console.error(err instanceof Error ? err.message : String(err));
+      process.exit(1);
+    }
+  }
 
   const srv = createOperatorServer({
     kernel: ws.kernel,
     tokens,
     clock: ws.clock,
     ids: ws.ids,
+    ...(webhooks !== undefined ? { webhooks } : {}),
     ...(watch
       ? {
           workerLoop: {
@@ -63,7 +187,10 @@ async function main(): Promise<void> {
   const bound = await srv.listen(port, host);
   console.log(`nsym-server listening on ${bound.url} (level: ${ws.level})`);
 
+  let shuttingDown = false;
   const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     await srv.close();
     await ws.close();
     process.exit(0);
