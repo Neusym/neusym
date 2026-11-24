@@ -158,16 +158,19 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
           });
 
           const restartedBus = recreateBus();
-          restartedBus.subscribe({
-            consumerId: 'c1',
-            eventTypes: ['step.saved'],
-            handler: (ev) => {
-              delivered.push((ev.payload as { step: number }).step);
-            },
-          });
-          await restartedBus.replayPending('t1');
-          assert.deepEqual(delivered, [1, 2]);
-          await restartedBus.close?.();
+          try {
+            restartedBus.subscribe({
+              consumerId: 'c1',
+              eventTypes: ['step.saved'],
+              handler: (ev) => {
+                delivered.push((ev.payload as { step: number }).step);
+              },
+            });
+            await restartedBus.replayPending('t1');
+            assert.deepEqual(delivered, [1, 2]);
+          } finally {
+            await restartedBus.close?.();
+          }
         }),
     },
     {
@@ -329,12 +332,15 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
           assert.deepEqual(seen, ['after-install', 'other-tenant']);
 
           const restarted = recreateBus();
-          subscribe(restarted);
-          await store.commit({ tenantId: 't1', events: [{ type: 'ping', source: 'p1', traceId: 'tr', payload: { name: 'while-down' } }] });
-          await restarted.start?.();
-          await restarted.drain('t1');
-          assert.deepEqual(seen, ['after-install', 'other-tenant', 'while-down']);
-          await restarted.close?.();
+          try {
+            subscribe(restarted);
+            await store.commit({ tenantId: 't1', events: [{ type: 'ping', source: 'p1', traceId: 'tr', payload: { name: 'while-down' } }] });
+            await restarted.start?.();
+            await restarted.drain('t1');
+            assert.deepEqual(seen, ['after-install', 'other-tenant', 'while-down']);
+          } finally {
+            await restarted.close?.();
+          }
         }),
     },
     {
