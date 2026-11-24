@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   closeSync,
@@ -21,6 +21,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, sep } from 'node:path';
 import {
+  CODE_UNKNOWN_RUNNER_WORKSPACE,
   DEFAULT_EXCLUDE_DIRS,
   DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_CONTRACT,
@@ -36,7 +37,14 @@ import {
   type RunnerMountSpec,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+import {
+  createSessionManager,
+  DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+  DEFAULT_MAX_SESSION_FILES,
+  DEFAULT_SESSION_TTL_MS,
+  snapshotTree,
+} from '@nsym/engine-runner-docker';
+import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const PROCESS_RUNNER_MANIFEST: EngineManifest = engineJson as EngineManifest;
@@ -54,6 +62,11 @@ export interface ProcessRunnerOptions {
   maxPatchTotalBytes?: number;
   allowedMountRoots?: readonly string[];
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
+  sessionRootDir?: string;
+  sessionTtlMs?: number;
+  maxSessionArchiveBytes?: number;
+  maxSessionFiles?: number;
+  clock?: Clock;
 }
 
 function finiteOr(value: number | undefined, fallback: number): number {
@@ -289,8 +302,237 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
   const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
   const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
   const configuredWorkspaces = options.workspaces ?? {};
+  const sessionClock: Clock = options.clock ?? {
+    nowMs: () => Date.now(),
+    nowIso: () => new Date().toISOString(),
+  };
+
+  let ephemeralSessionRoot: string | undefined;
+  /** Running session commands per session, each with the claim epoch that started it. */
+  const activeChildren = new Map<string, Map<ChildProcess, number>>();
+  const killChild = (child: ChildProcess): void => {
+    const groupKill = process.platform !== 'win32';
+    if (groupKill && child.pid !== undefined) {
+      try {
+        process.kill(-child.pid, 'SIGKILL');
+        return;
+      } catch {
+        // already gone
+      }
+    }
+    try {
+      child.kill('SIGKILL');
+    } catch {
+      // already gone
+    }
+  };
+
+  const getSessionRoot = (): string => {
+    if (options.sessionRootDir !== undefined) return options.sessionRootDir;
+    ephemeralSessionRoot ??= mkdtempSync(join(tmpdir(), 'nsym-proc-sessions-'));
+    return ephemeralSessionRoot;
+  };
+
+  let manager: ReturnType<typeof createSessionManager> | undefined;
+  const getSessionManager = () => {
+    manager ??= createSessionManager(
+      {
+        sessionRootDir: getSessionRoot(),
+        sessionTtlMs: options.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS,
+        maxSessionArchiveBytes: options.maxSessionArchiveBytes ?? DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
+        maxSessionFiles: options.maxSessionFiles ?? DEFAULT_MAX_SESSION_FILES,
+        defaultImage: 'process',
+        ...(options.allowedMountRoots !== undefined ? { allowedMountRoots: options.allowedMountRoots } : {}),
+        allowWritableMounts: false,
+        workspaces: configuredWorkspaces,
+        clock: sessionClock,
+        validateMounts: (mounts) => {
+          for (const m of mounts) {
+            if (m.readOnly === false) {
+              throw new Error('runner-process does not support writable mounts.');
+            }
+            if (m.target.startsWith('/')) {
+              throw new Error('runner-process supports only workspace-relative read-only mounts.');
+            }
+          }
+        },
+      },
+      {
+        stopSession: async (sessionId, maxEpoch) => {
+          const children = activeChildren.get(sessionId);
+          if (!children) return;
+          // A newer holder's commands are never stopped on behalf of an older epoch.
+          for (const [ch, epoch] of children) {
+            if (epoch > maxEpoch) continue;
+            killChild(ch);
+            children.delete(ch);
+          }
+        },
+        prepareRelativeMounts: (workDir, mounts) => {
+          for (const mount of mounts) {
+            if (mount.target.startsWith('/')) continue;
+            const destRoot = join(workDir, mount.target);
+            rmSync(destRoot, { recursive: true, force: true });
+            mkdirSync(destRoot, { recursive: true });
+            snapshotTree(mount.hostPath, destRoot, {
+              excludeDirs: new Set(),
+              excludePatterns: [],
+            });
+          }
+        },
+        execCommand: async (meta, workDir, request, assertStillHeld) => {
+          const timeoutMs = Math.max(
+            1,
+            Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+          );
+          const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+          const execCwd = request.cwd !== undefined ? join(workDir, request.cwd) : workDir;
+          const cleanEnv: Record<string, string> = {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            ...(request.env ?? {}),
+          };
+          const startedMs = Date.now();
+          if (request.signal?.aborted) {
+            return {
+              exitCode: null,
+              stdout: '',
+              stderr: '',
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              timedOut: false,
+              durationMs: 0,
+            };
+          }
+          assertStillHeld();
+          const outcome = await new Promise<{
+            exitCode: number | null;
+            stdout: string;
+            stderr: string;
+            stdoutTruncated: boolean;
+            stderrTruncated: boolean;
+            timedOut: boolean;
+          }>((resolvePromise, reject) => {
+            const groupKill = process.platform !== 'win32';
+            const child = spawn(request.command, [...(request.args ?? [])], {
+              cwd: execCwd,
+              env: cleanEnv,
+              shell: false,
+              stdio: ['ignore', 'pipe', 'pipe'],
+              detached: groupKill,
+            });
+            let running = activeChildren.get(meta.sessionId);
+            if (!running) {
+              running = new Map();
+              activeChildren.set(meta.sessionId, running);
+            }
+            running.set(child, meta.claimEpoch);
+
+            const outChunks: Buffer[] = [];
+            const errChunks: Buffer[] = [];
+            let outBytes = 0;
+            let errBytes = 0;
+            let stdoutTruncated = false;
+            let stderrTruncated = false;
+            let timedOut = false;
+            let aborted = false;
+
+            const pushBounded = (
+              chunks: Buffer[],
+              chunk: Buffer,
+              currentBytes: number,
+              setTruncated: () => void
+            ): number => {
+              if (currentBytes >= maxOutputBytes) {
+                setTruncated();
+                return currentBytes;
+              }
+              const remaining = maxOutputBytes - currentBytes;
+              if (chunk.length > remaining) {
+                chunks.push(chunk.subarray(0, remaining));
+                setTruncated();
+                return maxOutputBytes;
+              }
+              chunks.push(chunk);
+              return currentBytes + chunk.length;
+            };
+
+            child.stdout.on('data', (chunk: Buffer) => {
+              if (request.onStdout) {
+                try {
+                  request.onStdout(chunk.toString('utf8'));
+                } catch {
+                  // ignore callback errors
+                }
+              }
+              outBytes = pushBounded(outChunks, chunk, outBytes, () => {
+                stdoutTruncated = true;
+              });
+            });
+            child.stderr.on('data', (chunk: Buffer) => {
+              errBytes = pushBounded(errChunks, chunk, errBytes, () => {
+                stderrTruncated = true;
+              });
+            });
+
+            const timer = setTimeout(() => {
+              timedOut = true;
+              killChild(child);
+            }, timeoutMs);
+
+            const onAbort = (): void => {
+              aborted = true;
+              killChild(child);
+            };
+            request.signal?.addEventListener('abort', onAbort, { once: true });
+
+            const cleanup = (): void => {
+              clearTimeout(timer);
+              request.signal?.removeEventListener('abort', onAbort);
+              activeChildren.get(meta.sessionId)?.delete(child);
+            };
+
+            child.once('error', (err) => {
+              cleanup();
+              reject(err);
+            });
+            child.once('close', (code) => {
+              cleanup();
+              resolvePromise({
+                exitCode: aborted ? null : code,
+                stdout: Buffer.concat(outChunks).toString('utf8'),
+                stderr: Buffer.concat(errChunks).toString('utf8'),
+                stdoutTruncated,
+                stderrTruncated,
+                timedOut,
+              });
+            });
+          });
+          return {
+            ...outcome,
+            durationMs: Math.max(0, Date.now() - startedMs),
+          };
+        },
+      }
+    );
+    return manager;
+  };
 
   return {
+    openSession: (req) => getSessionManager().openSession(req),
+    execInSession: (req) => getSessionManager().execInSession(req),
+    exportSessionArchive: (req) => getSessionManager().exportSessionArchive(req),
+    closeSession: (req) => getSessionManager().closeSession(req),
+    reapExpiredSessions: () => getSessionManager().reapExpiredSessions(),
+    async close() {
+      for (const children of activeChildren.values()) {
+        for (const ch of children.keys()) killChild(ch);
+      }
+      activeChildren.clear();
+      if (ephemeralSessionRoot) {
+        rmSync(ephemeralSessionRoot, { recursive: true, force: true });
+        ephemeralSessionRoot = undefined;
+      }
+    },
     async exec(request: RunnerExecRequest): Promise<RunnerExecResult> {
       if (typeof request.command !== 'string' || request.command.trim().length === 0) {
         throw new Error('Runner exec command must be a non-empty string.');
@@ -315,7 +557,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         wsSpec = configuredWorkspaces[request.workspace];
         if (!wsSpec) {
           throw Object.assign(new Error(`Unknown sandbox workspace "${request.workspace}".`), {
-            code: 'UNKNOWN_RUNNER_WORKSPACE',
+            code: CODE_UNKNOWN_RUNNER_WORKSPACE,
           });
         }
         effectiveBaseDir = resolveAllowedHostDir(wsSpec.baseDir, allowedRealRoots, false);
@@ -539,7 +781,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
 export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
   manifest: PROCESS_RUNNER_MANIFEST,
   contract: RUNNER_CONTRACT,
-  create(_env, config) {
+  create(env, config) {
     return createProcessRunnerEngine({
       testOnly: config.testOnly as boolean,
       ...(typeof config.maxTimeoutMs === 'number' ? { maxTimeoutMs: config.maxTimeoutMs } : {}),
@@ -551,6 +793,13 @@ export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(config.workspaces && typeof config.workspaces === 'object' && !Array.isArray(config.workspaces)
         ? { workspaces: config.workspaces as Readonly<Record<string, RunnerWorkspaceSpec>> }
         : {}),
+      ...(typeof config.sessionRootDir === 'string' ? { sessionRootDir: config.sessionRootDir } : {}),
+      ...(typeof config.sessionTtlMs === 'number' ? { sessionTtlMs: config.sessionTtlMs } : {}),
+      ...(typeof config.maxSessionArchiveBytes === 'number'
+        ? { maxSessionArchiveBytes: config.maxSessionArchiveBytes }
+        : {}),
+      ...(typeof config.maxSessionFiles === 'number' ? { maxSessionFiles: config.maxSessionFiles } : {}),
+      clock: env.clock,
     });
   },
 };

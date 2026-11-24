@@ -1,9 +1,22 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  cpSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readlinkSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildRunnerContractCases } from '@nsym/contract-runner';
+import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@nsym/contract-runner';
+import { applySessionArchiveToDir } from '@nsym/engine-runner-docker';
 import { createProcessRunnerEngine } from '../src/index.js';
 
 describe('@nsym/engine-runner-process (runner@1 contract)', () => {
@@ -206,4 +219,115 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
     assert.equal(res.timedOut, true);
     assert.ok(elapsed < 4000, `exec returned after ${elapsed}ms`);
   });
+});
+
+describe('@nsym/engine-runner-process (session takeover)', () => {
+  it('a stale close racing a takeover neither deletes the new holder\'s folder nor breaks its adopt', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-race-'));
+    const runner = createProcessRunnerEngine({
+      testOnly: true,
+      allowedMountRoots: [root],
+      sessionRootDir: join(root, 'sessions'),
+    });
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(baseDir);
+      writeFileSync(join(baseDir, 'seed.txt'), 'seed', 'utf8');
+      const h1 = await runner.openSession!({ tenantId: 't1', sessionKey: 'race', claimEpoch: 1, baseDir });
+      const wrote = await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h1.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: ['-e', "require('fs').writeFileSync('work.txt', 'from epoch 1')"],
+      });
+      assert.equal(wrote.exitCode, 0, wrote.stderr);
+
+      // Epoch 1 has a command running; its close and epoch 2's takeover both wait for it to stop.
+      const slow = runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h1.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: ['-e', 'setTimeout(() => {}, 20000)'],
+      });
+      const staleClose = runner.closeSession!({ tenantId: 't1', sessionId: h1.sessionId, claimEpoch: 1 });
+      const takeover = runner.openSession!({
+        tenantId: 't1',
+        sessionKey: 'race',
+        claimEpoch: 2,
+        baseDir,
+        onTakeover: 'adopt',
+      });
+
+      await assert.rejects(staleClose, (err: unknown) => (err as { code?: unknown }).code === CODE_FENCE_STALE);
+      const h2 = await takeover;
+      assert.equal(h2.claimEpoch, 2);
+      assert.equal((await slow).exitCode, null);
+      const read = await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h2.sessionId,
+        claimEpoch: 2,
+        command: process.execPath,
+        args: ['-e', "process.stdout.write(require('fs').readFileSync('work.txt', 'utf8'))"],
+      });
+      assert.equal(read.stdout, 'from epoch 1', 'the adopted session keeps its files');
+      await runner.closeSession!({ tenantId: 't1', sessionId: h2.sessionId, claimEpoch: 2 });
+    } finally {
+      await runner.close?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('@nsym/engine-runner-process (sessions contract suite)', () => {
+  for (const tc of buildRunnerSessionContractCases(() => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-ses-'));
+    const baseDir = join(root, 'base');
+    const freshCopyDir = join(root, 'fresh');
+    const sessionRootDir = join(root, 'sessions');
+    mkdirSync(baseDir, { recursive: true });
+    writeFileSync(join(baseDir, 'keep.txt'), 'kept', 'utf8');
+    writeFileSync(join(baseDir, 'chmod-me.sh'), '#!/bin/sh\necho hi\n', 'utf8');
+    chmodSync(join(baseDir, 'chmod-me.sh'), 0o644);
+    writeFileSync(join(baseDir, 'delete-me.txt'), 'bye', 'utf8');
+    cpSync(baseDir, freshCopyDir, { recursive: true });
+
+    let nowMs = 1_767_225_600_000;
+    const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
+    const maxSessionArchiveBytes = 4096;
+    const runner = createProcessRunnerEngine({
+      testOnly: true,
+      allowedMountRoots: [root],
+      sessionRootDir,
+      maxSessionArchiveBytes,
+      clock,
+    });
+
+    return {
+      runner,
+      baseDir,
+      maxSessionArchiveBytes,
+      mutateBase: () => writeFileSync(join(baseDir, 'keep.txt'), 'mutated-on-host', 'utf8'),
+      applyArchiveToFreshBase: (archive) => {
+        const { resultDigestSha256 } = applySessionArchiveToDir(freshCopyDir, archive);
+        return {
+          resultDigestSha256,
+          binaryHex: readFileSync(join(freshCopyDir, 'bin.dat')).toString('hex'),
+          chmodMode: lstatSync(join(freshCopyDir, 'chmod-me.sh')).mode & 0o777,
+          symlinkTarget: readlinkSync(join(freshCopyDir, 'rel-link.txt')),
+          deletedExists: existsSync(join(freshCopyDir, 'delete-me.txt')),
+        };
+      },
+      advanceClock: (ms) => {
+        nowMs += ms;
+      },
+      cleanup: async () => {
+        await runner.close?.();
+        rmSync(root, { recursive: true, force: true });
+      },
+    };
+  })) {
+    it(tc.name, () => tc.run());
+  }
 });

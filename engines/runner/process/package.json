@@ -14,7 +14,8 @@
   "description": "Test-only child-process runner for kit unit tests; never executes untrusted agent code.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-runner": "^0.1.0"
+    "@nsym/contract-runner": "^0.1.0",
+    "@nsym/engine-runner-docker": "^0.1.0"
   },
   "license": "UNLICENSED",
   "files": [

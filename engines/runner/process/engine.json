@@ -5,7 +5,8 @@
   "profile": "test-only",
   "network": false,
   "capabilities": [
-    "test-only"
+    "test-only",
+    "sessions"
   ],
   "requires": [],
   "configSchema": {
@@ -38,6 +39,25 @@
           "type": "string",
           "minLength": 1
         }
+      },
+      "sessionRootDir": {
+        "type": "string",
+        "minLength": 1
+      },
+      "sessionTtlMs": {
+        "type": "integer",
+        "minimum": 1000,
+        "default": 3600000
+      },
+      "maxSessionArchiveBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 33554432
+      },
+      "maxSessionFiles": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 20000
       },
       "workspaces": {
         "type": "object",
