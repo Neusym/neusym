@@ -40,5 +40,9 @@
   },
   "devDependencies": {
     "@nsym/engine-identity-local-token": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src"
+  ]
 }

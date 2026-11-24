@@ -36,5 +36,9 @@
     "@nsym/contract-timers": "^0.1.0",
     "@nsym/contract-workers": "^0.1.0",
     "@nsym/contract-telemetry": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src"
+  ]
 }
