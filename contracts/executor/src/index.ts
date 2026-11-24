@@ -80,6 +80,11 @@ export interface HarnessStepInput {
    * step (`BUDGET_COST_UNPRICED`) instead of letting a cost cap that can never trip stand in for one.
    */
   readonly modelUnpriced?: boolean;
+  /**
+   * The budget should count the step and check its limits but reserve nothing for it: the step makes
+   * no model call, or its calls are reserved one by one through `reserveAttempt`.
+   */
+  readonly skipReservation?: boolean;
 }
 
 export interface AgentDefRecord {
@@ -181,6 +186,8 @@ export interface ModelCalledPayload {
   readonly errorCode?: string;
   /** The failure message, with leased secrets redacted and cut to a bounded length. */
   readonly errorMessage?: string;
+  /** The call was charged where it was made (an external proxy). `budget@1` does not charge it again. */
+  readonly billingDelegated?: boolean;
 }
 
 /**
