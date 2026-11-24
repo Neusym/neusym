@@ -53,6 +53,7 @@ import {
   createDockerRunnerEngine,
   selectSessionContainersUpToEpoch,
   stopDockerSessionContainers,
+  type RelaySocketCloseContext,
 } from '../src/index.js';
 import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 
@@ -538,8 +539,11 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
         budgetScopeId?: string;
         traceId?: string;
       }> = [];
-      const closedSessions: Array<{ sessionId: string; relaySocketPath?: string }> = [];
+      const closedSessions: RelaySocketCloseContext[] = [];
+      const allocatedByKey = new Map<string, string>();
       const capturedArgs: string[][] = [];
+      let nowMs = 1_767_225_600_000;
+      const clock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
 
       const runner = createDockerRunnerEngine({
         network: 'none',
@@ -548,9 +552,13 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
         allowedMountRoots: [root],
         allowedRelaySocketDirs: [sockDir],
         sessionRootDir,
+        sessionTtlMs: 60_000,
+        clock,
         relaySocketProvider: async (ctx) => {
           seenContexts.push(ctx);
-          return makeSocket(sockDir, `${ctx.sessionId}-${ctx.claimEpoch}.sock`);
+          const p = await makeSocket(sockDir, `${ctx.sessionId}-${ctx.claimEpoch}.sock`);
+          allocatedByKey.set(`${ctx.sessionId}:${ctx.claimEpoch}`, p);
+          return p;
         },
         onSessionClosed: (info) => {
           closedSessions.push(info);
@@ -584,6 +592,22 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       assert.equal(seenContexts[0]!.taskId, 'task_42');
       assert.equal(seenContexts[0]!.budgetScopeId, 'goal_42');
       assert.equal(seenContexts[0]!.traceId, 'trace_42');
+      const rawSock1 = allocatedByKey.get(`${handle.sessionId}:1`)!;
+
+      // Mutual exclusion: explicit relaySocketPath + relaySocketProvider is refused without invoking provider.
+      const beforeContexts = seenContexts.length;
+      await assert.rejects(
+        () =>
+          runner.openSession!({
+            tenantId: 't-relay',
+            sessionKey: 'run_both',
+            claimEpoch: 1,
+            baseDir,
+            relaySocketPath: rawSock1,
+          }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_SOURCE_INVALID
+      );
+      assert.equal(seenContexts.length, beforeContexts, 'provider must not be called when explicit relaySocketPath is refused');
 
       await runner.execInSession!({
         tenantId: 't-relay',
@@ -596,31 +620,140 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       const expectedMount = capturedArgs[0]!.find((a) => a.endsWith(`:${RUNNER_RELAY_SOCKET_TARGET}:ro`));
       assert.ok(expectedMount && expectedMount.includes(`${handle.sessionId}-1.sock`), `unexpected relay mount: ${String(expectedMount)}`);
 
+      // Close reports exact raw path returned by provider (even when /tmp resolves to /private/tmp on macOS), epoch, and reason.
       await runner.closeSession!({ tenantId: 't-relay', sessionId: handle.sessionId, claimEpoch: 1 });
       assert.equal(closedSessions.length, 1);
-      assert.equal(closedSessions[0]!.sessionId, handle.sessionId);
-      assert.ok(closedSessions[0]!.relaySocketPath?.includes(`${handle.sessionId}-1.sock`));
+      assert.deepEqual(closedSessions[0], {
+        sessionId: handle.sessionId,
+        claimEpoch: 1,
+        reason: 'closed',
+        relaySocketPath: rawSock1,
+      });
 
-      // Takeover to epoch 2 invokes onSessionClosed for epoch 1's superseded socket; failed openSession
-      // (expectedBaseDigestSha256 mismatch) invokes onSessionClosed for the newly allocated socket.
+      // Takeover to epoch 2 invokes onSessionClosed with reason: 'takeover' and old epoch 1 (never epoch 2).
       const h1 = await runner.openSession!({
         tenantId: 't-relay',
         sessionKey: 'run_takeover',
         claimEpoch: 1,
         baseDir,
       });
+      const takeoverSock1 = allocatedByKey.get(`${h1.sessionId}:1`)!;
       await runner.openSession!({
         tenantId: 't-relay',
         sessionKey: 'run_takeover',
         claimEpoch: 2,
         baseDir,
       });
-      assert.ok(
-        closedSessions.some((c) => c.sessionId === h1.sessionId && c.relaySocketPath?.includes(`${h1.sessionId}-1.sock`)),
-        'takeover must clean up superseded epoch 1 relay socket'
+      const takeoverSock2 = allocatedByKey.get(`${h1.sessionId}:2`)!;
+      const takeoverEvent = closedSessions.find(
+        (c) => c.sessionId === h1.sessionId && c.reason === 'takeover'
       );
+      assert.deepEqual(takeoverEvent, {
+        sessionId: h1.sessionId,
+        claimEpoch: 1,
+        reason: 'takeover',
+        relaySocketPath: takeoverSock1,
+      });
       await runner.closeSession!({ tenantId: 't-relay', sessionId: h1.sessionId, claimEpoch: 2 });
+      const closeAfterTakeover = closedSessions.find(
+        (c) => c.sessionId === h1.sessionId && c.reason === 'closed'
+      );
+      assert.deepEqual(closeAfterTakeover, {
+        sessionId: h1.sessionId,
+        claimEpoch: 2,
+        reason: 'closed',
+        relaySocketPath: takeoverSock2,
+      });
 
+      // Adopt takeover when no new socket is allocated keeps the old socket in metadata and does NOT release it.
+      const adoptClosed: RelaySocketCloseContext[] = [];
+      let adoptEpoch1Sock: string | undefined;
+      const adoptRunner = createDockerRunnerEngine({
+        network: 'none',
+        defaultImage: 'node:22-alpine',
+        allowedImages: ['node:22-alpine'],
+        allowedMountRoots: [root],
+        allowedRelaySocketDirs: [sockDir],
+        sessionRootDir,
+        clock,
+        relaySocketProvider: async (ctx) => {
+          if (ctx.claimEpoch === 1) {
+            adoptEpoch1Sock = await makeSocket(sockDir, `adopt-${ctx.sessionId}-1.sock`);
+            return adoptEpoch1Sock;
+          }
+          return undefined;
+        },
+        onSessionClosed: (info) => {
+          adoptClosed.push(info);
+        },
+        execFn: async (dockerArgs) => {
+          capturedArgs.push([...dockerArgs]);
+          return {
+            exitCode: 0,
+            stdout: 'ok',
+            stderr: '',
+            stdoutTruncated: false,
+            stderrTruncated: false,
+            timedOut: false,
+          };
+        },
+      });
+      const ah1 = await adoptRunner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_adopt_keep',
+        claimEpoch: 1,
+        baseDir,
+      });
+      await adoptRunner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_adopt_keep',
+        claimEpoch: 2,
+        baseDir,
+        onTakeover: 'adopt',
+      });
+      assert.equal(adoptClosed.length, 0, 'adopt takeover keeping the old socket must not invoke onSessionClosed');
+      await adoptRunner.execInSession!({
+        tenantId: 't-relay',
+        sessionId: ah1.sessionId,
+        claimEpoch: 2,
+        command: 'echo',
+        args: ['still-mounted'],
+      });
+      const adoptedMount = capturedArgs.at(-1)!.find((a) => a.endsWith(`:${RUNNER_RELAY_SOCKET_TARGET}:ro`));
+      assert.ok(adoptedMount && adoptedMount.includes(`adopt-${ah1.sessionId}-1.sock`));
+      await adoptRunner.closeSession!({ tenantId: 't-relay', sessionId: ah1.sessionId, claimEpoch: 2 });
+      assert.deepEqual(adoptClosed, [
+        {
+          sessionId: ah1.sessionId,
+          claimEpoch: 1,
+          reason: 'closed',
+          relaySocketPath: adoptEpoch1Sock,
+        },
+      ]);
+
+      // Reaping an expired session invokes onSessionClosed with reason: 'reaped', raw path, and epoch.
+      const hReap = await runner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_reap',
+        claimEpoch: 1,
+        baseDir,
+        ttlMs: 1_000,
+      });
+      const reapSock = allocatedByKey.get(`${hReap.sessionId}:1`)!;
+      nowMs += 2_000;
+      const reaped = await runner.reapExpiredSessions!();
+      assert.equal(reaped.removed, 1);
+      assert.deepEqual(
+        closedSessions.find((c) => c.sessionId === hReap.sessionId),
+        {
+          sessionId: hReap.sessionId,
+          claimEpoch: 1,
+          reason: 'reaped',
+          relaySocketPath: reapSock,
+        }
+      );
+
+      // Failed openSession (expectedBaseDigestSha256 mismatch) invokes onSessionClosed with reason: 'open_failed' and raw path.
       await assert.rejects(
         () =>
           runner.openSession!({
@@ -632,14 +765,14 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
           }),
         (err: unknown) => (err as { code?: unknown }).code === CODE_SESSION_BASE_CHANGED
       );
-      assert.ok(
-        closedSessions.some((c) => c.relaySocketPath?.includes('-1.sock') && c.sessionId !== handle.sessionId && c.sessionId !== h1.sessionId),
-        'failed openSession must clean up freshly allocated relay socket'
-      );
+      const digestFailEvent = closedSessions.find((c) => c.reason === 'open_failed');
+      assert.ok(digestFailEvent, 'failed openSession must report reason open_failed');
+      assert.equal(digestFailEvent!.claimEpoch, 1);
+      assert.equal(digestFailEvent!.relaySocketPath, allocatedByKey.get(`${digestFailEvent!.sessionId}:1`));
 
-      // Provider returning a socket outside allowedRelaySocketDirs is refused fail-closed and triggers cleanup.
+      // Provider returning a socket outside allowedRelaySocketDirs is refused fail-closed and triggers open_failed cleanup.
       const badSock = await makeSocket(outsideDir, 'escaped.sock');
-      const strictClosed: Array<{ sessionId: string; relaySocketPath?: string }> = [];
+      const strictClosed: RelaySocketCloseContext[] = [];
       const strictRunner = createDockerRunnerEngine({
         network: 'none',
         defaultImage: 'node:22-alpine',
@@ -671,6 +804,8 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
         (err: unknown) => (err as { code?: unknown }).code === CODE_RELAY_SOCKET_NOT_ALLOWED
       );
       assert.equal(strictClosed.length, 1);
+      assert.equal(strictClosed[0]!.claimEpoch, 1);
+      assert.equal(strictClosed[0]!.reason, 'open_failed');
       assert.equal(strictClosed[0]!.relaySocketPath, badSock);
     } finally {
       for (const srv of servers) {

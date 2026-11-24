@@ -67,6 +67,8 @@ export {
   DEFAULT_MAX_SESSION_FILES,
   DEFAULT_SESSION_TTL_MS,
   type RelaySocketCleanupFn,
+  type RelaySocketCloseContext,
+  type RelaySocketCloseReason,
   type RelaySocketContext,
   type RelaySocketProvider,
   type SessionExecutionHooks,
