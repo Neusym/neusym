@@ -179,12 +179,14 @@ export interface QueryByIndex {
 }
 
 /**
- * A read of the event log, always in `seq` order. Every filter given must match; `limit` applies
- * after filtering.
+ * A read of the event log, in `seq` order (`'asc'` by default, or `'desc'` for newest first).
+ * Every filter given must match; `limit` applies after filtering and ordering.
  */
 export interface ReadEventsOptions {
   tenantId?: string;
   afterSeq?: number;
+  /** Sort direction on event `seq` (default `'asc'`). */
+  order?: 'asc' | 'desc';
   limit?: number;
   /** Only these event types. */
   types?: readonly string[];
