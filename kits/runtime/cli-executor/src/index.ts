@@ -217,6 +217,7 @@ interface SessionSourceSpec {
   readonly workspace?: string;
   readonly baseDir?: string;
   readonly excludeDirs?: readonly string[];
+  readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
   readonly exportIgnoreDirs?: readonly string[];
 }
@@ -242,6 +243,9 @@ function parseSessionSource(raw: unknown): SessionSourceSpec | undefined {
     ...(workspace !== undefined ? { workspace } : {}),
     ...(baseDir !== undefined ? { baseDir } : {}),
     ...(stringArray(obj.excludeDirs) !== undefined ? { excludeDirs: stringArray(obj.excludeDirs) } : {}),
+    ...(typeof obj.replaceDefaultExcludes === 'boolean'
+      ? { replaceDefaultExcludes: obj.replaceDefaultExcludes }
+      : {}),
     ...(stringArray(obj.excludePatterns) !== undefined ? { excludePatterns: stringArray(obj.excludePatterns) } : {}),
     ...(stringArray(obj.exportIgnoreDirs) !== undefined ? { exportIgnoreDirs: stringArray(obj.exportIgnoreDirs) } : {}),
   };
@@ -665,6 +669,7 @@ export const cliExecutorKit: KitDefinition = {
       const buildInput: ContextBuildInput = {
         taskId: task.id,
         goalId: task.goalId,
+        query: task.prompt,
       };
       const filteredAll = await handles.runContextPipeline(
         POINT_CONTEXT_BUILD,
@@ -766,6 +771,9 @@ export const cliExecutorKit: KitDefinition = {
         ...(sessionSource.workspace !== undefined ? { workspace: sessionSource.workspace } : {}),
         ...(sessionSource.baseDir !== undefined ? { baseDir: sessionSource.baseDir } : {}),
         ...(sessionSource.excludeDirs !== undefined ? { excludeDirs: sessionSource.excludeDirs } : {}),
+        ...(sessionSource.replaceDefaultExcludes !== undefined
+          ? { replaceDefaultExcludes: sessionSource.replaceDefaultExcludes }
+          : {}),
         ...(sessionSource.excludePatterns !== undefined ? { excludePatterns: sessionSource.excludePatterns } : {}),
         ...(sessionSource.exportIgnoreDirs !== undefined ? { exportIgnoreDirs: sessionSource.exportIgnoreDirs } : {}),
         ...(configuredImage !== undefined ? { image: configuredImage } : {}),
