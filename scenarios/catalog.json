@@ -460,6 +460,18 @@
         "workspace-ui"
       ],
       "level": "review"
+    },
+    {
+      "id": "heterogeneous-role-workspaces",
+      "kits": [
+        "intake",
+        "approvals",
+        "worker-pool",
+        "harness",
+        "secrets",
+        "tasks"
+      ],
+      "level": "commit"
     }
   ]
 }
