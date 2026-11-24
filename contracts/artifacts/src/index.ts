@@ -74,6 +74,10 @@ export interface ListArtifactsFilter {
   taskId?: string;
   goalId?: string;
   kind?: ArtifactKind;
+  /** Maximum number of records returned (uses descending `id` order when `limit` or `afterId` is given). */
+  limit?: number;
+  /** Keyset cursor: returns only artifacts strictly after `afterId` in descending `id` order. */
+  afterId?: string;
 }
 
 export interface ArtifactsPort {
