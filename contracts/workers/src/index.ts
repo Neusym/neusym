@@ -23,8 +23,11 @@ export const TASK_QUEUE = 'tasks' as const;
 
 /**
  * Where a queued task came from, taken from the envelope of its `task.changed` (`queued`) event, which
- * the kernel stamped: the run continues that trace, acts for that actor, and its events carry that
- * cause and depth, so a chain of event-started agents stays under the kernel's `maxEventDepth`.
+ * the kernel stamped: the run continues that trace, and its events carry that cause and depth, so a
+ * chain of event-started agents stays under the kernel's `maxEventDepth`. The run acts for the
+ * task's own actor (`TaskRecord.actorId`), not the envelope's: a task woken by someone else's
+ * `signal.resolved` was queued in the resolver's delivery, and the resolver's rights must never reach
+ * it (contract review #22, as `tasks@1` `runTask` requires).
  */
 export interface TaskOrigin {
   readonly traceId: string;
@@ -77,10 +80,11 @@ export interface WorkReport {
 export interface WorkersPort {
   /**
    * Leases up to `limit` queued tasks and runs them concurrently, each through `tasks@1` `runTask`
-   * under a context the kernel issues from the task's origin. Returns once they all ended.
+   * under a context the kernel issues from the task's origin (trace, cause, depth) for the task's
+   * own actor. Returns once they all ended.
    *
    * @platformScope Acts for no single caller: every job runs under a context issued for its own
-   * tenant and actor.
+   * tenant and its task's actor.
    */
   runPending(options?: RunPendingOptions): Promise<WorkReport>;
 }
