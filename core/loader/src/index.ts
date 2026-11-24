@@ -1,6 +1,6 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
   mergeContractBundles,
@@ -345,6 +345,11 @@ export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOpti
   return mergeContractBundles(sources);
 }
 
+export const CODE_PACKAGE_SYMLINK_FORBIDDEN = 'PACKAGE_SYMLINK_FORBIDDEN' as const;
+export const CODE_PACKAGE_UNSUPPORTED_FILE_TYPE = 'PACKAGE_UNSUPPORTED_FILE_TYPE' as const;
+export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
+export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
+
 export interface PackageVerificationInput {
   readonly kind: 'kit' | 'engine' | 'connector';
   readonly packageName: string;
@@ -369,42 +374,76 @@ export interface LoadPackageOptions {
   readonly verifyPackage?: VerifyPackageFn;
 }
 
-const PACKAGE_DIGEST_EXTS = new Set(['.js', '.mjs', '.cjs', '.json']);
-const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git', 'test']);
+const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git']);
 
 /**
- * Computes a deterministic `sha256:<64 hex>` digest over a resolved package's manifest and
- * runnable module files on disk BEFORE any code in the package is imported.
+ * Computes a deterministic `sha256:<64 hex>` digest over every regular file inside a resolved
+ * package folder (skipping only `node_modules` and `.git`) BEFORE any code is imported.
+ * Refuses any symlink (`PACKAGE_SYMLINK_FORBIDDEN`), special file (`PACKAGE_UNSUPPORTED_FILE_TYPE`),
+ * or entry file outside the package directory (`PACKAGE_ENTRY_OUTSIDE`).
  */
 export function computePackageDigest(packageDir: string, entryPath: string): string {
-  const root = resolve(packageDir);
+  const rawRoot = resolve(packageDir);
+  if (!existsSync(rawRoot) || !statSync(rawRoot).isDirectory()) {
+    throw Object.assign(
+      new Error(`Package directory "${packageDir}" does not exist or is not a directory.`),
+      { code: CODE_PACKAGE_ENTRY_OUTSIDE, path: rawRoot }
+    );
+  }
+  const root = realpathSync(rawRoot);
   const resolvedEntry = resolve(entryPath);
   const files: Array<{ rel: string; full: string }> = [];
   const seen = new Set<string>();
 
   const walk = (dir: string): void => {
     for (const dirent of readdirSync(dir, { withFileTypes: true })) {
-      if (PACKAGE_DIGEST_SKIP_DIRS.has(dirent.name)) continue;
       const full = join(dir, dirent.name);
+      if (dirent.isSymbolicLink()) {
+        throw Object.assign(
+          new Error(`Symlink "${full}" is forbidden inside a verified package.`),
+          { code: CODE_PACKAGE_SYMLINK_FORBIDDEN, path: full }
+        );
+      }
       if (dirent.isDirectory()) {
+        if (PACKAGE_DIGEST_SKIP_DIRS.has(dirent.name)) continue;
         walk(full);
       } else if (dirent.isFile()) {
-        const dot = dirent.name.lastIndexOf('.');
-        const ext = dot >= 0 ? dirent.name.slice(dot) : '';
-        if (!PACKAGE_DIGEST_EXTS.has(ext) && full !== resolvedEntry) continue;
         if (seen.has(full)) continue;
         seen.add(full);
         const rel = relative(root, full).split('\\').join('/');
         files.push({ rel, full });
+      } else {
+        throw Object.assign(
+          new Error(`Unsupported file type at "${full}" inside a verified package.`),
+          { code: CODE_PACKAGE_UNSUPPORTED_FILE_TYPE, path: full }
+        );
       }
     }
   };
 
-  if (existsSync(root) && statSync(root).isDirectory()) {
-    walk(root);
+  walk(root);
+
+  let entryStat;
+  try {
+    entryStat = lstatSync(resolvedEntry);
+  } catch {
+    throw Object.assign(
+      new Error(`Package entry "${entryPath}" does not exist.`),
+      { code: CODE_PACKAGE_ENTRY_OUTSIDE, path: resolvedEntry }
+    );
   }
-  if (!seen.has(resolvedEntry) && existsSync(resolvedEntry) && statSync(resolvedEntry).isFile()) {
-    files.push({ rel: '__entry__', full: resolvedEntry });
+  if (entryStat.isSymbolicLink() || !entryStat.isFile()) {
+    throw Object.assign(
+      new Error(`Package entry "${entryPath}" must be a regular file and must not be a symlink.`),
+      { code: CODE_PACKAGE_ENTRY_OUTSIDE, path: resolvedEntry }
+    );
+  }
+  const canonicalEntry = join(realpathSync(dirname(resolvedEntry)), basename(resolvedEntry));
+  if (!seen.has(canonicalEntry)) {
+    throw Object.assign(
+      new Error(`Package entry "${entryPath}" is outside package directory "${packageDir}".`),
+      { code: CODE_PACKAGE_ENTRY_OUTSIDE, path: resolvedEntry }
+    );
   }
 
   files.sort((a, b) => (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0));
@@ -429,28 +468,40 @@ async function runPackageVerification(
   }
 }
 
+function assertManifestParity(
+  kind: 'Kit' | 'Engine' | 'Connector',
+  spec: string,
+  jsonManifest: unknown,
+  exportedManifest: unknown
+): void {
+  if (stableJson(exportedManifest) !== stableJson(jsonManifest)) {
+    throw Object.assign(
+      new Error(
+        `${kind} package "${spec}" exported manifest does not match its JSON manifest on disk.`
+      ),
+      { code: CODE_PACKAGE_MANIFEST_MISMATCH, spec }
+    );
+  }
+}
+
 export async function loadKitDefinition(
   spec: string,
   fromDir: string,
   fallbackDirs: readonly string[] = [],
   options: LoadPackageOptions = {}
 ): Promise<KitDefinition> {
-  // Check the manifest version and optional supply-chain verifier BEFORE importing so untrusted
-  // or mismatched package code never executes.
-  let manifestPath: string | undefined;
-  let manifest: KitManifest | undefined;
-  if (parsePackageSpec(spec).version !== undefined || options.verifyPackage) {
-    manifestPath = resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs);
-    manifest = readJsonFile<KitManifest>(manifestPath);
-    assertSpecVersion(spec, manifest.version, 'Kit');
-  }
+  // Always read the JSON manifest and verify before importing so untrusted or mismatched code never executes.
+  const manifestPath = resolvePackagePath(spec, 'kit.json', fromDir, fallbackDirs);
+  const manifest = readJsonFile<KitManifest>(manifestPath);
+  assertSpecVersion(spec, manifest.version, 'Kit');
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
-  if (options.verifyPackage && manifest && manifestPath) {
+  if (options.verifyPackage) {
+    const pkgDir = dirname(manifestPath);
     await runPackageVerification(options.verifyPackage, {
       kind: 'kit',
       packageName: parsePackageSpec(spec).name,
       version: manifest.version,
-      digest: computePackageDigest(dirname(manifestPath), entry),
+      digest: computePackageDigest(pkgDir, entry),
       entryPath: entry,
     });
   }
@@ -460,6 +511,7 @@ export async function loadKitDefinition(
     throw new Error(`Kit package "${spec}" must default-export a KitDefinition ({ manifest, create }).`);
   }
   assertSpecVersion(spec, def.manifest.version, 'Kit');
+  assertManifestParity('Kit', spec, manifest, def.manifest);
   return def as KitDefinition;
 }
 
@@ -469,22 +521,18 @@ export async function loadEngineDefinition(
   fallbackDirs: readonly string[] = [],
   options: LoadPackageOptions = {}
 ): Promise<EngineDefinition> {
-  // Check the manifest version and optional supply-chain verifier BEFORE importing so untrusted
-  // or mismatched package code never executes.
-  let manifestPath: string | undefined;
-  let manifest: EngineManifest | undefined;
-  if (parsePackageSpec(spec).version !== undefined || options.verifyPackage) {
-    manifestPath = resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs);
-    manifest = readJsonFile<EngineManifest>(manifestPath);
-    assertSpecVersion(spec, manifest.version, 'Engine');
-  }
+  // Always read the JSON manifest and verify before importing so untrusted or mismatched code never executes.
+  const manifestPath = resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs);
+  const manifest = readJsonFile<EngineManifest>(manifestPath);
+  assertSpecVersion(spec, manifest.version, 'Engine');
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Engine');
-  if (options.verifyPackage && manifest && manifestPath) {
+  if (options.verifyPackage) {
+    const pkgDir = dirname(manifestPath);
     await runPackageVerification(options.verifyPackage, {
       kind: 'engine',
       packageName: parsePackageSpec(spec).name,
       version: manifest.version,
-      digest: computePackageDigest(dirname(manifestPath), entry),
+      digest: computePackageDigest(pkgDir, entry),
       entryPath: entry,
     });
   }
@@ -494,7 +542,13 @@ export async function loadEngineDefinition(
     throw new Error(`Engine package "${spec}" must default-export an EngineDefinition ({ manifest, create }).`);
   }
   assertSpecVersion(spec, def.manifest.version, 'Engine');
+  assertManifestParity('Engine', spec, manifest, def.manifest);
   return def as EngineDefinition;
+}
+
+function isInsideDir(parentDir: string, childPath: string): boolean {
+  const rel = relative(parentDir, childPath);
+  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
 }
 
 function locateConnectorManifestPath(
@@ -508,20 +562,32 @@ function locateConnectorManifestPath(
     const entry = resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
     return { manifestPath, entry, isPath: false };
   }
-  const entry = resolve(fromDir, spec);
+  const baseDir = resolve(fromDir);
+  const entry = resolve(baseDir, spec);
   if (!existsSync(entry)) {
     throw new Error(`Could not resolve connector entry "${spec}" from "${fromDir}".`);
   }
-  const dir1 = dirname(entry);
-  const dir2 = dirname(dir1);
-  const dir3 = dirname(dir2);
-  for (const candidateDir of [dir1, dir2, dir3]) {
-    const manifestPath = join(candidateDir, 'manifest.json');
+  const entryDir = dirname(entry);
+  const leavesFromDir = isAbsolute(spec) || !isInsideDir(baseDir, entry);
+  if (leavesFromDir) {
+    const manifestPath = join(entryDir, 'manifest.json');
     if (existsSync(manifestPath)) {
       return { manifestPath, entry, isPath: true };
     }
+    throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json in its entry folder.`);
   }
-  throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json.`);
+  let current = entryDir;
+  while (isInsideDir(baseDir, current)) {
+    const manifestPath = join(current, 'manifest.json');
+    if (existsSync(manifestPath)) {
+      return { manifestPath, entry, isPath: true };
+    }
+    if (current === baseDir) break;
+    const parent = dirname(current);
+    if (parent === current) break;
+    current = parent;
+  }
+  throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json within "${fromDir}".`);
 }
 
 export async function loadConnectorDefinition<TItem = unknown>(
@@ -530,39 +596,29 @@ export async function loadConnectorDefinition<TItem = unknown>(
   fallbackDirs: readonly string[] = [],
   options: LoadPackageOptions = {}
 ): Promise<ConnectorDefinition<TItem>> {
-  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
-  let entry: string;
+  const located = locateConnectorManifestPath(spec, fromDir, fallbackDirs);
+  const jsonManifest = readJsonFile<ConnectorManifest>(located.manifestPath);
+  if (!located.isPath) assertSpecVersion(spec, jsonManifest.version, 'Connector');
   if (options.verifyPackage) {
-    const located = locateConnectorManifestPath(spec, fromDir, fallbackDirs);
-    const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
-    if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
-    entry = located.entry;
     await runPackageVerification(options.verifyPackage, {
       kind: 'connector',
-      packageName: located.isPath ? manifest.id : parsePackageSpec(spec).name,
-      version: manifest.version,
-      digest: computePackageDigest(dirname(located.manifestPath), entry),
-      entryPath: entry,
+      packageName: located.isPath ? jsonManifest.id : parsePackageSpec(spec).name,
+      version: jsonManifest.version,
+      digest: computePackageDigest(dirname(located.manifestPath), located.entry),
+      entryPath: located.entry,
     });
-  } else {
-    if (!isPath && parsePackageSpec(spec).version !== undefined) {
-      const manifest = readJsonFile<{ version?: string }>(
-        resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
-      );
-      assertSpecVersion(spec, manifest.version, 'Connector');
-    }
-    entry = isPath ? resolve(fromDir, spec) : resolvePackagePath(spec, undefined, fromDir, fallbackDirs);
   }
-  const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
+  const mod = (await import(pathToFileURL(located.entry).href)) as { default?: unknown };
   const def = mod.default as Partial<ConnectorDefinition<TItem>> | undefined;
   if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
     throw new Error(
       `Connector package "${spec}" must default-export a ConnectorDefinition ({ manifest, create }).`
     );
   }
-  if (!isPath) {
+  if (!located.isPath) {
     assertSpecVersion(spec, def.manifest.version, 'Connector');
   }
+  assertManifestParity('Connector', spec, jsonManifest, def.manifest);
   return def as ConnectorDefinition<TItem>;
 }
 
@@ -575,28 +631,12 @@ export function loadConnectorManifestByPackage(
   fromDir: string,
   fallbackDirs: readonly string[] = []
 ): ConnectorManifest {
-  const isPath = spec.startsWith('./') || spec.startsWith('../') || spec.startsWith('/');
-  if (!isPath) {
-    const manifest = readJsonFile<ConnectorManifest>(
-      resolvePackagePath(spec, 'manifest.json', fromDir, fallbackDirs)
-    );
+  const located = locateConnectorManifestPath(spec, fromDir, fallbackDirs);
+  const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
+  if (!located.isPath) {
     assertSpecVersion(spec, manifest.version, 'Connector');
-    return manifest;
   }
-  const entry = resolve(fromDir, spec);
-  if (!existsSync(entry)) {
-    throw new Error(`Could not resolve connector entry "${spec}" from "${fromDir}".`);
-  }
-  const dir1 = dirname(entry);
-  const dir2 = dirname(dir1);
-  const dir3 = dirname(dir2);
-  for (const candidateDir of [dir1, dir2, dir3]) {
-    const manifestPath = join(candidateDir, 'manifest.json');
-    if (existsSync(manifestPath)) {
-      return readJsonFile<ConnectorManifest>(manifestPath);
-    }
-  }
-  throw new Error(`Connector path "${spec}" from "${fromDir}" has no manifest.json.`);
+  return manifest;
 }
 
 export interface PlannedWorkspaceConnector {

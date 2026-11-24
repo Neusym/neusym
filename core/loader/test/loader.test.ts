@@ -1,10 +1,13 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
+  CODE_PACKAGE_ENTRY_OUTSIDE,
+  CODE_PACKAGE_MANIFEST_MISMATCH,
+  CODE_PACKAGE_SYMLINK_FORBIDDEN,
   computePackageDigest,
   instantiateEnginesFromProfile,
   loadConnectorDefinition,
@@ -566,6 +569,148 @@ export default {
       });
       assert.equal(loaded.manifest.id, 'test-conn');
       assert.equal(existsSync(markerFile), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses symlinks, hashes all regular files regardless of extension or test/, and rejects outside entries', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-hardening-'));
+    try {
+      const outsideFile = join(dir, 'outside.mjs');
+      const outsideDir = join(dir, 'outside-dir');
+      mkdirSync(outsideDir, { recursive: true });
+      writeFileSync(outsideFile, 'export const x = 1;\n');
+      writeFileSync(join(outsideDir, 'a.txt'), 'hi');
+
+      const pkgDir = join(dir, 'pkg');
+      mkdirSync(join(pkgDir, 'src'), { recursive: true });
+      mkdirSync(join(pkgDir, 'test'), { recursive: true });
+      mkdirSync(join(pkgDir, 'dist', 'test'), { recursive: true });
+      mkdirSync(join(pkgDir, 'node_modules', 'dep'), { recursive: true });
+      const entry = join(pkgDir, 'index.mjs');
+      writeFileSync(entry, 'export default 1;\n');
+      writeFileSync(join(pkgDir, 'data.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]));
+      writeFileSync(join(pkgDir, 'native.node'), Buffer.from([0x01, 0x02, 0x03]));
+      writeFileSync(join(pkgDir, 'notes.txt'), 'hello');
+      writeFileSync(join(pkgDir, 'test', 'a.test.js'), 't1');
+      writeFileSync(join(pkgDir, 'dist', 'test', 'b.test.js'), 't2');
+
+      const baseDigest = computePackageDigest(pkgDir, entry);
+
+      // Symlink under node_modules/ is ignored and leaves the digest unchanged.
+      symlinkSync(outsideFile, join(pkgDir, 'node_modules', 'dep', 'link.mjs'));
+      assert.equal(computePackageDigest(pkgDir, entry), baseDigest);
+
+      // Changing one byte of .wasm, .node, .txt, test/, or dist/test/ changes the digest.
+      for (const [rel, mutated] of [
+        ['data.wasm', Buffer.from([0x00, 0x61, 0x73, 0x6e])],
+        ['native.node', Buffer.from([0x01, 0x02, 0x04])],
+        ['notes.txt', Buffer.from('hellp')],
+        ['test/a.test.js', Buffer.from('t9')],
+        ['dist/test/b.test.js', Buffer.from('t8')],
+      ] as const) {
+        const target = join(pkgDir, rel);
+        const orig = await import('node:fs').then((fs) => fs.readFileSync(target));
+        writeFileSync(target, mutated);
+        assert.notEqual(computePackageDigest(pkgDir, entry), baseDigest, `changing ${rel} must change digest`);
+        writeFileSync(target, orig);
+        assert.equal(computePackageDigest(pkgDir, entry), baseDigest);
+      }
+
+      // Entry outside pkgDir is refused with PACKAGE_ENTRY_OUTSIDE.
+      assert.throws(
+        () => computePackageDigest(pkgDir, outsideFile),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_ENTRY_OUTSIDE
+      );
+
+      // Symlinked file inside pkgDir throws PACKAGE_SYMLINK_FORBIDDEN before import().
+      const marker = join(dir, 'symlink-ran.marker');
+      const connDir = join(dir, 'sym-conn');
+      mkdirSync(connDir, { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({ id: 'sym-conn', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } })
+      );
+      writeFileSync(
+        join(connDir, 'index.mjs'),
+        `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(marker)}, 'RAN'); export default { manifest: { id: 'sym-conn', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } }, create: () => [] };\n`
+      );
+      symlinkSync(outsideFile, join(connDir, 'helper.mjs'));
+      await assert.rejects(
+        loadConnectorDefinition('./sym-conn/index.mjs', dir, [], { verifyPackage: () => ({ allowed: true }) }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_SYMLINK_FORBIDDEN
+      );
+      assert.equal(existsSync(marker), false);
+
+      // Symlinked directory under src/ also throws PACKAGE_SYMLINK_FORBIDDEN.
+      symlinkSync(outsideDir, join(pkgDir, 'src', 'linked'));
+      assert.throws(
+        () => computePackageDigest(pkgDir, entry),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_SYMLINK_FORBIDDEN
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces full manifest parity and bounded path connector lookup', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parity-'));
+    try {
+      // 1. Full manifest parity: dist/kit.json differs from root kit.json -> PACKAGE_MANIFEST_MISMATCH
+      const kitDir = join(dir, 'node_modules', '@acme', 'kit-tampered');
+      mkdirSync(join(kitDir, 'dist'), { recursive: true });
+      const rootManifest = {
+        id: 'tampered',
+        version: '1.0.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: ['tasks@1'],
+        optional: [],
+        runs: [],
+        contributes: [],
+        authorityFor: [],
+        owns: [],
+        collections: {},
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      const distManifest = { ...rootManifest, requires: ['tasks@1', 'secrets@1'] };
+      writeFileSync(
+        join(kitDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/kit-tampered',
+          version: '1.0.0',
+          type: 'module',
+          exports: { '.': './dist/index.mjs', './kit.json': './kit.json' },
+        })
+      );
+      writeFileSync(join(kitDir, 'kit.json'), JSON.stringify(rootManifest));
+      writeFileSync(join(kitDir, 'dist', 'kit.json'), JSON.stringify(distManifest));
+      writeFileSync(
+        join(kitDir, 'dist', 'index.mjs'),
+        `import m from './kit.json' with { type: 'json' }; export default { manifest: m, create: () => ({}) };\n`
+      );
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-tampered', dir),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_MANIFEST_MISMATCH
+      );
+
+      // 2. Path connector whose only manifest.json is above the pack folder is refused
+      const packDir = join(dir, 'packs', 'my-pack');
+      mkdirSync(join(packDir, 'conn', 'src'), { recursive: true });
+      writeFileSync(
+        join(dir, 'packs', 'manifest.json'),
+        JSON.stringify({ id: 'escaped', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } })
+      );
+      writeFileSync(
+        join(packDir, 'conn', 'src', 'index.mjs'),
+        `export default { manifest: { id: 'escaped', version: '1.0.0', requires: [], configSchema: { type: 'object', additionalProperties: false, properties: {} } }, create: () => [] };\n`
+      );
+      await assert.rejects(
+        loadConnectorDefinition('./conn/src/index.mjs', packDir),
+        /has no manifest\.json/
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
