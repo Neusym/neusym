@@ -1,0 +1,965 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
+import {
+  CODE_CLI_ADAPTER_NOT_FOUND,
+  CODE_CLI_SESSION_SOURCE_MISSING,
+  type CliHarnessEvent,
+} from '@nsym/contract-cli-harness';
+import {
+  buildExecutorContractCases,
+  EVENT_MODEL_CALLED,
+  EXECUTOR_PORT,
+  HALT_LEASE_LOST,
+  POINT_HARNESS_STEP,
+  type ExecutorPort,
+  type ModelCalledPayload,
+} from '@nsym/contract-executor';
+import {
+  applyArchiveToTree,
+  CODE_SESSION_ARCHIVE_TOO_LARGE,
+  CODE_SESSION_BUSY,
+  computeTreeDigest,
+  type RunnerEngine,
+  type RunnerOpenSessionRequest,
+  type RunnerSessionArchive,
+  type RunnerTreeEntry,
+} from '@nsym/contract-runner';
+import {
+  POINT_TASK_COMPLETE,
+  TASKS_PORT,
+  type CompleteTaskPayload,
+  type CreateTaskInput,
+  type RunCheckpoint,
+  type RunRecord,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import scriptedCliHarnessEngine, { type ScriptedCliTurn } from '@nsym/engine-cli-harness-scripted';
+import processRunnerEngine from '@nsym/engine-runner-process';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import artifactsKit from '@nsym/kit-artifacts';
+import budgetKit from '@nsym/kit-budget';
+import tasksKit from '@nsym/kit-tasks';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
+import { createBaseplateHarness } from '@nsym/testkit';
+import cliExecutorKit, { CODE_CLI_SESSION_IMAGE_NOT_ALLOWED } from '../src/index.js';
+
+function createTempWorkspace() {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-exec-test-'));
+  const baseDir = path.join(tmpDir, 'base');
+  const sessionRootDir = path.join(tmpDir, 'sessions');
+  fs.mkdirSync(baseDir, { recursive: true });
+  fs.writeFileSync(path.join(baseDir, 'README.md'), 'initial\n', { mode: 0o644 });
+  return {
+    tmpDir,
+    baseDir,
+    sessionRootDir,
+    cleanup() {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    },
+  };
+}
+
+function makeEngines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['blobs', memoryBlobsEngine],
+    ['runner', processRunnerEngine],
+    ['cli-harness', scriptedCliHarnessEngine],
+  ]);
+}
+
+/** The process runner with some of its members replaced (to record requests or inject refusals). */
+function wrapRunnerEngine(wrap: (inner: RunnerEngine) => RunnerEngine): EngineDefinition<RunnerEngine> {
+  return {
+    ...processRunnerEngine,
+    async create(env, config) {
+      return wrap(await processRunnerEngine.create(env, config));
+    },
+  };
+}
+
+/** `kit` with the port it provides under `port` replaced by `wrap(port)`. */
+function wrapKitPort<T>(kit: KitDefinition, port: string, wrap: (inner: T) => T): KitDefinition {
+  return {
+    ...kit,
+    async create(handles, config) {
+      const instance = await kit.create(handles, config);
+      return { ...instance, ports: { ...instance.ports, [port]: wrap(instance.ports?.[port] as T) } };
+    },
+  };
+}
+
+/** Minimal test authority kit so isolated draft harnesses satisfy task.complete authority. */
+function makeTestAuthorityKit(withActionAuthorize = false): KitDefinition {
+  return {
+    manifest: {
+      id: 'test-authority',
+      version: '0.1.0',
+      needs: { minLevel: 'draft' },
+      provides: [],
+      requires: [],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: withActionAuthorize ? ['action.authorize'] : [],
+      authorityFor: [POINT_TASK_COMPLETE],
+      contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow-complete', phase: 'authority' }],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    create() {
+      return {
+        guards: {
+          'allow-complete': () => ({ decision: 'allow' as const }),
+        },
+      };
+    },
+  };
+}
+
+describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () => {
+  for (const tc of buildExecutorContractCases(async () => {
+    const ws = createTempWorkspace();
+    let refuseCode: string | undefined;
+    let shouldFail = false;
+
+    const stepGuardKit: KitDefinition = {
+      manifest: {
+        id: 'test-step-guard',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'test-refuse', phase: 'budget' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return {
+          guards: {
+            'test-refuse': () =>
+              refuseCode
+                ? { decision: 'deny' as const, code: refuseCode, reason: `refused:${refuseCode}` }
+                : { decision: 'allow' as const },
+          },
+        };
+      },
+    };
+
+    const taskMap = new Map<string, TaskRecord>();
+    const runMap = new Map<string, RunRecord>();
+    const stubTasksPort: TasksPort = {
+      registerExecutor() {},
+      async checkCreateTask() {},
+      async createTask(c, input: CreateTaskInput) {
+        const id = input.id ?? c.nextId('task');
+        const t: TaskRecord = {
+          id,
+          tenantId: c.tenantId,
+          status: 'queued',
+          prompt: input.prompt,
+          contextItems: input.contextItems ?? [],
+          createdAt: c.nowIso(),
+          updatedAt: c.nowIso(),
+        };
+        taskMap.set(id, t);
+        return t;
+      },
+      async getTask(_c, taskId) {
+        return taskMap.get(taskId);
+      },
+      async runTask() {
+        throw new Error('unused in contract fixture');
+      },
+      async saveCheckpoint(_c, runId, checkpoint: RunCheckpoint) {
+        const r = runMap.get(runId)!;
+        const updated = { ...r, checkpoint };
+        runMap.set(runId, updated);
+        return updated;
+      },
+      async transitionTask(c, taskId, status, patch = {}) {
+        const t = taskMap.get(taskId)!;
+        const updated: TaskRecord = { ...t, ...patch, status, updatedAt: c.nowIso() };
+        taskMap.set(taskId, updated);
+        return updated;
+      },
+      async completeTask(c, taskId, payload: CompleteTaskPayload) {
+        const t = taskMap.get(taskId)!;
+        const updated: TaskRecord = { ...t, status: 'completed', output: payload.output, updatedAt: c.nowIso() };
+        taskMap.set(taskId, updated);
+        if (t.activeRunId && payload.finalCheckpoint) {
+          const r = runMap.get(t.activeRunId)!;
+          runMap.set(t.activeRunId, { ...r, status: 'completed', checkpoint: payload.finalCheckpoint });
+        }
+        return { completed: true, task: updated };
+      },
+      async getRun(_c, runId) {
+        return runMap.get(runId);
+      },
+      async getLatestRunForTask(_c, taskId) {
+        return [...runMap.values()].filter((r) => r.taskId === taskId).at(-1);
+      },
+    };
+    const stubTasksKit: KitDefinition = {
+      manifest: {
+        id: 'stub-tasks-contract',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [TASKS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        return { ports: { [TASKS_PORT]: stubTasksPort } };
+      },
+    };
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (): ReturnType<Extract<ScriptedCliTurn, (...args: never[]) => unknown>> => {
+            if (shouldFail) {
+              return { result: { status: 'failed', exitCode: 2, errorCode: 'SCRIPT_FAIL' } };
+            }
+            return { result: { status: 'ok', output: 'cli-done', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [stubTasksKit, artifactsKit, cliExecutorKit, stepGuardKit],
+      kitConfigs: {
+        'cli-executor': { defaultSession: { workspace: 'repo' } },
+      },
+    });
+
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const otherTenantCtx = h.kernel.createContext({ tenantId: 't2', actorId: 'u2' });
+    const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+
+    return {
+      executor,
+      ctx,
+      otherTenantCtx,
+      usesModelEngine: false,
+      failWork() {
+        shouldFail = true;
+      },
+      async prepare(opts) {
+        const task = await tasks.createTask(ctx, { prompt: 'Run cli work' });
+        const runId = ctx.nextId('run');
+        const now = ctx.nowIso();
+        const run: RunRecord = {
+          id: runId,
+          taskId: task.id,
+          tenantId: ctx.tenantId,
+          status: 'running',
+          claimEpoch: 1,
+          checkpoint: opts?.checkpoint ?? { step: 0, tainted: false, observations: [] },
+          createdAt: now,
+          updatedAt: now,
+        };
+        const updatedTask: TaskRecord = { ...task, status: 'running', activeRunId: runId };
+        taskMap.set(task.id, updatedTask);
+        runMap.set(runId, run);
+        return { task: updatedTask, run };
+      },
+      async getTask(taskId) {
+        return tasks.getTask(ctx, taskId);
+      },
+      refuseSteps(code) {
+        refuseCode = code;
+      },
+      failModel() {
+        shouldFail = true;
+      },
+      modelCallCount() {
+        return 0;
+      },
+      async modelCalledEvents() {
+        const events = await h.store.readEvents({ tenantId: ctx.tenantId, types: [EVENT_MODEL_CALLED] });
+        return events.map((e) => e.payload as ModelCalledPayload);
+      },
+      async cleanup() {
+        await h.stop();
+        ws.cleanup();
+      },
+    };
+  })) {
+    it(`contract: ${tc.name}`, () => tc.run());
+  }
+
+  it('writes a binary file and a symlink, completes, and exports an untrusted evidence archive that reproduces the tree', async () => {
+    const ws = createTempWorkspace();
+    const binaryBytes = Buffer.from([0x00, 0x01, 0xfe, 0xff, 0x42, 0x00, 0x7f]);
+    const binaryB64 = binaryBytes.toString('base64');
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            {
+              commands: [
+                {
+                  command: 'node',
+                  args: [
+                    '-e',
+                    `const fs=require('node:fs'); fs.writeFileSync('blob.bin', Buffer.from('${binaryB64}','base64'), {mode:0o644}); fs.symlinkSync('README.md', 'link.md');`,
+                  ],
+                },
+              ],
+              events: [
+                { kind: 'tool_call', seq: 1, toolName: 'node', exitCode: 0, durationMs: 15, summary: 'wrote files' },
+                { kind: 'message', seq: 2, role: 'assistant', text: 'created binary and symlink' },
+              ],
+              result: { status: 'ok', output: 'done writing tree', exitCode: 0 },
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': { defaultSession: { workspace: 'repo' } },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      const task = await tasks.createTask(ctx, { prompt: 'Create binary and symlink' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+      assert.equal(done.output, 'done writing tree');
+
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      assert.equal(run.checkpoint.tainted, true);
+      assert.ok(run.checkpoint.observations?.some((o) => o.id === `cli:${run.id}` && o.status === 'ok' && o.untrusted === true));
+
+      const evArtifact = await artifacts.getLatestByKey(ctx, `session/${run.id}`);
+      assert.ok(evArtifact);
+      assert.equal(evArtifact.kind, 'evidence');
+      assert.equal(evArtifact.contentType, 'application/vnd.nsym.tree-delta+json');
+      assert.equal(evArtifact.trusted, undefined);
+
+      const withContent = (await artifacts.getArtifactContent(ctx, evArtifact.id))!;
+      const archive = JSON.parse(withContent.text!) as RunnerSessionArchive;
+
+      // Reconstruct base tree entry list and apply archive to verify lossless reproduction.
+      const readmeMode = fs.statSync(path.join(ws.baseDir, 'README.md')).mode & 0o777;
+      const baseEntries: RunnerTreeEntry[] = [
+        {
+          path: 'README.md',
+          kind: 'file',
+          mode: readmeMode,
+          sha256: crypto.createHash('sha256').update('initial\n').digest('hex'),
+        },
+      ];
+      assert.equal(computeTreeDigest(baseEntries), archive.baseDigestSha256);
+
+      const applied = applyArchiveToTree(baseEntries, archive);
+      assert.equal(computeTreeDigest(applied), archive.resultDigestSha256);
+
+      const binEntry = applied.find((e) => e.path === 'blob.bin');
+      assert.ok(binEntry && binEntry.kind === 'file');
+      assert.equal(binEntry.sha256, crypto.createHash('sha256').update(binaryBytes).digest('hex'));
+      const rawBinArchive = archive.entries.find((e) => e.path === 'blob.bin')!;
+      assert.deepEqual(Buffer.from(rawBinArchive.contentBase64!, 'base64'), binaryBytes);
+
+      const linkEntry = applied.find((e) => e.path === 'link.md');
+      assert.ok(linkEntry && linkEntry.kind === 'symlink');
+      assert.equal(linkEntry.symlinkTarget, 'README.md');
+
+      // Raw stream log was also saved under stream/<runId> as data.
+      const streamArt = await artifacts.getLatestByKey(ctx, `stream/${run.id}`);
+      assert.ok(streamArt);
+      assert.equal(streamArt.kind, 'data');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('aborts mid-run when kill switch is turned on, halts with KILL_SWITCH_ACTIVE, and closes the session', async () => {
+    const ws = createTempWorkspace();
+    let runStartedResolve: (() => void) | undefined;
+    const runStarted = new Promise<void>((resolve) => {
+      runStartedResolve = resolve;
+    });
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            () => {
+              runStartedResolve?.();
+              return {
+                delayMs: 5_000,
+                result: { status: 'ok', output: 'should-not-finish', exitCode: 0 },
+              };
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+      kitConfigs: {
+        'cli-executor': { defaultSession: { workspace: 'repo' }, watchdogIntervalMs: 25 },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+
+      const task = await tasks.createTask(ctx, { prompt: 'Long running cli task' });
+      const runPromise = tasks.runTask(ctx, task.id);
+      await runStarted;
+
+      const t0 = Date.now();
+      await budget.setKillSwitch(ctx, true, 'emergency-stop');
+      const result = await runPromise;
+      const elapsed = Date.now() - t0;
+
+      assert.equal(result.status, 'halted');
+      assert.equal(result.haltCode, HALT_KILL_SWITCH_ACTIVE);
+      assert.ok(elapsed < 2_000, `expected abort within watchdog interval, took ${elapsed}ms`);
+
+      // Session directory was cleaned up by closeSession in finally.
+      const remaining = fs.existsSync(ws.sessionRootDir)
+        ? fs.readdirSync(ws.sessionRootDir).filter((f) => !f.startsWith('.'))
+        : [];
+      assert.equal(remaining.length, 0);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('mid-run takeover by a second worker aborts the first with LEASE_LOST and resets the session at epoch 2', async () => {
+    const ws = createTempWorkspace();
+    let firstEnteredResolve: (() => void) | undefined;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstEnteredResolve = resolve;
+    });
+    const observedEpochs: number[] = [];
+
+    // Share one store and one process runner between two separate worker kernels so both can call runTask concurrently.
+    let storeSeq = 0;
+    const sharedStore = await memoryStoreEngine.create(
+      {
+        clock: { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' },
+        ids: { next: (p = 'id') => `${p}_s${++storeSeq}` },
+        secrets: {},
+        requireEngine: () => {
+          throw new Error('none');
+        },
+        getEngine: () => undefined,
+      },
+      {}
+    );
+    let runnerSeq = 0;
+    const sharedRunner = await processRunnerEngine.create(
+      {
+        clock: { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' },
+        ids: { next: (p = 'id') => `${p}_r${++runnerSeq}` },
+        secrets: {},
+        requireEngine: () => {
+          throw new Error('none');
+        },
+        getEngine: () => undefined,
+      },
+      { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } }
+    );
+
+    const sharedStoreDef: EngineDefinition = { ...memoryStoreEngine, create: () => sharedStore };
+    const sharedRunnerDef: EngineDefinition = { ...processRunnerEngine, create: () => sharedRunner };
+
+    const makeWorker = (runs: ScriptedCliTurn[]) =>
+      createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', sharedStoreDef],
+          ['bus', inprocBusEngine],
+          ['blobs', memoryBlobsEngine],
+          ['runner', sharedRunnerDef],
+          ['cli-harness', scriptedCliHarnessEngine],
+        ]),
+        runtimeOverrides: { 'cli-harness': { runs } },
+        kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+        kitConfigs: {
+          'cli-executor': { defaultSession: { workspace: 'repo' }, watchdogIntervalMs: 25 },
+        },
+      });
+
+    const w1 = await makeWorker([
+      (req) => {
+        observedEpochs.push(req.claimEpoch);
+        firstEnteredResolve?.();
+        return {
+          commands: [{ command: 'sh', args: ['-c', 'echo dirty > dirty.txt'] }],
+          delayMs: 5_000,
+          result: { status: 'ok', output: 'worker-1', exitCode: 0 },
+        };
+      },
+    ]);
+    const w2 = await makeWorker([
+      (req) => {
+        observedEpochs.push(req.claimEpoch);
+        return {
+          // Verify dirty.txt from worker 1 is gone due to onTakeover: 'reset', then write clean.txt
+          commands: [{ command: 'sh', args: ['-c', 'test ! -e dirty.txt && echo clean > clean.txt'] }],
+          result: { status: 'ok', output: 'worker-2-clean', exitCode: 0 },
+        };
+      },
+    ]);
+    try {
+      const ctx1 = w1.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const ctx2 = w2.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks1 = w1.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tasks2 = w2.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts2 = w2.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      const task = await tasks1.createTask(ctx1, { prompt: 'Takeover mid-run' });
+      // Observe worker 1's outcome right away: it rejects (LEASE_LOST) as soon as its watchdog sees
+      // the takeover, which can be while worker 2 is still running, and a rejection nobody handles
+      // yet fails the test as an unhandled rejection.
+      const run1Error = tasks1.runTask(ctx1, task.id).then(
+        () => undefined,
+        (err: unknown) => err
+      );
+      await firstEntered;
+
+      // Worker 2 takes over the run at claimEpoch 2
+      const done2 = await tasks2.runTask(ctx2, task.id);
+      assert.equal(done2.status, 'completed');
+      assert.equal(done2.output, 'worker-2-clean');
+
+      // Worker 1 aborts and throws LEASE_LOST
+      assert.equal(((await run1Error) as { code?: unknown } | undefined)?.code, HALT_LEASE_LOST);
+
+      assert.deepEqual(observedEpochs, [1, 2]);
+      const finalRun = (await tasks2.getLatestRunForTask(ctx2, task.id))!;
+      const evArt = (await artifacts2.getLatestByKey(ctx2, `session/${finalRun.id}`))!;
+      const archive = JSON.parse((await artifacts2.getArtifactContent(ctx2, evArt.id))!.text!) as RunnerSessionArchive;
+      assert.ok(archive.entries.some((e) => e.path === 'clean.txt'));
+      assert.ok(!archive.entries.some((e) => e.path === 'dirty.txt'));
+    } finally {
+      await w1.stop();
+      await w2.stop();
+      await sharedRunner.close?.();
+      ws.cleanup();
+    }
+  });
+
+  it('deduplicates replayed usage_observation in local mode, delegates billing in external-proxy mode, and fails when session source is missing', async () => {
+    const ws = createTempWorkspace();
+    const duplicateUsageEvents: CliHarnessEvent[] = [
+      { kind: 'usage_observation', seq: 1, modelId: 'cli-m', inputTokens: 100, outputTokens: 50, costUsd: 0.1 },
+      // Same seq replayed: must only be charged once
+      { kind: 'usage_observation', seq: 1, modelId: 'cli-m', inputTokens: 100, outputTokens: 50, costUsd: 0.1 },
+    ];
+
+    // 1. Local mode: charged once even when usage_observation is replayed + event bus drains
+    const hLocal = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            { events: duplicateUsageEvents, result: { status: 'ok', output: 'local-ok', exitCode: 0 } },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, billingMode: 'local' } },
+    });
+    try {
+      const ctx = hLocal.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = hLocal.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = hLocal.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      await budget.setScopeBudget(ctx, 's-local', { maxTokens: 1000, maxCostUsd: 1.0, maxSteps: 5 });
+
+      const task = await tasks.createTask(ctx, { prompt: 'Local billing', scopeId: 's-local' });
+      const done = await tasks.runTask(ctx, task.id);
+      await hLocal.kernel.drainEvents('t1');
+
+      assert.equal(done.status, 'completed');
+      const ledger = (await budget.getScopeBudget(ctx, 's-local'))!;
+      assert.equal(ledger.usedTokens, 150);
+      assert.ok(Math.abs(ledger.usedCostUsd - 0.1) < 1e-9);
+    } finally {
+      await hLocal.stop();
+    }
+
+    // 2. External-proxy mode: ledger tokens/cost untouched, model.called carries billingDelegated: true
+    //    AND missing session source fails with CLI_SESSION_SOURCE_MISSING
+    const hProxy = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            {
+              events: [{ kind: 'usage_observation', seq: 1, modelId: 'cli-m', inputTokens: 200, outputTokens: 100, costUsd: 0.25 }],
+              result: { status: 'ok', output: 'proxy-ok', exitCode: 0 },
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+      kitConfigs: { 'cli-executor': { billingMode: 'external-proxy' } },
+    });
+    try {
+      const ctx = hProxy.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = hProxy.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = hProxy.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      await budget.setScopeBudget(ctx, 's-proxy', { maxTokens: 1000, maxCostUsd: 1.0, maxSteps: 5 });
+
+      // Missing session source (no defaultSession and no procedureInput.session)
+      const missingTask = await tasks.createTask(ctx, { prompt: 'No session', scopeId: 's-proxy' });
+      const missingRes = await tasks.runTask(ctx, missingTask.id);
+      assert.equal(missingRes.status, 'failed');
+      assert.equal(missingRes.haltCode, CODE_CLI_SESSION_SOURCE_MISSING);
+
+      // With procedureInput.session supplied -> runs and leaves token/cost ledger untouched
+      const proxyTask = await tasks.createTask(ctx, {
+        prompt: 'Proxy billing',
+        scopeId: 's-proxy',
+        procedureInput: { session: { workspace: 'repo' } },
+      });
+      const proxyRes = await tasks.runTask(ctx, proxyTask.id);
+      await hProxy.kernel.drainEvents('t1');
+
+      assert.equal(proxyRes.status, 'completed');
+      const ledger = (await budget.getScopeBudget(ctx, 's-proxy'))!;
+      assert.equal(ledger.usedTokens, 0);
+      assert.equal(ledger.usedCostUsd, 0);
+
+      const events = await hProxy.store.readEvents({ tenantId: 't1', types: [EVENT_MODEL_CALLED] });
+      assert.equal(events.length, 1);
+      assert.equal((events[0]!.payload as ModelCalledPayload).billingDelegated, true);
+    } finally {
+      await hProxy.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('fails the task with the code of a session refusal a retry would repeat, instead of throwing it for a retry', async () => {
+    const ws = createTempWorkspace();
+    let harnessCalls = 0;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: {
+          config: {
+            testOnly: true,
+            sessionRootDir: ws.sessionRootDir,
+            workspaces: { repo: { baseDir: ws.baseDir } },
+            maxSessionArchiveBytes: 1024,
+          },
+        },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: () => {
+            harnessCalls++;
+            return {
+              commands: [{ command: 'node', args: ['-e', "require('node:fs').writeFileSync('big.bin', Buffer.alloc(4096, 1))"] }],
+              result: { status: 'ok', output: 'wrote too much', exitCode: 0 },
+            };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      // Export: the agent ran once, the archive is over the runner's limit. Before the fix runTask
+      // threw, and the worker pool reran the whole agent up to maxAttempts.
+      const big = await tasks.createTask(ctx, { prompt: 'Write a big file' });
+      const bigRes = await tasks.runTask(ctx, big.id);
+      assert.equal(bigRes.status, 'failed');
+      assert.equal(bigRes.haltCode, CODE_SESSION_ARCHIVE_TOO_LARGE);
+      assert.equal(harnessCalls, 1);
+      const run = (await tasks.getLatestRunForTask(ctx, big.id))!;
+      const obs = run.checkpoint.observations?.find((o) => o.id === `cli:${run.id}`);
+      assert.equal(obs?.status, 'error');
+      assert.equal(obs?.code, CODE_SESSION_ARCHIVE_TOO_LARGE);
+      assert.equal(await artifacts.getLatestByKey(ctx, `session/${run.id}`), undefined);
+      const remaining = fs.existsSync(ws.sessionRootDir)
+        ? fs.readdirSync(ws.sessionRootDir).filter((f) => !f.startsWith('.'))
+        : [];
+      assert.equal(remaining.length, 0, 'the session is still closed');
+
+      // Open: a workspace the runner does not know.
+      const unknown = await tasks.createTask(ctx, {
+        prompt: 'Unknown workspace',
+        procedureInput: { session: { workspace: 'no-such-workspace' } },
+      });
+      const unknownRes = await tasks.runTask(ctx, unknown.id);
+      assert.equal(unknownRes.status, 'failed');
+      assert.equal(unknownRes.haltCode, 'UNKNOWN_RUNNER_WORKSPACE');
+      assert.equal(harnessCalls, 1);
+
+      // Open: a source the runner will never accept (a workspace and a base folder at once).
+      const invalid = await tasks.createTask(ctx, {
+        prompt: 'Two sources',
+        procedureInput: { session: { workspace: 'repo', baseDir: ws.baseDir } },
+      });
+      const invalidRes = await tasks.runTask(ctx, invalid.id);
+      assert.equal(invalidRes.status, 'failed');
+      assert.equal(invalidRes.haltCode, 'SESSION_SOURCE_INVALID');
+      assert.equal(harnessCalls, 1);
+    } finally {
+      await h.stop();
+    }
+
+    // Driver: an adapter the bound cli-harness does not have.
+    const hAdapter = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, adapter: 'no-such-adapter' } },
+    });
+    try {
+      const ctx = hAdapter.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = hAdapter.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Unknown adapter' });
+      const res = await tasks.runTask(ctx, task.id);
+      assert.equal(res.status, 'failed');
+      assert.equal(res.haltCode, CODE_CLI_ADAPTER_NOT_FOUND);
+    } finally {
+      await hAdapter.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('still throws a transient session error, so the worker pool retries the run', async () => {
+    const ws = createTempWorkspace();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ...makeEngines(),
+        [
+          'runner',
+          wrapRunnerEngine((inner) => ({
+            ...inner,
+            async exportSessionArchive() {
+              throw Object.assign(new Error('A command is still running in the session.'), { code: CODE_SESSION_BUSY });
+            },
+          })),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': { defaultRun: { result: { status: 'ok', output: 'done', exitCode: 0 } } },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Busy session' });
+      await assert.rejects(tasks.runTask(ctx, task.id), (err: unknown) => (err as { code?: unknown }).code === CODE_SESSION_BUSY);
+      assert.notEqual((await tasks.getTask(ctx, task.id))?.status, 'failed');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('takes the session image from kit config only: pins it, and refuses a task that names its own', async () => {
+    const ws = createTempWorkspace();
+    let harnessCalls = 0;
+    const openedImages: (string | undefined)[] = [];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ...makeEngines(),
+        [
+          'runner',
+          wrapRunnerEngine((inner) => ({
+            ...inner,
+            async openSession(request: RunnerOpenSessionRequest) {
+              openedImages.push(request.image);
+              return inner.openSession!(request);
+            },
+          })),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: () => {
+            harnessCalls++;
+            return { result: { status: 'ok', output: 'ran', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' }, image: 'node:22-alpine' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const executor = h.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT);
+
+      const own = await tasks.createTask(ctx, {
+        prompt: 'Run in my image',
+        procedureInput: { session: { workspace: 'repo', image: 'someone/else:latest' } },
+      });
+      const ownRes = await tasks.runTask(ctx, own.id);
+      assert.equal(ownRes.status, 'failed');
+      assert.equal(ownRes.haltCode, CODE_CLI_SESSION_IMAGE_NOT_ALLOWED);
+      assert.equal(harnessCalls, 0);
+      assert.deepEqual(openedImages, []);
+
+      const plain = await tasks.createTask(ctx, {
+        prompt: 'Run in the configured image',
+        procedureInput: { session: { workspace: 'repo' } },
+      });
+      const plainRes = await tasks.runTask(ctx, plain.id);
+      assert.equal(plainRes.status, 'completed');
+      assert.deepEqual(openedImages, ['node:22-alpine']);
+      const run = (await tasks.getLatestRunForTask(ctx, plain.id))!;
+      assert.equal((await executor.getRunManifest!(ctx, run.id))?.image, 'node:22-alpine');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('a watchdog check still waiting on a port read when the run finishes cannot halt the finished run', async () => {
+    const ws = createTempWorkspace();
+    let checkStarted!: () => void;
+    const checkStartedP = new Promise<void>((resolve) => (checkStarted = resolve));
+    let answerCheck!: (killed: boolean) => void;
+    const checkAnswer = new Promise<boolean>((resolve) => (answerCheck = resolve));
+    let lateCheckDone!: () => void;
+    const lateCheckDoneP = new Promise<void>((resolve) => (lateCheckDone = resolve));
+    let killSwitchReads = 0;
+
+    // The first kill-switch read (the watchdog's first tick) stays pending until the run is over,
+    // then answers "on".
+    const slowBudgetKit = wrapKitPort<BudgetPort>(budgetKit, BUDGET_PORT, (inner) => ({
+      ...inner,
+      async isKillSwitchEnabled(c) {
+        if (++killSwitchReads > 1) return inner.isKillSwitchEnabled(c);
+        checkStarted();
+        const killed = await checkAnswer;
+        // Resolves after the watchdog has consumed this answer (its continuation is a microtask).
+        setImmediate(lateCheckDone);
+        return killed;
+      },
+    }));
+    // Saving the session archive happens after the run settled and before the task is finished.
+    const gatedArtifactsKit = wrapKitPort<ArtifactsPort>(artifactsKit, ARTIFACTS_PORT, (inner) => ({
+      ...inner,
+      async saveArtifact(c, input) {
+        if (input.key.startsWith('session/')) {
+          answerCheck(true);
+          await lateCheckDoneP;
+        }
+        return inner.saveArtifact(c, input);
+      },
+    }));
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            async () => {
+              await checkStartedP;
+              return { result: { status: 'ok', output: 'finished before the check answered', exitCode: 0 } };
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, gatedArtifactsKit, slowBudgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+      kitConfigs: {
+        'cli-executor': { defaultSession: { workspace: 'repo' }, watchdogIntervalMs: 10 },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Finish while a check is in flight' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(killSwitchReads, 1);
+      assert.equal(done.status, 'completed', `expected completed, got ${done.status} (${done.haltCode ?? ''})`);
+      assert.equal(done.output, 'finished before the check answered');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+});

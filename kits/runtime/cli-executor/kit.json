@@ -1,0 +1,146 @@
+{
+  "id": "cli-executor",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft",
+    "capabilities": {
+      "runner@1": [
+        "sessions"
+      ]
+    }
+  },
+  "provides": [
+    "executor@1"
+  ],
+  "requires": [
+    "cli-harness@1",
+    "runner@1",
+    "tasks@1",
+    "artifacts@1"
+  ],
+  "optional": [
+    "budget@1",
+    "secrets@1"
+  ],
+  "owns": [
+    "agent_def",
+    "run_manifest"
+  ],
+  "collections": [
+    {
+      "name": "agent_defs",
+      "indexes": [
+        {
+          "name": "by_name",
+          "fields": [
+            "name"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run_manifests",
+      "indexes": [
+        {
+          "name": "by_run",
+          "fields": [
+            "runId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [
+    "context.build",
+    "harness.step"
+  ],
+  "contributes": [],
+  "events": {
+    "publishes": [
+      "model.called"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "adapter": {
+        "description": "Adapter name passed to the bound cli-harness@1 driver.",
+        "type": "string",
+        "minLength": 1,
+        "default": "default"
+      },
+      "image": {
+        "description": "Container image pinned for sessions opened by this executor (defaults to runner default when omitted).",
+        "type": "string",
+        "minLength": 1
+      },
+      "timeoutMs": {
+        "description": "Maximum duration in milliseconds for one CLI agent run.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 900000
+      },
+      "watchdogIntervalMs": {
+        "description": "How often in milliseconds a running CLI agent is checked against kill switch, budget limits, and run claim epoch.",
+        "type": "integer",
+        "minimum": 10,
+        "default": 5000
+      },
+      "sessionTtlMs": {
+        "description": "Session time-to-live in milliseconds passed to runner.openSession.",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 3600000
+      },
+      "defaultSession": {
+        "description": "Fallback session source when a task does not specify procedureInput.session.",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "workspace": {
+            "type": "string",
+            "minLength": 1
+          },
+          "baseDir": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "billingMode": {
+        "description": "Controls whether usage observations charge the local budget kit ('local') or delegate billing to an external proxy ('external-proxy').",
+        "type": "string",
+        "enum": [
+          "local",
+          "external-proxy"
+        ],
+        "default": "local"
+      },
+      "relaySocketPath": {
+        "description": "Optional host Unix relay socket path forwarded to runner.openSession.",
+        "type": "string",
+        "minLength": 1
+      },
+      "maxRawStreamBytes": {
+        "description": "Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 1048576
+      },
+      "maxTokenRequeues": {
+        "description": "Consecutive TOKENS_RESERVED step refusals allowed before halting with REQUEUE_LIMIT_EXCEEDED.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 10
+      }
+    }
+  }
+}

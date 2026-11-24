@@ -1,0 +1,65 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/artifacts"
+    },
+    {
+      "path": "../../../contracts/budget"
+    },
+    {
+      "path": "../../../contracts/cli-harness"
+    },
+    {
+      "path": "../../../contracts/executor"
+    },
+    {
+      "path": "../../../contracts/runner"
+    },
+    {
+      "path": "../../../contracts/secrets"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    },
+    {
+      "path": "../../../engines/blobs/memory"
+    },
+    {
+      "path": "../../../engines/runner/process"
+    },
+    {
+      "path": "../../../engines/cli-harness/scripted"
+    },
+    {
+      "path": "../../../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../../../kits/permissions/budget"
+    },
+    {
+      "path": "../../../kits/tasks/tasks"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "kit.json",
+    "test/**/*.ts"
+  ]
+}

@@ -381,6 +381,9 @@
     },
     {
       "path": "./engines/cli-harness/scripted"
+    },
+    {
+      "path": "./kits/runtime/cli-executor"
     }
   ]
 }
