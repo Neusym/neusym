@@ -43,7 +43,7 @@ export interface RouteSelectInput {
 
 export interface ModelRouteDecision {
   readonly routeId: string;
-  /** Deterministic Z1 hash of the active route rule and requested model, suitable for `RunManifest` pinning. */
+  /** Deterministic hash of the active route rule and requested model, pinned on the run manifest. */
   readonly policyHash: string;
   /** First candidate to try, or empty string when no candidates are configured (caller falls back to engine default). */
   readonly primaryModel: string;

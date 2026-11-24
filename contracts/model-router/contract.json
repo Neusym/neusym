@@ -3,7 +3,7 @@
   "kind": "kit",
   "rules": [],
   "hasContractSuite": true,
-  "description": "Deterministic model routing policy, fallback chains, cost caps, and per-model cooldown health with explicit Z1 policy hashing.",
+  "description": "Deterministic model routing policy, fallback chains, cost caps, and per-model cooldown health, with a policy hash pinned on run manifests.",
   "capabilities": [
     "fallback",
     "cooldown",
