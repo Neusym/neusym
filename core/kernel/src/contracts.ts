@@ -30,6 +30,7 @@ function portIdentity(pc: PortContract): string {
     capabilities: [...(pc.capabilities ?? [])].sort(),
     members: [...(pc.members ?? [])].sort(),
     readMembers: pc.readMembers === undefined ? null : [...pc.readMembers].sort(),
+    hostMembers: pc.hostMembers === undefined ? null : [...pc.hostMembers].sort(),
     tenantBinding: pc.tenantBinding ?? null,
     rules: (pc.rules ?? []).map((r) => r.id).sort(),
     description: pc.description,

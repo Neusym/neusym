@@ -228,13 +228,18 @@ function methodFacade(
  * through `latch` (review #4): a context the caller narrowed reaches the provider bound to that
  * narrowing, so the provider cannot widen it back.
  */
-function kitPortFacade(instance: unknown, latch: (arg: unknown) => unknown): unknown {
+function kitPortFacade(
+  instance: unknown,
+  latch: (arg: unknown) => unknown,
+  /** contract review #20: the contract's `hostMembers`, which kits never get. */
+  hostOnly: ReadonlySet<PropertyKey> = new Set()
+): unknown {
   if (instance === null || typeof instance !== 'object') return instance;
   const facade: Record<PropertyKey, unknown> = {};
   const seen = new Set<PropertyKey>();
   for (let level: object | null = instance; level && level !== Object.prototype; level = Object.getPrototypeOf(level)) {
     for (const key of Reflect.ownKeys(level)) {
-      if (key === 'constructor' || seen.has(key)) continue;
+      if (key === 'constructor' || seen.has(key) || hostOnly.has(key)) continue;
       seen.add(key);
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
@@ -1158,7 +1163,11 @@ export class Kernel {
     if (!this.enginePorts.has(port)) {
       let facade = this.kitFacades.get(port);
       if (facade === undefined) {
-        facade = kitPortFacade(value, (arg) => this.latchedContext(arg, port));
+        facade = kitPortFacade(
+          value,
+          (arg) => this.latchedContext(arg, port),
+          new Set<PropertyKey>(this.plan.portContracts.get(port)?.hostMembers ?? [])
+        );
         this.kitFacades.set(port, facade);
       }
       return facade as T;
