@@ -57,12 +57,12 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     );
 
     const draftTurn = (instructions: string) => (request: { messages: { content: string }[] }) => {
-      const data = JSON.parse(request.messages[1]!.content) as { corrections: { feedbackId: string }[] };
+      const data = JSON.parse(request.messages[1]!.content) as { corrections: { sourceId: string }[] };
       return {
         modelId: 'scripted-v1',
         structured: {
           instructions,
-          addressed: data.corrections.map((c) => ({ feedbackId: c.feedbackId, rationale: 'Updated policy rule.' })),
+          addressed: data.corrections.map((c) => ({ sourceId: c.sourceId, rationale: 'Updated policy rule.' })),
         },
         toolCalls: [],
         usage: { inputTokens: 100, outputTokens: 30, costUsd: 0.001 },
