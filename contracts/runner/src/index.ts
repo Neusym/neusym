@@ -34,7 +34,13 @@ export interface RunnerWorkspaceSpec {
   readonly baseDir: string;
   readonly image?: string;
   readonly excludeDirs?: readonly string[];
+  /** When true, `excludeDirs` replaces the engine/built-in default exclude list instead of merging with it. */
+  readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
+  /** Directory names ignored while computing patches/archives for this workspace. */
+  readonly patchIgnoreDirs?: readonly string[];
+  /** When true, `patchIgnoreDirs` replaces the engine/built-in default patch-ignore list instead of merging with it. */
+  readonly replaceDefaultPatchIgnores?: boolean;
   readonly mounts?: readonly RunnerMountSpec[];
 }
 
@@ -49,10 +55,14 @@ export interface RunnerExecRequest {
   readonly cwd?: string;
   /** Additional host mounts (validated against `allowedMountRoots`; read-only unless explicitly allowed). */
   readonly mounts?: readonly RunnerMountSpec[];
-  /** Directory names excluded while snapshotting `baseDir` (merged with `DEFAULT_EXCLUDE_DIRS`). */
+  /** Directory names excluded while snapshotting `baseDir` (merged with defaults unless `replaceDefaultExcludes` is true). */
   readonly excludeDirs?: readonly string[];
-  /** Directory names ignored while computing extracted `patches` (merged with `DEFAULT_PATCH_IGNORE_DIRS`). */
+  /** When true, omit built-in/engine default excludeDirs and use only workspace/request `excludeDirs`. */
+  readonly replaceDefaultExcludes?: boolean;
+  /** Directory names ignored while computing extracted `patches` (merged with defaults unless `replaceDefaultPatchIgnores` is true). */
   readonly patchIgnoreDirs?: readonly string[];
+  /** When true, omit built-in/engine default patchIgnoreDirs and use only workspace/request `patchIgnoreDirs`. */
+  readonly replaceDefaultPatchIgnores?: boolean;
   /** Relative workspace files materialized before execution (no `..` or absolute paths). */
   readonly files?: Readonly<Record<string, string>>;
   /** Explicit allow-listed env vars; host environment is never inherited implicitly. */
@@ -61,7 +71,7 @@ export interface RunnerExecRequest {
   readonly timeoutMs?: number;
   /** Maximum stdout/stderr bytes captured per stream (default 262_144). */
   readonly maxOutputBytes?: number;
-  /** Container image for container-backed drivers (e.g. `node:22-alpine`). */
+  /** Container image for container-backed drivers. */
   readonly image?: string;
   /** When true, diff workspace files after execution and return `patches`. */
   readonly extractPatch?: boolean;
@@ -122,8 +132,10 @@ export interface RunnerOpenSessionRequest {
   readonly workspace?: string;
   readonly baseDir?: string;
   readonly excludeDirs?: readonly string[];
+  /** When true, omit built-in/engine default excludeDirs and use only workspace/request `excludeDirs`. */
+  readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
-  /** Folder names left out of the exported archive (default `DEFAULT_PATCH_IGNORE_DIRS`). */
+  /** Folder names left out of the exported archive (defaults to engine/workspace ignore list when omitted). */
   readonly exportIgnoreDirs?: readonly string[];
   /** What a higher epoch does to an existing session: start again from the base (default), or keep its files. */
   readonly onTakeover?: 'reset' | 'adopt';
