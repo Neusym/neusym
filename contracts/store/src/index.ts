@@ -281,6 +281,46 @@ export function buildStoreContractCases(createFixture: StoreContractFixtureBuild
             ['2']
           );
 
+          // Ordering (asc/desc) and keyset cursor pagination (afterId + limit)
+          await store.commit({
+            tenantId: 't1',
+            writes: [
+              { kind: 'put', collection: 'items', id: '4', data: { status: 'closed', owner: 'alice' } },
+              { kind: 'put', collection: 'items', id: '5', data: { status: 'closed', owner: 'alice' } },
+            ],
+          });
+          const closedDescPage1 = await store.query('t1', 'items', {
+            index: 'by_status',
+            values: ['closed'],
+            order: 'desc',
+            limit: 2,
+          });
+          assert.deepEqual(
+            closedDescPage1.map((d) => d.id),
+            ['5', '4']
+          );
+          const closedDescPage2 = await store.query('t1', 'items', {
+            index: 'by_status',
+            values: ['closed'],
+            order: 'desc',
+            afterId: closedDescPage1[1]!.id,
+            limit: 2,
+          });
+          assert.deepEqual(
+            closedDescPage2.map((d) => d.id),
+            ['3', '1']
+          );
+          const closedAscAfter = await store.query('t1', 'items', {
+            index: 'by_status',
+            values: ['closed'],
+            order: 'asc',
+            afterId: '3',
+          });
+          assert.deepEqual(
+            closedAscAfter.map((d) => d.id),
+            ['4', '5']
+          );
+
           await expectStoreError(
             () => store.query('t1', 'items', { index: 'nonexistent', values: ['open'] }),
             'INDEX_NOT_DECLARED'
