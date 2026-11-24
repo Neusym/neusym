@@ -169,10 +169,31 @@ export interface ProfileManifest {
   bindings: Record<string, ProfileBinding>;
 }
 
+export interface DomainSeedsManifest {
+  readonly agentDefFiles?: readonly string[];
+  readonly agentDefs?: readonly Readonly<Record<string, unknown>>[];
+  readonly defectDefinitionFiles?: readonly string[];
+  readonly defectDefinitions?: readonly Readonly<Record<string, unknown>>[];
+  readonly policyRuleFiles?: readonly string[];
+  readonly policyRules?: readonly Readonly<Record<string, unknown>>[];
+}
+
+export interface DomainConfigManifest {
+  readonly ontologyFiles?: readonly string[];
+  readonly ontology?: Readonly<Record<string, unknown>>;
+  readonly ruleFiles?: readonly string[];
+  readonly rules?: readonly Readonly<Record<string, unknown>>[];
+  readonly skillFiles?: readonly string[];
+  readonly skills?: readonly Readonly<Record<string, unknown>>[];
+  readonly triggerFiles?: readonly string[];
+  readonly triggers?: readonly Readonly<Record<string, unknown>>[];
+  readonly seeds?: DomainSeedsManifest;
+}
+
 export interface WorkspaceConfig {
   /** Authority level of this workspace. The kernel checks the level's required sockets at boot. */
   level: WorkspaceLevel;
-  /** Profile name (`test`, `local`, `self-host`), package specifier, or relative JSON file path. */
+  /** Profile name (`test`, `local`, `self-host`), package specifier, or relative JSON/YAML file path. */
   profile: string;
   packs?: readonly string[];
   /** The kits this workspace loads, by package name (`@nsym/kit-intake`, `@nsym/kit-intake@0.1.0`). */
@@ -182,6 +203,8 @@ export interface WorkspaceConfig {
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   /** Per-connector config overrides keyed by connector id. Unknown connector ids or unknown keys stop plan and boot. */
   connectorConfigs?: Readonly<Record<string, Record<string, unknown>>>;
+  /** Declarative domain assets (YAML/JSON/Markdown ontology, rules, skills, triggers, and bootstrap seeds). */
+  domain?: DomainConfigManifest;
   bindingOverrides?: Record<string, Partial<ProfileBinding>>;
   /** What the observing kits may keep (capture ceilings per workspace and tenant), span detail, and sessions. */
   observe?: ObserveSettings;
@@ -210,4 +233,6 @@ export interface PackManifest {
   needsPorts: readonly string[];
   connectors: Record<string, string>;
   line: readonly string[];
+  /** Declarative domain assets bundled by this pack (never naming kit ids). */
+  domain?: DomainConfigManifest;
 }
