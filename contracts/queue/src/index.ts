@@ -92,6 +92,8 @@ export interface LeaseOptions {
   readonly limit?: number;
   /** How long the lease lasts (default the engine's `leaseMs`). */
   readonly leaseMs?: number;
+  /** Optional tenant filter: when set, leases only jobs belonging to this tenant. */
+  readonly tenantId?: string;
 }
 
 export interface FailOptions {
@@ -545,6 +547,27 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
           } finally {
             await reopened.close?.();
           }
+        }),
+    },
+    {
+      name: 'lease with tenantId scopes leasing strictly to that tenant without touching other tenants',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const a = (await queue.enqueue(job('t1', 'k1'))).job;
+          const b = (await queue.enqueue(job('t2', 'k2'))).job;
+
+          const leasedT1 = await queue.lease('work', { workerId: 'w1', limit: 10, tenantId: 't1' });
+          assert.deepEqual(
+            leasedT1.map((l) => [l.job.tenantId, l.job.id]),
+            [['t1', a.id]]
+          );
+          assert.equal((await queue.getJob('t2', b.id))?.status, 'ready');
+
+          const leasedT2 = await queue.lease('work', { workerId: 'w2', limit: 10, tenantId: 't2' });
+          assert.deepEqual(
+            leasedT2.map((l) => [l.job.tenantId, l.job.id]),
+            [['t2', b.id]]
+          );
         }),
     },
   ];
