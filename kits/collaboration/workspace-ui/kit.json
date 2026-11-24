@@ -38,6 +38,12 @@
           "fields": [
             "taskId"
           ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
         }
       ]
     }

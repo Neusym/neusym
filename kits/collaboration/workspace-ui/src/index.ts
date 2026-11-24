@@ -140,26 +140,17 @@ export const workspaceUiKit: KitDefinition = {
       if (preloaded?.hydratedTasks) {
         waitingTasks = preloaded.hydratedTasks.filter((t) => t.status === 'waiting');
       } else {
-        const activityDocs = await handles
+        // Bound waiting lookup to recent `waiting` activity records rather than scanning all tenant history.
+        const waitingActivityDocs = await handles
           .storeFor(ctx)
           .query<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, {
-            index: 'by_tenant',
-            values: [ctx.tenantId],
+            index: 'by_status',
+            values: ['waiting'],
+            order: 'desc',
+            limit: 200,
           });
-        // Only hydrate tasks whose latest recorded activity is `waiting` (plus those referenced by
-        // open approvals/operations), avoiding O(all historical tasks) getTask fan-out.
-        const latestStatusByTask = new Map<string, { seq: number; status: WorkspaceTaskActivityRecord['status'] }>();
-        for (const doc of activityDocs) {
-          const rec = doc.data;
-          const prev = latestStatusByTask.get(rec.taskId);
-          if (!prev || rec.seq > prev.seq) {
-            latestStatusByTask.set(rec.taskId, { seq: rec.seq, status: rec.status });
-          }
-        }
         const taskIds = new Set<string>();
-        for (const [taskId, latest] of latestStatusByTask) {
-          if (latest.status === 'waiting') taskIds.add(taskId);
-        }
+        for (const doc of waitingActivityDocs) taskIds.add(doc.data.taskId);
         for (const a of approvals) if (a.taskId) taskIds.add(a.taskId);
         for (const op of operations) if (op.taskId) taskIds.add(op.taskId);
         const loaded = await Promise.all([...taskIds].map((id) => tasksPort.getTask(ctx, id)));
@@ -191,19 +182,35 @@ export const workspaceUiKit: KitDefinition = {
         const releasesPort = handles.getPort<ReleasesPort>(RELEASES_PORT);
         const auditPort = handles.getPort<AuditPort>(AUDIT_PORT);
 
-        const activityDocs = await handles
-          .storeFor(ctx)
-          .query<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, {
+        const activityScanLimit = Math.max(limit * 4, 200);
+        const [activityDocs, waitingActivityDocs] = await Promise.all([
+          handles.storeFor(ctx).query<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, {
             index: 'by_tenant',
             values: [ctx.tenantId],
-          });
+            order: 'desc',
+            limit: activityScanLimit,
+          }),
+          handles.storeFor(ctx).query<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, {
+            index: 'by_status',
+            values: ['waiting'],
+            order: 'desc',
+            limit: activityScanLimit,
+          }),
+        ]);
         const sortedActivity = activityDocs.map((d) => d.data).sort((a, b) => b.seq - a.seq);
         const recentActivity = sortedActivity.slice(0, limit);
 
-        // Compute unique tasks ordered by most-recent activity seq without hydrating every historical task.
+        // Compute unique tasks ordered by most-recent activity seq without scanning unbounded history.
         const latestByTask = new Map<string, WorkspaceTaskActivityRecord>();
         for (const rec of sortedActivity) {
           if (!latestByTask.has(rec.taskId)) {
+            latestByTask.set(rec.taskId, rec);
+          }
+        }
+        for (const doc of waitingActivityDocs) {
+          const rec = doc.data;
+          const prev = latestByTask.get(rec.taskId);
+          if (!prev || rec.seq > prev.seq) {
             latestByTask.set(rec.taskId, rec);
           }
         }
@@ -497,7 +504,7 @@ export const workspaceUiKit: KitDefinition = {
           const payload = event.payload as TaskChangedPayload | undefined;
           if (!payload?.taskId || !payload.status) return;
           const store = handles.storeFor(ctx);
-          const id = `act_${event.seq}`;
+          const id = `act_${String(event.seq).padStart(16, '0')}`;
           const existing = await store.get<WorkspaceTaskActivityRecord>(ACTIVITY_COLLECTION, id);
           if (existing) return;
 
