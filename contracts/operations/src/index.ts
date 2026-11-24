@@ -35,7 +35,10 @@ export interface OperationRecord {
   readonly taskId?: string;
   readonly runId?: string;
   readonly goalId?: string;
-  /** Cached raw tool result persisted once CONFIRMED so retries return without re-executing. */
+  /**
+   * The tool result persisted once CONFIRMED (with leased secret values redacted first, never raw),
+   * so a retry returns it without executing again.
+   */
   readonly result?: Readonly<Record<string, unknown>>;
   readonly errorCode?: string;
   readonly errorMessage?: string;
@@ -90,7 +93,7 @@ export interface OperationsContractFixture {
   operations: OperationsPort;
   ctx: RuntimeContext;
   otherTenantCtx: RuntimeContext;
-  /** Runs one journaled operation (producing `CONFIRMED`) and returns its `opKey`. */
+  /** Runs one journaled operation under `opKey`, producing `CONFIRMED`. */
   runConfirmed(opKey: string): Promise<void>;
   /** Runs one journaled operation whose external call fails ambiguously (producing `UNKNOWN`). */
   runUnknown(opKey: string): Promise<void>;

@@ -8,7 +8,7 @@
   "events": [
     {
       "type": "operation.changed",
-      "description": "Emitted when a journaled external operation changes state. Payload: { opKey, status, taskId? }."
+      "description": "Emitted when a journaled external operation changes state. Payload: { opKey, status, previousStatus?, toolName, taskId?, runId? }."
     }
   ]
 }
