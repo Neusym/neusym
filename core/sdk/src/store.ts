@@ -164,11 +164,17 @@ export type IndexScalar = string | number | boolean | null;
 
 /**
  * Exact-match lookup on a declared index. Every engine returns matches ordered by document `id`
- * ascending, and applies `limit` after ordering.
+ * ascending by default (or descending when `order: 'desc'`), optionally starting strictly after
+ * `afterId` in that order (`id > afterId` for `'asc'`, `id < afterId` for `'desc'`), and applies
+ * `limit` after ordering.
  */
 export interface QueryByIndex {
   index: string;
   values: readonly IndexScalar[];
+  /** Sort direction on document `id` (default `'asc'`). */
+  order?: 'asc' | 'desc';
+  /** Keyset cursor: returns only documents strictly after `afterId` in `order`. */
+  afterId?: string;
   limit?: number;
 }
 
