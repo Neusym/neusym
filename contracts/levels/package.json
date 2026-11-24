@@ -14,5 +14,11 @@
   "description": "The platform's authority-level policy: sockets each level requires (Z5-Z8).",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

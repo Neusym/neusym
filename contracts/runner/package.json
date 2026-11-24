@@ -14,5 +14,11 @@
   "description": "Isolated offline container execution with patch extraction and bounded inline output.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

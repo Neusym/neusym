@@ -14,5 +14,11 @@
   "description": "Human approval inbox bound to exact parameters, goal revision, and target state.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

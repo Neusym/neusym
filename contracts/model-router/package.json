@@ -14,5 +14,11 @@
   "description": "Model routing port contract (model-router@1) and model.route_fallback event.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

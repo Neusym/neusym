@@ -14,5 +14,11 @@
   "description": "Authentication (AuthN): verifies human/service caller identity and webhook signatures.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

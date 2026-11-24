@@ -14,5 +14,11 @@
   "description": "Eval cases captured from recorded runs, replayed in shadow mode against recorded tool results, scored against expectations with pass^k, and compared with each case's recorded baseline.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

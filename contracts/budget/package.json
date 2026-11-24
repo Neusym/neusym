@@ -14,5 +14,11 @@
   "description": "Hierarchical step/time/cost limits, atomic reservations, and kill switch.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

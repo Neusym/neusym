@@ -8,5 +8,9 @@
   },
   "exports": {
     "./contract.json": "./contract.json"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "contract.json"
+  ]
 }

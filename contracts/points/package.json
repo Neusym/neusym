@@ -14,5 +14,11 @@
   "description": "Extension points that no port contract owns yet (memory admission, package provenance), with their input types.",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

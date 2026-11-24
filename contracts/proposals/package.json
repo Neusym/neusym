@@ -16,5 +16,11 @@
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-releases": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

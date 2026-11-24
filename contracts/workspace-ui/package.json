@@ -23,5 +23,11 @@
       "default": "./dist/src/index.js"
     },
     "./contract.json": "./contract.json"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }

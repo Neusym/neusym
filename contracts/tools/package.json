@@ -14,5 +14,11 @@
   "description": "Tool registration and mediated execution gateway (J4 tool + J9 effect + R1 data contracts).",
   "dependencies": {
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
 }
