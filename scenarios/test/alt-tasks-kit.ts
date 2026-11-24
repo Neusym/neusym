@@ -5,7 +5,7 @@
  * `buildTasksContractCases` suite and run the same acceptance flows.
  */
 import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
-import { type CompleteTaskResult, EVENT_TASK_CHANGED, isTerminalTaskStatus, type OutputReleaseInput, POINT_OUTPUT_RELEASE, POINT_TASK_COMPLETE, type RunCheckpoint, type RunRecord, type TaskChangedPayload, type TaskCompleteInput, type TaskExecutorFn, type TaskRecord, TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TasksPort, type TaskStatus } from '@nsym/contract-tasks';
+import { type CompleteTaskResult, EVENT_TASK_CHANGED, isAllowedTaskTransition, isTerminalTaskStatus, type OutputReleaseInput, POINT_OUTPUT_RELEASE, POINT_TASK_COMPLETE, type RunCheckpoint, type RunRecord, type TaskChangedPayload, type TaskCompleteInput, type TaskExecutorFn, type TaskRecord, TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TasksPort, type TaskStatus } from '@nsym/contract-tasks';
 import {
   EMPTY_CONFIG_SCHEMA,
   findUnsupportedJsonSchema,
@@ -18,25 +18,12 @@ import {
   type WriteOp,
 } from '@nsym/sdk';
 
-/** Allowed moves as `from>to` pairs. */
-const EDGES = new Set([
-  'queued>running',
-  'queued>failed',
-  'running>waiting',
-  'running>reconciling',
-  'running>completed',
-  'running>halted',
-  'running>blocked_output',
-  'running>failed',
-  'waiting>running',
-  'waiting>halted',
-  'waiting>failed',
-  'reconciling>running',
-  'reconciling>failed',
-]);
-
+/**
+ * contract review #21: the moves come from the contract's own table, so this second provider
+ * implements the same state machine as the reference one.
+ */
 function assertEdge(taskId: string, from: TaskStatus, to: TaskStatus): void {
-  if (!EDGES.has(`${from}>${to}`)) {
+  if (!isAllowedTaskTransition(from, to)) {
     throw new Error(`Illegal task transition "${from}" -> "${to}" for task "${taskId}".`);
   }
 }
