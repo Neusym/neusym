@@ -10,6 +10,7 @@ import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { bootKernel, type DeliveryIssue, type Kernel } from '@nsym/kernel';
 import {
+  collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
   createDigestLockVerifier,
   loadEnginesFromProfile,
@@ -17,9 +18,15 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
+  loadWorkspacePackManifests,
   readPackageDigestLock,
+  resolveWorkspaceDomain,
+  verifyWorkspaceDomainLock,
+  verifyWorkspacePackPackages,
+  type ResolvedDomainSeeds,
   type VerifyPackageFn,
 } from '@nsym/loader';
+import { applyDomainSeeds, hasDomainSeeds } from './seeds.js';
 import {
   type BusDeliveryFailure,
   type BusDeliveryReport,
@@ -79,8 +86,10 @@ export interface WorkspaceSession {
   readonly kernel: Kernel;
   readonly level: WorkspaceLevel;
   readonly tenantId: string;
-  /** The workspace's per-kit configuration (`workspace.json` `kitConfigs`), keyed by kit id. */
+  /** The workspace's merged per-kit configuration (including resolved pack/workspace domain assets), keyed by kit id. */
   readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Declarative domain bootstrap seeds resolved from packs and workspace.domain. */
+  readonly seeds: ResolvedDomainSeeds;
   /** Every span recorded while the session was open (also sent on to the bound telemetry engine). */
   readonly spans: readonly SpanRecord[];
   /**
@@ -120,7 +129,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
   const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
-  const lockVerifier = lockPath ? createDigestLockVerifier(readPackageDigestLock(resolve(lockPath))) : undefined;
+  const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
+  const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
   const verifiedContracts = new Set<string>();
 
@@ -133,6 +143,22 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       })
     )
   );
+  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+  const resolvedDomain = resolveWorkspaceDomain({
+    workspaceDir: wsDir,
+    workspace: ws,
+    packs: packManifests,
+    loadedKitIds: new Set(kits.map((k) => k.manifest.id)),
+  });
+  if (parsedLock) {
+    verifyWorkspaceDomainLock(
+      parsedLock,
+      wsDir,
+      collectWorkspaceDomainLockFiles(wsDir, ws, packManifests, resolvedDomain.files)
+    );
+  }
+  const mergedKitConfigs = resolvedDomain.kitConfigs;
   const clock = options.clock ?? systemClock;
   const ids = options.ids ?? createProcessIds();
 
@@ -177,7 +203,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       clock,
       ids,
       ...(ws.grants ? { grants: ws.grants } : {}),
-      ...(ws.kitConfigs ? { kitConfigs: ws.kitConfigs } : {}),
+      ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       levelRules: PLATFORM_LEVEL_RULES,
       spanSink,
       eventDelivery: 'auto',
@@ -220,6 +246,11 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     for (const tool of packTools) {
       tools?.registerTool(tool);
     }
+    if (hasDomainSeeds(resolvedDomain.seeds)) {
+      const seedTenant = options.tenantId ?? 'default';
+      const seedCtx = kernel.createContext({ tenantId: seedTenant, actorId: 'loader' });
+      await applyDomainSeeds(kernel, seedCtx, resolvedDomain.seeds);
+    }
   } catch (err) {
     await kernel.stop();
     throw err;
@@ -240,7 +271,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     kernel,
     level: ws.level,
     tenantId,
-    kitConfigs: (ws.kitConfigs ?? {}) as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+    kitConfigs: mergedKitConfigs as Readonly<Record<string, Readonly<Record<string, unknown>>>>,
+    seeds: resolvedDomain.seeds,
     spans,
     ...(cliProducerToken !== undefined ? { cliProducerToken } : {}),
     newContext: (opts = {}) =>

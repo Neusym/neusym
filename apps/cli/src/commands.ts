@@ -37,7 +37,7 @@ import {
   type ReleaseState,
   type ReleasesPort,
 } from '@nsym/contract-releases';
-import { TASKS_PORT, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
@@ -103,7 +103,7 @@ async function fireDueTimers(session: WorkspaceSession): Promise<FireReport | un
 
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
-  run: { values: ['session', 'resume'], switches: ['full', 'json'] },
+  run: { values: ['session', 'resume', 'agent-def', 'role', 'goal'], switches: ['full', 'json'] },
   runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
   report: { values: ['by'], switches: ['shadow', 'json'] },
   feedback: { values: ['task', 'comment', 'correction', 'label', 'source'], switches: ['json'] },
@@ -220,10 +220,20 @@ function json(value: unknown): CommandResult {
  * Creates the task: through intake when the workspace has it (admission guards run), else directly.
  * Takes the run's context, so admission and run share one trace.
  */
-async function createTask(session: WorkspaceSession, ctx: RuntimeContext, prompt: string): Promise<TaskRecord> {
+async function createTask(
+  session: WorkspaceSession,
+  ctx: RuntimeContext,
+  prompt: string,
+  opts: { readonly goalId?: string; readonly workerRole?: string; readonly agentDefId?: string } = {}
+): Promise<TaskRecord> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const intake = session.port<IntakePort>(INTAKE_PORT);
-  if (!intake) return tasks.createTask(ctx, { prompt });
+  const routing = {
+    ...(opts.goalId !== undefined ? { goalId: opts.goalId } : {}),
+    ...(opts.workerRole !== undefined ? { workerRole: opts.workerRole } : {}),
+    ...(opts.agentDefId !== undefined ? { agentDefId: opts.agentDefId } : {}),
+  };
+  if (!intake) return tasks.createTask(ctx, { prompt, ...routing });
   let token = session.cliProducerToken;
   if (!token) {
     token = `cli-${ctx.nextId('token')}`;
@@ -235,6 +245,7 @@ async function createTask(session: WorkspaceSession, ctx: RuntimeContext, prompt
     eventId: ctx.nextId('cli-event'),
     declaredTenantId: ctx.tenantId,
     prompt,
+    ...routing,
   });
   if (decision.status !== 'accepted' || decision.taskId === undefined) {
     throw new Error(`Intake did not admit the prompt: ${decision.status}${decision.code ? ` (${decision.code})` : ''}.`);
@@ -244,17 +255,36 @@ async function createTask(session: WorkspaceSession, ctx: RuntimeContext, prompt
   return task;
 }
 
-/** `nsym run <dir> <prompt...> [--resume <taskId>] [--full] [--json]` */
+/** `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--full] [--json]` */
 async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const resume = one(args, 'resume');
   const prompt = args.positionals.join(' ').trim();
   if (resume === undefined && prompt === '') throw new Error('Give a prompt to run, or --resume <taskId>.');
+  const workerRole = one(args, 'role');
+  if (workerRole !== undefined && !WORKER_ROLE_RE.test(workerRole)) {
+    throw new Error(`--role "${workerRole}" must match ${WORKER_ROLE_RE.source}.`);
+  }
+  const agentDefId = one(args, 'agent-def');
+  if (agentDefId !== undefined && agentDefId.trim().length === 0) {
+    throw new Error('--agent-def must be a non-empty string.');
+  }
+  const goalId = one(args, 'goal');
+  if (goalId !== undefined && goalId.trim().length === 0) {
+    throw new Error('--goal must be a non-empty string.');
+  }
 
   // A new task starts a session (or joins `--session`); a resumed task stays in the session it started in.
   const sessionId = one(args, 'session') ?? (resume === undefined ? session.newSessionId() : undefined);
   const ctx = session.newContext(sessionId !== undefined ? { sessionId } : {});
-  const created = resume === undefined ? await createTask(session, ctx, prompt) : undefined;
+  const created =
+    resume === undefined
+      ? await createTask(session, ctx, prompt, {
+          ...(goalId !== undefined ? { goalId: goalId.trim() } : {}),
+          ...(workerRole !== undefined ? { workerRole } : {}),
+          ...(agentDefId !== undefined ? { agentDefId: agentDefId.trim() } : {}),
+        })
+      : undefined;
   const taskId = resume ?? created!.id;
   const deliveryFailures: BusDeliveryFailure[] = [];
   let error: string | undefined;

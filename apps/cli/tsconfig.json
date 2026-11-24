@@ -48,7 +48,13 @@
       "path": "../../contracts/evals"
     },
     {
+      "path": "../../contracts/executor"
+    },
+    {
       "path": "../../contracts/memory"
+    },
+    {
+      "path": "../../contracts/policy"
     },
     {
       "path": "../../contracts/proposals"

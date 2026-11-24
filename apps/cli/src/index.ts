@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import { assertSeedPortsAvailable } from './seeds.js';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { planWorkspace } from '@nsym/kernel';
 import {
+  collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
   computeWorkspaceDigestLock,
   createDigestLockVerifier,
@@ -15,11 +17,16 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspaceContracts,
+  loadWorkspacePackManifests,
   mergeProfileBinding,
   planWorkspacePacks,
+  readConfigFile,
   readPackageDigestLock,
   resolvePackageEntry,
+  resolveWorkspaceDomain,
   selectNeededEnginePorts,
+  verifyWorkspaceDomainLock,
+  verifyWorkspacePackPackages,
   type VerifyPackageFn,
 } from '@nsym/loader';
 import {
@@ -64,7 +71,8 @@ export async function planWorkspaceDir(
   const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
   const env = options.env ?? process.env;
   const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
-  const lockVerifier = lockPath ? createDigestLockVerifier(readPackageDigestLock(resolve(lockPath))) : undefined;
+  const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
+  const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
 
   const ws = loadWorkspaceConfig(wsDir);
@@ -140,6 +148,22 @@ export async function planWorkspaceDir(
     ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
   });
 
+  const packManifests = loadWorkspacePackManifests(wsDir, ws.packs, fallbackDirs);
+  await verifyWorkspacePackPackages(packManifests, packageVerifier);
+  const resolvedDomain = resolveWorkspaceDomain({
+    workspaceDir: wsDir,
+    workspace: ws,
+    packs: packManifests,
+    loadedKitIds: new Set(kits.map((k) => k.id)),
+  });
+  if (parsedLock) {
+    verifyWorkspaceDomainLock(
+      parsedLock,
+      wsDir,
+      collectWorkspaceDomainLockFiles(wsDir, ws, packManifests, resolvedDomain.files)
+    );
+  }
+
   const plan = planWorkspace({
     level: ws.level,
     profile,
@@ -149,7 +173,7 @@ export async function planWorkspaceDir(
     points: contracts.points,
     events: contracts.events,
     grants: ws.grants,
-    kitConfigs: ws.kitConfigs,
+    kitConfigs: resolvedDomain.kitConfigs,
     levelRules: PLATFORM_LEVEL_RULES,
   });
 
@@ -162,6 +186,8 @@ export async function planWorkspaceDir(
     connectorConfigs: ws.connectorConfigs,
     fallbackDirs,
   });
+
+  assertSeedPortsAvailable(plan.portProviders, resolvedDomain.seeds);
 
   return {
     profile: plan.profile.id,
@@ -177,7 +203,7 @@ export const USAGE = [
   'Usage:',
   '  nsym plan <dir>',
   '  nsym lock <dir> [--write]',
-  '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--full] [--json]',
+  '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--full] [--json]',
   '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
   '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]',
   '  nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
@@ -215,8 +241,8 @@ export const USAGE = [
   '  nsym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
   '  nsym retention prune <dir> (--days <n> | --before <iso>) [--target tasks|feedback|evals|events]... [--json]',
   '  nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
-  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json> (turns for a scripted model engine),',
-  '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace.json "observe" allows).',
+  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model engine),',
+  '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
 ].join('\n');
 
 export interface RunCliOptions extends Omit<OpenWorkspaceOptions, 'fallbackRoot'> {}
@@ -307,8 +333,8 @@ export async function runCli(
   const [dir, ...commandArgs] = rest;
   if (dir === undefined) return { exitCode: 1, stdout: USAGE };
 
-  const turns = turnsFile !== undefined ? (JSON.parse(readFileSync(resolve(turnsFile), 'utf8')) as unknown) : undefined;
-  if (turns !== undefined && !Array.isArray(turns)) throw new Error('--model-turns must name a JSON array of model turns.');
+  const turns = turnsFile !== undefined ? readConfigFile<unknown>(resolve(turnsFile)) : undefined;
+  if (turns !== undefined && !Array.isArray(turns)) throw new Error('--model-turns must name a JSON or YAML array of model turns.');
   const session = await openWorkspace(dir, {
     ...options,
     ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
@@ -326,6 +352,7 @@ export async function runCli(
 }
 
 export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
+export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from './seeds.js';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
