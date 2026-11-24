@@ -5,6 +5,10 @@
   "hasContractSuite": true,
   "description": "Actor scopes inside one tenant, producer allow-lists, and scope.revoked publication.",
   "capabilities": [],
+  "hostMembers": [
+    "grantScope",
+    "revokeScope"
+  ],
   "events": [
     {
       "type": "scope.revoked",

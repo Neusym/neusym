@@ -8,6 +8,7 @@ export const SCOPES_CONTRACT: PortContract = {
   port: SCOPES_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -38,7 +39,12 @@ export interface ScopeRecord {
  * only when an active scope allows it, and a revoked scope never allows anything.
  */
 export interface ScopesPort {
+  /**
+   * Grants an actor a scope. Host only (`hostMembers`, contract review #20): granting and revoking
+   * scopes is an operator's act, so kits that read scopes through this port never get it.
+   */
   grantScope(ctx: RuntimeContext, scope: Omit<ScopeRecord, 'revoked'>): Promise<ScopeRecord>;
+  /** Revokes one scope for good. Host only, like `grantScope`. */
   revokeScope(ctx: RuntimeContext, scopeId: string): Promise<void>;
   /** Every scope granted to the actor, active and revoked, by id. */
   listActorScopes(ctx: RuntimeContext, actorId: string): Promise<readonly ScopeRecord[]>;
