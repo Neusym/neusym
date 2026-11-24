@@ -24,5 +24,11 @@
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/kit-tool-gateway": "^0.1.0",
     "@nsym/testkit": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/kit.json",
+    "kit.json"
+  ]
 }
