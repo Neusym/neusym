@@ -190,6 +190,8 @@ interface PendingTurn {
   readonly calls: readonly TurnCall[];
   readonly next: number;
   readonly wait: { readonly kind: string; readonly ref: string };
+  /** Results already produced by parallel batch siblings after `next` before `next` parked. */
+  readonly precomputed?: Readonly<Record<string, ToolInvocationResult>>;
 }
 
 /** What the harness needs to resume a run: the conversation so far and the steps' tool-call signatures. */
@@ -215,7 +217,9 @@ const isPendingTurn = (value: unknown): value is PendingTurn => {
     turn.next >= 0 &&
     turn.next < turn.calls.length &&
     typeof turn.wait?.kind === 'string' &&
-    typeof turn.wait.ref === 'string'
+    typeof turn.wait.ref === 'string' &&
+    (turn.precomputed === undefined ||
+      (turn.precomputed !== null && typeof turn.precomputed === 'object' && !Array.isArray(turn.precomputed)))
   );
 };
 
@@ -292,6 +296,7 @@ export const harnessKit: KitDefinition = {
     const synthesizeOnMaxSteps = config.synthesizeOnMaxSteps as boolean;
     const billingMode = (config.billingMode as 'local' | 'external-proxy' | undefined) ?? 'local';
     const externalProxyBilling = billingMode === 'external-proxy';
+    const maxParallelToolCalls = Math.min(4, Math.max(1, (config.maxParallelToolCalls as number | undefined) ?? 1));
 
     const getAgentDef = async (ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined> => {
       const doc = await handles.storeFor(ctx).get<StoredAgentDefDoc | StoredAgentDefHead | StoredActiveAgentDefPointer>(AGENT_DEFS, agentDefId);
@@ -744,13 +749,13 @@ export const harnessKit: KitDefinition = {
       const answerCalls = async (
         span: ActiveSpan,
         calls: readonly TurnCall[],
-        from: number
+        from: number,
+        initialPrecomputed?: Readonly<Record<string, ToolInvocationResult>>
       ): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
-        for (let i = from; i < calls.length; i++) {
-          const tc = calls[i]!;
-          // Arguments the model engine could not parse are answered as invalid, never executed.
-          const result: ToolInvocationResult = tc.argsParseError !== undefined
+        const precomputed: Record<string, ToolInvocationResult> = initialPrecomputed ? { ...initialPrecomputed } : {};
+        const invokeOne = async (tc: TurnCall): Promise<ToolInvocationResult> =>
+          tc.argsParseError !== undefined
             ? { status: 'invalid_args', code: 'INVALID_TOOL_ARGS', reason: tc.argsParseError }
             : allowedToolSet !== undefined && !allowedToolSet.has(tc.toolName)
               ? {
@@ -758,7 +763,7 @@ export const harnessKit: KitDefinition = {
                   code: 'TOOL_NOT_IN_ALLOWLIST',
                   reason: `Tool "${tc.toolName}" is not in agent definition "${pinnedAgentDef!.id}" toolAllowlist.`,
                 }
-              : await tools.invoke(stepCtx, {
+              : tools.invoke(stepCtx, {
                   toolName: tc.toolName,
                   args: tc.args,
                   goalId: task.goalId,
@@ -766,12 +771,99 @@ export const harnessKit: KitDefinition = {
                   tainted,
                   callId: tc.id,
                 });
-          if ((result.status === 'require_approval' || result.status === 'ok') && result.wait !== undefined) {
-            const wait = { kind: result.wait.kind, ref: result.wait.ref };
-            pendingTurn = { calls, next: i, wait };
-            await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
-            span.setAttributes({ outcome: 'waiting', waitKind: wait.kind, waitRef: wait.ref });
-            return tasks.transitionTask(stepCtx, task.id, 'waiting', { waitingFor: wait });
+
+        const canParallelize = (idx: number, tc: TurnCall): boolean => {
+          if (Object.hasOwn(precomputed, String(idx))) return false;
+          if (tc.argsParseError !== undefined) return false;
+          if (allowedToolSet !== undefined && !allowedToolSet.has(tc.toolName)) return false;
+          const desc = tools.getTool(tc.toolName);
+          return desc?.parallelSafe === true && desc.effect === 'read';
+        };
+
+        const isWaitResult = (r: ToolInvocationResult): r is ToolInvocationResult & { wait: NonNullable<ToolInvocationResult['wait']> } =>
+          (r.status === 'require_approval' || r.status === 'ok') && r.wait !== undefined;
+
+        const parkAt = async (
+          idx: number,
+          wait: { readonly kind: string; readonly ref: string },
+          extraPrecomputed?: Readonly<Record<string, ToolInvocationResult>>
+        ): Promise<TaskRecord> => {
+          const kept: Record<string, ToolInvocationResult> = {};
+          for (const [k, v] of Object.entries(precomputed)) {
+            if (Number(k) > idx) kept[k] = v;
+          }
+          if (extraPrecomputed) {
+            for (const [k, v] of Object.entries(extraPrecomputed)) {
+              if (Number(k) > idx) kept[k] = v;
+            }
+          }
+          pendingTurn = {
+            calls,
+            next: idx,
+            wait,
+            ...(Object.keys(kept).length > 0 ? { precomputed: kept } : {}),
+          };
+          await tasks.saveCheckpoint(stepCtx, run.id, snapshot());
+          span.setAttributes({ outcome: 'waiting', waitKind: wait.kind, waitRef: wait.ref });
+          return tasks.transitionTask(stepCtx, task.id, 'waiting', { waitingFor: wait });
+        };
+
+        for (let i = from; i < calls.length; i++) {
+          if (maxParallelToolCalls > 1 && (stepCtx.mode ?? 'live') === 'live' && canParallelize(i, calls[i]!)) {
+            let end = i + 1;
+            while (
+              end < calls.length &&
+              end - i < maxParallelToolCalls &&
+              canParallelize(end, calls[end]!)
+            ) {
+              end++;
+            }
+            if (end - i >= 2) {
+              const batch = calls.slice(i, end);
+              const settled = await Promise.allSettled(batch.map((tc) => invokeOne(tc)));
+              for (let k = 0; k < batch.length; k++) {
+                const entry = settled[k]!;
+                if (entry.status === 'rejected') throw entry.reason;
+                let result = entry.value;
+                // A guard commit CAS conflict from concurrent budget updates denied the call before
+                // execution: retry it alone sequentially so nothing ever runs twice.
+                if (result.status === 'denied' && result.code === 'GUARD_COMMIT_CONFLICT') {
+                  result = await invokeOne(batch[k]!);
+                }
+                if (isWaitResult(result)) {
+                  // Preserve any already-completed non-waiting sibling results so resume does not
+                  // execute them a second time.
+                  const savedAfter: Record<string, ToolInvocationResult> = {};
+                  for (let m = k + 1; m < batch.length; m++) {
+                    const sib = settled[m]!;
+                    if (
+                      sib.status === 'fulfilled' &&
+                      !isWaitResult(sib.value) &&
+                      !(sib.value.status === 'denied' && sib.value.code === 'GUARD_COMMIT_CONFLICT')
+                    ) {
+                      savedAfter[String(i + m)] = sib.value;
+                    }
+                  }
+                  return parkAt(i + k, { kind: result.wait.kind, ref: result.wait.ref }, savedAfter);
+                }
+                await answerCall(stepCtx, batch[k]!, result);
+              }
+              i = end - 1;
+              continue;
+            }
+          }
+
+          const tc = calls[i]!;
+          const key = String(i);
+          let result: ToolInvocationResult;
+          if (Object.hasOwn(precomputed, key)) {
+            result = precomputed[key]!;
+            delete precomputed[key];
+          } else {
+            result = await invokeOne(tc);
+          }
+          if (isWaitResult(result)) {
+            return parkAt(i, { kind: result.wait.kind, ref: result.wait.ref });
           }
           await answerCall(stepCtx, tc, result);
         }
@@ -880,7 +972,7 @@ export const harnessKit: KitDefinition = {
           ctx,
           STEP_SPAN,
           async (span): Promise<TaskRecord | undefined> => {
-            const again = await answerCalls(span, turn.calls, turn.next);
+            const again = await answerCalls(span, turn.calls, turn.next, turn.precomputed);
             if (again) return again;
             step++;
             await tasks.saveCheckpoint(span.ctx, run.id, snapshot());
