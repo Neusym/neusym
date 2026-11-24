@@ -79,6 +79,11 @@ export interface AuditContractFixture {
   otherTenantCtx: RuntimeContext;
   /** Commits and delivers at least two auditable events for `ctx.tenantId`. */
   emitSampleEvents(): Promise<void>;
+  /**
+   * Overwrites the stored entry `seq` of `ctx.tenantId` with `patch` applied, the way a writer with
+   * store access could, without recomputing any hash (contract review #29).
+   */
+  rewriteEntry(seq: number, patch: Partial<AuditEntry>): Promise<void>;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -140,6 +145,25 @@ export function buildAuditContractCases(
           assert.equal(foreign.valid, false);
           // Another tenant's chain is empty: no anchor to hand out.
           assert.equal(await fixture.audit.getAnchor(fixture.otherTenantCtx), undefined);
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'contract review #29: an entry rewritten in place breaks the chain at that entry, and is never anchored',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          await fixture.emitSampleEvents();
+          assert.equal((await fixture.audit.verifyChain(fixture.ctx)).valid, true);
+          // Only the content changes: seq, prevHash and the stored hash stay as they were, so a check
+          // that compares stored links without recomputing a hash would miss it.
+          await fixture.rewriteEntry(1, { eventType: 'rewritten.after.the.fact' });
+          const check = await fixture.audit.verifyChain(fixture.ctx);
+          assert.equal(check.valid, false);
+          assert.equal(check.brokenAtSeq, 1);
+          await assert.rejects(fixture.audit.getAnchor(fixture.ctx), (err: unknown) => (err as { code?: unknown }).code === 'AUDIT_CHAIN_INVALID');
         } finally {
           await fixture.cleanup?.();
         }

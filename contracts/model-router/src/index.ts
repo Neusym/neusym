@@ -93,6 +93,8 @@ export interface ModelRouterPort {
 export interface ModelRouterContractFixture {
   router: ModelRouterPort;
   ctx: RuntimeContext;
+  /** A context of another tenant. */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -162,6 +164,37 @@ export function buildModelRouterContractCases(
           });
           const recovered = await router.getHealth(ctx, 'anthropic/claude-sonnet-4');
           assert.equal(recovered?.state, 'healthy');
+        }),
+    },
+    {
+      name: 'contract review #30: keeps routes and model health per tenant',
+      run: () =>
+        withFixture(async ({ router, ctx, otherTenantCtx }) => {
+          await router.setRoute(ctx, { id: 'private', candidates: ['openai/gpt-4.1'] });
+          assert.equal(await router.getRoute(otherTenantCtx, 'private'), undefined);
+          assert.ok((await router.listRoutes(otherTenantCtx)).every((r) => r.id !== 'private'));
+
+          await router.recordOutcome(ctx, { modelId: 'openai/gpt-4.1', ok: false, retryable: true, retryAfterMs: 60_000 });
+          assert.equal((await router.getHealth(ctx, 'openai/gpt-4.1'))?.state, 'cooldown');
+          assert.equal(await router.getHealth(otherTenantCtx, 'openai/gpt-4.1'), undefined);
+        }),
+    },
+    {
+      name: 'contract review #30: a non-retryable refusal does not cool a model down, and a price cap filters candidates',
+      run: () =>
+        withFixture(async ({ router, ctx }) => {
+          await router.recordOutcome(ctx, { modelId: 'openai/gpt-4o', ok: false, retryable: false, errorCode: 'MODEL_HTTP_CLIENT_ERROR' });
+          assert.equal((await router.getHealth(ctx, 'openai/gpt-4o'))?.state, 'healthy');
+
+          // gpt-4o lists at $2.50 per 1M input tokens, gpt-4o-mini at $0.15.
+          await router.setRoute(ctx, {
+            id: 'cheap',
+            candidates: ['openai/gpt-4o', 'openai/gpt-4o-mini'],
+            maxInputUsdPerMillion: 1,
+          });
+          const decision = await router.selectRoute(ctx, { routeId: 'cheap' });
+          assert.equal(decision.primaryModel, 'openai/gpt-4o-mini');
+          assert.deepEqual(decision.candidates, ['openai/gpt-4o-mini']);
         }),
     },
   ];

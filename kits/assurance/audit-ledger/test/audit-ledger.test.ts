@@ -44,6 +44,22 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
         });
         await h.kernel.drainEvents('tenant-a');
       },
+      async rewriteEntry(seq, patch) {
+        const entry = (await h.kernel.requirePort<AuditPort>(AUDIT_PORT).listEntries(ctx)).find((e) => e.seq === seq)!;
+        const stored = await h.store.get('tenant-a', 'audit_entries', entry.id);
+        await h.store.commit({
+          tenantId: 'tenant-a',
+          writes: [
+            {
+              kind: 'put',
+              collection: 'audit_entries',
+              id: entry.id,
+              data: { ...entry, ...patch },
+              expectedVersion: stored?.version ?? 0,
+            },
+          ],
+        });
+      },
       cleanup: () => h.stop(),
     };
   })) {

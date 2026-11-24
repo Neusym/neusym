@@ -174,9 +174,21 @@ export function buildDelegationContractCases(
 
   return [
     {
-      name: 'spawns child tasks inheriting parent scopeId without goalId, enforces maxDepth, and isolates tenants',
+      name: 'spawns child tasks inheriting the parent\'s scope and goal, enforces maxDepth, and isolates tenants',
       run: () =>
         withFixture(async ({ delegation, tasks, ctx, arbiterCtx, otherTenantCtx }) => {
+          // contract review #26: a child works toward its parent's goal and is charged to it; a parent
+          // with no goal has a child with none.
+          const goalParent = await tasks.createTask(ctx, { prompt: 'Parent with a goal', goalId: 'goal-delegation-suite' });
+          const goalChild = await delegation.spawn(ctx, {
+            parentTaskId: goalParent.id,
+            prompt: 'Sub-task of a goal',
+            assignee: 'agent-a',
+            arbiterId: arbiterCtx.actorId,
+          });
+          assert.equal(goalChild.admitted, true);
+          assert.equal(goalChild.childTask.goalId, 'goal-delegation-suite');
+
           const parent = await tasks.createTask(ctx, { prompt: 'Parent objective' });
           const s1 = await delegation.spawn(ctx, {
             parentTaskId: parent.id,

@@ -315,6 +315,28 @@ export function buildToolsContractCases(
           const missingTs = await tools.invoke(ctx, { toolName: 'fresh_check', args: {} });
           assert.equal(missingTs.status, 'quarantined');
           assert.equal(missingTs.code, 'MISSING_FETCH_TIMESTAMP');
+
+          // contract review #25: an old payload and one missing a required field are quarantined too,
+          // while a fresh, complete one passes (so both refusals are down to what they check).
+          const contracted = (name: string, result: () => Record<string, unknown>) =>
+            tools.registerTool({
+              name,
+              description: 'Data contract check.',
+              effect: 'read',
+              inputSchema: { type: 'object', properties: {} },
+              dataContract: { maxAgeMs: 1000, requiredFields: ['status'] },
+              execute: () => result() as never,
+            });
+          contracted('fresh_ok', () => ({ data: { status: 'ok' }, fetchedAtMs: ctx.nowMs() }));
+          contracted('too_old', () => ({ data: { status: 'ok' }, fetchedAtMs: ctx.nowMs() - 60_000 }));
+          contracted('no_status', () => ({ data: { other: 1 }, fetchedAtMs: ctx.nowMs() }));
+          assert.equal((await tools.invoke(ctx, { toolName: 'fresh_ok', args: {} })).status, 'ok');
+          const old = await tools.invoke(ctx, { toolName: 'too_old', args: {} });
+          assert.equal(old.status, 'quarantined');
+          assert.equal(old.code, 'STALE_CONNECTOR_PAYLOAD');
+          const incomplete = await tools.invoke(ctx, { toolName: 'no_status', args: {} });
+          assert.equal(incomplete.status, 'quarantined');
+          assert.equal(incomplete.code, 'CONTRACT_BREAKING_PAYLOAD');
         }),
     },
     {
