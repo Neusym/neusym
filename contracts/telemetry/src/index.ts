@@ -190,7 +190,13 @@ export function buildTelemetryContractCases(
             timestamp: '2026-01-01T00:00:00.090Z',
           });
           await telemetry.flush?.();
-          assert.ok(true);
+          // contract review #28: an engine that reads spans back returns what it recorded, in its tenant.
+          if (telemetry.readSpans) {
+            const spans = await telemetry.readSpans({ tenantId: 't1', traceId: 'tr-1' });
+            assert.deepEqual(spans.map((sp) => sp.spanId).sort(), ['sp-1', 'sp-2']);
+            assert.ok(spans.every((sp) => sp.tenantId === 't1'));
+            assert.equal((await telemetry.readSpans({ tenantId: 't2', traceId: 'tr-1' })).length, 0);
+          }
         }),
     },
     {
