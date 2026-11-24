@@ -303,4 +303,49 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
       (err: unknown) => (err as { code?: unknown; retryable?: unknown }).code === 'MODEL_INVALID_RESPONSE' && (err as { retryable?: unknown }).retryable === false
     );
   });
+
+  it('forwards run identity headers only when forwardRunIdentity is enabled', async () => {
+    const captured: Array<Record<string, string>> = [];
+    const headerFetch: typeof fetch = async (_url, init) => {
+      const out: Record<string, string> = {};
+      new Headers(init?.headers).forEach((v, k) => {
+        out[k.toLowerCase()] = v;
+      });
+      captured.push(out);
+      return new Response(JSON.stringify({ choices: [{ message: { content: 'ok' } }] }), { status: 200 });
+    };
+
+    const ctx = { ...makeCtx(), tenantId: 'tenant-x', taskId: 'task-9', runId: 'run-42' };
+    const req = {
+      messages: [{ role: 'user' as const, content: 'hi' }],
+      callerMetadata: { claimEpoch: '4', budgetScopeId: 'goal-7' },
+    };
+
+    // Default (false): identity headers are NOT sent.
+    const modelOff = createOpenAiCompatModel({
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      defaultModel: 'local-llm',
+      fetchFn: headerFetch,
+    });
+    await modelOff.propose(req, ctx);
+    assert.equal(captured[0]!['x-nsym-tenant-id'], undefined);
+    assert.equal(captured[0]!['x-nsym-task-id'], undefined);
+    assert.equal(captured[0]!['x-nsym-run-id'], undefined);
+    assert.equal(captured[0]!['x-nsym-claim-epoch'], undefined);
+    assert.equal(captured[0]!['x-nsym-budget-scope'], undefined);
+
+    // Enabled (true): all 5 headers are forwarded.
+    const modelOn = createOpenAiCompatModel({
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      defaultModel: 'local-llm',
+      fetchFn: headerFetch,
+      forwardRunIdentity: true,
+    });
+    await modelOn.propose(req, ctx);
+    assert.equal(captured[1]!['x-nsym-tenant-id'], 'tenant-x');
+    assert.equal(captured[1]!['x-nsym-task-id'], 'task-9');
+    assert.equal(captured[1]!['x-nsym-run-id'], 'run-42');
+    assert.equal(captured[1]!['x-nsym-claim-epoch'], '4');
+    assert.equal(captured[1]!['x-nsym-budget-scope'], 'goal-7');
+  });
 });

@@ -87,6 +87,10 @@
       "allowInsecureHttp": {
         "type": "boolean",
         "default": false
+      },
+      "forwardRunIdentity": {
+        "type": "boolean",
+        "default": false
       }
     }
   },

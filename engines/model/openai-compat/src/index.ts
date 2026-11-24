@@ -70,6 +70,11 @@ export interface OpenAiCompatModelOptions {
   maxResponseBytes?: number;
   /** Allow plaintext `http://` to non-loopback model gateways (default false). */
   allowInsecureHttp?: boolean;
+  /**
+   * When true, forward run identity headers (`x-nsym-tenant-id`, `x-nsym-task-id`, `x-nsym-run-id`,
+   * `x-nsym-claim-epoch`, `x-nsym-budget-scope`) to an upstream model gateway/proxy.
+   */
+  forwardRunIdentity?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -320,6 +325,18 @@ export class OpenAiCompatModel implements ModelEngine {
       'content-type': 'application/json',
       'x-trace-id': ctx.traceId,
     };
+    if (this.options.forwardRunIdentity === true) {
+      const setSafeHeader = (name: string, value: string | undefined): void => {
+        if (typeof value === 'string' && value.length > 0 && !/[\r\n]/.test(value)) {
+          headers[name] = value;
+        }
+      };
+      setSafeHeader('x-nsym-tenant-id', ctx.tenantId);
+      setSafeHeader('x-nsym-task-id', ctx.taskId);
+      setSafeHeader('x-nsym-run-id', ctx.runId);
+      setSafeHeader('x-nsym-claim-epoch', request.callerMetadata?.claimEpoch);
+      setSafeHeader('x-nsym-budget-scope', request.callerMetadata?.budgetScopeId);
+    }
     if (this.options.apiKey) {
       headers.authorization = `Bearer ${this.options.apiKey}`;
     }
@@ -564,6 +581,7 @@ export const openAiCompatModelEngine: EngineDefinition<OpenAiCompatModel> = {
       timeoutMs: config.timeoutMs as number | undefined,
       maxResponseBytes: config.maxResponseBytes as number | undefined,
       allowInsecureHttp: config.allowInsecureHttp as boolean | undefined,
+      forwardRunIdentity: config.forwardRunIdentity as boolean | undefined,
       fetchFn: env.runtime?.fetchFn as typeof fetch | undefined,
     });
   },
