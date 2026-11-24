@@ -443,5 +443,46 @@ export function buildIndexContractCases(
           assert.equal(limited[0]!.kind, 'chunk');
         }),
     },
+    {
+      name: 'contract review #23: keeps one tenant\'s document apart from another tenant\'s under the same id',
+      run: () =>
+        withFixture(async ({ index }) => {
+          await index.upsert([
+            { id: 'shared-id', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-a', text: 'alpha orchard ledger' },
+            { id: 'shared-id', tenantId: 'tenant-b', kind: 'chunk', sourceId: 'src-b', text: 'bravo harbor ledger' },
+          ]);
+          assert.equal((await index.get('tenant-a', 'shared-id'))?.text, 'alpha orchard ledger');
+          assert.equal((await index.get('tenant-b', 'shared-id'))?.text, 'bravo harbor ledger');
+          assert.deepEqual((await index.search({ tenantId: 'tenant-a', query: 'harbor' })).map((h) => h.id), []);
+          assert.deepEqual((await index.search({ tenantId: 'tenant-a', query: 'ledger' })).map((h) => h.tenantId), ['tenant-a']);
+
+          // Deleting in one tenant leaves the other's document.
+          assert.equal(await index.delete('tenant-a', ['shared-id']), 1);
+          assert.equal(await index.get('tenant-a', 'shared-id'), undefined);
+          assert.equal((await index.get('tenant-b', 'shared-id'))?.text, 'bravo harbor ledger');
+          assert.equal(await index.deleteBySource('tenant-a', 'src-b'), 0);
+          assert.equal(await index.count('tenant-b'), 1);
+        }),
+    },
+    {
+      name: 'contract review #23: filters search and count by kinds and sourceIds',
+      run: () =>
+        withFixture(async ({ index }) => {
+          await index.upsert([
+            { id: 'c1', tenantId: 't1', kind: 'chunk', sourceId: 's1', text: 'shared keyword one' },
+            { id: 'c2', tenantId: 't1', kind: 'chunk', sourceId: 's2', text: 'shared keyword two' },
+            { id: 'm1', tenantId: 't1', kind: 'memory_claim', sourceId: 's1', text: 'shared keyword three' },
+          ]);
+          const ids = async (q: Omit<IndexSearchQuery, 'tenantId' | 'query'>) =>
+            (await index.search({ tenantId: 't1', query: 'shared keyword', ...q })).map((h) => h.id).sort();
+          assert.deepEqual(await ids({}), ['c1', 'c2', 'm1']);
+          assert.deepEqual(await ids({ kinds: ['chunk'] }), ['c1', 'c2']);
+          assert.deepEqual(await ids({ kinds: ['memory_claim'] }), ['m1']);
+          assert.deepEqual(await ids({ sourceIds: ['s1'] }), ['c1', 'm1']);
+          assert.deepEqual(await ids({ kinds: ['chunk'], sourceIds: ['s1'] }), ['c1']);
+          assert.equal(await index.count('t1', { sourceId: 's1' }), 2);
+          assert.equal(await index.count('t1', { sourceId: 'no-such-source' }), 0);
+        }),
+    },
   ];
 }
