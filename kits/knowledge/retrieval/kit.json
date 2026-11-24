@@ -54,7 +54,8 @@
       "point": "context.build",
       "kind": "collect",
       "stage": "retrieved-facts",
-      "phase": "knowledge"
+      "phase": "knowledge",
+      "optional": true
     }
   ],
   "events": {
