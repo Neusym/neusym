@@ -11,8 +11,27 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { describe, it } from 'node:test';
+import { buildRunnerContractCases } from '@nsym/contract-runner';
 import { buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
+
+/** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
+const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 10_000 }).status === 0;
+
+// contract review #27: the docker runner is held to the same runner@1 suite as the process runner,
+// running node inside the image, wherever a Docker daemon is available.
+describe('@nsym/engine-runner-docker (runner@1 contract on a real daemon)', { skip: dockerAvailable ? false : 'no Docker daemon' }, () => {
+  for (const tc of buildRunnerContractCases(() => ({
+    runner: createDockerRunnerEngine({ network: 'none', defaultImage: 'node:22-alpine', allowedImages: ['node:22-alpine'] }),
+    nodeCommand: 'node',
+    image: 'node:22-alpine',
+  }))) {
+    it(tc.name, async () => {
+      await tc.run();
+    });
+  }
+});
 
 describe('@nsym/engine-runner-docker (hardened offline container flags & patch extraction)', () => {
   it('constructs hardened offline docker run flags with --network=none, --cap-drop=ALL, --read-only, and explicit env only', () => {
