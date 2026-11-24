@@ -434,6 +434,8 @@ export const CODE_PACKAGE_SYMLINK_FORBIDDEN = 'PACKAGE_SYMLINK_FORBIDDEN' as con
 export const CODE_PACKAGE_UNSUPPORTED_FILE_TYPE = 'PACKAGE_UNSUPPORTED_FILE_TYPE' as const;
 export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
 export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
+export const CODE_PACKAGE_NOT_IN_LOCK = 'PACKAGE_NOT_IN_LOCK' as const;
+export const CODE_PACKAGE_DIGEST_MISMATCH = 'PACKAGE_DIGEST_MISMATCH' as const;
 
 export interface PackageVerificationInput {
   readonly kind: 'kit' | 'engine' | 'connector' | 'contract';
@@ -465,6 +467,51 @@ export function composePackageVerifiers(
     for (const verify of active) {
       const verdict = await verify(pkg);
       if (!verdict.allowed) return verdict;
+    }
+    return { allowed: true };
+  };
+}
+
+export interface PackageDigestLock {
+  readonly packages: Readonly<Record<string, string>>;
+}
+
+const LOCK_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
+
+/** Reads and validates a `PackageDigestLock` JSON file (`{ "packages": { "<name>@<version>": "sha256:..." } }`). */
+export function readPackageDigestLock(lockPath: string): PackageDigestLock {
+  const raw = readJsonFile<unknown>(lockPath);
+  if (!isPlainObject(raw) || !isPlainObject(raw.packages)) {
+    throw new Error(`Invalid package digest lock at "${lockPath}": expected { "packages": { ... } }.`);
+  }
+  const packages: Record<string, string> = {};
+  for (const [key, val] of Object.entries(raw.packages)) {
+    if (typeof val !== 'string' || !LOCK_DIGEST_RE.test(val)) {
+      throw new Error(`Invalid digest for "${key}" in package digest lock "${lockPath}".`);
+    }
+    packages[key] = val;
+  }
+  return { packages };
+}
+
+/** Refuses a package absent from the lock (`PACKAGE_NOT_IN_LOCK`) or with another digest (`PACKAGE_DIGEST_MISMATCH`). */
+export function createDigestLockVerifier(lock: PackageDigestLock): VerifyPackageFn {
+  return (pkg) => {
+    const key = `${pkg.packageName}@${pkg.version}`;
+    const expected = Object.hasOwn(lock.packages, key) ? lock.packages[key] : undefined;
+    if (expected === undefined) {
+      return {
+        allowed: false,
+        code: CODE_PACKAGE_NOT_IN_LOCK,
+        reason: `Package "${key}" (${pkg.kind}) is not present in the package digest lock.`,
+      };
+    }
+    if (expected !== pkg.digest) {
+      return {
+        allowed: false,
+        code: CODE_PACKAGE_DIGEST_MISMATCH,
+        reason: `Digest mismatch for "${key}" (${pkg.kind}): expected "${expected}", got "${pkg.digest}".`,
+      };
     }
     return { allowed: true };
   };
@@ -1360,6 +1407,111 @@ export async function loadEnginesFromProfile(
     bootstrapSecrets: options.bootstrapSecrets,
     runtimeOverrides: options.runtimeOverrides,
   });
+}
+
+export interface ComputeWorkspaceDigestLockOptions {
+  readonly workspaceDir: string;
+  readonly levelPolicy: LevelPolicy;
+  readonly fallbackDirs?: readonly string[];
+  /** Extra optional engine ports to include if bound in the profile (e.g. `['identity']`). */
+  readonly extraPorts?: readonly string[];
+}
+
+/**
+ * Computes the deterministic `PackageDigestLock` covering every kit, selected engine, contract
+ * dependency, and pack connector of a workspace, without importing any code.
+ */
+export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOptions): PackageDigestLock {
+  const wsDir = resolve(options.workspaceDir);
+  const fallbackDirs = options.fallbackDirs ?? [];
+  const ws = loadWorkspaceConfig(wsDir);
+  const profile = loadProfileBySpec(ws.profile, wsDir, fallbackDirs);
+  const entries = new Map<string, string>();
+  const seenContracts = new Set<string>();
+
+  const recordContractDeps = (pkgDir: string): void => {
+    const pkgPath = join(pkgDir, 'package.json');
+    if (!existsSync(pkgPath)) return;
+    const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgPath);
+    for (const dep of Object.keys(pkg.dependencies ?? {})) {
+      let contractPath: string;
+      try {
+        contractPath = resolvePackagePath(dep, 'contract.json', pkgDir);
+      } catch {
+        continue;
+      }
+      if (seenContracts.has(contractPath)) continue;
+      seenContracts.add(contractPath);
+      const contractDir = dirname(contractPath);
+      const depPkgPath = join(contractDir, 'package.json');
+      const depPkg = existsSync(depPkgPath)
+        ? readJsonFile<{ name?: string; version?: string }>(depPkgPath)
+        : {};
+      let entryPath: string;
+      try {
+        entryPath = resolvePackageEntry(dep, pkgDir, [], 'Contract');
+      } catch {
+        entryPath = contractPath;
+      }
+      const key = `${depPkg.name ?? dep}@${depPkg.version ?? '0.0.0'}`;
+      entries.set(key, computePackageDigest(contractDir, entryPath));
+    }
+  };
+
+  const kitManifests: KitManifest[] = [];
+  for (const spec of ws.kits) {
+    const manifestPath = resolvePackagePath(spec, 'kit.json', wsDir, fallbackDirs);
+    const manifest = readJsonFile<KitManifest>(manifestPath);
+    assertSpecVersion(spec, manifest.version, 'Kit');
+    const entry = resolvePackageEntry(spec, wsDir, fallbackDirs, 'Kit');
+    const pkgDir = dirname(manifestPath);
+    entries.set(`${parsePackageSpec(spec).name}@${manifest.version}`, computePackageDigest(pkgDir, entry));
+    recordContractDeps(pkgDir);
+    kitManifests.push(manifest);
+  }
+
+  const selectedEngines = selectNeededEnginePorts({
+    profile,
+    level: ws.level,
+    levelPolicy: options.levelPolicy,
+    kits: kitManifests,
+    bindingOverrides: ws.bindingOverrides,
+    ...(ws.observe ? { observe: ws.observe } : {}),
+    ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
+    getEngineManifest: (_port, driverSpec) => loadEngineManifestByPackage(driverSpec, wsDir, fallbackDirs),
+  });
+
+  for (const portName of selectedEngines.keys()) {
+    const merged = mergeProfileBinding(profile.bindings[portName], ws.bindingOverrides?.[portName]);
+    if (!merged.driver) continue;
+    const manifestPath = resolvePackagePath(merged.driver, 'engine.json', wsDir, fallbackDirs);
+    const manifest = readJsonFile<EngineManifest>(manifestPath);
+    assertSpecVersion(merged.driver, manifest.version, 'Engine');
+    const entry = resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Engine');
+    const pkgDir = dirname(manifestPath);
+    entries.set(`${parsePackageSpec(merged.driver).name}@${manifest.version}`, computePackageDigest(pkgDir, entry));
+    recordContractDeps(pkgDir);
+  }
+
+  for (const packRel of ws.packs ?? []) {
+    const packPath = resolve(wsDir, packRel);
+    const pack = loadPackManifest(packPath);
+    const packDir = dirname(packPath);
+    const searchFallback = [wsDir, ...fallbackDirs];
+    for (const spec of Object.values(pack.connectors ?? {})) {
+      const located = locateConnectorManifestPath(spec, packDir, searchFallback);
+      const manifest = readJsonFile<ConnectorManifest>(located.manifestPath);
+      if (!located.isPath) assertSpecVersion(spec, manifest.version, 'Connector');
+      const pkgName = located.isPath ? manifest.id : parsePackageSpec(spec).name;
+      entries.set(`${pkgName}@${manifest.version}`, computePackageDigest(dirname(located.manifestPath), located.entry));
+    }
+  }
+
+  const sorted: Record<string, string> = {};
+  for (const key of [...entries.keys()].sort()) {
+    sorted[key] = entries.get(key)!;
+  }
+  return { packages: sorted };
 }
 
 /**

@@ -5,10 +5,14 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import {
   assertSpecVersion,
+  CODE_PACKAGE_DIGEST_MISMATCH,
   CODE_PACKAGE_ENTRY_OUTSIDE,
   CODE_PACKAGE_MANIFEST_MISMATCH,
+  CODE_PACKAGE_NOT_IN_LOCK,
   CODE_PACKAGE_SYMLINK_FORBIDDEN,
+  composePackageVerifiers,
   computePackageDigest,
+  createDigestLockVerifier,
   instantiateEnginesFromProfile,
   loadConnectorDefinition,
   loadKitDefinition,
@@ -739,7 +743,7 @@ export default {
     }
   });
 
-  it('enforces full manifest parity and bounded path connector lookup', async () => {
+  it('enforces full manifest parity, bounded path connector lookup, contract verification, and digest locks', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parity-'));
     try {
       // 1. Full manifest parity: dist/kit.json differs from root kit.json -> PACKAGE_MANIFEST_MISMATCH
@@ -796,6 +800,89 @@ export default {
         loadConnectorDefinition('./conn/src/index.mjs', packDir),
         /has no manifest\.json/
       );
+
+      // 3. Kit depending on a contract missing from the digest lock fails pre-import with PACKAGE_NOT_IN_LOCK
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-demo');
+      mkdirSync(contractDir, { recursive: true });
+      writeFileSync(
+        join(contractDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/contract-demo',
+          version: '1.0.0',
+          type: 'module',
+          exports: { '.': './index.mjs', './contract.json': './contract.json' },
+        })
+      );
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify({ port: 'demo@1', kind: 'kit', rules: [] }));
+      writeFileSync(join(contractDir, 'index.mjs'), 'export const DEMO_PORT = "demo@1";\n');
+
+      const kit2Dir = join(dir, 'node_modules', '@acme', 'kit-uses-contract');
+      mkdirSync(kit2Dir, { recursive: true });
+      const kitMarker = join(dir, 'kit2-ran.marker');
+      writeFileSync(
+        join(kit2Dir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/kit-uses-contract',
+          version: '1.0.0',
+          type: 'module',
+          dependencies: { '@acme/contract-demo': '^1.0.0' },
+          exports: { '.': './index.mjs', './kit.json': './kit.json' },
+        })
+      );
+      writeFileSync(join(kit2Dir, 'kit.json'), JSON.stringify(rootManifest));
+      writeFileSync(
+        join(kit2Dir, 'index.mjs'),
+        `import { writeFileSync } from 'node:fs'; import m from './kit.json' with { type: 'json' }; writeFileSync(${JSON.stringify(kitMarker)}, 'RAN'); export default { manifest: m, create: () => ({}) };\n`
+      );
+
+      const kit2Digest = computePackageDigest(kit2Dir, join(kit2Dir, 'index.mjs'));
+      const contractDigest = computePackageDigest(contractDir, join(contractDir, 'index.mjs'));
+
+      // Missing contract from lock -> PACKAGE_NOT_IN_LOCK and kit code never ran
+      const incompleteLock = createDigestLockVerifier({
+        packages: { '@acme/kit-uses-contract@1.0.0': kit2Digest },
+      });
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-contract', dir, [], { verifyPackage: incompleteLock }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_NOT_IN_LOCK
+      );
+      assert.equal(existsSync(kitMarker), false, 'kit code must not execute when a contract is not in the lock');
+
+      // Wrong digest in lock -> PACKAGE_DIGEST_MISMATCH
+      const wrongLock = createDigestLockVerifier({
+        packages: {
+          '@acme/kit-uses-contract@1.0.0': kit2Digest,
+          '@acme/contract-demo@1.0.0': 'sha256:' + '0'.repeat(64),
+        },
+      });
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-contract', dir, [], { verifyPackage: wrongLock }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_PACKAGE_DIGEST_MISMATCH
+      );
+      assert.equal(existsSync(kitMarker), false);
+
+      // Composed verifiers: both must allow
+      const completeLock = createDigestLockVerifier({
+        packages: {
+          '@acme/kit-uses-contract@1.0.0': kit2Digest,
+          '@acme/contract-demo@1.0.0': contractDigest,
+        },
+      });
+      const composedDeny = composePackageVerifiers(completeLock, () => ({
+        allowed: false,
+        code: 'SECOND_DENIED',
+        reason: 'denied by second',
+      }))!;
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-uses-contract', dir, [], { verifyPackage: composedDeny }),
+        (err: unknown) => (err as { code?: unknown }).code === 'SECOND_DENIED'
+      );
+      assert.equal(existsSync(kitMarker), false);
+
+      // Complete lock allows loading
+      const loadedKit = await loadKitDefinition('@acme/kit-uses-contract', dir, [], { verifyPackage: completeLock });
+      assert.equal(loadedKit.manifest.id, 'tampered');
+      assert.equal(existsSync(kitMarker), true);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
