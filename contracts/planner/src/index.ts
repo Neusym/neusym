@@ -20,10 +20,16 @@ export const PLAN_INACTIVE = 'PLAN_INACTIVE' as const;
  * `haltCode`, and refuses to resume with it (contract review #18).
  */
 export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
-/** A finite plan's step task did not complete: the plan is paused with this `haltCode`. */
+/**
+ * A finite plan's step failed: its task did not complete, or the tasks kit refused to create it
+ * (the step's `failureCode` says why). The plan is paused with this `haltCode`.
+ */
 export const PLAN_STEP_FAILED = 'PLAN_STEP_FAILED' as const;
 /** `setPlanStatus` on a completed or cancelled plan: a closed plan is never reopened. */
 export const PLAN_CLOSED = 'PLAN_CLOSED' as const;
+export const CODE_INVALID_PLAN_CYCLE = 'INVALID_PLAN_CYCLE' as const;
+export const CODE_INVALID_PLAN_DEPENDENCY = 'INVALID_PLAN_DEPENDENCY' as const;
+export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
 
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
 export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
@@ -33,8 +39,32 @@ export interface PlanStep {
   readonly title: string;
   readonly prompt: string;
   readonly status: PlanStepStatus;
+  /** Ids of steps that must be `completed` first. */
+  readonly dependsOn?: readonly string[];
+  readonly workerRole?: string;
+  readonly agentDefId?: string;
+  /**
+   * The attempt number of this step's latest task (its id ends `-a<attempt>`). A revision that keeps
+   * a step id carries the number on, so a revised step never reuses an earlier task's id.
+   */
+  readonly attempt?: number;
   readonly taskId?: string;
   readonly completedAt?: string;
+  /**
+   * Why a `failed` step has no task: the code `createTask` refused it with (a
+   * `TASK_CREATE_REFUSAL_CODES` code such as `WORKER_ROLE_NOT_CREATABLE`). Retrying the same step
+   * fails the same way; revise it.
+   */
+  readonly failureCode?: string;
+}
+
+export interface PlanStepInput {
+  readonly id?: string;
+  readonly title: string;
+  readonly prompt: string;
+  readonly dependsOn?: readonly string[];
+  readonly workerRole?: string;
+  readonly agentDefId?: string;
 }
 
 export interface PlanRecord {
@@ -53,11 +83,18 @@ export interface PlanRecord {
   readonly lastCheckOutcome?: 'action_taken' | 'no_action';
   readonly lastCheckAt?: string;
   readonly activeTaskId?: string;
+  /** Tasks running now. `activeTaskId` stays equal to `activeTaskIds[0]` for existing readers. */
+  readonly activeTaskIds?: readonly string[];
   /**
    * The task whose end the plan recorded last. A redelivered end of that task picks up what followed
    * it (the next step's task, the next check's timer) if that had not happened yet.
    */
   readonly lastTaskId?: string;
+  /**
+   * The highest attempt number used for each step id over every revision of the plan. A step that a
+   * revision removes and a later one brings back still starts after it, so no task id is reused.
+   */
+  readonly stepAttempts?: Readonly<Record<string, number>>;
   readonly nextTimerId?: string;
   /**
    * Why the plan paused itself (`PLAN_STEP_FAILED`, `PLAN_BUDGET_LIMIT_EXCEEDED`); absent when a
@@ -70,28 +107,31 @@ export interface PlanRecord {
 
 export interface CreatePlanInput {
   readonly goalId: string;
-  readonly steps?: readonly {
-    readonly id?: string;
-    readonly title: string;
-    readonly prompt: string;
-  }[];
+  readonly steps?: readonly PlanStepInput[];
   readonly checkIntervalMs?: number;
   readonly checkPrompt?: string;
-  /** Default true: kicks off step 1 (finite) or check 1 (continuous) immediately on active goals. */
+  /** Default true: kicks off ready step(s) (finite) or check 1 (continuous) immediately on active goals. */
   readonly startImmediately?: boolean;
 }
 
+/**
+ * A revision. `steps` replaces the step list: running step tasks are halted with `PLAN_REVISED`,
+ * and on an active plan the new list's ready steps start at once. A step id that was used before
+ * continues its attempt numbering. Without `steps`, the revision refreshes a stale plan (and starts
+ * its ready steps if it is active).
+ */
 export interface RevisePlanInput {
-  readonly steps?: readonly {
-    readonly id?: string;
-    readonly title: string;
-    readonly prompt: string;
-  }[];
+  readonly steps?: readonly PlanStepInput[];
   readonly checkIntervalMs?: number;
   readonly checkPrompt?: string;
 }
 
 export interface PlannerPort {
+  /**
+   * Creates a plan. Every step is checked with `tasks.checkCreateTask` first, so a step the tasks kit
+   * would refuse (a role this workspace may not create, a malformed agent id) refuses the whole plan
+   * with that code before anything is written. `revisePlan` checks its new steps the same way.
+   */
   createPlan(ctx: RuntimeContext, input: CreatePlanInput): Promise<PlanRecord>;
   getPlan(ctx: RuntimeContext, planId: string): Promise<PlanRecord | undefined>;
   getPlanForGoal(ctx: RuntimeContext, goalId: string): Promise<PlanRecord | undefined>;
