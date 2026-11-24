@@ -279,6 +279,12 @@ export interface SignalResolvedPayload {
   readonly ref: string;
   readonly taskId?: string;
   readonly outcome?: string;
+  /**
+   * The signal was resolved by time passing (a timer fired, an approval expired), not by a person's
+   * decision (contract review #19). The event still acts for the actor whose work it continues, but
+   * no one is recorded as its resolver (`TaskRecord.signal.resolvedBy`).
+   */
+  readonly byClock?: boolean;
 }
 
 export type TaskExecutorFn = (ctx: RuntimeContext, task: TaskRecord, run: RunRecord) => Promise<TaskRecord>;
