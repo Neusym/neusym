@@ -8,12 +8,15 @@ import {
   EVENT_KILL_SWITCH_CHANGED,
   HALT_TOKENS_RESERVED,
   HALT_KILL_SWITCH_ACTIVE,
+  type AttemptReservation,
   type BudgetExceededPayload,
   type BudgetLedger,
   type BudgetLimits,
   type BudgetPort,
   type KillSwitchChangedPayload,
   type ModelUsageRecord,
+  type ReserveAttemptInput,
+  type ReserveAttemptResult,
   type TokenReservation,
 } from '@nsym/contract-budget';
 import {
@@ -24,7 +27,15 @@ import {
   type ModelCalledPayload,
 } from '@nsym/contract-executor';
 import { DELEGATION_POINTS, type DelegationSpawnInput } from '@nsym/contract-delegation';
-import { EVENT_TASK_CHANGED, isTerminalTaskStatus, TASKS_EVENTS, type TaskChangedPayload } from '@nsym/contract-tasks';
+import {
+  EVENT_TASK_CHANGED,
+  isTerminalTaskStatus,
+  TASKS_CONTRACT,
+  TASKS_EVENTS,
+  TASKS_PORT,
+  type TaskChangedPayload,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
 import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -61,13 +72,14 @@ interface KillSwitchDoc {
 export const budgetKit: KitDefinition = {
   manifest: BUDGET_KIT,
   contracts: {
-    ports: [BUDGET_CONTRACT],
+    ports: [BUDGET_CONTRACT, TASKS_CONTRACT],
     points: [...EXECUTOR_POINTS, ...TOOLS_POINTS, ...DELEGATION_POINTS],
     events: [...BUDGET_EVENTS, ...EXECUTOR_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, config) {
     const killSwitchDefault = config.killSwitchDefault as boolean;
     const reservationTtlMs = (config.tokenReservationTtlSeconds as number) * 1000;
+    const attemptReservationTtlMs = ((config.attemptReservationTtlSeconds as number | undefined) ?? 900) * 1000;
     const maxTokensPerCall = (config.maxTokensPerCall as number) ?? 0;
     const defaultLimits = config.defaultLimits as BudgetLimits | undefined;
 
@@ -145,6 +157,78 @@ export const budgetKit: KitDefinition = {
       const { reservations: _old, ...rest } = ledger;
       return reservations !== undefined ? { ...rest, reservations } : rest;
     };
+    const withoutAttemptReservation = (
+      attempts: BudgetLedger['attemptReservations'],
+      attemptId: string | undefined
+    ): Record<string, AttemptReservation> | undefined => {
+      const rest = Object.fromEntries(Object.entries(attempts ?? {}).filter(([id]) => id !== attemptId));
+      return Object.keys(rest).length > 0 ? rest : undefined;
+    };
+    const withAttemptReservations = (
+      ledger: BudgetLedger,
+      attemptReservations: BudgetLedger['attemptReservations']
+    ): BudgetLedger => {
+      const { attemptReservations: _old, ...rest } = ledger;
+      return attemptReservations !== undefined ? { ...rest, attemptReservations } : rest;
+    };
+
+    /** Turns every expired `active` attempt reservation into `uncertain` (retaining its hold). */
+    const sweepAttempts = (ledger: BudgetLedger, nowMs: number): BudgetLedger => {
+      const raw = ledger.attemptReservations;
+      if (!raw) return ledger;
+      let changed = false;
+      const next: Record<string, AttemptReservation> = {};
+      for (const [id, att] of Object.entries(raw)) {
+        if (att.state === 'active' && att.expiresAtMs <= nowMs) {
+          changed = true;
+          next[id] = { ...att, state: 'uncertain', uncertainReason: 'RESERVATION_EXPIRED' };
+        } else {
+          next[id] = att;
+        }
+      }
+      return changed ? withAttemptReservations(ledger, next) : ledger;
+    };
+
+    /**
+     * What a scope has set aside across both run-keyed reservations (live, excluding `exceptRunId`)
+     * and per-attempt reservations (`active` and `uncertain`, reporting `uncertain` separately).
+     */
+    const held = (
+      ledger: BudgetLedger,
+      nowMs: number,
+      exceptRunId?: string
+    ): {
+      readonly tokens: number;
+      readonly costUsd: number;
+      readonly uncertainTokens: number;
+      readonly uncertainCostUsd: number;
+    } => {
+      let activeTokens = 0;
+      let activeCostUsd = 0;
+      for (const [runId, r] of Object.entries(ledger.reservations ?? {})) {
+        if (runId !== exceptRunId && nowMs - r.reservedAtMs < reservationTtlMs) {
+          activeTokens += r.tokens;
+          activeCostUsd += r.costUsd ?? 0;
+        }
+      }
+      let uncertainTokens = 0;
+      let uncertainCostUsd = 0;
+      for (const att of Object.values(ledger.attemptReservations ?? {})) {
+        if (att.state === 'uncertain' || att.expiresAtMs <= nowMs) {
+          uncertainTokens += att.tokens;
+          uncertainCostUsd += att.costUsd ?? 0;
+        } else {
+          activeTokens += att.tokens;
+          activeCostUsd += att.costUsd ?? 0;
+        }
+      }
+      return {
+        tokens: activeTokens + uncertainTokens,
+        costUsd: activeCostUsd + uncertainCostUsd,
+        uncertainTokens,
+        uncertainCostUsd,
+      };
+    };
 
     /** Frees the tokens `runId` reserved on a scope (nothing to do when it holds none). */
     const releaseReservation = async (ctx: RuntimeContext, scopeId: string, runId: string | undefined): Promise<void> => {
@@ -153,6 +237,7 @@ export const budgetKit: KitDefinition = {
       for (let attempt = 1; ; attempt++) {
         const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
         if (!doc?.data.reservations?.[runId]) return;
+        const swept = sweepAttempts(doc.data, ctx.nowMs());
         try {
           await store.commit({
             writes: [
@@ -160,7 +245,41 @@ export const budgetKit: KitDefinition = {
                 kind: 'put',
                 collection: 'budget_ledgers',
                 id: scopeId,
-                data: withReservations(doc.data, withoutReservation(doc.data.reservations, runId)) as unknown as Record<string, unknown>,
+                data: withReservations(swept, withoutReservation(swept.reservations, runId)) as unknown as Record<string, unknown>,
+                expectedVersion: doc.version,
+              },
+            ],
+          });
+          return;
+        } catch (err) {
+          const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
+          if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const releaseAttemptReservation = async (
+      ctx: RuntimeContext,
+      scopeId: string,
+      attemptId: string
+    ): Promise<void> => {
+      const store = handles.storeFor(ctx);
+      for (let attempt = 1; ; attempt++) {
+        const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+        if (!doc?.data.attemptReservations || !Object.hasOwn(doc.data.attemptReservations, attemptId)) return;
+        const swept = sweepAttempts(doc.data, ctx.nowMs());
+        const next = withAttemptReservations(
+          swept,
+          withoutAttemptReservation(swept.attemptReservations, attemptId)
+        );
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: 'budget_ledgers',
+                id: scopeId,
+                data: next as unknown as Record<string, unknown>,
                 expectedVersion: doc.version,
               },
             ],
@@ -177,17 +296,14 @@ export const budgetKit: KitDefinition = {
      * Adds one model call to a scope's ledger exactly once per `dedupeKey`. The dedupe key commits
      * with the ledger write, so a call recorded synchronously and later seen again as an event (or
      * redelivered) is skipped. Retries on a concurrent ledger write instead of failing.
-     *
-     * `settleRunId` is the run whose reservation the call used: it is freed in the same write, and
-     * still freed when the call was already counted (its event got here first). Only the synchronous
-     * charge settles: it runs right after the call, so it never frees a reservation for a later call.
      */
     const chargeUsage = async (
       ctx: RuntimeContext,
       scopeId: string,
       usage: Partial<ModelUsageRecord>,
       dedupeKey: string,
-      settleRunId?: string
+      settleRunId?: string,
+      settleAttemptId?: string
     ): Promise<BudgetLedger | undefined> => {
       const store = handles.storeFor(ctx);
       // contract review #2: only finite non-negative usage counts, so no figure lowers the ledger.
@@ -195,15 +311,22 @@ export const budgetKit: KitDefinition = {
       for (let attempt = 1; ; attempt++) {
         const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
         if (!doc) return undefined;
-        const next: BudgetLedger = withReservations(
+        const swept = sweepAttempts(doc.data, ctx.nowMs());
+        let next: BudgetLedger = withReservations(
           {
-            ...doc.data,
-            usedTokens: doc.data.usedTokens + counted.inputTokens + counted.outputTokens,
-            usedCostUsd: doc.data.usedCostUsd + counted.costUsd,
+            ...swept,
+            usedTokens: swept.usedTokens + counted.inputTokens + counted.outputTokens,
+            usedCostUsd: swept.usedCostUsd + counted.costUsd,
           },
-          withoutReservation(doc.data.reservations, settleRunId)
+          withoutReservation(swept.reservations, settleRunId)
         );
-        const wasExceeded = isUsageExceeded(doc.data);
+        if (settleAttemptId !== undefined) {
+          next = withAttemptReservations(
+            next,
+            withoutAttemptReservation(next.attemptReservations, settleAttemptId)
+          );
+        }
+        const wasExceeded = isUsageExceeded(swept);
         const exceeded = !wasExceeded && isUsageExceeded(next);
         const exceededPayload: BudgetExceededPayload = {
           scopeId,
@@ -234,9 +357,11 @@ export const budgetKit: KitDefinition = {
               : [],
           });
           if (!res.deduplicated) return next;
-          if (settleRunId === undefined) return doc.data;
-          await releaseReservation(ctx, scopeId, settleRunId);
-          return (await store.get<BudgetLedger>('budget_ledgers', scopeId))?.data ?? doc.data;
+          if (settleRunId !== undefined) await releaseReservation(ctx, scopeId, settleRunId);
+          if (settleAttemptId !== undefined) await releaseAttemptReservation(ctx, scopeId, settleAttemptId);
+          if (settleRunId === undefined && settleAttemptId === undefined) return swept;
+          const refreshed = (await store.get<BudgetLedger>('budget_ledgers', scopeId))?.data;
+          return refreshed ? sweepAttempts(refreshed, ctx.nowMs()) : swept;
         } catch (err) {
           const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
           if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
@@ -256,7 +381,7 @@ export const budgetKit: KitDefinition = {
         for (let attempt = 1; ; attempt++) {
           const existing = await store.get<BudgetLedger>('budget_ledgers', scopeId);
           const ledger: BudgetLedger = existing
-            ? { ...existing.data, limits: { ...limits } }
+            ? { ...sweepAttempts(existing.data, ctx.nowMs()), limits: { ...limits } }
             : {
                 scopeId,
                 limits: { ...limits },
@@ -286,8 +411,9 @@ export const budgetKit: KitDefinition = {
       },
 
       async getScopeBudget(ctx, scopeId) {
+        if (scopeId === KILL_SWITCH_DOC_ID) return undefined;
         const doc = await handles.storeFor(ctx).get<BudgetLedger>('budget_ledgers', scopeId);
-        return doc?.data;
+        return doc ? sweepAttempts(doc.data, ctx.nowMs()) : undefined;
       },
 
       async setKillSwitch(ctx, enabled, reason) {
@@ -338,6 +464,201 @@ export const budgetKit: KitDefinition = {
         if (scopeId === KILL_SWITCH_DOC_ID) return;
         await releaseReservation(ctx, scopeId, ctx.runId);
       },
+
+      async reserveAttempt(ctx, input: ReserveAttemptInput): Promise<ReserveAttemptResult> {
+        if ((ctx.mode ?? 'live') !== 'live') {
+          return { ok: true };
+        }
+        if (typeof input.scopeId !== 'string' || input.scopeId.trim().length === 0 || input.scopeId === KILL_SWITCH_DOC_ID) {
+          throw new Error(`Invalid budget scopeId "${String(input.scopeId)}".`);
+        }
+        if (typeof input.attemptId !== 'string' || input.attemptId.length < 1 || input.attemptId.length > 128) {
+          throw new Error(`attemptId must be 1 to 128 characters, got ${JSON.stringify(input.attemptId)}.`);
+        }
+        if (typeof input.maxTokens !== 'number' || !Number.isInteger(input.maxTokens) || input.maxTokens < 1) {
+          throw new Error(`maxTokens must be a positive integer, got ${String(input.maxTokens)}.`);
+        }
+        if (
+          input.maxCostUsd !== undefined &&
+          (typeof input.maxCostUsd !== 'number' || !Number.isFinite(input.maxCostUsd) || input.maxCostUsd < 0)
+        ) {
+          throw new Error(`maxCostUsd must be a finite non-negative number, got ${String(input.maxCostUsd)}.`);
+        }
+        if (
+          input.claimEpoch !== undefined &&
+          (typeof input.claimEpoch !== 'number' || !Number.isInteger(input.claimEpoch) || input.claimEpoch < 1)
+        ) {
+          throw new Error(`claimEpoch must be a positive integer, got ${String(input.claimEpoch)}.`);
+        }
+        if (input.claimEpoch !== undefined && (typeof input.runId !== 'string' || input.runId.length === 0)) {
+          // A claim without the run it holds cannot be checked; dropping it would skip the fence.
+          throw new Error('claimEpoch requires the runId it claims.');
+        }
+
+        const store = handles.storeFor(ctx);
+        const ksDoc = await store.get<KillSwitchDoc>('budget_ledgers', KILL_SWITCH_DOC_ID);
+        if (ksDoc ? ksDoc.data.enabled : killSwitchDefault) {
+          return {
+            ok: false,
+            code: HALT_KILL_SWITCH_ACTIVE,
+            reason: 'Kill switch is active: new attempt reservations are halted.',
+          };
+        }
+
+        if (input.runId !== undefined && input.claimEpoch !== undefined) {
+          // The fence fails closed: a caller that names its claim is refused when the claim cannot be
+          // read (`tasks@1` is optional for this kit), since a reservation made then could be for a
+          // run another executor has taken over.
+          const tasks = handles.getPort<TasksPort>(TASKS_PORT);
+          if (!tasks) {
+            return {
+              ok: false,
+              code: 'FENCE_UNVERIFIABLE',
+              reason: `Run "${input.runId}" claimEpoch ${input.claimEpoch} cannot be checked: no tasks@1 provider is loaded.`,
+            };
+          }
+          const run = await tasks.getRun(ctx, input.runId);
+          if (!run || run.status !== 'running' || run.claimEpoch !== input.claimEpoch) {
+            return {
+              ok: false,
+              code: 'FENCE_STALE',
+              reason: `Run "${input.runId}" is no longer held by claimEpoch ${input.claimEpoch}.`,
+            };
+          }
+        }
+
+        for (let attempt = 1; ; attempt++) {
+          const ledgerDoc = await ledgerFor(store, input.scopeId);
+          if (!ledgerDoc) return { ok: true };
+          const nowMs = ctx.nowMs();
+          const swept = sweepAttempts(ledgerDoc.data, nowMs);
+
+          if (swept.attemptReservations && Object.hasOwn(swept.attemptReservations, input.attemptId)) {
+            return { ok: true, ledger: swept };
+          }
+          if (swept.limits.maxCostUsd !== undefined && (input.maxCostUsd === undefined || input.maxCostUsd <= 0)) {
+            return {
+              ok: false,
+              code: 'BUDGET_COST_UNPRICED',
+              reason: `Scope "${input.scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but attempt "${input.attemptId}" supplied no positive maxCostUsd.`,
+            };
+          }
+
+          const h = held(swept, nowMs);
+          if (swept.limits.maxTokens !== undefined) {
+            if (swept.usedTokens + h.uncertainTokens + input.maxTokens > swept.limits.maxTokens) {
+              return {
+                ok: false,
+                code: 'BUDGET_TOKENS_EXCEEDED',
+                reason: `Scope "${input.scopeId}" has insufficient token budget for attempt "${input.attemptId}" (${input.maxTokens} tokens).`,
+              };
+            }
+            if (swept.usedTokens + h.tokens + input.maxTokens > swept.limits.maxTokens) {
+              return {
+                ok: false,
+                code: HALT_TOKENS_RESERVED,
+                reason: `Scope "${input.scopeId}" tokens are currently reserved by other in-flight calls.`,
+              };
+            }
+          }
+          if (swept.limits.maxCostUsd !== undefined) {
+            const reqCost = input.maxCostUsd!;
+            if (swept.usedCostUsd + h.uncertainCostUsd + reqCost > swept.limits.maxCostUsd + 1e-12) {
+              return {
+                ok: false,
+                code: 'BUDGET_COST_EXCEEDED',
+                reason: `Scope "${input.scopeId}" has insufficient cost budget for attempt "${input.attemptId}" ($${reqCost}).`,
+              };
+            }
+            if (swept.usedCostUsd + h.costUsd + reqCost > swept.limits.maxCostUsd + 1e-12) {
+              return {
+                ok: false,
+                code: HALT_TOKENS_RESERVED,
+                reason: `Scope "${input.scopeId}" cost budget is currently reserved by other in-flight calls.`,
+              };
+            }
+          }
+
+          const reqTtlMs =
+            input.ttlMs !== undefined && Number.isFinite(input.ttlMs) && input.ttlMs > 0
+              ? Math.min(Math.floor(input.ttlMs), attemptReservationTtlMs)
+              : attemptReservationTtlMs;
+          const reservation: AttemptReservation = {
+            attemptId: input.attemptId,
+            ...(input.runId !== undefined ? { runId: input.runId } : {}),
+            ...(input.claimEpoch !== undefined ? { claimEpoch: input.claimEpoch } : {}),
+            tokens: input.maxTokens,
+            ...(input.maxCostUsd !== undefined ? { costUsd: input.maxCostUsd } : {}),
+            ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
+            state: 'active',
+            reservedAtMs: nowMs,
+            expiresAtMs: nowMs + reqTtlMs,
+          };
+          const updated = withAttemptReservations(swept, {
+            ...(swept.attemptReservations ?? {}),
+            [input.attemptId]: reservation,
+          });
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: 'budget_ledgers',
+                  id: input.scopeId,
+                  data: updated as unknown as Record<string, unknown>,
+                  expectedVersion: ledgerDoc.version,
+                },
+              ],
+            });
+            return { ok: true, ledger: updated };
+          } catch (err) {
+            const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
+            if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+          }
+        }
+      },
+
+      async settleAttempt(ctx, scopeId, attemptId, usage) {
+        if (scopeId === KILL_SWITCH_DOC_ID || (ctx.mode ?? 'live') !== 'live') return undefined;
+        return chargeUsage(ctx, scopeId, usage, usageDedupeKey(`attempt:${attemptId}`), undefined, attemptId);
+      },
+
+      async markAttemptUncertain(ctx, scopeId, attemptId, reason) {
+        if (scopeId === KILL_SWITCH_DOC_ID || (ctx.mode ?? 'live') !== 'live') return;
+        const store = handles.storeFor(ctx);
+        for (let attempt = 1; ; attempt++) {
+          const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+          if (!doc?.data.attemptReservations || !Object.hasOwn(doc.data.attemptReservations, attemptId)) return;
+          const swept = sweepAttempts(doc.data, ctx.nowMs());
+          const existing = swept.attemptReservations![attemptId]!;
+          const next = withAttemptReservations(swept, {
+            ...swept.attemptReservations,
+            [attemptId]: { ...existing, state: 'uncertain', uncertainReason: reason },
+          });
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: 'budget_ledgers',
+                  id: scopeId,
+                  data: next as unknown as Record<string, unknown>,
+                  expectedVersion: doc.version,
+                },
+              ],
+            });
+            return;
+          } catch (err) {
+            const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
+            if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+          }
+        }
+      },
+
+      async releaseAttempt(ctx, scopeId, attemptId) {
+        if (scopeId === KILL_SWITCH_DOC_ID) return;
+        await releaseAttemptReservation(ctx, scopeId, attemptId);
+      },
     };
 
     return {
@@ -387,14 +708,17 @@ export const budgetKit: KitDefinition = {
             return { decision: 'abstain' };
           }
 
+          const nowMs = ctx.nowMs();
+          const swept = sweepAttempts(l, nowMs);
+
           // A model the engine knows no price for is recorded at $0, so maxCostUsd would never stop
           // it. The step is refused rather than left under a cap that cannot trip; configuring the
           // model's price on the engine binding lets it run.
-          if (l.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
+          if (swept.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
             return {
               decision: 'deny',
               code: 'BUDGET_COST_UNPRICED',
-              reason: `Scope "${scopeId}" caps cost at maxCostUsd ${l.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model engine's binding.`,
+              reason: `Scope "${scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model engine's binding.`,
             };
           }
 
@@ -403,24 +727,21 @@ export const budgetKit: KitDefinition = {
           // output cap, and their cost when the model's prices are known. A reservation never freed
           // (a crashed call) lapses after `tokenReservationTtlSeconds`, and the run's own earlier one
           // is replaced.
-          let reservations = l.reservations;
+          let reservations = swept.reservations;
           if (ctx.runId !== undefined) {
-            const nowMs = ctx.nowMs();
             const live = Object.fromEntries(
-              Object.entries(l.reservations ?? {}).filter(
+              Object.entries(swept.reservations ?? {}).filter(
                 ([runId, r]) => runId !== ctx.runId && nowMs - r.reservedAtMs < reservationTtlMs
               )
             );
             const inputTokens = estimatedInputOf(input);
             const prices = modelPricesOf(input);
-            const held = Object.values(live);
-            const heldTokens = held.reduce((n, r) => n + r.tokens, 0);
-            const heldCostUsd = held.reduce((n, r) => n + (r.costUsd ?? 0), 0);
-            const cap = outputCap(l, inputTokens, prices, heldTokens, heldCostUsd);
+            const h = held(swept, nowMs, ctx.runId);
+            const cap = outputCap(swept, inputTokens, prices, h.tokens, h.costUsd);
             if (cap !== undefined && cap.tokens < 1) {
-              // Other runs' reservations are what is missing only if the call fits on an idle scope.
-              const idle = outputCap(l, inputTokens, prices, 0, 0)!;
-              if (idle.tokens >= 1) {
+              // Other runs' active reservations are what is missing only if the call fits beside used + uncertain.
+              const withoutActive = outputCap(swept, inputTokens, prices, h.uncertainTokens, h.uncertainCostUsd)!;
+              if (withoutActive.tokens >= 1) {
                 return {
                   decision: 'deny',
                   code: HALT_TOKENS_RESERVED,
@@ -428,16 +749,16 @@ export const budgetKit: KitDefinition = {
                 };
               }
               // It never will: halting now spends nothing, where requeueing would wait for room that never comes.
-              return idle.limit === 'cost'
+              return withoutActive.limit === 'cost'
                 ? {
                     decision: 'deny',
                     code: 'BUDGET_COST_EXCEEDED',
-                    reason: `Scope "${scopeId}" has too little of maxCostUsd (${l.limits.maxCostUsd}) left for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
+                    reason: `Scope "${scopeId}" has too little of maxCostUsd (${swept.limits.maxCostUsd}) left for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
                   }
                 : {
                     decision: 'deny',
                     code: 'BUDGET_TOKENS_EXCEEDED',
-                    reason: `Scope "${scopeId}" has ${l.limits.maxTokens! - l.usedTokens} of maxTokens (${l.limits.maxTokens}) left, too few for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
+                    reason: `Scope "${scopeId}" has ${swept.limits.maxTokens! - swept.usedTokens} of maxTokens (${swept.limits.maxTokens}) left, too few for the step's model call to read its estimated ${inputTokens} input tokens and write one.`,
                   };
             }
             if (cap !== undefined) {
@@ -454,7 +775,7 @@ export const budgetKit: KitDefinition = {
             }
           }
 
-          const updated: BudgetLedger = withReservations({ ...l, usedSteps: l.usedSteps + 1 }, reservations);
+          const updated: BudgetLedger = withReservations({ ...swept, usedSteps: swept.usedSteps + 1 }, reservations);
           const stepsHitLimit = l.limits.maxSteps !== undefined && l.usedSteps < l.limits.maxSteps && updated.usedSteps >= l.limits.maxSteps;
           return {
             decision: 'abstain',

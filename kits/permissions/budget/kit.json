@@ -8,7 +8,9 @@
     "budget@1"
   ],
   "requires": [],
-  "optional": [],
+  "optional": [
+    "tasks@1"
+  ],
   "owns": [
     "budget_ledger"
   ],
@@ -71,6 +73,12 @@
       },
       "tokenReservationTtlSeconds": {
         "description": "How long the tokens and cost a step reserved for its model call stay reserved when the call never settles (a crashed process), before other runs may use them.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 900
+      },
+      "attemptReservationTtlSeconds": {
+        "description": "Maximum lifetime of an active per-attempt reservation before it transitions to uncertain (retaining its hold until reconciled).",
         "type": "integer",
         "minimum": 1,
         "default": 900

@@ -6,9 +6,9 @@ import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetP
 import { POINT_DELEGATION_SPAWN } from '@nsym/contract-delegation';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EVENT_TASK_CHANGED } from '@nsym/contract-tasks';
+import { EVENT_TASK_CHANGED, TASKS_PORT, type RunRecord, type TasksPort } from '@nsym/contract-tasks';
 import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import budgetKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -649,5 +649,179 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     assert.equal(exhausted.code, 'BUDGET_TOKENS_EXCEEDED');
 
     await h.stop();
+  });
+
+  it('handles attempt reservations, expiry to uncertain, settlement overrun/dedupe, and kill-switch hiding', async () => {
+    const clock = new FakeClock(1_767_225_600_000);
+    const runs = new Map<string, RunRecord>();
+    const tasksStub = {
+      async getRun(_ctx: unknown, runId: string) {
+        return runs.get(runId);
+      },
+    } as unknown as TasksPort;
+
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: tasksStub },
+      kitConfig: { attemptReservationTtlSeconds: 60 },
+      clock,
+    });
+    const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1', taskId: 'task-1', runId: 'run-1' });
+
+    // Reserved kill-switch id is never exposed as a ledger by getScopeBudget.
+    await budget.setKillSwitch(ctx, true, 'pause');
+    assert.equal(await budget.getScopeBudget(ctx, '__kill_switch__'), undefined);
+    await budget.setKillSwitch(ctx, false);
+
+    // Budget with $1.00 and 1000 tokens
+    await budget.setScopeBudget(ctx, 'scope-a', { maxTokens: 1000, maxCostUsd: 1.0, maxSteps: 10 });
+
+    // Run fence check against optional tasks@1
+    runs.set('run-1', {
+      id: 'run-1',
+      taskId: 'task-1',
+      tenantId: 't1',
+      status: 'running',
+      claimEpoch: 2,
+      checkpoint: { step: 0, tainted: false },
+      createdAt: ctx.nowIso(),
+      updatedAt: ctx.nowIso(),
+    });
+    const staleEpoch = await budget.reserveAttempt!(ctx, {
+      scopeId: 'scope-a',
+      attemptId: 'att-stale',
+      runId: 'run-1',
+      claimEpoch: 1,
+      maxTokens: 100,
+      maxCostUsd: 0.2,
+    });
+    assert.equal(staleEpoch.ok, false);
+    assert.equal(staleEpoch.code, 'FENCE_STALE');
+
+    runs.set('run-done', {
+      id: 'run-done',
+      taskId: 'task-done',
+      tenantId: 't1',
+      status: 'completed',
+      claimEpoch: 1,
+      checkpoint: { step: 1, tainted: false },
+      createdAt: ctx.nowIso(),
+      updatedAt: ctx.nowIso(),
+    });
+    const completedRun = await budget.reserveAttempt!(ctx, {
+      scopeId: 'scope-a',
+      attemptId: 'att-done',
+      runId: 'run-done',
+      claimEpoch: 1,
+      maxTokens: 100,
+      maxCostUsd: 0.2,
+    });
+    assert.equal(completedRun.ok, false);
+    assert.equal(completedRun.code, 'FENCE_STALE');
+
+    // Reserve $0.80 / 800 tokens for an active attempt
+    const r1 = await budget.reserveAttempt!(ctx, {
+      scopeId: 'scope-a',
+      attemptId: 'att-1',
+      runId: 'run-1',
+      claimEpoch: 2,
+      maxTokens: 800,
+      maxCostUsd: 0.8,
+      ttlMs: 30_000,
+    });
+    assert.equal(r1.ok, true);
+
+    // A native step needing 400 tokens / $0.40 is blocked by active attempt hold with TOKENS_RESERVED
+    const nativeCtx = h.kernel.createContext({ tenantId: 't1', taskId: 'task-2', runId: 'run-2' });
+    const nativeStep = await h.kernel.runGuards(POINT_HARNESS_STEP, nativeCtx, {
+      taskId: 'task-2',
+      scopeId: 'scope-a',
+      step: 0,
+      estimatedInputTokens: 300,
+      modelPrices: { inputUsdPerToken: 0.001, outputUsdPerToken: 0.001 },
+    });
+    assert.equal(nativeStep.decision, 'deny');
+    assert.equal(nativeStep.code, 'TOKENS_RESERVED');
+
+    // Advance past attempt expiry -> attempt becomes uncertain, still holds, and a new reserve answers BUDGET_COST_EXCEEDED
+    clock.advance(35_000);
+    const afterExpiry = await budget.reserveAttempt!(ctx, {
+      scopeId: 'scope-a',
+      attemptId: 'att-2',
+      maxTokens: 100,
+      maxCostUsd: 0.5,
+    });
+    assert.equal(afterExpiry.ok, false);
+    assert.equal(afterExpiry.code, 'BUDGET_COST_EXCEEDED');
+    const swept = await budget.getScopeBudget(ctx, 'scope-a');
+    assert.equal(swept?.attemptReservations?.['att-1']?.state, 'uncertain');
+    assert.equal(swept?.attemptReservations?.['att-1']?.uncertainReason, 'RESERVATION_EXPIRED');
+
+    // Native step also sees BUDGET_COST_EXCEEDED (not TOKENS_RESERVED) once the hold is uncertain
+    const nativeAfterExpiry = await h.kernel.runGuards(POINT_HARNESS_STEP, nativeCtx, {
+      taskId: 'task-2',
+      scopeId: 'scope-a',
+      step: 0,
+      estimatedInputTokens: 100,
+      modelPrices: { inputUsdPerToken: 0.005, outputUsdPerToken: 0.005 },
+    });
+    assert.equal(nativeAfterExpiry.decision, 'deny');
+    assert.equal(nativeAfterExpiry.code, 'BUDGET_COST_EXCEEDED');
+
+    // Settle attempt with MORE usage than reserved -> full usage charged, attempt removed; second settle is idempotent
+    const settled1 = await budget.settleAttempt!(ctx, 'scope-a', 'att-1', {
+      inputTokens: 600,
+      outputTokens: 350,
+      costUsd: 0.95,
+    });
+    assert.equal(settled1?.usedTokens, 950);
+    assert.ok(Math.abs((settled1?.usedCostUsd ?? 0) - 0.95) < 1e-9);
+    assert.equal(settled1?.attemptReservations, undefined);
+
+    const settled2 = await budget.settleAttempt!(ctx, 'scope-a', 'att-1', {
+      inputTokens: 600,
+      outputTokens: 350,
+      costUsd: 0.95,
+    });
+    assert.equal(settled2?.usedTokens, 950);
+    assert.ok(Math.abs((settled2?.usedCostUsd ?? 0) - 0.95) < 1e-9);
+    assert.equal(settled2?.attemptReservations, undefined);
+
+    await h.stop();
+  });
+
+  it('refuses a fenced attempt reservation when no tasks@1 can check the run claim, instead of skipping the fence', async () => {
+    // No tasks@1 bound: the kit lists it as optional.
+    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      await budget.setScopeBudget(ctx, 'scope-f', { maxTokens: 1_000 });
+
+      const fenced = await budget.reserveAttempt!(ctx, {
+        scopeId: 'scope-f',
+        attemptId: 'att-fenced',
+        runId: 'run-1',
+        claimEpoch: 1,
+        maxTokens: 100,
+      });
+      assert.equal(fenced.ok, false);
+      assert.equal(fenced.ok === false ? fenced.code : undefined, 'FENCE_UNVERIFIABLE');
+      assert.equal((await budget.getScopeBudget(ctx, 'scope-f'))?.attemptReservations, undefined);
+
+      // A claim without its run is a caller error, never a reservation without a fence.
+      await assert.rejects(
+        budget.reserveAttempt!(ctx, { scopeId: 'scope-f', attemptId: 'att-norun', claimEpoch: 1, maxTokens: 100 }),
+        /claimEpoch requires the runId/
+      );
+
+      // No claim given, nothing to check: the run id only names whom the reservation is for.
+      const unfenced = await budget.reserveAttempt!(ctx, { scopeId: 'scope-f', attemptId: 'att-open', runId: 'run-1', maxTokens: 100 });
+      assert.equal(unfenced.ok, true);
+      assert.equal((await budget.getScopeBudget(ctx, 'scope-f'))?.attemptReservations?.['att-open']?.runId, 'run-1');
+    } finally {
+      await h.stop();
+    }
   });
 });
