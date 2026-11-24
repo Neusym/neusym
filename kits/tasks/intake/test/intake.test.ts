@@ -61,15 +61,21 @@ function makeFakeTasksPort(): { port: TasksPort; created: Map<string, TaskRecord
 }
 
 describe('@nsym/kit-intake (standalone + intake@1 contract suite)', () => {
-  for (const tc of buildIntakeContractCases(async () => {
+  for (const tc of buildIntakeContractCases(async (options) => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
       engineDefinitions: engines(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      kitConfig: {
+        trustedContextProducers: ['ops'],
+        ...(options?.requireTrustedProducer !== undefined ? { requireTrustedProducer: options.requireTrustedProducer } : {}),
+      },
     });
     return {
       intake: h.kernel.requirePort<IntakePort>(INTAKE_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
+      trustedContextProducer: 'ops',
+      taskContextItems: async (taskId) => fakeTasks.created.get(taskId)?.contextItems ?? [],
       cleanup: () => h.stop(),
     };
   })) {
