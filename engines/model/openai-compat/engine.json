@@ -78,6 +78,15 @@
         "type": "integer",
         "minimum": 1,
         "default": 120000
+      },
+      "maxResponseBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 8388608
+      },
+      "allowInsecureHttp": {
+        "type": "boolean",
+        "default": false
       }
     }
   },

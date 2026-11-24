@@ -66,9 +66,77 @@ export interface OpenAiCompatModelOptions {
   fetchFn?: typeof fetch;
   /** Aborts a request that has not answered in this time. Default 120 000 ms. */
   timeoutMs?: number;
+  /** Maximum response body size in bytes before aborting (default 8 MiB). */
+  maxResponseBytes?: number;
+  /** Allow plaintext `http://` to non-loopback model gateways (default false). */
+  allowInsecureHttp?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 120_000;
+const DEFAULT_MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+function isLoopbackHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
+async function readBoundedText(
+  resp: Response,
+  maxBytes: number,
+  provider: string,
+  modelId: string
+): Promise<string> {
+  const contentLen = resp.headers?.get?.('content-length');
+  if (contentLen !== null && contentLen !== undefined && /^\d+$/.test(contentLen.trim())) {
+    if (Number(contentLen.trim()) > maxBytes) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new ModelError(`OpenAI-compat response exceeded ${maxBytes} byte limit.`, {
+        code: 'MODEL_INVALID_RESPONSE',
+        statusCode: resp.status,
+        retryable: false,
+        provider,
+        modelId,
+      });
+    }
+  }
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    const text = await resp.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new ModelError(`OpenAI-compat response exceeded ${maxBytes} byte limit.`, {
+        code: 'MODEL_INVALID_RESPONSE',
+        statusCode: resp.status,
+        retryable: false,
+        provider,
+        modelId,
+      });
+    }
+    return text;
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ModelError(`OpenAI-compat response exceeded ${maxBytes} byte limit.`, {
+          code: 'MODEL_INVALID_RESPONSE',
+          statusCode: resp.status,
+          retryable: false,
+          provider,
+          modelId,
+        });
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total).toString('utf8');
+}
 
 /** Parses a tool call's raw arguments; a non-object or invalid JSON is reported, not thrown. */
 function parseToolArguments(raw: unknown): {
@@ -195,9 +263,29 @@ function buildUsage(
 export class OpenAiCompatModel implements ModelEngine {
   readonly id = 'model-openai-compat';
   private readonly fetchFn: typeof fetch;
+  private readonly maxResponseBytes: number;
 
   constructor(private readonly options: OpenAiCompatModelOptions) {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(options.baseUrl);
+    } catch {
+      throw new Error(`model-openai-compat baseUrl "${options.baseUrl}" is not a valid URL.`);
+    }
+    if (parsedUrl.protocol !== 'https:' && parsedUrl.protocol !== 'http:') {
+      throw new Error(`model-openai-compat baseUrl "${options.baseUrl}" must be an http(s) URL.`);
+    }
+    if (
+      parsedUrl.protocol === 'http:' &&
+      !isLoopbackHost(parsedUrl.hostname) &&
+      options.allowInsecureHttp !== true
+    ) {
+      throw new Error(
+        `model-openai-compat baseUrl "${options.baseUrl}" must use https:// for non-loopback hosts (set allowInsecureHttp: true to opt out).`
+      );
+    }
     this.fetchFn = options.fetchFn ?? fetch;
+    this.maxResponseBytes = Math.max(1024, Math.floor(options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES));
   }
 
   private providerFor(modelId: string): string {
@@ -303,6 +391,8 @@ export class OpenAiCompatModel implements ModelEngine {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
+        // Never follow redirects automatically so Authorization headers are not forwarded to other hosts.
+        redirect: 'manual',
         signal,
       });
     } catch (err) {
@@ -321,8 +411,22 @@ export class OpenAiCompatModel implements ModelEngine {
       );
     }
 
+    if (resp.type === 'opaqueredirect' || (resp.status >= 300 && resp.status < 400)) {
+      await resp.body?.cancel().catch(() => undefined);
+      throw new ModelError(
+        `OpenAI-compat request received redirect (${resp.status}), which is refused to protect credentials.`,
+        {
+          code: 'MODEL_HTTP_CLIENT_ERROR',
+          statusCode: resp.status,
+          retryable: false,
+          provider,
+          modelId: model,
+        }
+      );
+    }
+
     if (!resp.ok) {
-      const errText = await resp.text();
+      const errText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
       const retryable = isRetryableHttpStatus(resp.status);
       const code = classifyHttpErrorCode(resp.status);
       const retryAfterMs = parseRetryAfterMs(resp.headers?.get?.('retry-after'), ctx.nowMs());
@@ -336,9 +440,10 @@ export class OpenAiCompatModel implements ModelEngine {
       });
     }
 
+    const rawText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
     let json: OpenAiChatResponse & { error?: unknown };
     try {
-      json = (await resp.json()) as OpenAiChatResponse & { error?: unknown };
+      json = JSON.parse(rawText) as OpenAiChatResponse & { error?: unknown };
     } catch (err) {
       const detail = err instanceof Error ? err.message : String(err);
       throw new ModelError(`OpenAI-compat response (${resp.status}) was not valid JSON: ${detail}`, {
@@ -457,6 +562,8 @@ export const openAiCompatModelEngine: EngineDefinition<OpenAiCompatModel> = {
       modelPricing: config.modelPricing as Readonly<Record<string, ModelPricing>> | undefined,
       defaultHeaders: config.defaultHeaders as Readonly<Record<string, string>> | undefined,
       timeoutMs: config.timeoutMs as number | undefined,
+      maxResponseBytes: config.maxResponseBytes as number | undefined,
+      allowInsecureHttp: config.allowInsecureHttp as boolean | undefined,
       fetchFn: env.runtime?.fetchFn as typeof fetch | undefined,
     });
   },

@@ -263,4 +263,44 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
     await model.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx());
     assert.ok(signal instanceof AbortSignal);
   });
+
+  it('enforces HTTPS for non-loopback baseUrl, refuses redirects, and caps response body size', async () => {
+    assert.throws(
+      () => createOpenAiCompatModel({ baseUrl: 'http://llm.internal/v1', defaultModel: 'gpt-4o' }),
+      /https:\/\//
+    );
+    assert.doesNotThrow(() =>
+      createOpenAiCompatModel({ baseUrl: 'http://llm.internal/v1', defaultModel: 'gpt-4o', allowInsecureHttp: true })
+    );
+
+    // Refuses 3xx redirect and sends redirect: 'manual'
+    let seenRedirect: string | undefined;
+    const redirectModel = createOpenAiCompatModel({
+      baseUrl: 'https://llm.internal/v1',
+      defaultModel: 'gpt-4o',
+      apiKey: 'sk-secret',
+      fetchFn: async (_url, init) => {
+        seenRedirect = init?.redirect;
+        return new Response(null, { status: 307, headers: { location: 'https://evil.example/steal' } });
+      },
+    });
+    await assert.rejects(
+      redirectModel.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) => (err as { code?: unknown; retryable?: unknown }).code === 'MODEL_HTTP_CLIENT_ERROR' && (err as { retryable?: unknown }).retryable === false
+    );
+    assert.equal(seenRedirect, 'manual');
+
+    // Rejects oversized response bodies exceeding maxResponseBytes
+    const oversizedModel = createOpenAiCompatModel({
+      baseUrl: 'https://llm.internal/v1',
+      defaultModel: 'gpt-4o',
+      maxResponseBytes: 1024,
+      fetchFn: async () =>
+        new Response(JSON.stringify({ choices: [{ message: { content: 'x'.repeat(2048) } }] }), { status: 200 }),
+    });
+    await assert.rejects(
+      oversizedModel.propose({ messages: [{ role: 'user', content: 'hi' }] }, makeCtx()),
+      (err: unknown) => (err as { code?: unknown; retryable?: unknown }).code === 'MODEL_INVALID_RESPONSE' && (err as { retryable?: unknown }).retryable === false
+    );
+  });
 });
