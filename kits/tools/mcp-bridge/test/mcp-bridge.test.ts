@@ -163,7 +163,7 @@ describe('@nsym/kit-mcp-bridge', () => {
         args: { query: 'drift' },
       });
       assert.equal(res.status, 'error');
-      assert.ok(res.reason?.includes('MCP schema drift') || res.code === CODE_MCP_SCHEMA_DRIFT);
+      assert.equal(res.code, CODE_MCP_SCHEMA_DRIFT);
       assert.equal(called, false, 'remote callTool must never run after schema drift');
     } finally {
       await h.stop();
