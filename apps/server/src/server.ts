@@ -6,6 +6,7 @@ import {
   type ApprovalsPort,
   type DecideApprovalInput,
 } from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import {
@@ -20,6 +21,7 @@ import {
   type RunCategory,
 } from '@nsym/contract-diagnostics';
 import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
+import { GOALS_PORT, type GoalStatus, type GoalsPort } from '@nsym/contract-goals';
 import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
@@ -51,11 +53,16 @@ import {
   type ReleaseState,
   type ReleasesPort,
 } from '@nsym/contract-releases';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
-import { WORKSPACE_UI_PORT, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
+import {
+  WORKSPACE_UI_PORT,
+  type WorkspaceTaskTreeNode,
+  type WorkspaceUiPort,
+} from '@nsym/contract-workspace-ui';
 import type { Kernel } from '@nsym/kernel';
 import {
   isValidSessionId,
@@ -141,6 +148,8 @@ export interface OperatorServerOptions {
   readonly keepAliveTimeoutMs?: number;
   /** Grace period in ms before `close()` force-closes remaining active sockets (default: 10_000). */
   readonly shutdownTimeoutMs?: number;
+  /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
+  readonly maxArtifactResponseBytes?: number;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
@@ -187,6 +196,9 @@ const DEFAULT_HEADERS_TIMEOUT_MS = 15_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
+const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
+const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
+const VALID_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'x-content-type-options': 'nosniff',
@@ -273,6 +285,93 @@ function sendJson(res: ServerResponse, status: number, body: unknown): void {
     'content-length': Buffer.byteLength(payload, 'utf8'),
   });
   res.end(payload);
+}
+
+function sendBytes(
+  res: ServerResponse,
+  status: number,
+  body: Uint8Array,
+  contentType: string,
+  extraHeaders?: Readonly<Record<string, string>>
+): void {
+  const buf = Buffer.isBuffer(body) ? body : Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  res.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'content-type': contentType,
+    'content-length': buf.length,
+    ...(extraHeaders ?? {}),
+  });
+  res.end(buf);
+}
+
+/** Media types outside `text/*` whose content is text. */
+const TEXTUAL_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'application/ecmascript',
+  'application/graphql',
+  'application/javascript',
+  'application/rtf',
+  'application/sql',
+  'application/x-httpd-php',
+  'application/x-javascript',
+  'application/x-latex',
+  'application/x-sh',
+  'application/x-tex',
+  'application/x-www-form-urlencoded',
+]);
+/** Subtype words that mark a text format: `xml`, `atom+xml`, `x-ndjson`, `jsonl`, `x-yaml`, `toml`, `csv`... */
+const TEXTUAL_SUBTYPE_RE = /(?:^|[.+-])(?:json|jsonl|jsonlines|ndjson|xml|yaml|yml|toml|csv|tsv)(?:$|[.+-])/;
+
+/**
+ * Sorts a stored artifact content type into what the content route answers with. The stored type is
+ * chosen by whoever saved the artifact, often the model, so it decides only the response type; the
+ * route redacts any content that decodes as UTF-8 whatever the type says (see `artifacts.content`).
+ */
+function classifyArtifactContentType(storedContentType: string): {
+  readonly kind: 'text' | 'json' | 'other';
+  readonly responseContentType: string;
+} {
+  const mediaType = storedContentType.split(';')[0]!.trim().toLowerCase();
+  if (mediaType === 'application/json' || mediaType.endsWith('+json')) {
+    return { kind: 'json', responseContentType: 'application/json' };
+  }
+  const slash = mediaType.indexOf('/');
+  const type = slash > 0 ? mediaType.slice(0, slash) : '';
+  const subtype = slash > 0 ? mediaType.slice(slash + 1) : '';
+  if (
+    type === 'text' ||
+    (type === 'message' && subtype.length > 0) ||
+    TEXTUAL_MEDIA_TYPES.has(mediaType) ||
+    (subtype.length > 0 && TEXTUAL_SUBTYPE_RE.test(subtype))
+  ) {
+    return { kind: 'text', responseContentType: 'text/plain; charset=utf-8' };
+  }
+  return { kind: 'other', responseContentType: 'application/octet-stream' };
+}
+
+/** The bytes as text when they are well-formed UTF-8, else undefined. */
+function decodeUtf8Strict(bytes: Uint8Array): string | undefined {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function parseBoundedIntParam(
+  raw: string | null,
+  name: string,
+  min: number,
+  max: number
+): number | undefined {
+  if (raw === null) return undefined;
+  if (!/^\d+$/.test(raw)) {
+    throw new HttpError(400, 'INVALID_URL', `Query parameter "${name}" must be an integer between ${min} and ${max}.`);
+  }
+  const n = Number(raw);
+  if (!Number.isSafeInteger(n) || n < min || n > max) {
+    throw new HttpError(400, 'INVALID_URL', `Query parameter "${name}" must be an integer between ${min} and ${max}.`);
+  }
+  return n;
 }
 
 function headerValue(req: IncomingMessage, name: string): string | undefined {
@@ -364,6 +463,10 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const maxPromptChars = Math.max(1, options.maxPromptChars ?? DEFAULT_MAX_PROMPT_CHARS);
   const maxConcurrentRequests = Math.max(1, options.maxConcurrentRequests ?? DEFAULT_MAX_CONCURRENT_REQUESTS);
   const shutdownTimeoutMs = Math.max(50, options.shutdownTimeoutMs ?? DEFAULT_SHUTDOWN_TIMEOUT_MS);
+  const maxArtifactResponseBytes = Math.max(
+    1,
+    options.maxArtifactResponseBytes ?? DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES
+  );
   const rateLimitCfg =
     options.rateLimit === false
       ? undefined
@@ -1104,6 +1207,186 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
+      case 'workspace.task_tree': {
+        const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+        if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
+        const ui = kernel.getPort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+        if (!ui || typeof ui.getTaskTree !== 'function') {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKSPACE_UI_PORT}" is not loaded.`);
+        }
+        const maxDepth = parseBoundedIntParam(parsedUrl.searchParams.get('maxDepth'), 'maxDepth', 0, 8);
+        const maxNodes = parseBoundedIntParam(parsedUrl.searchParams.get('maxNodes'), 'maxNodes', 1, 1_000);
+
+        const ctx = makeContext(principal, req);
+        const rootTask = await tasks.getTask(ctx, params.id!);
+        if (!rootTask) {
+          throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        }
+        const privileged = isPrivilegedPrincipal(principal);
+        if (!privileged && rootTask.actorId !== principal.actorId) {
+          throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot inspect another actor's task tree.`);
+        }
+
+        const tree = await ui.getTaskTree(ctx, params.id!, {
+          ...(maxDepth !== undefined ? { maxDepth } : {}),
+          ...(maxNodes !== undefined ? { maxNodes } : {}),
+          detail: privileged ? 'full' : 'status',
+        });
+        if (!tree) {
+          throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        }
+
+        if (privileged) {
+          sendJson(res, 200, tree);
+          return;
+        }
+
+        const keptIds = new Set<string>();
+        const visibleNodes: WorkspaceTaskTreeNode[] = [];
+        for (const node of tree.nodes) {
+          if (node.depth === 0) {
+            keptIds.add(node.taskId);
+            visibleNodes.push(node);
+            continue;
+          }
+          if (node.parentTaskId !== undefined && !keptIds.has(node.parentTaskId)) {
+            continue;
+          }
+          if (node.actorId !== principal.actorId) {
+            continue;
+          }
+          keptIds.add(node.taskId);
+          visibleNodes.push(node);
+        }
+        sendJson(res, 200, {
+          rootTaskId: tree.rootTaskId,
+          nodes: visibleNodes,
+          truncated: tree.truncated,
+        });
+        return;
+      }
+
+      // artifacts@1
+      case 'artifacts.list': {
+        const artifacts = kernel.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+        if (!artifacts) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${ARTIFACTS_PORT}" is not loaded.`);
+        const taskId = parsedUrl.searchParams.get('taskId')?.trim() || undefined;
+        const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
+        const key = parsedUrl.searchParams.get('key')?.trim() || undefined;
+        if (!taskId && !goalId && !key) {
+          throw new HttpError(400, 'INVALID_URL', 'GET /artifacts requires at least one of taskId, goalId, or key.');
+        }
+        const kindRaw = parsedUrl.searchParams.get('kind');
+        if (kindRaw !== null && !VALID_ARTIFACT_KINDS.has(kindRaw as ArtifactKind)) {
+          throw new HttpError(400, 'INVALID_URL', `Invalid artifact kind "${kindRaw}".`);
+        }
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 200) ?? 50;
+        const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
+        const list = await artifacts.listArtifacts(makeContext(principal, req), {
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(goalId !== undefined ? { goalId } : {}),
+          ...(key !== undefined ? { key } : {}),
+          ...(kindRaw !== null ? { kind: kindRaw as ArtifactKind } : {}),
+          limit,
+          ...(afterId !== undefined ? { afterId } : {}),
+        });
+        sendJson(res, 200, { artifacts: list });
+        return;
+      }
+
+      case 'artifacts.get': {
+        const artifacts = kernel.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+        if (!artifacts) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${ARTIFACTS_PORT}" is not loaded.`);
+        const artifact = await artifacts.getArtifact(makeContext(principal, req), params.id!);
+        if (!artifact) {
+          throw new HttpError(404, 'ARTIFACT_NOT_FOUND', `Artifact "${params.id}" was not found.`);
+        }
+        sendJson(res, 200, { artifact });
+        return;
+      }
+
+      case 'artifacts.content': {
+        const artifacts = kernel.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+        if (!artifacts) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${ARTIFACTS_PORT}" is not loaded.`);
+        const ctx = makeContext(principal, req);
+        const artifact = await artifacts.getArtifact(ctx, params.id!);
+        if (!artifact) {
+          throw new HttpError(404, 'ARTIFACT_NOT_FOUND', `Artifact "${params.id}" was not found.`);
+        }
+        if (artifact.sizeBytes > maxArtifactResponseBytes) {
+          throw new HttpError(
+            413,
+            'ARTIFACT_TOO_LARGE',
+            `Artifact "${params.id}" (${artifact.sizeBytes} bytes) exceeds limit of ${maxArtifactResponseBytes} bytes.`
+          );
+        }
+        const { kind, responseContentType } = classifyArtifactContentType(artifact.contentType);
+        const secrets = kernel.getPort<SecretsPort>(SECRETS_PORT);
+        const secretsUnavailable = () =>
+          new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SECRETS_PORT}" is not loaded.`);
+        if (kind !== 'other' && !secrets) throw secretsUnavailable();
+
+        const loaded = await artifacts.getArtifactContent(ctx, params.id!);
+        if (!loaded) {
+          throw new HttpError(404, 'ARTIFACT_NOT_FOUND', `Artifact "${params.id}" content was not found.`);
+        }
+        if (loaded.content.byteLength > maxArtifactResponseBytes) {
+          throw new HttpError(
+            413,
+            'ARTIFACT_TOO_LARGE',
+            `Artifact "${params.id}" exceeds limit of ${maxArtifactResponseBytes} bytes.`
+          );
+        }
+        // The stored type is the saver's choice (often the model's), so it cannot by itself exempt
+        // content from redaction: content of any type that decodes as UTF-8 is text and is redacted.
+        // Only bytes that are not UTF-8 go out as they are, since rewriting them would corrupt them.
+        const rawText =
+          kind !== 'other'
+            ? (loaded.text ?? new TextDecoder().decode(loaded.content))
+            : decodeUtf8Strict(loaded.content);
+        if (rawText !== undefined) {
+          if (!secrets) throw secretsUnavailable();
+          await secrets.warmTenant?.(ctx);
+          const redacted = secrets.redactText(ctx, rawText);
+          sendBytes(res, 200, Buffer.from(redacted, 'utf8'), responseContentType, {
+            'content-disposition': 'attachment',
+          });
+          return;
+        }
+        sendBytes(res, 200, loaded.content, responseContentType, {
+          'content-disposition': 'attachment',
+        });
+        return;
+      }
+
+      // goals@1
+      case 'goals.list': {
+        const goals = kernel.getPort<GoalsPort>(GOALS_PORT);
+        if (!goals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GOALS_PORT}" is not loaded.`);
+        const statusRaw = parsedUrl.searchParams.get('status');
+        if (statusRaw !== null && !VALID_GOAL_STATUSES.has(statusRaw as GoalStatus)) {
+          throw new HttpError(400, 'INVALID_URL', `Invalid goal status "${statusRaw}".`);
+        }
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 500) ?? 100;
+        const list = await goals.listGoals(makeContext(principal, req), {
+          ...(statusRaw !== null ? { status: statusRaw as GoalStatus } : {}),
+          limit,
+        });
+        sendJson(res, 200, { goals: list });
+        return;
+      }
+
+      case 'goals.get': {
+        const goals = kernel.getPort<GoalsPort>(GOALS_PORT);
+        if (!goals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GOALS_PORT}" is not loaded.`);
+        const goal = await goals.getGoal(makeContext(principal, req), params.id!);
+        if (!goal) {
+          throw new HttpError(404, 'GOAL_NOT_FOUND', `Goal "${params.id}" was not found.`);
+        }
+        sendJson(res, 200, { goal });
+        return;
+      }
+
       // proposals@1
       case 'proposals.list': {
         const proposals = kernel.getPort<ProposalsPort>(PROPOSALS_PORT);
@@ -1581,6 +1864,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           enabled: body.enabled,
           ...(reason !== undefined ? { reason } : {}),
         });
+        return;
+      }
+
+      case 'budget.scope.get': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
+        const ledger = await budget.getScopeBudget(makeContext(principal, req), params.scopeId!);
+        if (!ledger) {
+          throw new HttpError(
+            404,
+            'BUDGET_SCOPE_NOT_FOUND',
+            `Budget scope "${params.scopeId}" was not found.`
+          );
+        }
+        sendJson(res, 200, { ledger });
         return;
       }
 

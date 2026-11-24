@@ -22,6 +22,12 @@ export interface ServerRoutePolicy {
     | 'waiting.list'
     | 'workspace.snapshot'
     | 'workspace.run'
+    | 'workspace.task_tree'
+    | 'artifacts.list'
+    | 'artifacts.get'
+    | 'artifacts.content'
+    | 'goals.list'
+    | 'goals.get'
     | 'proposals.list'
     | 'proposals.get'
     | 'proposals.draft'
@@ -51,6 +57,7 @@ export interface ServerRoutePolicy {
     | 'memory.claims.invalidate'
     | 'budget.kill_switch.get'
     | 'budget.kill_switch.set'
+    | 'budget.scope.get'
     | 'retention.prune';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
@@ -203,6 +210,61 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator', 'approver'],
     access: 'read',
     port: 'workspace-ui@1',
+  },
+  {
+    id: 'workspace.task_tree',
+    method: 'GET',
+    segments: ['workspace', 'tasks', ':id', 'tree'],
+    auth: 'bearer',
+    access: 'read',
+    port: 'workspace-ui@1',
+  },
+  // artifacts@1
+  {
+    id: 'artifacts.list',
+    method: 'GET',
+    segments: ['artifacts'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'artifacts@1',
+  },
+  {
+    id: 'artifacts.get',
+    method: 'GET',
+    segments: ['artifacts', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'artifacts@1',
+  },
+  {
+    id: 'artifacts.content',
+    method: 'GET',
+    segments: ['artifacts', ':id', 'content'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'artifacts@1',
+  },
+  // goals@1
+  {
+    id: 'goals.list',
+    method: 'GET',
+    segments: ['goals'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'goals@1',
+  },
+  {
+    id: 'goals.get',
+    method: 'GET',
+    segments: ['goals', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'goals@1',
   },
   // proposals@1
   {
@@ -470,6 +532,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'budget@1',
   },
+  {
+    id: 'budget.scope.get',
+    method: 'GET',
+    segments: ['budget', 'scopes', ':scopeId'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'budget@1',
+  },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {
     id: 'retention.prune',
@@ -488,7 +559,10 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'APPROVAL_NOT_PENDING',
   'APPROVAL_STALE',
   'APPROVAL_TARGET_STATE_CHANGED',
+  'ARTIFACT_NOT_FOUND',
+  'ARTIFACT_TOO_LARGE',
   'AUDIT_CHAIN_INVALID',
+  'BUDGET_SCOPE_NOT_FOUND',
   'CAS_CONFLICT',
   'EVAL_AGENT_DEF_MISMATCH',
   'EVAL_GATE_REQUIRED',

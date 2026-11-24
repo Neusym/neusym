@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
@@ -14,7 +14,7 @@ import {
   mapDomainError,
 } from '../src/index.js';
 
-const serverSourcePath = resolve(import.meta.dirname, '../../src/server.ts');
+const serverSrcDir = resolve(import.meta.dirname, '../../src');
 
 describe('@nsym/server closed-table route & error-code policy', () => {
   it('routes every declared policy entry unambiguously and rejects unknown paths/methods', () => {
@@ -40,6 +40,7 @@ describe('@nsym/server closed-table route & error-code policy', () => {
       'tasks.create',
       'tasks.get',
       'tasks.run',
+      'workspace.task_tree',
       'diagnostics.feedback.create',
     ]);
     for (const route of SERVER_ROUTES) {
@@ -55,18 +56,21 @@ describe('@nsym/server closed-table route & error-code policy', () => {
     }
   });
 
-  it('registers every HttpError and mapped domain error code from server.ts in SERVER_ERROR_CODES', () => {
-    const source = readFileSync(serverSourcePath, 'utf8');
+  it('registers every HttpError and mapped domain error code across apps/server/src in SERVER_ERROR_CODES', () => {
     const emitted = new Set<string>();
+    const tsFiles = readdirSync(serverSrcDir).filter((name) => name.endsWith('.ts'));
 
-    for (const m of source.matchAll(/new HttpError\(\s*\d+\s*,\s*(?:[^',)]+\?\?\s*)?'([A-Z0-9_]+)'/g)) {
-      emitted.add(m[1]!);
-    }
-    for (const m of source.matchAll(/case '([A-Z0-9_]+)':/g)) {
-      emitted.add(m[1]!);
-    }
-    for (const m of source.matchAll(/:\s*'([A-Z0-9_]+)'/g)) {
-      if (m[1] === 'INTERNAL_ERROR') emitted.add(m[1]!);
+    for (const file of tsFiles) {
+      const source = readFileSync(join(serverSrcDir, file), 'utf8');
+      for (const m of source.matchAll(/new HttpError\(\s*\d+\s*,\s*(?:[^',)]+\?\?\s*)?'([A-Z0-9_]+)'/g)) {
+        emitted.add(m[1]!);
+      }
+      for (const m of source.matchAll(/case '([A-Z0-9_]+)':/g)) {
+        emitted.add(m[1]!);
+      }
+      for (const m of source.matchAll(/:\s*'([A-Z0-9_]+)'/g)) {
+        if (m[1] === 'INTERNAL_ERROR') emitted.add(m[1]!);
+      }
     }
 
     const missing = [...emitted].filter((code) => !SERVER_ERROR_CODES.has(code));

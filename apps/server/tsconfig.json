@@ -30,6 +30,9 @@
       "path": "../../contracts/approvals"
     },
     {
+      "path": "../../contracts/artifacts"
+    },
+    {
       "path": "../../contracts/operations"
     },
     {
@@ -45,6 +48,9 @@
       "path": "../../contracts/evals"
     },
     {
+      "path": "../../contracts/goals"
+    },
+    {
       "path": "../../contracts/identity"
     },
     {
@@ -58,6 +64,9 @@
     },
     {
       "path": "../../contracts/scheduler"
+    },
+    {
+      "path": "../../contracts/secrets"
     },
     {
       "path": "../../contracts/supply-chain"
