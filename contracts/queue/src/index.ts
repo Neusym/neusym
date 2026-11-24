@@ -516,7 +516,11 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
                   assert.equal((await queue.heartbeat(held!, 1_000)).epoch, held!.epoch);
                 }
               );
-              if (!stalled) break;
+              if (!stalled) {
+                // contract review #28: as above, a twin that never read its storage proved nothing.
+                assert.ok(stallAt > 1, 'the twin engine reads its storage');
+                break;
+              }
               const label = `${op} held at read ${stallAt}`;
               const closed = fulfilled(outcome, label);
               const expected = op === 'complete' ? 'done' : 'dead';
