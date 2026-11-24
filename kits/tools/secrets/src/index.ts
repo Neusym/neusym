@@ -33,6 +33,7 @@ export const secretsKit: KitDefinition = {
   create(handles, config) {
     const vault = handles.requirePort<KitEnginePort<VaultEngine>>(VAULT_PORT);
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
+    const warmCacheTtlMs = typeof config.warmCacheTtlMs === 'number' ? config.warmCacheTtlMs : 30_000;
     // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*').
     const allowedVaultKeys = config.allowedVaultKeys as readonly string[] | undefined;
     const isVaultKeyAllowed = (vaultKey: string): boolean =>
@@ -101,28 +102,48 @@ export const secretsKit: KitDefinition = {
      * with its lease anyway. A failed warm-up fails the step (it is tried again next time), since
      * the filter cannot redact what it does not know.
      */
-    const warmed = new Map<string, Promise<void>>();
+    const warmed = new Map<string, { promise: Promise<void>; settledAtMs?: number }>();
+    const isWarmAndFresh = (tenantId: string, nowMs: number): boolean => {
+      const existing = warmed.get(tenantId);
+      if (!existing || existing.settledAtMs === undefined) return false;
+      if (warmCacheTtlMs === 0) return false;
+      return nowMs - existing.settledAtMs < warmCacheTtlMs;
+    };
+
     const warmTenant = (ctx: RuntimeContext): Promise<void> => {
       const store = handles.storeFor(ctx);
       const tenantId = store.tenantId;
-      let ready = warmed.get(tenantId);
-      if (!ready) {
-        ready = (async () => {
-          const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
-          for (const { data: ref } of docs) {
-            if (ref.dynamic === true || !isVaultKeyAllowed(ref.vaultKey)) continue;
-            try {
-              remember(tenantId, (await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl)).value);
-            } catch (err) {
-              // A key the vault no longer has holds no value that could leak.
-              if ((err as { code?: unknown } | undefined)?.code !== 'VAULT_KEY_NOT_FOUND') throw err;
-            }
-          }
-        })();
-        warmed.set(tenantId, ready);
-        ready.catch(() => warmed.delete(tenantId));
+      const nowMs = ctx.nowMs();
+      const existing = warmed.get(tenantId);
+      if (existing) {
+        if (existing.settledAtMs === undefined) {
+          return existing.promise;
+        }
+        if (warmCacheTtlMs > 0 && nowMs - existing.settledAtMs < warmCacheTtlMs) {
+          return existing.promise;
+        }
       }
-      return ready;
+      const entry: { promise: Promise<void>; settledAtMs?: number } = {
+        promise: Promise.resolve(),
+      };
+      entry.promise = (async () => {
+        const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
+        for (const { data: ref } of docs) {
+          if (ref.dynamic === true || !isVaultKeyAllowed(ref.vaultKey)) continue;
+          try {
+            remember(tenantId, (await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl)).value);
+          } catch (err) {
+            // A key the vault no longer has holds no value that could leak.
+            if ((err as { code?: unknown } | undefined)?.code !== 'VAULT_KEY_NOT_FOUND') throw err;
+          }
+        }
+        entry.settledAtMs = ctx.nowMs();
+      })();
+      warmed.set(tenantId, entry);
+      entry.promise.catch(() => {
+        if (warmed.get(tenantId) === entry) warmed.delete(tenantId);
+      });
+      return entry.promise;
     };
 
     /**
@@ -239,6 +260,8 @@ export const secretsKit: KitDefinition = {
             },
           ],
         });
+        // Invalidate local warm cache so subsequent checks pick up the new static ref immediately.
+        warmed.delete(ctx.tenantId);
       },
 
       async leaseForTarget(ctx, target): Promise<LeasedCredential> {
@@ -276,6 +299,7 @@ export const secretsKit: KitDefinition = {
         if (typeof vault.revoke === 'function') await vault.revoke(ctx, leaseId);
       },
 
+      warmTenant: (ctx) => warmTenant(ctx),
       redactText: (ctx, text) => redactTextFor(ctx, handles.storeFor(ctx).tenantId, text),
       redactValue: (ctx, value) => redactValueFor(ctx, handles.storeFor(ctx).tenantId, value),
       containsSecret: (ctx, text) => containsSecretFor(ctx, handles.storeFor(ctx).tenantId, text),
@@ -294,13 +318,33 @@ export const secretsKit: KitDefinition = {
         },
       },
       guards: {
-        'secret-leak-guard': ({ ctx }, output: OutputReleaseInput) => {
+        'secret-leak-guard': async ({ ctx, store }, output: OutputReleaseInput) => {
+          forgetExpired(ctx.tenantId, ctx.nowMs());
           if (containsSecretFor(ctx, ctx.tenantId, output.text ?? '') || valueContainsSecretFor(ctx, ctx.tenantId, output.structured)) {
             return {
               decision: 'deny',
               code: 'SECRET_LEAK_BLOCKED',
               reason: 'Output blocked: contains a leased secret value.',
             };
+          }
+          // Guard Phase 1 is read-only (vault.lease is forbidden here). If this tenant has static
+          // credential refs and this process has not warmed (or its warm cache expired), fail
+          // closed instead of letting unknown static secrets pass through unblocked.
+          if (!isWarmAndFresh(ctx.tenantId, ctx.nowMs())) {
+            const docs = await store.query<StoredCredentialRef>('credential_refs', {
+              index: 'by_tenant',
+              values: [ctx.tenantId],
+            });
+            const hasStaticRefs = docs.some(
+              ({ data: ref }) => ref.dynamic !== true && isVaultKeyAllowed(ref.vaultKey)
+            );
+            if (hasStaticRefs) {
+              return {
+                decision: 'deny',
+                code: 'SECRETS_NOT_WARMED',
+                reason: 'Output blocked: tenant static secrets have not been warmed on this process.',
+              };
+            }
           }
           return { decision: 'abstain' };
         },

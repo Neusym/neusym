@@ -319,4 +319,101 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     assert.equal(secrets.containsSecret(ctxA, `key=${PLATFORM_SUPER}`), true);
     await h.stop();
   });
+
+  it('warms secret-leak-guard on a cold process before context.build and refreshes across peers after warmCacheTtlMs', async () => {
+    const INITIAL_KEY = 'sk-cold-start-v1';
+    const ROTATED_KEY = 'sk-cold-start-v2';
+    const PEER_KEY = 'sk-peer-registered-v1';
+    const vaultValues: Record<string, string> = { PRIMARY_KEY: INITIAL_KEY, PEER_KEY };
+    const dynamicEnvVault: EngineDefinition = {
+      ...envVaultEngine,
+      create: (engineEnv) =>
+        ({
+          lease: async (key: string, ttlSeconds: number) => {
+            const val = vaultValues[key];
+            if (val === undefined) {
+              throw Object.assign(new Error(`Missing key ${key}`), { code: 'VAULT_KEY_NOT_FOUND' });
+            }
+            return {
+              leaseId: `l-${key}`,
+              key,
+              value: val,
+              expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+            };
+          },
+          redact: (input: string) => input,
+        }) satisfies VaultEngine,
+    };
+
+    const procA = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicEnvVault]]),
+    });
+    const sharedStore = procA.store;
+    const secretsA = procA.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+    const ctxA = procA.kernel.createContext({ tenantId: 't1' });
+    await secretsA.registerRef(ctxA, { id: 'r1', target: 'primary', vaultKey: 'PRIMARY_KEY' });
+
+    // Process B boots cold on the shared store and immediately checks output.release without
+    // ever running context.build or leaseForTarget.
+    const procB = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', { ...memoryStoreEngine, create: () => sharedStore }],
+        ['bus', inprocBusEngine],
+        ['vault', dynamicEnvVault],
+      ]),
+      kitConfig: { warmCacheTtlMs: 5_000 },
+    });
+    try {
+      const ctxB = procB.kernel.createContext({ tenantId: 't1' });
+      const secretsB = procB.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+
+      // Direct output.release on a cold process with static refs MUST fail closed (never leak).
+      const coldUnwarmed = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: `leaked ${INITIAL_KEY}`,
+      });
+      assert.equal(coldUnwarmed.decision, 'deny');
+      assert.equal(coldUnwarmed.code, 'SECRETS_NOT_WARMED');
+
+      // Warming via warmTenant (as tasks.completeTask does) loads static refs cleanly.
+      await secretsB.warmTenant!(ctxB);
+      const coldBlocked = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: `leaked ${INITIAL_KEY}`,
+      });
+      assert.equal(coldBlocked.decision, 'deny');
+      assert.equal(coldBlocked.code, 'SECRET_LEAK_BLOCKED');
+      const cleanAfterWarm = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: 'completely clean output',
+      });
+      assert.equal(cleanAfterWarm.decision, 'allow');
+
+      // Peer Process A registers a new ref and rotates PRIMARY_KEY in vault.
+      await secretsA.registerRef(ctxA, { id: 'r2', target: 'peer', vaultKey: 'PEER_KEY' });
+      vaultValues.PRIMARY_KEY = ROTATED_KEY;
+
+      // Once warmCacheTtlMs elapses, unwarmed output.release fails closed until refreshed, and
+      // refreshing picks up the peer ref, the rotated value, and keeps blocking the old value.
+      procB.clock.advance(5_000);
+      const staleDenied = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: 'clean text while cache stale',
+      });
+      assert.equal(staleDenied.code, 'SECRETS_NOT_WARMED');
+
+      await secretsB.warmTenant!(ctxB);
+      const peerBlocked = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: `peer=${PEER_KEY}`,
+      });
+      assert.equal(peerBlocked.code, 'SECRET_LEAK_BLOCKED');
+      const rotatedBlocked = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: `rotated=${ROTATED_KEY}`,
+      });
+      assert.equal(rotatedBlocked.code, 'SECRET_LEAK_BLOCKED');
+      const oldStillBlocked = await procB.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxB, {
+        text: `old=${INITIAL_KEY}`,
+      });
+      assert.equal(oldStillBlocked.code, 'SECRET_LEAK_BLOCKED');
+    } finally {
+      await procB.stop();
+      await procA.stop();
+    }
+  });
 });
