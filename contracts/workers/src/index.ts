@@ -50,6 +50,8 @@ export interface RunPendingOptions {
   readonly limit?: number;
   /** Names the worker on its leases (default a new id per call). */
   readonly workerId?: string;
+  /** Optional tenant scope: when set, leases and runs only queued jobs belonging to this tenant. */
+  readonly tenantId?: string;
 }
 
 /**
