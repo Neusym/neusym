@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run static checks (boundaries, manifests, domain-free, docs sync)
+        run: npm run check
+
+      - name: Build all workspaces
+        run: npm run build
+
+      - name: Run full test suite (fail if Postgres or Docker suites skip)
+        env:
+          NSYM_TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/postgres
+          NSYM_FAIL_ON_SKIP: '1'
+          NSYM_REQUIRE_POSTGRES: '1'
+          NSYM_REQUIRE_DOCKER: '1'
+        run: node scripts/ci/run-tests.mjs --fail-on-skip
