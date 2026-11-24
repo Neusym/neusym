@@ -11,7 +11,15 @@ import {
 } from '@nsym/contract-queue';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TASK_QUEUE, WORKERS_PORT, type TaskJobPayload, type WorkersPort } from '@nsym/contract-workers';
+import {
+  CODE_WORKER_ROLE_MISMATCH,
+  CODE_WORKER_ROLE_NOT_ALLOWED,
+  TASK_QUEUE,
+  taskQueueForRole,
+  WORKERS_PORT,
+  type TaskJobPayload,
+  type WorkersPort,
+} from '@nsym/contract-workers';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
@@ -166,8 +174,12 @@ function secretsKit(): KitDefinition {
 async function boot(
   extraKits: readonly KitDefinition[] = [],
   workerConfig?: Record<string, unknown>,
-  queueEngine: EngineDefinition = memoryQueueEngine
+  queueEngine: EngineDefinition = memoryQueueEngine,
+  tasksConfig?: Record<string, unknown>
 ) {
+  const kitConfigs: Record<string, Record<string, unknown>> = {};
+  if (workerConfig) kitConfigs['worker-pool'] = workerConfig;
+  if (tasksConfig) kitConfigs.tasks = tasksConfig;
   const h = await createBaseplateHarness({
     level: 'review',
     engineDefinitions: new Map<string, EngineDefinition>([
@@ -178,7 +190,7 @@ async function boot(
     kits: [tasksKit, workerPoolKit, ...extraKits],
     grants: { contextIssuer: ['worker-pool'] },
     levelRules: [],
-    ...(workerConfig ? { kitConfigs: { 'worker-pool': workerConfig } } : {}),
+    ...(Object.keys(kitConfigs).length > 0 ? { kitConfigs } : {}),
   });
   return {
     h,
@@ -735,6 +747,146 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     assert.deepEqual([failed?.haltCode, failed?.haltReason], [RETRIES_EXHAUSTED, 'upstream rejected key [REDACTED]']);
     const job = (await queue.listJobs(TASK_QUEUE)).find((j) => j.key === leaking.id);
     assert.equal(job?.lastError, 'upstream rejected key [REDACTED]');
+    await h.stop();
+  });
+
+  it('enqueues every role onto its own queue, leases only allowedRoles, and re-routes mismatched jobs', async () => {
+    const { h, tasks, workers, queue } = await boot(
+      [],
+      { allowedRoles: ['coder'] },
+      memoryQueueEngine,
+      { allowedCreateRoles: ['*'] }
+    );
+    const ran: string[] = [];
+    tasks.registerExecutor(async (runCtx, t) => {
+      ran.push(t.id);
+      return (await tasks.completeTask(runCtx, t.id, { output: `ran ${t.workerRole}` })).task;
+    });
+
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const unroled = await tasks.createTask(ctx, { prompt: 'plain' });
+    const coderTask = await tasks.createTask(ctx, { prompt: 'code', workerRole: 'coder' });
+    const pubTask = await tasks.createTask(ctx, { prompt: 'pub', workerRole: 'publisher' });
+    await h.kernel.drainEvents('t1');
+
+    // Listener enqueued each task onto its own queue regardless of allowedRoles
+    assert.equal((await queue.listJobs(TASK_QUEUE)).filter((j) => j.key === unroled.id).length, 1);
+    assert.equal((await queue.listJobs(taskQueueForRole('coder'))).filter((j) => j.key === coderTask.id).length, 1);
+    assert.equal((await queue.listJobs(taskQueueForRole('publisher'))).filter((j) => j.key === pubTask.id).length, 1);
+
+    // Pool with allowedRoles: ['coder'] leases only tasks:coder (neither default nor publisher)
+    const rep = await workers.runPending();
+    assert.deepEqual(ran, [coderTask.id]);
+    assert.equal(rep.leased, 1);
+    assert.equal((await tasks.getTask(ctx, coderTask.id))?.status, 'completed');
+    assert.equal((await tasks.getTask(ctx, pubTask.id))?.status, 'queued');
+    assert.equal((await tasks.getTask(ctx, unroled.id))?.status, 'queued');
+
+    // options.role refuses roles not served
+    await assert.rejects(
+      () => workers.runPending({ role: 'publisher' }),
+      (err: unknown) => (err as { code?: unknown }).code === CODE_WORKER_ROLE_NOT_ALLOWED
+    );
+
+    // A job placed on tasks:coder whose task says publisher is re-routed to tasks:publisher and skipped without running
+    const badTask = await tasks.createTask(ctx, { prompt: 'misrouted', workerRole: 'publisher' });
+    // Put a mismatched job directly on tasks:coder before draining
+    await queue.enqueue({
+      tenantId: 't1',
+      queue: taskQueueForRole('coder'),
+      key: badTask.id,
+      payload: { taskId: badTask.id, origin: { traceId: 'tr-1', actorId: 'u1', depth: 0 } },
+      maxAttempts: 3,
+    });
+    const reroute = await workers.runPending({ role: 'coder' });
+    assert.equal(reroute.leased, 1);
+    assert.deepEqual(reroute.outcomes.map((o) => [o.outcome, o.error]), [['skipped', CODE_WORKER_ROLE_MISMATCH]]);
+    assert.ok(!ran.includes(badTask.id), 'runTask must never be called for a mismatched role');
+    const reroutedJobs = (await queue.listJobs(taskQueueForRole('publisher'))).filter(
+      (j) => j.key === badTask.id && j.status === 'ready'
+    );
+    assert.equal(reroutedJobs.length, 1, 'mismatched job must be re-enqueued on its right role queue');
+    await h.stop();
+  });
+
+  it('keeps role queues across requeue, wake from wait, return from reconciling, dead-job settlement, and round-robin', async () => {
+    let resolver!: RuntimeHandles;
+    const { h, tasks, workers, queue } = await boot(
+      [resolverKit((handles) => { resolver = handles; })],
+      { allowedRoles: ['alpha', 'beta'], retryAfterMs: 10, maxAttempts: 1, leaseMs: 20 },
+      memoryQueueEngine,
+      { allowedCreateRoles: ['*'] }
+    );
+    const ran: string[] = [];
+    let phase = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      ran.push(`${t.workerRole}:${t.id}`);
+      if (t.prompt === 'lifecycle') {
+        phase++;
+        if (phase === 1) {
+          return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'TOKENS_RESERVED', requeues: 1 });
+        }
+        if (phase === 2) {
+          return tasks.transitionTask(runCtx, t.id, 'waiting', { waitingFor: { kind: 'sig', ref: 'r1' } });
+        }
+        if (phase === 3) {
+          return tasks.transitionTask(runCtx, t.id, 'reconciling');
+        }
+      }
+      if (t.prompt === 'abandon') {
+        throw new Error('crash');
+      }
+      return (await tasks.completeTask(runCtx, t.id, { output: 'ok' })).task;
+    });
+
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    // 1. Round-robin across two role queues with limit: 1
+    const aTask = await tasks.createTask(ctx, { prompt: 'a', workerRole: 'alpha' });
+    const bTask = await tasks.createTask(ctx, { prompt: 'b', workerRole: 'beta' });
+    await h.kernel.drainEvents('t1');
+    const r1 = await workers.runPending({ limit: 1 });
+    const r2 = await workers.runPending({ limit: 1 });
+    assert.equal(r1.leased, 1);
+    assert.equal(r2.leased, 1);
+    assert.deepEqual(
+      [r1.outcomes[0]!.taskId, r2.outcomes[0]!.taskId].sort(),
+      [aTask.id, bTask.id].sort()
+    );
+
+    // 2. Requeue, wake from wait, and return from reconciling stay on tasks:alpha
+    const lc = await tasks.createTask(ctx, { prompt: 'lifecycle', workerRole: 'alpha' });
+    await h.kernel.drainEvents('t1');
+    await workers.runPending({ role: 'alpha' }); // phase 1 -> requeued on tasks:alpha
+    await h.kernel.drainEvents('t1');
+    assert.equal((await queue.listJobs(taskQueueForRole('alpha'))).some((j) => j.key === lc.id && j.status === 'ready'), true);
+    h.clock.advance(20);
+    await workers.runPending({ role: 'alpha' }); // phase 2 -> waiting
+    await h.kernel.drainEvents('t1');
+    assert.equal((await tasks.getTask(ctx, lc.id))?.status, 'waiting');
+    await resolver.storeFor(ctx).commit({
+      events: [{ type: EVENT_SIGNAL_RESOLVED, source: 'resolver', traceId: ctx.traceId, payload: { kind: 'sig', ref: 'r1', taskId: lc.id } }],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.equal((await queue.listJobs(taskQueueForRole('alpha'))).some((j) => j.key === lc.id && j.status === 'ready'), true);
+    await workers.runPending({ role: 'alpha' }); // phase 3 -> reconciling
+    await h.kernel.drainEvents('t1');
+    assert.equal((await tasks.getTask(ctx, lc.id))?.status, 'reconciling');
+    await tasks.transitionTask(ctx, lc.id, 'queued');
+    await h.kernel.drainEvents('t1');
+    assert.equal((await queue.listJobs(taskQueueForRole('alpha'))).some((j) => j.key === lc.id && j.status === 'ready'), true);
+    await workers.runPending({ role: 'alpha' }); // phase 4 -> completed
+    assert.equal((await tasks.getTask(ctx, lc.id))?.status, 'completed');
+
+    // 3. Dead job on a role queue is settled by failAbandoned
+    const deadTask = await tasks.createTask(ctx, { prompt: 'abandon', workerRole: 'beta' });
+    await h.kernel.drainEvents('t1');
+    // Lease directly and let it expire so it dies on next sweep without worker-pool running it
+    await queue.lease(taskQueueForRole('beta'), { workerId: 'crashed-worker', limit: 1, leaseMs: 10 });
+    h.clock.advance(50);
+    await workers.runPending({ role: 'beta' });
+    const settled = await tasks.getTask(ctx, deadTask.id);
+    assert.equal(settled?.status, 'failed');
+    assert.equal(settled?.haltCode, RETRIES_EXHAUSTED);
     await h.stop();
   });
 });

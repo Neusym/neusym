@@ -18,7 +18,10 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import {
+  CODE_WORKER_ROLE_MISMATCH,
+  CODE_WORKER_ROLE_NOT_ALLOWED,
   TASK_QUEUE,
+  taskQueueForRole,
   WORKERS_CONTRACT,
   WORKERS_PORT,
   type RunPendingOptions,
@@ -92,6 +95,18 @@ export const workerPoolKit: KitDefinition = {
     const maxAttempts = config.maxAttempts as number;
     const retryAfterMs = config.retryAfterMs as number;
     const maxRetryAfterMs = Math.max(retryAfterMs, config.maxRetryAfterMs as number);
+    const allowedRoles = [...new Set((config.allowedRoles as readonly string[] | undefined) ?? [])];
+    const serveDefault = (config.serveDefaultQueue as boolean | undefined) ?? allowedRoles.length === 0;
+    const servedQueues: readonly string[] = [
+      ...(serveDefault ? [TASK_QUEUE] : []),
+      ...allowedRoles.map((role) => taskQueueForRole(role)),
+    ];
+    if (servedQueues.length === 0) {
+      throw new Error('worker-pool: must serve at least one queue (configure allowedRoles or serveDefaultQueue: true).');
+    }
+    const roleServed = (task: TaskRecord): boolean =>
+      task.workerRole === undefined ? serveDefault : allowedRoles.includes(task.workerRole);
+    let nextQueueIndex = 0;
     const issueContext = handles.issueContext;
     if (!issueContext) {
       throw new Error('worker-pool runs queued tasks under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
@@ -182,7 +197,7 @@ export const workerPoolKit: KitDefinition = {
         const tenantId = held.job.tenantId;
         await queue.enqueue(ctx, {
           tenantId,
-          queue: TASK_QUEUE,
+          queue: held.job.queue,
           key: taskId,
           payload: { taskId, origin: takeOrigin(tenantId, taskId, held.job.payload.origin) },
           ...(now.haltCode !== undefined ? { delayMs: requeueDelay(now) } : {}),
@@ -269,6 +284,19 @@ export const workerPoolKit: KitDefinition = {
           await stopHeartbeat();
           await finish(sweep, held, lookup);
           return { ...base, outcome: 'skipped' };
+        }
+        const rightQueue = taskQueueForRole(task.workerRole);
+        if (!roleServed(task) || lease.job.queue !== rightQueue) {
+          await queue.enqueue(lookup, {
+            tenantId: lease.job.tenantId,
+            queue: rightQueue,
+            key: taskId,
+            payload: { taskId, origin },
+            maxAttempts,
+          });
+          await stopHeartbeat();
+          await queue.complete(sweep, held);
+          return { ...base, outcome: 'skipped', error: CODE_WORKER_ROLE_MISMATCH };
         }
         activeRunId = task.activeRunId;
         ctx = contextForTask(lease.job.tenantId, origin, task, lookup);
@@ -377,66 +405,97 @@ export const workerPoolKit: KitDefinition = {
      * failed. A job that died while given back for a requeue gets a fresh job instead. The dead job's
      * tenant is known only from the job, so this lists every tenant's (`listAllJobs`, under `sweep`).
      */
-    const failAbandoned = async (sweep: RuntimeContext, tenantId?: string): Promise<void> => {
-      const dead = (await queue.listAllJobs<TaskJobPayload>(sweep, TASK_QUEUE, { status: 'dead' })).filter(
-        (job) => !settledDeadJobs.has(job.id) && (tenantId === undefined || job.tenantId === tenantId)
-      );
-      if (dead.length === 0) return;
-      const openKeys = new Set<string>();
-      for (const status of ['ready', 'leased'] as const) {
-        for (const job of await queue.listAllJobs(sweep, TASK_QUEUE, { status })) openKeys.add(`${job.tenantId}\u0000${job.key}`);
-      }
-      for (const job of dead) {
-        const { taskId } = job.payload;
-        try {
-          // A task with a newer open job is run by that job.
-          if (!openKeys.has(`${job.tenantId}\u0000${job.key}`)) {
-            const lookup = contextFor(job.tenantId, job.payload.origin);
-            const task = await tasks().getTask(lookup, taskId);
-            if (task && !settled(task)) {
-              if (job.lastError?.startsWith(REQUEUE_MARKER)) {
-                // Not a failure: the task still wants running. Until this enqueue succeeds the dead
-                // job stays unsettled and is looked at again on the next call.
-                const origin = takeOrigin(job.tenantId, taskId, job.payload.origin);
-                await queue.enqueue(lookup, {
-                  tenantId: job.tenantId,
-                  queue: TASK_QUEUE,
-                  key: taskId,
-                  payload: { taskId, origin },
-                  delayMs: task.status === 'queued' ? requeueDelay(task) : retryAfterMs,
-                  maxAttempts,
-                });
-              } else if (!(await movedOnSince(lookup, task, job))) {
-                await giveUp(
-                  contextForTask(job.tenantId, job.payload.origin, task, lookup),
-                  taskId,
-                  job.lastError ?? 'The job used all its attempts.',
-                  task.activeRunId
-                );
+    const failAbandoned = async (
+      sweep: RuntimeContext,
+      tenantId?: string,
+      queues: readonly string[] = servedQueues
+    ): Promise<void> => {
+      for (const q of queues) {
+        const dead = (await queue.listAllJobs<TaskJobPayload>(sweep, q, { status: 'dead' })).filter(
+          (job) => !settledDeadJobs.has(job.id) && (tenantId === undefined || job.tenantId === tenantId)
+        );
+        if (dead.length === 0) continue;
+        const openKeys = new Set<string>();
+        for (const status of ['ready', 'leased'] as const) {
+          for (const job of await queue.listAllJobs(sweep, q, { status })) {
+            openKeys.add(`${job.tenantId}\u0000${job.key}`);
+          }
+        }
+        for (const job of dead) {
+          const { taskId } = job.payload;
+          try {
+            // A task with a newer open job is run by that job.
+            if (!openKeys.has(`${job.tenantId}\u0000${job.key}`)) {
+              const lookup = contextFor(job.tenantId, job.payload.origin);
+              const task = await tasks().getTask(lookup, taskId);
+              if (task && !settled(task)) {
+                if (job.lastError?.startsWith(REQUEUE_MARKER)) {
+                  // Not a failure: the task still wants running. Until this enqueue succeeds the dead
+                  // job stays unsettled and is looked at again on the next call.
+                  const origin = takeOrigin(job.tenantId, taskId, job.payload.origin);
+                  await queue.enqueue(lookup, {
+                    tenantId: job.tenantId,
+                    queue: q,
+                    key: taskId,
+                    payload: { taskId, origin },
+                    delayMs: task.status === 'queued' ? requeueDelay(task) : retryAfterMs,
+                    maxAttempts,
+                  });
+                } else if (!(await movedOnSince(lookup, task, job))) {
+                  await giveUp(
+                    contextForTask(job.tenantId, job.payload.origin, task, lookup),
+                    taskId,
+                    job.lastError ?? 'The job used all its attempts.',
+                    task.activeRunId
+                  );
+                }
               }
             }
+            markDeadSettled(job.id);
+          } catch {
+            // Looked at again on the next call.
           }
-          markDeadSettled(job.id);
-        } catch {
-          // Looked at again on the next call.
         }
       }
     };
 
     const workers: WorkersPort = {
       async runPending(options: RunPendingOptions = {}): Promise<WorkReport> {
+        let queuesToPoll: readonly string[];
+        if (options.role !== undefined) {
+          const targetQueue = taskQueueForRole(options.role);
+          if (!servedQueues.includes(targetQueue)) {
+            throw Object.assign(
+              new Error(`worker-pool does not serve role "${options.role}".`),
+              { code: CODE_WORKER_ROLE_NOT_ALLOWED }
+            );
+          }
+          queuesToPoll = [targetQueue];
+        } else {
+          const start = nextQueueIndex % servedQueues.length;
+          nextQueueIndex = (start + 1) % servedQueues.length;
+          queuesToPoll = [...servedQueues.slice(start), ...servedQueues.slice(0, start)];
+        }
         // The host calls this with no context, and the lease takes queued tasks of every tenant: the
         // kernel issues the sweep a context of the platform's own, which acts for no tenant.
         const sweep = issueContext({ tenantId: PLATFORM_CONTEXT_TENANT });
-        const leases = await queue.lease<TaskJobPayload>(sweep, TASK_QUEUE, {
-          workerId: options.workerId ?? handles.ids.next('worker'),
-          limit: options.limit ?? concurrency,
-          leaseMs,
-          ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
-        });
+        const workerId = options.workerId ?? handles.ids.next('worker');
+        const maxLimit = options.limit ?? concurrency;
+        const leases: JobLease<TaskJobPayload>[] = [];
+        for (const q of queuesToPoll) {
+          const remaining = maxLimit - leases.length;
+          if (remaining <= 0) break;
+          const batch = await queue.lease<TaskJobPayload>(sweep, q, {
+            workerId,
+            limit: remaining,
+            leaseMs,
+            ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
+          });
+          leases.push(...batch);
+        }
         const outcomes = await Promise.all(leases.map((lease) => runJob(sweep, lease)));
         // After leasing, which is when expired jobs on their last attempt are marked dead.
-        await failAbandoned(sweep, options.tenantId);
+        await failAbandoned(sweep, options.tenantId, options.role !== undefined ? queuesToPoll : servedQueues);
         return { leased: leases.length, outcomes };
       },
     };
@@ -449,21 +508,22 @@ export const workerPoolKit: KitDefinition = {
           if (changed.status !== 'queued' || typeof changed.taskId !== 'string') return;
           // Replays and simulations run where they were started (evals runs its shadow tasks itself).
           if ((ev.mode ?? 'live') !== 'live') return;
+          const task = await tasks().getTask(ctx, changed.taskId);
+          if (!task) return;
           const origin = originOf(ev);
-          const payload: TaskJobPayload = { taskId: changed.taskId, origin };
-          // One open job per task: a repeated delivery finds the job already queued; keep the latest
-          // waking origin so `finish` uses it if the task re-enqueues after an in-flight lease ends.
-          // A task requeued on a transient refusal (it carries a `haltCode`) never runs again at once.
+          const payload: TaskJobPayload = { taskId: task.id, origin };
+          // Consumer `kit:worker-pool` is shared across all workspaces on one DB: enqueue on the
+          // task's own role queue regardless of which roles this pool serves.
           const enq = await queue.enqueue(ctx, {
             tenantId: ev.tenantId,
-            queue: TASK_QUEUE,
-            key: changed.taskId,
+            queue: taskQueueForRole(task.workerRole),
+            key: task.id,
             payload,
             ...(changed.haltCode !== undefined ? { delayMs: retryAfterMs } : {}),
             maxAttempts,
           });
           if (enq.deduplicated) {
-            latestWakeOrigin.set(wakeKey(ev.tenantId, changed.taskId), origin);
+            latestWakeOrigin.set(wakeKey(ev.tenantId, task.id), origin);
           }
         },
       },

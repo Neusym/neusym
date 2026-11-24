@@ -72,6 +72,19 @@
         "type": "integer",
         "minimum": 0,
         "default": 300000
+      },
+      "allowedRoles": {
+        "description": "Worker roles whose per-role queues this pool leases. When empty, serves the default tasks queue only.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        }
+      },
+      "serveDefaultQueue": {
+        "description": "Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty).",
+        "type": "boolean"
       }
     }
   }
