@@ -264,6 +264,14 @@ export function matchesSimplePattern(relPath: string, pattern: string): boolean 
 
 export interface RunnerContractFixture {
   runner: RunnerEngine;
+  /**
+   * The Node.js program inside the runner's environment (contract review #27): the host's
+   * `process.execPath` for a process runner, `node` for a container image that has it. Default
+   * `process.execPath`, so a container engine can run the same suite.
+   */
+  nodeCommand?: string;
+  /** Container image the cases run in, for container-backed drivers. */
+  image?: string;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -284,7 +292,8 @@ export function buildRunnerContractCases(
         process.env.NSYM_TEST_HOST_SECRET = 'must-never-leak-into-sandbox';
         try {
           const res = await fixture.runner.exec({
-            command: process.execPath,
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
             args: [
               '-e',
               `const fs=require('fs');const s=fs.readFileSync('in.txt','utf8');fs.writeFileSync('out.txt',s.toUpperCase());console.log(JSON.stringify({host:process.env.NSYM_TEST_HOST_SECRET||null,allowed:process.env.ALLOWED_VAR||null}));`,
@@ -314,7 +323,8 @@ export function buildRunnerContractCases(
           await assert.rejects(
             () =>
               fixture.runner.exec({
-                command: process.execPath,
+                command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
                 args: ['-e', 'console.log(1)'],
                 files: { '../escape.txt': 'bad' },
               }),
@@ -322,7 +332,8 @@ export function buildRunnerContractCases(
           );
 
           const timed = await fixture.runner.exec({
-            command: process.execPath,
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
             args: ['-e', 'setTimeout(() => {}, 10000)'],
             timeoutMs: 120,
           });
@@ -338,7 +349,8 @@ export function buildRunnerContractCases(
         const fixture = await createFixture();
         try {
           const res = await fixture.runner.exec({
-            command: process.execPath,
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
             args: ['-e', "console.log(require('fs').readFileSync('probe.txt','utf8'))"],
             files: { 'sub/probe.txt': 'ok' },
             cwd: 'sub',
@@ -349,7 +361,8 @@ export function buildRunnerContractCases(
           await assert.rejects(
             () =>
               fixture.runner.exec({
-                command: process.execPath,
+                command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
                 args: ['-e', 'console.log(1)'],
                 cwd: '../escape',
               }),
@@ -359,7 +372,8 @@ export function buildRunnerContractCases(
           await assert.rejects(
             () =>
               fixture.runner.exec({
-                command: process.execPath,
+                command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
                 args: ['-e', 'console.log(1)'],
                 workspace: 'missing-ws',
               }),
@@ -369,12 +383,43 @@ export function buildRunnerContractCases(
           await assert.rejects(
             () =>
               fixture.runner.exec({
-                command: process.execPath,
+                command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
                 args: ['-e', 'console.log(1)'],
                 baseDir: '/tmp',
               }),
             /allowedMountRoots|mount root/i
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'contract review #27: bounds inline output at maxOutputBytes and says it did',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const res = await fixture.runner.exec({
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
+            args: ['-e', 'process.stdout.write("x".repeat(10000)); process.stderr.write("e".repeat(10000));'],
+            maxOutputBytes: 100,
+          });
+          assert.equal(res.exitCode, 0);
+          assert.equal(res.stdoutTruncated, true);
+          assert.equal(res.stderrTruncated, true);
+          assert.ok(Buffer.byteLength(res.stdout) <= 100, `stdout kept ${Buffer.byteLength(res.stdout)} bytes`);
+          assert.ok(Buffer.byteLength(res.stderr) <= 100, `stderr kept ${Buffer.byteLength(res.stderr)} bytes`);
+
+          const small = await fixture.runner.exec({
+            command: fixture.nodeCommand ?? process.execPath,
+            ...(fixture.image !== undefined ? { image: fixture.image } : {}),
+            args: ['-e', 'process.stdout.write("short")'],
+            maxOutputBytes: 100,
+          });
+          assert.equal(small.stdout, 'short');
+          assert.equal(small.stdoutTruncated, false);
         } finally {
           await fixture.cleanup?.();
         }
