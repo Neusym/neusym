@@ -238,5 +238,43 @@ export function buildApprovalsContractCases(
         }
       },
     },
+    {
+      name: 'contract review #24: a decision is final, its tenant\'s own, and a bound approval needs the current target state',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          const code = (c: string) => (err: unknown) => (err as { code?: unknown }).code === c;
+          const free = await fixture.approvals.requestApproval(fixture.requesterCtx, {
+            toolName: 'crm.close_deal',
+            args: { deal: 'd-1' },
+          });
+          // Another tenant can neither see nor decide it.
+          assert.equal(await fixture.approvals.getApproval(fixture.otherTenantCtx, free.id), undefined);
+          await assert.rejects(() =>
+            fixture.approvals.decideApproval(fixture.otherTenantCtx, free.id, { decision: 'approved' })
+          );
+          assert.equal((await fixture.approvals.getApproval(fixture.approverCtx, free.id))?.status, 'pending');
+
+          // Once decided, it cannot be decided again, either way.
+          await fixture.approvals.decideApproval(fixture.approverCtx, free.id, { decision: 'rejected', reason: 'no' });
+          await assert.rejects(
+            () => fixture.approvals.decideApproval(fixture.approverCtx, free.id, { decision: 'approved' }),
+            code('APPROVAL_NOT_PENDING')
+          );
+          assert.equal((await fixture.approvals.getApproval(fixture.approverCtx, free.id))?.status, 'rejected');
+
+          // An approval bound to a target state is never approved without that state being presented.
+          const bound = await fixture.approvals.requestApproval(fixture.requesterCtx, {
+            toolName: 'bank.send_payment',
+            args: { to: 'vendor-9', amount: 50 },
+            targetStateHash: 'state-v7',
+          });
+          await assert.rejects(() => fixture.approvals.decideApproval(fixture.approverCtx, bound.id, { decision: 'approved' }));
+          assert.notEqual((await fixture.approvals.getApproval(fixture.approverCtx, bound.id))?.status, 'approved');
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
   ];
 }
