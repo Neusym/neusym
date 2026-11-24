@@ -39,4 +39,10 @@ describe('@nsym/contract-retrieval Z11 (review #19)', () => {
     );
     assert.deepEqual(missing(planWith([], [])), ['scope.revoked']);
   });
+
+  it('contract review #16: requires memory.changed when memory@1 is bound, and accepts a wildcard listener', () => {
+    assert.deepEqual(missing(planWith(['scope.revoked'], ['memory@1'])), ['memory.changed']);
+    assert.deepEqual(missing(planWith(['scope.revoked', 'memory.changed'], ['memory@1'])), []);
+    assert.deepEqual(missing(planWith(['*'], ['ingestion@1', 'lineage@1', 'memory@1'])), []);
+  });
 });

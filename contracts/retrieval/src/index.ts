@@ -22,7 +22,7 @@ const EVENT_SCOPE_REVOKED = 'scope.revoked';
 export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
   id: 'Z11',
   description:
-    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 engine with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated when ingestion@1 / lineage@1 are bound).',
+    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 engine with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated / memory.changed when ingestion@1 / lineage@1 / memory@1 are bound).',
   check(plan) {
     const provider = plan.portProviders.get(RETRIEVAL_PORT);
     if (!provider) return [];
@@ -62,10 +62,14 @@ export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
         [EVENT_SCOPE_REVOKED, 'revoked access purges cached hits', undefined],
         ['source.changed', 'changed or deleted sources purge cached hits', 'ingestion@1'],
         ['derived.invalidated', 'invalidated derivations purge cached hits', 'lineage@1'],
+        // contract review #16: a verified, invalidated or replaced memory claim must leave the cache.
+        ['memory.changed', 'changed or invalidated memory claims purge cached hits', 'memory@1'],
       ];
+      // A wildcard listener hears every event (contract review #16: it was refused three times).
+      const listensToAll = retrievalKit.events.listens.includes('*');
       for (const [event, why, whenBound] of required) {
         if (whenBound !== undefined && !plan.portProviders.has(whenBound)) continue;
-        if (retrievalKit.events.listens.includes(event)) continue;
+        if (listensToAll || retrievalKit.events.listens.includes(event)) continue;
         diags.push({
           rule: 'Z11',
           severity: 'error',
