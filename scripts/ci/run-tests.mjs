@@ -30,4 +30,14 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-execFileSync(process.execPath, ['--test', ...files], { stdio: 'inherit' });
+const failOnSkip = process.argv.includes('--fail-on-skip') || process.env.NSYM_FAIL_ON_SKIP === '1';
+const env = failOnSkip
+  ? {
+      ...process.env,
+      NSYM_FAIL_ON_SKIP: '1',
+      NSYM_REQUIRE_POSTGRES: '1',
+      NSYM_REQUIRE_DOCKER: '1',
+    }
+  : process.env;
+
+execFileSync(process.execPath, ['--test', ...files], { stdio: 'inherit', env });
