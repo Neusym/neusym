@@ -47,8 +47,9 @@ describe('@nsym/kit-ingestion (standalone isolation)', () => {
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+    const otherTenantCtx = h.kernel.createContext({ tenantId: 'tenant-b' });
     const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-    return { ingestion, ctx, cleanup: () => h.stop() };
+    return { ingestion, ctx, otherTenantCtx, cleanup: () => h.stop() };
   })) {
     it(tc.name, async () => {
       await tc.run();

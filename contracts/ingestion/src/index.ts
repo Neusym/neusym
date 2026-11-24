@@ -95,6 +95,8 @@ export interface IngestionPort {
 export interface IngestionContractFixture {
   ingestion: IngestionPort;
   ctx: RuntimeContext;
+  /** A context of another tenant. */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -162,6 +164,47 @@ export function buildIngestionContractCases(
           assert.equal((await ingestion.getSource(ctx, first.doc.id))?.status, 'deleted');
           assert.equal((await ingestion.listSources(ctx)).length, 0);
           assert.equal((await ingestion.listSources(ctx, { includeDeleted: true })).length, 1);
+        }),
+    },
+    {
+      name: "another tenant can neither read nor delete a tenant's source, and the same externalId there is its own",
+      run: () =>
+        withFixture(async ({ ingestion, ctx, otherTenantCtx }) => {
+          const input = {
+            externalId: 'handbook:deploy',
+            title: 'Deployment Guide',
+            content: 'Deploy safely with canary rollouts and health checks.',
+          };
+          const own = await ingestion.ingestSource(ctx, input);
+          const chunkCount = (await ingestion.listChunks(ctx, own.doc.id)).length;
+          assert.ok(chunkCount >= 1);
+
+          // Reads: the source does not exist for the other tenant, by id, externalId or listing.
+          assert.equal(await ingestion.getSource(otherTenantCtx, own.doc.id), undefined);
+          assert.equal(await ingestion.getSourceByExternalId(otherTenantCtx, 'handbook:deploy'), undefined);
+          assert.deepEqual(await ingestion.listSources(otherTenantCtx, { includeDeleted: true }), []);
+          assert.deepEqual(await ingestion.listChunks(otherTenantCtx, own.doc.id), []);
+
+          // Writes: deleting it by id from the other tenant removes nothing.
+          const del = await ingestion.deleteSource(otherTenantCtx, own.doc.id).catch(() => undefined);
+          assert.notEqual(del?.deleted, true);
+          assert.equal((await ingestion.getSource(ctx, own.doc.id))?.status, 'active');
+          assert.equal((await ingestion.listChunks(ctx, own.doc.id)).length, chunkCount);
+
+          // The same externalId and content in the other tenant is a new source there, not a repeat
+          // of this one, and changing it leaves this one as it was.
+          const theirs = await ingestion.ingestSource(otherTenantCtx, input);
+          assert.equal(theirs.changed, true);
+          assert.equal(theirs.doc.version, 1);
+          assert.equal(theirs.doc.tenantId, otherTenantCtx.tenantId);
+          assert.ok(theirs.chunks.every((c) => c.tenantId === otherTenantCtx.tenantId));
+          const updated = await ingestion.ingestSource(otherTenantCtx, { ...input, content: 'Skip the canary entirely.' });
+          assert.equal(updated.doc.version, 2);
+          const after = await ingestion.getSource(ctx, own.doc.id);
+          assert.equal(after?.version, 1);
+          assert.equal(after?.contentHash, own.doc.contentHash);
+          assert.equal(after?.tenantId, ctx.tenantId);
+          assert.equal((await ingestion.getSourceByExternalId(ctx, 'handbook:deploy'))?.id, own.doc.id);
         }),
     },
   ];

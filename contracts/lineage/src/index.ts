@@ -73,6 +73,8 @@ export interface LineagePort {
 export interface LineageContractFixture {
   lineage: LineagePort;
   ctx: RuntimeContext;
+  /** A context of another tenant. */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -137,6 +139,36 @@ export function buildLineageContractCases(
           });
           assert.equal(allAfter.length, 2);
           assert.ok(allAfter.every((e) => e.status === 'invalidated'));
+        }),
+    },
+    {
+      name: "another tenant neither sees nor invalidates a tenant's lineage, even under the same source id",
+      run: () =>
+        withFixture(async ({ lineage, ctx, otherTenantCtx }) => {
+          await lineage.recordEdge(ctx, { sourceId: 'src-1', derivedId: 'claim-1', derivedKind: 'memory_claim' });
+          await lineage.recordEdge(ctx, { sourceId: 'claim-1', derivedId: 'summary-1', derivedKind: 'summary' });
+          const all = { transitive: true, includeInvalidated: true } as const;
+
+          assert.deepEqual(await lineage.listDownstream(otherTenantCtx, 'src-1', all), []);
+          assert.deepEqual(await lineage.listUpstream(otherTenantCtx, 'summary-1', { includeInvalidated: true }), []);
+          // Invalidating the same source id from the other tenant reaches none of this tenant's edges.
+          assert.deepEqual((await lineage.invalidateFromSource(otherTenantCtx, 'src-1', 'source_updated')).derivedIds, []);
+          assert.equal((await lineage.listDownstream(ctx, 'src-1', { transitive: true })).length, 2);
+
+          // Each tenant's edges under one source id are its own to list and to invalidate.
+          const theirs = await lineage.recordEdge(otherTenantCtx, {
+            sourceId: 'src-1',
+            derivedId: 'claim-b',
+            derivedKind: 'memory_claim',
+          });
+          assert.equal(theirs.tenantId, otherTenantCtx.tenantId);
+          const own = await lineage.invalidateFromSource(ctx, 'src-1', 'source_updated');
+          assert.deepEqual([...own.derivedIds].sort(), ['claim-1', 'summary-1']);
+          assert.deepEqual(
+            (await lineage.listDownstream(otherTenantCtx, 'src-1', { transitive: true })).map((e) => e.derivedId),
+            ['claim-b']
+          );
+          assert.ok((await lineage.listDownstream(ctx, 'src-1', all)).every((e) => e.tenantId === ctx.tenantId));
         }),
     },
   ];
