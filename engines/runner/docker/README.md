@@ -10,7 +10,8 @@ Persistent sessions keep a work folder per session under `sessionRootDir` and bi
 A session's containers have no network. The relay socket is their one way out: a Unix socket on
 the host (a proxy, such as one that forwards the agent's model API calls) that
 `openSession({ relaySocketPath })` bind-mounts read-only into every container of the session at
-`/run/nsym-relay/proxy.sock` (`RUNNER_RELAY_SOCKET_TARGET`).
+`/run/nsym-relay/proxy.sock` (`RUNNER_RELAY_SOCKET_TARGET`). The `cli-executor` kit passes its
+`relaySocketPath` config here.
 
 What the driver checks when the session opens:
 
