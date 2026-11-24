@@ -157,16 +157,29 @@ export class MemoryStore implements StoreEngine {
     const targetKey = encodeIndexKey(filter.values);
     const matches: StoredDoc<T>[] = [];
 
+    const order = filter.order ?? 'asc';
+    if (order !== 'asc' && order !== 'desc') {
+      throw new Error(`Query order must be "asc" or "desc", got ${String(order)}.`);
+    }
+    const afterId = filter.afterId;
+    if (afterId !== undefined && typeof afterId !== 'string') {
+      throw new Error('Query afterId must be a string.');
+    }
+
     for (const doc of this.docs.values()) {
       if (doc.tenantId !== tenantId || doc.collection !== collection) continue;
+      if (afterId !== undefined && (order === 'asc' ? doc.id <= afterId : doc.id >= afterId)) continue;
       const actualKey = encodeIndexKey(idxSpec.fields.map((f) => readFieldPath(doc.data, f)));
       if (actualKey === targetKey) {
         matches.push(structuredClone(doc) as StoredDoc<T>);
       }
     }
 
-    // Contract: ordered by document id ascending, limit applied after ordering.
-    matches.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    // Contract: ordered by document id (asc or desc), keyset filtered, limit applied after ordering.
+    matches.sort((a, b) => {
+      const cmp = a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      return order === 'desc' ? -cmp : cmp;
+    });
     return filter.limit !== undefined ? matches.slice(0, filter.limit) : matches;
   }
 
