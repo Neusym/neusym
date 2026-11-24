@@ -37,7 +37,8 @@
       "point": "context.build",
       "kind": "collect",
       "stage": "goal-summary",
-      "phase": "goal"
+      "phase": "goal",
+      "optional": true
     }
   ],
   "events": {
