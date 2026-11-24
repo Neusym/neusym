@@ -129,7 +129,22 @@
                         "type": "string",
                         "minLength": 1
                       },
+                      "actorId": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "actorIn": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      },
                       "promptIncludes": {
+                        "type": "string",
+                        "minLength": 1
+                      },
+                      "promptExcludes": {
                         "type": "string",
                         "minLength": 1
                       },
@@ -155,10 +170,41 @@
                           "type": "number"
                         }
                       },
+                      "argGte": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
                       "argLt": {
                         "type": "object",
                         "additionalProperties": {
                           "type": "number"
+                        }
+                      },
+                      "argLte": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "number"
+                        }
+                      },
+                      "argIn": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "array"
+                        }
+                      },
+                      "argNotIn": {
+                        "type": "object",
+                        "additionalProperties": {
+                          "type": "array"
+                        }
+                      },
+                      "argMissing": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1
                         }
                       },
                       "outputIncludes": {
@@ -172,6 +218,24 @@
                       "minEvidenceIds": {
                         "type": "integer",
                         "minimum": 0
+                      },
+                      "all": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "any": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "additionalProperties": true
+                        }
+                      },
+                      "not": {
+                        "type": "object",
+                        "additionalProperties": true
                       }
                     }
                   }

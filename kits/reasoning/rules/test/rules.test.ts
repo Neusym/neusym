@@ -196,4 +196,162 @@ describe('@nsym/kit-rules (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('supports dotted arg paths, set/range/missing checks, actor matching, and all/any/not combinators', async () => {
+    const h = await bootKitInIsolation(rulesKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: {
+        tables: [
+          {
+            id: 'legal-policy',
+            domain: 'law',
+            rules: [
+              {
+                id: 'require-counterparty',
+                point: POINT_ACTION_AUTHORIZE,
+                decision: 'deny',
+                code: 'RULE_MISSING_COUNTERPARTY',
+                reason: 'Contract filings must include contract.counterpartyId.',
+                when: {
+                  toolName: 'legal.file_contract',
+                  argMissing: ['contract.counterpartyId'],
+                },
+              },
+              {
+                id: 'restricted-jurisdiction-or-value',
+                point: POINT_ACTION_AUTHORIZE,
+                decision: 'require_approval',
+                code: 'RULE_PARTNER_SIGN_OFF',
+                reason: 'Non-standard jurisdiction or value >= 50000 needs partner approval.',
+                when: {
+                  toolName: 'legal.file_contract',
+                  not: { actorIn: ['managing-partner'] },
+                  any: [
+                    { argGte: { 'contract.valueUsd': 50000 } },
+                    { argNotIn: { 'contract.jurisdiction': ['US-DE', 'US-NY', 'UK'] } },
+                  ],
+                },
+              },
+              {
+                id: 'require-disclaimer-prompt',
+                point: POINT_TRIGGER_ADMIT,
+                decision: 'deny',
+                code: 'RULE_MISSING_MATTER',
+                reason: 'Legal intake prompt must cite a matter id.',
+                when: {
+                  promptExcludes: 'matter:',
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    try {
+      const associateCtx = h.kernel.createContext({ tenantId: 'firm-1', actorId: 'associate-1' });
+      const partnerCtx = h.kernel.createContext({ tenantId: 'firm-1', actorId: 'managing-partner' });
+
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_TRIGGER_ADMIT, associateCtx, {
+            source: 'cli',
+            eventId: 'e1',
+            declaredTenantId: 'firm-1',
+            prompt: 'Draft an NDA',
+          })
+        ).code,
+        'RULE_MISSING_MATTER'
+      );
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_TRIGGER_ADMIT, associateCtx, {
+            source: 'cli',
+            eventId: 'e2',
+            declaredTenantId: 'firm-1',
+            prompt: 'Matter: M-42 draft an NDA',
+          })
+        ).decision,
+        'allow'
+      );
+
+      // Missing nested counterpartyId -> deny
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, associateCtx, {
+            toolName: 'legal.file_contract',
+            effect: 'read',
+            args: { contract: { jurisdiction: 'US-DE', valueUsd: 10000 } },
+          })
+        ).code,
+        'RULE_MISSING_COUNTERPARTY'
+      );
+
+      // High value by associate -> require_approval
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, associateCtx, {
+            toolName: 'legal.file_contract',
+            effect: 'read',
+            args: { contract: { counterpartyId: 'cp-1', jurisdiction: 'US-DE', valueUsd: 50000 } },
+          })
+        ).code,
+        'RULE_PARTNER_SIGN_OFF'
+      );
+
+      // Non-standard jurisdiction by associate -> require_approval
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, associateCtx, {
+            toolName: 'legal.file_contract',
+            effect: 'read',
+            args: { contract: { counterpartyId: 'cp-1', jurisdiction: 'CH-ZH', valueUsd: 1000 } },
+          })
+        ).code,
+        'RULE_PARTNER_SIGN_OFF'
+      );
+
+      // Managing partner bypasses the partner sign-off rule via `not: { actorIn: ['managing-partner'] }`
+      assert.equal(
+        (
+          await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, partnerCtx, {
+            toolName: 'legal.file_contract',
+            effect: 'read',
+            args: { contract: { counterpartyId: 'cp-1', jurisdiction: 'CH-ZH', valueUsd: 100000 } },
+          })
+        ).decision,
+        'allow'
+      );
+    } finally {
+      await h.stop();
+    }
+
+    // Unknown nested condition key fails fast at boot
+    await assert.rejects(
+      () =>
+        bootKitInIsolation(rulesKit, {
+          level: 'review',
+          engineDefinitions: engines(),
+          kitConfig: {
+            tables: [
+              {
+                id: 'bad',
+                domain: 'law',
+                rules: [
+                  {
+                    id: 'bad-nested',
+                    point: POINT_ACTION_AUTHORIZE,
+                    decision: 'deny',
+                    code: 'BAD',
+                    reason: 'Bad nested key',
+                    when: { any: [{ unknownKey: true }] },
+                  },
+                ],
+              },
+            ],
+          },
+        }),
+      /unknown rule condition key/i
+    );
+  });
 });
