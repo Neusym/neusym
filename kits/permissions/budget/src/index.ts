@@ -714,7 +714,7 @@ export const budgetKit: KitDefinition = {
           // A model the engine knows no price for is recorded at $0, so maxCostUsd would never stop
           // it. The step is refused rather than left under a cap that cannot trip; configuring the
           // model's price on the engine binding lets it run.
-          if (swept.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
+          if (!input?.skipReservation && swept.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
             return {
               decision: 'deny',
               code: 'BUDGET_COST_UNPRICED',
@@ -724,11 +724,13 @@ export const budgetKit: KitDefinition = {
 
           // §7 #13: the step's model call reserves what it may spend, in the same write as the step, so
           // runs sharing the scope never ask for the same tokens or money: its estimated input, an
-          // output cap, and their cost when the model's prices are known. A reservation never freed
-          // (a crashed call) lapses after `tokenReservationTtlSeconds`, and the run's own earlier one
-          // is replaced.
+          // output cap, and their cost when the model's prices are known. When `skipReservation` is
+          // true (no model call, or delegated proxy billing), drop the run's own earlier reservation
+          // and count only the step.
           let reservations = swept.reservations;
-          if (ctx.runId !== undefined) {
+          if (input?.skipReservation === true) {
+            reservations = withoutReservation(swept.reservations, ctx.runId);
+          } else if (ctx.runId !== undefined) {
             const live = Object.fromEntries(
               Object.entries(swept.reservations ?? {}).filter(
                 ([runId, r]) => runId !== ctx.runId && nowMs - r.reservedAtMs < reservationTtlMs
@@ -905,6 +907,8 @@ export const budgetKit: KitDefinition = {
         [EVENT_MODEL_CALLED]: async (ev, ctx) => {
           if ((ev.mode ?? 'live') !== 'live') return;
           const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
+          // External proxy billing: the proxy charged and settled the call directly.
+          if (p.billingDelegated === true) return;
           // Failed calls that spent zero tokens and zero cost do not mutate the ledger.
           if (p.status === 'error' && (p.inputTokens ?? 0) === 0 && (p.outputTokens ?? 0) === 0 && (p.costUsd ?? 0) === 0) {
             return;

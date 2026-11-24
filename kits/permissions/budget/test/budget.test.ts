@@ -651,7 +651,7 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     await h.stop();
   });
 
-  it('handles attempt reservations, expiry to uncertain, settlement overrun/dedupe, and kill-switch hiding', async () => {
+  it('handles attempt reservations, expiry to uncertain, settlement overrun/dedupe, skipReservation, billingDelegated, and kill-switch hiding', async () => {
     const clock = new FakeClock(1_767_225_600_000);
     const runs = new Map<string, RunRecord>();
     const tasksStub = {
@@ -787,6 +787,47 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
     assert.equal(settled2?.usedTokens, 950);
     assert.ok(Math.abs((settled2?.usedCostUsd ?? 0) - 0.95) < 1e-9);
     assert.equal(settled2?.attemptReservations, undefined);
+
+    // skipReservation increments usedSteps without reserving tokens (and drops any prior run reservation)
+    await budget.setScopeBudget(ctx, 'scope-skip', { maxSteps: 5, maxTokens: 500, maxCostUsd: 1.0 });
+    const skipStep = await h.kernel.runGuards(POINT_HARNESS_STEP, ctx, {
+      taskId: 'task-1',
+      scopeId: 'scope-skip',
+      step: 0,
+      estimatedInputTokens: 200,
+      skipReservation: true,
+    });
+    assert.equal(skipStep.decision, 'allow');
+    const skipLedger = await budget.getScopeBudget(ctx, 'scope-skip');
+    assert.equal(skipLedger?.usedSteps, 1);
+    assert.equal(skipLedger?.reservations, undefined);
+
+    // model.called with billingDelegated leaves ledger untouched
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_MODEL_CALLED,
+          source: 'harness',
+          traceId: ctx.traceId,
+          payload: {
+            taskId: 'task-1',
+            runId: 'run-1',
+            scopeId: 'scope-skip',
+            modelId: 'm1',
+            inputTokens: 120,
+            outputTokens: 80,
+            costUsd: 0.4,
+            usageKey: 'delegated-1',
+            billingDelegated: true,
+          },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const afterDelegated = await budget.getScopeBudget(ctx, 'scope-skip');
+    assert.equal(afterDelegated?.usedTokens, 0);
+    assert.equal(afterDelegated?.usedCostUsd, 0);
 
     await h.stop();
   });
