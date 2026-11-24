@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {
+  candidateMemoryReach,
   checkNoMemoryInGuards,
   type CompositionDiagnostic,
   type CompositionRule,
@@ -15,8 +16,8 @@ const RETRIEVAL_PORT = 'retrieval@1';
 
 /**
  * Z13 — The policy@1 provider must never read candidate memory or retrieval hits when deciding
- * access/action authorization (`allowCandidateClaims` cannot be enabled and `memory@1`/`retrieval@1`
- * cannot appear in its requires/optional).
+ * access/action authorization: `allowCandidateClaims` cannot be enabled, and it cannot reach
+ * `memory@1` or `retrieval@1`, directly or through the providers of the ports it depends on.
  */
 export const Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS: CompositionRule = {
   id: 'Z13',
@@ -38,20 +39,15 @@ export const Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS: CompositionRule = {
           message: `Policy kit "${kit.id}" cannot enable allowCandidateClaims=true (Z13).`,
         });
       }
-      if (kit.requires.includes(MEMORY_PORT) || kit.optional.includes(MEMORY_PORT)) {
+      // contract review #16: directly or through any provider in between (or one that also
+      // provides a candidate-memory port), the way Z14 walks a guard's dependencies.
+      for (const [port, via] of candidateMemoryReach(plan, kit)) {
+        if (port !== MEMORY_PORT && port !== RETRIEVAL_PORT) continue;
         diags.push({
           rule: 'Z13',
           severity: 'error',
           subject: kit.id,
-          message: `Policy kit "${kit.id}" cannot depend on "${MEMORY_PORT}" (Z13).`,
-        });
-      }
-      if (kit.requires.includes(RETRIEVAL_PORT) || kit.optional.includes(RETRIEVAL_PORT)) {
-        diags.push({
-          rule: 'Z13',
-          severity: 'error',
-          subject: kit.id,
-          message: `Policy kit "${kit.id}" cannot depend on "${RETRIEVAL_PORT}" (Z13).`,
+          message: `Policy kit "${kit.id}" cannot depend on "${port}" (${via}) (Z13).`,
         });
       }
     }
