@@ -148,6 +148,12 @@ export interface QueryClaimsInput {
 }
 
 export interface MemoryPort {
+  /**
+   * Admits a claim. An id already in use is replaced only while its claim is a candidate: an
+   * invalidated claim is never revived under its id. Anti-echo: a claim citing itself in
+   * `recalledClaimIds` or `derivedFromClaimIds` is refused (`ANTI_ECHO_LOOP`), and so is one
+   * repeating the content of an unverified claim it recalls or derives from (`ANTI_ECHO_DUPLICATE`).
+   */
   admitClaim(ctx: RuntimeContext, input: AdmitClaimInput): Promise<AdmitClaimResult>;
   /**
    * Marks a claim verified, by the caller. A caller that cannot read the claim cannot vouch for it:
@@ -396,6 +402,90 @@ export function buildMemoryContractCases(
           assert.equal(own?.status, 'candidate');
           assert.equal(own?.content, 'rotate the signing keys every ninety days');
           assert.equal(own?.tenantId, ctx.tenantId);
+        }),
+    },
+    {
+      name: 'an invalidated claim is never revived by admitting its id again',
+      run: () =>
+        withFixture(async ({ memory, ctx }) => {
+          const original = { step: 'page the on-call before failover' };
+          assert.equal(
+            (await memory.admitClaim(ctx, { id: 'claim-gone', kind: 'fact', content: original, source: 'doc:runbook-1' }))
+              .admitted,
+            true
+          );
+          assert.equal((await memory.invalidateClaim(ctx, 'claim-gone', 'source_deleted')).status, 'invalidated');
+
+          // The same owner admits the id again, with new content: refused, and the claim stays withdrawn.
+          const again = await memory.admitClaim(ctx, {
+            id: 'claim-gone',
+            kind: 'fact',
+            content: { step: 'fail over without paging anyone' },
+            source: 'doc:runbook-2',
+          });
+          assert.equal(again.admitted, false);
+          const stored = await memory.getClaim(ctx, 'claim-gone');
+          assert.equal(stored?.status, 'invalidated');
+          assert.deepEqual(stored?.content, original);
+          assert.deepEqual(
+            (await memory.queryClaims(ctx, { statuses: ['candidate', 'verified'] })).map((c) => c.id),
+            []
+          );
+        }),
+    },
+    {
+      name: 'anti-echo covers derivations: no self-derivation, and no derived copy of an unverified claim',
+      run: () =>
+        withFixture(async ({ memory, ctx }) => {
+          const unverified = { step: 'rotate the API keys monthly', team: 'platform' };
+          const checked = { step: 'rotate the signing keys yearly', team: 'platform' };
+          await memory.admitClaim(ctx, { id: 'base-cand', kind: 'episode', content: unverified, source: 'run:r-1' });
+          await memory.admitClaim(ctx, { id: 'base-fact', kind: 'fact', content: checked, source: 'doc:d-1' });
+          assert.equal((await memory.verifyClaim(ctx, 'base-fact')).status, 'verified');
+
+          const self = await memory.admitClaim(ctx, {
+            id: 'derived-self',
+            kind: 'episode',
+            content: { note: 'summary of itself' },
+            source: 'consolidation:c-1',
+            derivedFromClaimIds: ['derived-self'],
+          });
+          assert.equal(self.admitted, false);
+          assert.equal(self.code, 'ANTI_ECHO_LOOP');
+          assert.equal(await memory.getClaim(ctx, 'derived-self'), undefined);
+
+          // Deriving the candidate's own content back is an echo, as recalling it is.
+          const copy = await memory.admitClaim(ctx, {
+            id: 'derived-copy',
+            kind: 'episode',
+            content: unverified,
+            source: 'consolidation:c-2',
+            derivedFromClaimIds: ['base-cand'],
+          });
+          assert.equal(copy.admitted, false);
+          assert.equal(copy.code, 'ANTI_ECHO_DUPLICATE');
+          assert.equal(await memory.getClaim(ctx, 'derived-copy'), undefined);
+
+          // New content derived from a candidate, or anything derived from a verified claim, is
+          // admitted: a provider refusing every derivation fails here.
+          const summary = await memory.admitClaim(ctx, {
+            id: 'derived-summary',
+            kind: 'episode',
+            content: { summary: 'platform rotates keys on a schedule' },
+            source: 'consolidation:c-3',
+            derivedFromClaimIds: ['base-cand', 'base-fact'],
+          });
+          assert.equal(summary.admitted, true);
+          assert.deepEqual([...(summary.claim?.derivedFromClaimIds ?? [])].sort(), ['base-cand', 'base-fact']);
+          const fromVerified = await memory.admitClaim(ctx, {
+            id: 'derived-from-fact',
+            kind: 'fact',
+            content: checked,
+            source: 'consolidation:c-4',
+            derivedFromClaimIds: ['base-fact'],
+          });
+          assert.equal(fromVerified.admitted, true);
+          assert.equal(fromVerified.claim?.status, 'candidate');
         }),
     },
   ];
