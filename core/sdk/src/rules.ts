@@ -73,7 +73,10 @@ export interface PortContract {
 
 /** What a kit calls an engine port with `tenantBinding` as: every method takes the caller's context first. */
 export type KitEnginePort<T> = {
-  readonly [K in keyof T]: T[K] extends (...args: infer A) => infer R ? (ctx: RuntimeContext, ...args: A) => R : T[K];
+  // An optional engine method stays optional, and is context-first too when present.
+  readonly [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => infer R
+    ? (ctx: RuntimeContext, ...args: A) => R
+    : T[K];
 };
 
 export interface ExtensionPointContract {
