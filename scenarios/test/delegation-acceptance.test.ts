@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
 import {
+  DELEGATION_AWAIT_TOOL,
   DELEGATION_DELEGATE_TOOL,
   DELEGATION_PORT,
   DELEGATION_SIGNAL_KIND,
+  DELEGATION_START_TOOL,
   DISPUTE_SIGNAL_KIND,
   type DelegationPort,
   type DisputeRecord,
@@ -222,7 +224,7 @@ describe('Delegation, shared scope budgets & named-arbiter disputes (M6 · v5-07
     // Parent task has NO goalId: sub-tasks inherit parent.id as their shared scopeId
     const parent = await tasks.createTask(ctx, { prompt: 'Coordinated sub-tasks under one budget' });
     assert.equal(parent.goalId, undefined);
-    await budget.setScopeBudget(ctx, parent.id, { maxTokens: 400, maxSteps: 3 });
+    await budget.setScopeBudget(ctx, parent.id, { maxTokens: 600, maxSteps: 3 });
 
     const sub1 = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'First bounded sub-task', assignee: 'agent-a' });
     const sub2 = await delegation.spawn(ctx, { parentTaskId: parent.id, prompt: 'Second bounded sub-task', assignee: 'agent-b' });
@@ -233,8 +235,8 @@ describe('Delegation, shared scope budgets & named-arbiter disputes (M6 · v5-07
     assert.equal(sub2.childTask.scopeId, parent.id);
 
     // Run only sub1 directly first while sub2 stays queued: its call reads more than the harness
-    // estimated (an estimate is not exact), so it spends 420 > 400 maxTokens
-    model.enqueue({ text: 'sub1 finished', usage: { inputTokens: 300, outputTokens: 120, costUsd: 0.001 } });
+    // estimated (an estimate is not exact), so it spends 620 > 600 maxTokens
+    model.enqueue({ text: 'sub1 finished', usage: { inputTokens: 480, outputTokens: 140, costUsd: 0.001 } });
     const sub1Result = await tasks.runTask(ctx, sub1.childTask.id);
     assert.equal(sub1Result.status, 'completed');
 
@@ -412,5 +414,90 @@ describe('Delegation, shared scope budgets & named-arbiter disputes (M6 · v5-07
     assert.equal(taintedRecords[0]!.childTainted, true);
     assert.equal(DELEGATION_SIGNAL_KIND, 'delegation');
     await h.stop();
+  });
+
+  it('completes three sequential rounds of delegation.start + delegation.await through worker-pool without exceeding event depth', async () => {
+    const { h, tasks, workers, delegation, model } = await bootDelegationWorkspace();
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-owner' });
+
+    let parentId = '';
+    let parentTurn = 0;
+    let lastDelegationId = '';
+
+    // Enqueue plenty of dynamic turns to handle parent (3x start + 3x await + 1 final = 7 turns) and 3 children (3 turns).
+    for (let i = 0; i < 16; i++) {
+      model.enqueue(async (req, turnCtx) => {
+        if (turnCtx.taskId !== parentId) {
+          return {
+            modelId: 'scripted-v1',
+            text: `child-result-for-${turnCtx.taskId}`,
+            toolCalls: [],
+            usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+            finishReason: 'stop',
+          };
+        }
+        const lastMsg = req.messages.at(-1);
+        if (lastMsg?.role === 'tool') {
+          const parsed = JSON.parse(lastMsg.content) as { data?: { delegationId?: string } };
+          if (parsed.data?.delegationId) {
+            lastDelegationId = parsed.data.delegationId;
+          }
+        }
+        parentTurn++;
+        // Turns 1,3,5 -> start; Turns 2,4,6 -> await; Turn 7 -> final answer
+        if (parentTurn === 1 || parentTurn === 3 || parentTurn === 5) {
+          const round = (parentTurn + 1) / 2;
+          return {
+            modelId: 'scripted-v1',
+            toolCalls: [
+              {
+                id: `start-r${round}`,
+                toolName: DELEGATION_START_TOOL,
+                args: { prompt: `Round ${round} work`, batchKey: `round-${round}` },
+              },
+            ],
+            usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+            finishReason: 'tool_calls',
+          };
+        }
+        if (parentTurn === 2 || parentTurn === 4 || parentTurn === 6) {
+          const round = parentTurn / 2;
+          return {
+            modelId: 'scripted-v1',
+            toolCalls: [
+              {
+                id: `await-r${round}`,
+                toolName: DELEGATION_AWAIT_TOOL,
+                args: { delegationIds: [lastDelegationId], mode: 'all' },
+              },
+            ],
+            usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+            finishReason: 'tool_calls',
+          };
+        }
+        return {
+          modelId: 'scripted-v1',
+          text: 'All three sequential delegation rounds completed.',
+          toolCalls: [],
+          usage: { inputTokens: 10, outputTokens: 10, costUsd: 0 },
+          finishReason: 'stop',
+        };
+      });
+    }
+
+    try {
+      const parent = await tasks.createTask(ctx, { prompt: 'Run 3 sequential delegation rounds' });
+      parentId = parent.id;
+      await workUntilSettled(h.kernel, workers, 't1', 40);
+
+      const finalParent = (await tasks.getTask(ctx, parent.id))!;
+      assert.equal(finalParent.status, 'completed');
+      assert.equal(finalParent.output, 'All three sequential delegation rounds completed.');
+      const allDels = await delegation.listForParent(ctx, parent.id);
+      assert.equal(allDels.length, 3);
+      assert.ok(allDels.every((d) => d.status === 'completed'));
+    } finally {
+      await h.stop();
+    }
   });
 });
