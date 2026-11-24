@@ -47,6 +47,107 @@
         "type": "object"
       }
     },
+    "domain": {
+      "description": "Declarative domain assets resolved from YAML/JSON/Markdown files or inline definitions before boot.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ontologyFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "ontology": {
+          "type": "object"
+        },
+        "ruleFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "rules": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "skillFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "skills": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "triggerFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "triggers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "seeds": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "agentDefFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "agentDefs": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "defectDefinitionFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "defectDefinitions": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "policyRuleFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "policyRules": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "bindingOverrides": {
       "type": "object"
     },
