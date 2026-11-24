@@ -134,6 +134,11 @@ export interface RunnerOpenSessionRequest {
   /** A host Unix socket, mounted read-only in the guest at `RUNNER_RELAY_SOCKET_TARGET`. */
   readonly relaySocketPath?: string;
   readonly ttlMs?: number;
+  /** Optional run/task identity metadata supplied by an executor for host-side per-session relay binding. */
+  readonly runId?: string;
+  readonly taskId?: string;
+  readonly budgetScopeId?: string;
+  readonly traceId?: string;
 }
 
 export interface RunnerSessionHandle {
