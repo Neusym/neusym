@@ -4,7 +4,13 @@ import {
   type ArtifactRecord,
   type ArtifactsPort,
 } from '@nsym/contract-artifacts';
-import { GOALS_CONTRACT, GOALS_PORT, type GoalRecord, type GoalsPort } from '@nsym/contract-goals';
+import {
+  GOALS_CONTRACT,
+  GOALS_PORT,
+  readOwnDottedPath,
+  type GoalRecord,
+  type GoalsPort,
+} from '@nsym/contract-goals';
 import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_POINTS, type TaskCompleteInput } from '@nsym/contract-tasks';
 import { compareText, type KitDefinition, type KitManifest } from '@nsym/sdk';
@@ -20,21 +26,6 @@ const MAX_EVIDENCE_CANDIDATES = 20;
 function isJsonContentType(contentType: string): boolean {
   const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
   return mime === 'application/json' || mime.endsWith('+json');
-}
-
-/** Walks a dotted path across own properties only (never prototype properties). */
-function readOwnDottedPath(root: unknown, dottedPath: string): { readonly found: boolean; readonly value: unknown } {
-  let cur: unknown = root;
-  for (const segment of dottedPath.split('.')) {
-    if (cur === null || typeof cur !== 'object' || Array.isArray(cur)) {
-      return { found: false, value: undefined };
-    }
-    if (!Object.hasOwn(cur, segment)) {
-      return { found: false, value: undefined };
-    }
-    cur = (cur as Record<string, unknown>)[segment];
-  }
-  return { found: true, value: cur };
 }
 
 export const completionGateKit: KitDefinition = {
