@@ -134,7 +134,7 @@ export interface RunManifestRecord {
   agentDefVersion?: number;
   agentDefHash?: string;
   releaseId?: string;
-  /** Deterministic hash of the active `model-router@1` policy when routing is enabled (Z1). */
+  /** Deterministic hash of the active `model-router@1` route policy when routing is enabled. */
   routePolicyHash?: string;
   createdAt: string;
   /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
