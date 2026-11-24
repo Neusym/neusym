@@ -20,5 +20,11 @@
   "devDependencies": {
     "@nsym/engine-store-sqlite": "^0.1.0",
     "@nsym/engine-store-memory": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
 }
