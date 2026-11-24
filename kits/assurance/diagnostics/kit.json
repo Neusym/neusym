@@ -14,7 +14,9 @@
   "owns": [
     "run_summary",
     "feedback_record",
-    "session_summary"
+    "session_summary",
+    "defect_definition",
+    "run_defect"
   ],
   "collections": [
     {
@@ -48,6 +50,40 @@
     {
       "name": "session_summaries",
       "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "defect_definitions",
+      "indexes": [
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "run_defects",
+      "indexes": [
+        {
+          "name": "by_run",
+          "fields": [
+            "runId"
+          ]
+        },
+        {
+          "name": "by_defect",
+          "fields": [
+            "defectId"
+          ]
+        },
         {
           "name": "by_kind",
           "fields": [

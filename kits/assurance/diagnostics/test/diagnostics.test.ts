@@ -4,7 +4,15 @@ import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@nsym/contract-tasks';
 import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS } from '@nsym/contract-executor';
 import { EVENT_ACTION_COMPLETED, TOOLS_EVENTS } from '@nsym/contract-tools';
 import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, INTAKE_EVENTS } from '@nsym/contract-intake';
-import { buildDiagnosticsContractCases, DIAGNOSTICS_PORT, type DiagnosticsPort, type DiagnosticsTestEvent, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@nsym/contract-diagnostics';
+import {
+  buildDiagnosticsContractCases,
+  CODE_DEFECT_NOT_DEFINED,
+  DIAGNOSTICS_PORT,
+  type DiagnosticsPort,
+  type DiagnosticsTestEvent,
+  EVENT_FEEDBACK_RECORDED,
+  type FeedbackRecordedPayload,
+} from '@nsym/contract-diagnostics';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
@@ -12,6 +20,7 @@ import {
   EMPTY_CONFIG_SCHEMA,
   KERNEL_EVENT_SOURCE,
   KERNEL_EVENT_TYPES,
+  stableHash,
   type EngineDefinition,
   type KitDefinition,
   type RuntimeContext,
@@ -379,5 +388,385 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
     await assert.rejects(() => diagnostics.pruneFeedback!(t1, { beforeIso: 'invalid' }), /Invalid beforeIso/);
     await assert.rejects(() => diagnostics.pruneFeedback!(t1, { olderThanDays: 1, beforeIso: t1.nowIso() }), /not both/);
     await h.stop();
+  });
+
+  it('registers defect definitions, tags runs idempotently with capture/redaction/clipping, and reports by defect & release', async () => {
+    const secretValue = 'SUPER_SECRET_DEFECT_TOKEN_777';
+    const stubSecrets: Partial<SecretsPort> = {
+      redactText: (_ctx, text) => text.replaceAll(secretValue, '[REDACTED]'),
+    };
+    let emitter!: RuntimeHandles;
+    const h = await bootKitInIsolation(diagnosticsKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+      ]),
+      extraKits: [emitterKit((eh) => { emitter = eh; })],
+      stubPorts: { [SECRETS_PORT]: stubSecrets },
+    });
+    try {
+      const diagnostics = h.kernel.requirePort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const t1Meta = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1', capture: 'metadata' });
+      const t1None = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1', capture: 'none' });
+
+      const publish = async (ctx: RuntimeContext, events: readonly DiagnosticsTestEvent[]): Promise<void> => {
+        await emitter.storeFor(ctx).commit({
+          events: events.map((e) => ({
+            type: e.type,
+            source: 'emitter',
+            traceId: ctx.traceId,
+            payload: e.payload,
+          })),
+        });
+        await h.kernel.drainEvents(ctx.tenantId);
+      };
+
+      // Emit two runs under two different releases (including agentDefId & releaseId on model.called)
+      await publish({ ...t1, runId: 'run-r1', taskId: 'task-r1' }, [
+        {
+          type: EVENT_MODEL_CALLED,
+          payload: {
+            runId: 'run-r1',
+            taskId: 'task-r1',
+            modelId: 'm1',
+            manifestId: 'man-1',
+            agentDefId: 'agent@v1',
+            releaseId: 'rel-1',
+            inputTokens: 100,
+            outputTokens: 20,
+            costUsd: 0.05,
+            status: 'ok',
+          },
+        },
+        { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-r1', runId: 'run-r1', status: 'completed' } },
+      ]);
+      await publish({ ...t1, runId: 'run-r2', taskId: 'task-r2' }, [
+        {
+          type: EVENT_MODEL_CALLED,
+          payload: {
+            runId: 'run-r2',
+            taskId: 'task-r2',
+            modelId: 'm1',
+            manifestId: 'man-2',
+            agentDefId: 'agent@v2',
+            releaseId: 'rel-2',
+            inputTokens: 100,
+            outputTokens: 20,
+            costUsd: 0.07,
+            status: 'ok',
+          },
+        },
+        { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-r2', runId: 'run-r2', status: 'failed', haltCode: 'E_FAIL' } },
+      ]);
+
+      const sum1 = await diagnostics.getRun(t1, 'run-r1');
+      assert.equal(sum1?.agentDefId, 'agent@v1');
+      assert.equal(sum1?.releaseId, 'rel-1');
+
+      // Register defect definitions
+      const defHalluc = await diagnostics.registerDefectDefinition!(t1, {
+        id: 'hallucinated-citation',
+        title: 'Hallucinated Citation',
+        severity: 'high',
+        remediationTarget: 'agent_instructions',
+      });
+      assert.equal(defHalluc.id, 'hallucinated-citation');
+      assert.equal(defHalluc.createdBy, 'op-1');
+      await diagnostics.registerDefectDefinition!(t1, {
+        id: 'missed-check',
+        title: 'Missed Verification Check',
+        severity: 'medium',
+      });
+      const defs = await diagnostics.listDefectDefinitions!(t1);
+      assert.deepEqual(
+        defs.map((d) => d.id),
+        ['hallucinated-citation', 'missed-check']
+      );
+
+      // Unknown run rejected
+      await assert.rejects(
+        diagnostics.tagRunDefect!(t1, { runId: 'no-such-run', defectId: 'hallucinated-citation', source: 'verifier' }),
+        /No recorded run/
+      );
+
+      // Undefined defect rejected with DEFECT_NOT_DEFINED
+      await assert.rejects(
+        diagnostics.tagRunDefect!(t1, { runId: 'run-r1', defectId: 'not-registered', source: 'verifier' }),
+        (err: unknown) => (err as { code?: string }).code === CODE_DEFECT_NOT_DEFINED
+      );
+
+      // Capture `none` refused with CAPTURE_NOT_ALLOWED
+      await assert.rejects(
+        diagnostics.tagRunDefect!(t1None, {
+          runId: 'run-r1',
+          defectId: 'hallucinated-citation',
+          source: 'person',
+          summary: 'should not persist',
+        }),
+        (err: unknown) => (err as { code?: string }).code === 'CAPTURE_NOT_ALLOWED'
+      );
+
+      // Capture `metadata` withholds summary text
+      const metaTag = await diagnostics.tagRunDefect!(t1Meta, {
+        runId: 'run-r1',
+        defectId: 'missed-check',
+        source: 'validator',
+        summary: 'private detail withheld at metadata capture',
+        dedupeKey: 'meta-1',
+      });
+      assert.equal(metaTag.summary, undefined);
+      assert.equal(metaTag.agentDefId, 'agent@v1');
+      assert.equal(metaTag.releaseId, 'rel-1');
+
+      // Tag a completed run with secret + long summary (> 500 chars) -> redacted and clipped to 500 chars
+      const longSummary = `Leaked ${secretValue} ` + 'A'.repeat(600);
+      const tagged1 = await diagnostics.tagRunDefect!(t1, {
+        runId: 'run-r1',
+        defectId: 'hallucinated-citation',
+        source: 'verifier',
+        summary: longSummary,
+        evidenceArtifactId: 'art-1',
+        dedupeKey: 'k1',
+      });
+      assert.ok(tagged1.summary);
+      assert.equal(tagged1.summary!.includes(secretValue), false);
+      assert.ok(tagged1.summary!.includes('[REDACTED]'));
+      assert.equal(tagged1.summary!.length, 500);
+      assert.equal(tagged1.releaseId, 'rel-1');
+      assert.equal(tagged1.agentDefId, 'agent@v1');
+
+      // Tagging twice with same dedupeKey returns the exact first record
+      const taggedDup = await diagnostics.tagRunDefect!(t1, {
+        runId: 'run-r1',
+        defectId: 'hallucinated-citation',
+        source: 'verifier',
+        summary: 'different text ignored on dedupe',
+        dedupeKey: 'k1',
+      });
+      assert.equal(taggedDup.id, tagged1.id);
+      assert.equal(taggedDup.summary, tagged1.summary);
+
+      // Tag run-r2 under rel-2 as well
+      await diagnostics.tagRunDefect!(t1, {
+        runId: 'run-r2',
+        defectId: 'hallucinated-citation',
+        source: 'person',
+        summary: 'Bad ref on rel-2',
+      });
+
+      // listRunDefects filters by runId and defectId
+      assert.equal((await diagnostics.listRunDefects!(t1, { runId: 'run-r1' })).length, 2);
+      assert.equal((await diagnostics.listRunDefects!(t1, { defectId: 'hallucinated-citation' })).length, 2);
+
+      // report('defect') across all releases
+      const repAll = await diagnostics.report(t1, 'defect');
+      assert.equal(repAll.groupBy, 'defect');
+      assert.equal(repAll.runs, 2);
+      const hallucRow = repAll.rows.find((r) => r.key === 'hallucinated-citation')!;
+      assert.equal(hallucRow.total, 2);
+      assert.equal(hallucRow.failed, 1);
+      assert.deepEqual(hallucRow.codes, { verifier: 1, person: 1 });
+      assert.deepEqual(hallucRow.exampleRunIds.sort(), ['run-r1', 'run-r2']);
+
+      // report('defect', { releaseId: 'rel-1' }) filters per release
+      const repRel1 = await diagnostics.report(t1, 'defect', { releaseId: 'rel-1' });
+      assert.equal(repRel1.runs, 1);
+      assert.equal(repRel1.rows.find((r) => r.key === 'hallucinated-citation')?.total, 1);
+      assert.equal(repRel1.rows.find((r) => r.key === 'missed-check')?.total, 1);
+
+      const repRel2 = await diagnostics.report(t1, 'defect', { releaseId: 'rel-2' });
+      assert.equal(repRel2.runs, 1);
+      assert.equal(repRel2.rows.length, 1);
+      assert.equal(repRel2.rows[0]?.key, 'hallucinated-citation');
+      assert.equal(repRel2.rows[0]?.total, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  /** Boots diagnostics on a store and clock the test holds, and records one completed run. */
+  async function bootWithRun(options: { secrets?: SecretsPort } = {}) {
+    const clock = new FakeClock(1_767_225_600_000);
+    const ids = new SeqIdGenerator();
+    const store = createMemoryStore({ clock, ids });
+    let emitter!: RuntimeHandles;
+    const h = await bootKitInIsolation(diagnosticsKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
+        ['bus', inprocBusEngine],
+      ]),
+      extraKits: [emitterKit((x) => (emitter = x))],
+      ...(options.secrets ? { stubPorts: { [SECRETS_PORT]: options.secrets } } : {}),
+      clock,
+      ids,
+    });
+    const diagnostics = h.kernel.requirePort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+    const runCtx = { ...ctx, runId: 'run-1', taskId: 'task-1' };
+    await emitter.storeFor(runCtx).commit({
+      events: [
+        {
+          type: EVENT_MODEL_CALLED,
+          source: 'emitter',
+          traceId: runCtx.traceId,
+          payload: { runId: 'run-1', taskId: 'task-1', modelId: 'm', costUsd: 0.1, status: 'ok' },
+        },
+        {
+          type: EVENT_TASK_CHANGED,
+          source: 'emitter',
+          traceId: runCtx.traceId,
+          payload: { taskId: 'task-1', runId: 'run-1', status: 'completed' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    return { h, store, clock, diagnostics, ctx };
+  }
+
+  it('lists and reports defect tags newest first by time (not by id hash), and keeps tags written with the older id format', async () => {
+    const { h, store, clock, diagnostics, ctx } = await bootWithRun();
+    try {
+      await diagnostics.registerDefectDefinition!(ctx, { id: 'd1', title: 'Defect one', severity: 'low' });
+      // A tag written before record ids were time-ordered: stored under its hash id.
+      const legacyId = `rd_${stableHash(['run-1', 'd1', 'legacy-key'])}`;
+      await store.commit({
+        tenantId: 't1',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'run_defects',
+            id: legacyId,
+            data: {
+              kind: 'run_defect',
+              id: legacyId,
+              runId: 'run-1',
+              defectId: 'd1',
+              source: 'person',
+              createdAt: ctx.nowIso(),
+            },
+            expectedVersion: 0,
+          },
+        ],
+      });
+
+      const tagged: string[] = [];
+      for (let i = 0; i < 12; i++) {
+        clock.advance(1_000);
+        const rec = await diagnostics.tagRunDefect!(ctx, { runId: 'run-1', defectId: 'd1', source: 'validator', dedupeKey: `k${i}` });
+        tagged.push(rec.id);
+      }
+      const newestFirst = [...tagged].reverse();
+
+      // The newest five, then the five before them through the cursor, by tag time.
+      const page1 = await diagnostics.listRunDefects!(ctx, { limit: 5 });
+      assert.deepEqual(page1.map((r) => r.id), newestFirst.slice(0, 5));
+      const page2 = await diagnostics.listRunDefects!(ctx, { limit: 5, afterId: page1[4]!.id });
+      assert.deepEqual(page2.map((r) => r.id), newestFirst.slice(5, 10));
+      assert.deepEqual((await diagnostics.listRunDefects!(ctx, { runId: 'run-1', limit: 3 })).map((r) => r.id), newestFirst.slice(0, 3));
+      assert.deepEqual((await diagnostics.listRunDefects!(ctx, { defectId: 'd1', limit: 3 })).map((r) => r.id), newestFirst.slice(0, 3));
+
+      // Tagging again is one tag, for a new tag and for one stored with the older id format alike.
+      clock.advance(1_000);
+      const again = await diagnostics.tagRunDefect!(ctx, { runId: 'run-1', defectId: 'd1', source: 'validator', dedupeKey: 'k0' });
+      assert.equal(again.id, tagged[0]);
+      const legacyAgain = await diagnostics.tagRunDefect!(ctx, { runId: 'run-1', defectId: 'd1', source: 'person', dedupeKey: 'legacy-key' });
+      assert.equal(legacyAgain.id, legacyId);
+      // Every record once, the older one last: it predates every time-ordered id.
+      const all = await diagnostics.listRunDefects!(ctx, { limit: 100 });
+      assert.deepEqual(all.map((r) => r.id), [...newestFirst, legacyId]);
+
+      const report = await diagnostics.report(ctx, 'defect');
+      assert.deepEqual(report.rows.map((r) => [r.key, r.total, r.codes]), [['d1', 1, { validator: 12, person: 1 }]]);
+      assert.equal(report.truncated, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('counts the newest defect tags up to its scan bound and says when older ones were left out', async () => {
+    const { h, store, clock, diagnostics, ctx } = await bootWithRun();
+    try {
+      // 10 000 old tags of one defect, written straight to the store with older times.
+      for (let batch = 0; batch < 10; batch++) {
+        const writes = Array.from({ length: 1_000 }, (_, i) => {
+          const n = batch * 1_000 + i;
+          const id = `rdt_${String(1_000_000 + n).padStart(15, '0')}_${String(n).padStart(14, '0')}`;
+          return {
+            kind: 'put' as const,
+            collection: 'run_defects',
+            id,
+            data: { kind: 'run_defect', id, runId: 'run-1', defectId: 'd-old', source: 'tool', createdAt: '2020-01-01T00:00:00.000Z' },
+            expectedVersion: 0,
+          };
+        });
+        await store.commit({ tenantId: 't1', writes });
+      }
+      const full = await diagnostics.report(ctx, 'defect');
+      assert.equal(full.truncated, undefined, 'exactly the bound is not truncated');
+      assert.equal(full.rows.find((r) => r.key === 'd-old')?.codes.tool, 10_000);
+
+      await diagnostics.registerDefectDefinition!(ctx, { id: 'd-new', title: 'New defect', severity: 'high' });
+      clock.advance(1_000);
+      await diagnostics.tagRunDefect!(ctx, { runId: 'run-1', defectId: 'd-new', source: 'verifier' });
+      const report = await diagnostics.report(ctx, 'defect');
+      assert.equal(report.truncated, true);
+      // The newest tag is counted; the oldest one past the bound is not.
+      assert.equal(report.rows.find((r) => r.key === 'd-new')?.total, 1);
+      assert.equal(report.rows.find((r) => r.key === 'd-old')?.codes.tool, 9_999);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('warms a cold secrets cache before it redacts a defect summary or feedback text (a freshly started process)', async () => {
+    const SECRET = 'sk-cold-start-42';
+    // Like the secrets kit after a restart: it knows no leased value until the tenant is warmed.
+    const warmed = new Set<string>();
+    const coldSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget() {
+        throw new Error('unused');
+      },
+      async warmTenant(c) {
+        warmed.add(c.tenantId);
+      },
+      redactText: (c, s) => (warmed.has(c.tenantId) ? s.split(SECRET).join('[REDACTED]') : s),
+      redactValue: <T>(_c: unknown, v: T) => v,
+      containsSecret: (c, s) => warmed.has(c.tenantId) && s.includes(SECRET),
+    };
+    const { h, store, diagnostics, ctx } = await bootWithRun({ secrets: coldSecrets });
+    try {
+      await diagnostics.registerDefectDefinition!(ctx, { id: 'leak', title: 'Leaked a key', severity: 'critical' });
+      const tag = await diagnostics.tagRunDefect!(ctx, {
+        runId: 'run-1',
+        defectId: 'leak',
+        source: 'verifier',
+        summary: `The answer quoted ${SECRET}`,
+      });
+      assert.equal(tag.summary, 'The answer quoted [REDACTED]');
+
+      warmed.clear();
+      const fb = await diagnostics.recordFeedback(ctx, {
+        runId: 'run-1',
+        rating: 'down',
+        comment: `It pasted ${SECRET}`,
+        correction: `Never show ${SECRET}`,
+        labels: [`label-${SECRET}`],
+      });
+      assert.equal(fb.comment, 'It pasted [REDACTED]');
+      assert.equal(fb.correction, 'Never show [REDACTED]');
+      assert.deepEqual(fb.labels, ['label-[REDACTED]']);
+      const stored = [
+        ...(await store.query('t1', 'run_defects', { index: 'by_run', values: ['run-1'] })),
+        ...(await store.query('t1', 'feedback_records', { index: 'by_run', values: ['run-1'] })),
+      ];
+      assert.equal(stored.length, 2);
+      assert.ok(!JSON.stringify(stored).includes(SECRET));
+    } finally {
+      await h.stop();
+    }
   });
 });

@@ -1,24 +1,33 @@
 import {
+  CODE_DEFECT_NOT_DEFINED,
+  DEFECT_SEVERITIES,
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
   DIAGNOSTICS_PORT,
   EVENT_FEEDBACK_RECORDED,
   FEEDBACK_SOURCES,
+  RUN_DEFECT_SOURCES,
   isFailedCategory,
+  type DefectDefinition,
   type FeedbackRecordedPayload,
   type DiagnosticsPort,
   type FailureReport,
   type FeedbackInput,
   type FeedbackRecord,
+  type ListRunDefectsFilter,
   type PruneFeedbackOptions,
   type PruneFeedbackResult,
+  type RegisterDefectDefinitionInput,
   type ReportGrouping,
+  type ReportOptions,
   type ReportRow,
   type RunCategory,
+  type RunDefectRecord,
   type RunFilter,
   type RunSummary,
   type SessionFilter,
   type SessionSummary,
+  type TagRunDefectInput,
 } from '@nsym/contract-diagnostics';
 import {
   EVENT_INTAKE_ACCEPTED,
@@ -79,9 +88,65 @@ export const DIAGNOSTICS_KIT: KitManifest = kitJson as KitManifest;
 const RUNS = 'run_summaries';
 const FEEDBACK = 'feedback_records';
 const SESSIONS = 'session_summaries';
+const DEFECT_DEFINITIONS = 'defect_definitions';
+const RUN_DEFECTS = 'run_defects';
 /** Every summary carries this, so one index lists them all. */
 const RUN_KIND = 'run';
 const SESSION_KIND = 'session';
+const DEFECT_DEF_KIND = 'defect_def';
+const RUN_DEFECT_KIND = 'run_defect';
+/** A tag's identity document: points at the record the tag wrote (see `tagKeyId`). */
+const RUN_DEFECT_KEY_KIND = 'run_defect_key';
+const MAX_DEFECT_SUMMARY_CHARS = 500;
+const DEFAULT_DEFECT_LIST_LIMIT = 200;
+const MAX_DEFECT_LIST_LIMIT = 1_000;
+/** Newest defect tags `report('defect')` counts; past it the report says it is `truncated`. */
+const MAX_DEFECT_REPORT_SCAN = 10_000;
+const DEFECT_REPORT_PAGE = 1_000;
+/** Digits of the millisecond timestamp in a record id, so ids compare in time order as text. */
+const DEFECT_ID_TIME_DIGITS = 15;
+
+/**
+ * A tag's identity: one per run, defect and dedupe key (or source). Records written before ids were
+ * time-ordered are stored under this id themselves; every later tag stores a pointer here instead,
+ * so tagging stays idempotent for both.
+ */
+function tagKeyId(keyHash: string): string {
+  return `rd_${keyHash}`;
+}
+
+/**
+ * A record's id: `rdt_<ms>_<hash>`. Index queries order by id, so ids that lead with the time make
+ * "newest first" a `desc` query. They sort after every older `rd_<hash>` record id (`t` > `_`), so
+ * those come last in `desc` order, as they are older than any time-ordered record.
+ */
+function timeOrderedDefectId(nowMs: number, keyHash: string): string {
+  return `rdt_${String(Math.max(0, Math.floor(nowMs))).padStart(DEFECT_ID_TIME_DIGITS, '0')}_${keyHash}`;
+}
+
+interface StoredDefectDefinition extends DefectDefinition {
+  kind: typeof DEFECT_DEF_KIND;
+}
+
+interface StoredRunDefectRecord extends RunDefectRecord {
+  kind: typeof RUN_DEFECT_KIND;
+}
+
+/** Carries no `runId` or `defectId`, so it never matches the `by_run` or `by_defect` index. */
+interface StoredRunDefectKey {
+  kind: typeof RUN_DEFECT_KEY_KIND;
+  recordId: string;
+}
+
+function toDefectDefinition(stored: StoredDefectDefinition): DefectDefinition {
+  const { kind: _kind, ...def } = stored;
+  return def;
+}
+
+function toRunDefectRecord(stored: StoredRunDefectRecord): RunDefectRecord {
+  const { kind: _kind, ...rec } = stored;
+  return rec;
+}
 /** Ids a session summary lists (traces, tasks, runs, actors); its counters keep counting past it. */
 const MAX_SESSION_IDS = 100;
 /** Cap on a session's storage-only seen-id lists, so one long-lived session doc stays bounded. */
@@ -410,9 +475,13 @@ export const diagnosticsKit: KitDefinition = {
     const report = async (
       ctx: RuntimeContext,
       groupBy: ReportGrouping,
-      includeShadow: boolean
+      options: ReportOptions = {}
     ): Promise<FailureReport> => {
-      const runs = (await allSummaries(ctx)).filter((s) => includeShadow || s.mode === 'live');
+      const includeShadow = options.includeShadow === true;
+      const releaseFilter = options.releaseId;
+      const runs = (await allSummaries(ctx)).filter(
+        (s) => (includeShadow || s.mode === 'live') && (releaseFilter === undefined || s.releaseId === releaseFilter)
+      );
       const rows = new Map<string, ReportRow>();
       const rowFor = (key: string): ReportRow => {
         let row = rows.get(key);
@@ -428,50 +497,114 @@ export const diagnosticsKit: KitDefinition = {
         }
       };
 
-      for (const run of runs) {
-        const failed = isFailedCategory(run.category);
-        if (groupBy === 'tool') {
-          for (const [tool, stats] of Object.entries(run.tools)) {
-            const row = rowFor(tool);
-            row.total += stats.calls;
-            row.failed += stats.failed;
-            for (const [code, n] of Object.entries(stats.outcomes)) increment(row.codes, code, n);
-            if (stats.failed > 0) addExample(row, run.runId);
+      let truncated = false;
+      if (groupBy === 'defect') {
+        const runById = new Map<string, StoredSummary>(runs.map((r) => [r.runId, r]));
+        const store = handles.storeFor(ctx);
+        const seenRunsPerDefect = new Map<string, Set<string>>();
+        const count = (d: StoredRunDefectRecord): void => {
+          if (releaseFilter !== undefined && d.releaseId !== releaseFilter) return;
+          const run = runById.get(d.runId);
+          if (!run) return;
+          const row = rowFor(d.defectId);
+          increment(row.codes, d.source);
+          addExample(row, d.runId);
+          let seen = seenRunsPerDefect.get(d.defectId);
+          if (!seen) {
+            seen = new Set<string>();
+            seenRunsPerDefect.set(d.defectId, seen);
           }
-          continue;
-        }
-        if (groupBy === 'refusal') {
-          for (const [key, stats] of Object.entries(run.refusedBy ?? {})) {
-            const row = rowFor(key);
-            row.total += stats.count;
-            if (failed) row.failed += stats.count;
-            for (const [code, n] of Object.entries(stats.codes)) increment(row.codes, code, n);
-            addExample(row, run.runId);
+          if (!seen.has(d.runId)) {
+            seen.add(d.runId);
+            row.total++;
+            row.costUsd = round(row.costUsd + run.costUsd);
+            if (isFailedCategory(run.category)) row.failed++;
           }
-          continue;
+        };
+        // Newest first (record ids lead with their time), a page at a time, up to the scan bound.
+        // A report that stops at the bound says so, rather than reading as the whole history.
+        let scanned = 0;
+        let cursor: string | undefined;
+        for (;;) {
+          const want = Math.min(DEFECT_REPORT_PAGE, MAX_DEFECT_REPORT_SCAN - scanned);
+          const page = await store.query<StoredRunDefectRecord>(RUN_DEFECTS, {
+            index: 'by_kind',
+            values: [RUN_DEFECT_KIND],
+            order: 'desc',
+            ...(cursor !== undefined ? { afterId: cursor } : {}),
+            // At the bound, one more row says whether anything older was left out.
+            limit: want === 0 ? 1 : want,
+          });
+          if (want === 0) {
+            truncated = page.length > 0;
+            break;
+          }
+          for (const doc of page) count(doc.data);
+          scanned += page.length;
+          if (page.length < want) break;
+          cursor = page[page.length - 1]!.id;
         }
-        const keys =
-          groupBy === 'category'
-            ? [run.category]
-            : groupBy === 'haltCode'
-              ? [run.haltCode ?? run.lastModelError?.code ?? NO_KEY]
-              : groupBy === 'manifest'
-                ? [run.manifestId ?? NO_KEY]
-                : run.modelIds.length > 0
-                  ? run.modelIds
-                  : [NO_KEY];
-        for (const key of keys) {
-          const row = rowFor(key);
-          row.total++;
-          const share =
-            groupBy === 'model'
-              ? (run.costByModel?.[key] ?? (keys.length > 0 ? run.costUsd / keys.length : 0))
-              : run.costUsd;
-          row.costUsd = round(row.costUsd + share);
-          if (failed) {
-            row.failed++;
-            increment(row.codes, groupBy === 'category' ? (run.haltCode ?? run.lastModelError?.code ?? NO_KEY) : run.category);
-            addExample(row, run.runId);
+      } else {
+        for (const run of runs) {
+          const failed = isFailedCategory(run.category);
+          switch (groupBy) {
+            case 'tool': {
+              for (const [tool, stats] of Object.entries(run.tools)) {
+                const row = rowFor(tool);
+                row.total += stats.calls;
+                row.failed += stats.failed;
+                for (const [code, n] of Object.entries(stats.outcomes)) increment(row.codes, code, n);
+                if (stats.failed > 0) addExample(row, run.runId);
+              }
+              break;
+            }
+            case 'refusal': {
+              for (const [key, stats] of Object.entries(run.refusedBy ?? {})) {
+                const row = rowFor(key);
+                row.total += stats.count;
+                if (failed) row.failed += stats.count;
+                for (const [code, n] of Object.entries(stats.codes)) increment(row.codes, code, n);
+                addExample(row, run.runId);
+              }
+              break;
+            }
+            case 'category':
+            case 'haltCode':
+            case 'manifest':
+            case 'model': {
+              const keys =
+                groupBy === 'category'
+                  ? [run.category]
+                  : groupBy === 'haltCode'
+                    ? [run.haltCode ?? run.lastModelError?.code ?? NO_KEY]
+                    : groupBy === 'manifest'
+                      ? [run.manifestId ?? NO_KEY]
+                      : run.modelIds.length > 0
+                        ? run.modelIds
+                        : [NO_KEY];
+              for (const key of keys) {
+                const row = rowFor(key);
+                row.total++;
+                const share =
+                  groupBy === 'model'
+                    ? (run.costByModel?.[key] ?? (keys.length > 0 ? run.costUsd / keys.length : 0))
+                    : run.costUsd;
+                row.costUsd = round(row.costUsd + share);
+                if (failed) {
+                  row.failed++;
+                  increment(
+                    row.codes,
+                    groupBy === 'category' ? (run.haltCode ?? run.lastModelError?.code ?? NO_KEY) : run.category
+                  );
+                  addExample(row, run.runId);
+                }
+              }
+              break;
+            }
+            default: {
+              const _exhaustive: never = groupBy;
+              throw new Error(`Unhandled report grouping "${String(_exhaustive)}".`);
+            }
           }
         }
       }
@@ -484,6 +617,7 @@ export const diagnosticsKit: KitDefinition = {
         runs: runs.length,
         failedRuns: runs.filter((r) => isFailedCategory(r.category)).length,
         rows: sorted,
+        ...(truncated ? { truncated: true } : {}),
       };
     };
 
@@ -509,7 +643,7 @@ export const diagnosticsKit: KitDefinition = {
       },
 
       report(ctx, groupBy, options = {}) {
-        return report(ctx, groupBy, options.includeShadow === true);
+        return report(ctx, groupBy, options);
       },
 
       async recordFeedback(ctx, input) {
@@ -520,6 +654,11 @@ export const diagnosticsKit: KitDefinition = {
         const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
         const redact = (text: string | undefined): string | undefined =>
           text === undefined ? undefined : secrets ? secrets.redactText(ctx, text) : text;
+        // A process that has leased nothing yet knows no secret values: warm the tenant before any
+        // text is redacted, or the first feedback after a restart would be stored in the clear.
+        if (input.comment !== undefined || input.correction !== undefined || (input.labels?.length ?? 0) > 0) {
+          await secrets?.warmTenant?.(ctx);
+        }
 
         for (let attempt = 1; ; attempt++) {
           const runDoc = await resolveRun(ctx, input);
@@ -672,6 +811,204 @@ export const diagnosticsKit: KitDefinition = {
         }
         return { before, removed, kept };
       },
+
+      async registerDefectDefinition(ctx, input: RegisterDefectDefinitionInput): Promise<DefectDefinition> {
+        const id = typeof input?.id === 'string' ? input.id.trim() : '';
+        if (id.length === 0) {
+          throw new Error('Defect definition id must be a non-empty string.');
+        }
+        const title = typeof input?.title === 'string' ? input.title.trim() : '';
+        if (title.length === 0) {
+          throw new Error('Defect definition title must be a non-empty string.');
+        }
+        if (!DEFECT_SEVERITIES.includes(input.severity)) {
+          throw new Error(
+            `Defect severity must be one of ${DEFECT_SEVERITIES.join(', ')}, got "${String(input.severity)}".`
+          );
+        }
+        const store = handles.storeFor(ctx);
+        for (let attempt = 1; ; attempt++) {
+          const existing = await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, id);
+          const stored: StoredDefectDefinition = {
+            kind: DEFECT_DEF_KIND,
+            id,
+            title,
+            severity: input.severity,
+            ...(input.remediationTarget !== undefined ? { remediationTarget: input.remediationTarget } : {}),
+            ...(input.description !== undefined ? { description: input.description } : {}),
+            createdAt: existing?.data.createdAt ?? ctx.nowIso(),
+            ...(existing?.data.createdBy !== undefined
+              ? { createdBy: existing.data.createdBy }
+              : ctx.actorId !== undefined
+                ? { createdBy: ctx.actorId }
+                : {}),
+          };
+          try {
+            await store.commit({
+              writes: [
+                {
+                  kind: 'put',
+                  collection: DEFECT_DEFINITIONS,
+                  id,
+                  data: stored as unknown as Record<string, unknown>,
+                  expectedVersion: existing ? existing.version : 0,
+                },
+              ],
+            });
+            return toDefectDefinition(stored);
+          } catch (err) {
+            if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+          }
+        }
+      },
+
+      async listDefectDefinitions(ctx): Promise<readonly DefectDefinition[]> {
+        const docs = await handles
+          .storeFor(ctx)
+          .query<StoredDefectDefinition>(DEFECT_DEFINITIONS, { index: 'by_kind', values: [DEFECT_DEF_KIND] });
+        return docs
+          .map((d) => toDefectDefinition(d.data))
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      },
+
+      async tagRunDefect(ctx, input: TagRunDefectInput): Promise<RunDefectRecord> {
+        if (!RUN_DEFECT_SOURCES.includes(input.source)) {
+          throw new Error(
+            `Run defect source must be one of ${RUN_DEFECT_SOURCES.join(', ')}, got "${String(input.source)}".`
+          );
+        }
+        const store = handles.storeFor(ctx);
+        const runDoc = await store.get<StoredSummary>(RUNS, input.runId);
+        if (!runDoc) {
+          throw new Error(`No recorded run for run "${input.runId}".`);
+        }
+        const defDoc = await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, input.defectId);
+        if (!defDoc) {
+          throw Object.assign(new Error(`Defect definition "${input.defectId}" is not registered.`), {
+            code: CODE_DEFECT_NOT_DEFINED,
+          });
+        }
+        const run = runDoc.data;
+        const capture = narrowestCapture(captureOf(ctx), run.capture);
+        if (!captureAllows(capture, 'metadata')) {
+          throw Object.assign(new Error(`Cannot tag run defect when capture is "${capture}".`), {
+            code: 'CAPTURE_NOT_ALLOWED',
+          });
+        }
+        const keepText = captureAllows(capture, 'content');
+
+        const keyHash = stableHash([input.runId, input.defectId, input.dedupeKey ?? input.source]);
+        const keyId = tagKeyId(keyHash);
+        /** The record this tag already wrote: stored at its key (older records) or pointed to from it. */
+        const priorTag = async (): Promise<RunDefectRecord | undefined> => {
+          const keyDoc = await store.get<StoredRunDefectRecord | StoredRunDefectKey>(RUN_DEFECTS, keyId);
+          if (!keyDoc) return undefined;
+          if (keyDoc.data.kind === RUN_DEFECT_KIND) return toRunDefectRecord(keyDoc.data);
+          const rec = await store.get<StoredRunDefectRecord>(RUN_DEFECTS, keyDoc.data.recordId);
+          return rec ? toRunDefectRecord(rec.data) : undefined;
+        };
+        const prior = await priorTag();
+        if (prior) return prior;
+
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        let summary: string | undefined;
+        if (keepText && input.summary !== undefined) {
+          // A process that has leased nothing yet knows no secret values: warm the tenant first, or
+          // the first tag after a restart would store a secret in the clear. A failed warm-up fails
+          // the tag rather than store unredacted text.
+          await secrets?.warmTenant?.(ctx);
+          const redacted = secrets ? secrets.redactText(ctx, input.summary) : input.summary;
+          summary = redacted.slice(0, MAX_DEFECT_SUMMARY_CHARS);
+        }
+
+        const recordId = timeOrderedDefectId(ctx.nowMs(), keyHash);
+        const key: StoredRunDefectKey = { kind: RUN_DEFECT_KEY_KIND, recordId };
+        const stored: StoredRunDefectRecord = {
+          kind: RUN_DEFECT_KIND,
+          id: recordId,
+          runId: run.runId,
+          ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+          defectId: defDoc.data.id,
+          source: input.source,
+          ...(summary !== undefined ? { summary } : {}),
+          ...(input.evidenceArtifactId !== undefined ? { evidenceArtifactId: input.evidenceArtifactId } : {}),
+          ...(run.manifestId !== undefined ? { manifestId: run.manifestId } : {}),
+          ...(run.agentDefId !== undefined ? { agentDefId: run.agentDefId } : {}),
+          ...(run.releaseId !== undefined ? { releaseId: run.releaseId } : {}),
+          createdAt: ctx.nowIso(),
+          ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+        };
+
+        try {
+          // The key and the record in one commit, the key at version 0: of two concurrent tags with
+          // one identity, one writes both and the other finds its record through the key.
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: RUN_DEFECTS,
+                id: keyId,
+                data: key as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+              {
+                kind: 'put',
+                collection: RUN_DEFECTS,
+                id: recordId,
+                data: stored as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+            ],
+          });
+          return toRunDefectRecord(stored);
+        } catch (err) {
+          if (isCasConflict(err)) {
+            const raced = await priorTag();
+            if (raced) return raced;
+          }
+          throw err;
+        }
+      },
+
+      async listRunDefects(ctx, filter: ListRunDefectsFilter = {}): Promise<readonly RunDefectRecord[]> {
+        const limit = filter.limit ?? DEFAULT_DEFECT_LIST_LIMIT;
+        if (!Number.isInteger(limit) || limit < 1 || limit > MAX_DEFECT_LIST_LIMIT) {
+          throw new Error(`listRunDefects limit must be an integer between 1 and ${MAX_DEFECT_LIST_LIMIT}.`);
+        }
+        const store = handles.storeFor(ctx);
+        const querySpec =
+          filter.runId !== undefined
+            ? { index: 'by_run', values: [filter.runId] as const }
+            : filter.defectId !== undefined
+              ? { index: 'by_defect', values: [filter.defectId] as const }
+              : { index: 'by_kind', values: [RUN_DEFECT_KIND] as const };
+
+        const hasSecondaryFilter = filter.runId !== undefined && filter.defectId !== undefined;
+        const pageSize = hasSecondaryFilter ? Math.min(Math.max(limit * 2, 50), 256) : limit;
+        const out: RunDefectRecord[] = [];
+        let cursor = filter.afterId;
+
+        for (;;) {
+          const docs = await store.query<StoredRunDefectRecord>(RUN_DEFECTS, {
+            index: querySpec.index,
+            values: querySpec.values,
+            order: 'desc',
+            ...(cursor !== undefined ? { afterId: cursor } : {}),
+            limit: pageSize,
+          });
+          if (docs.length === 0) break;
+          for (const doc of docs) {
+            const rec = toRunDefectRecord(doc.data);
+            if (filter.runId !== undefined && rec.runId !== filter.runId) continue;
+            if (filter.defectId !== undefined && rec.defectId !== filter.defectId) continue;
+            out.push(rec);
+            if (out.length >= limit) return out;
+          }
+          if (docs.length < pageSize) break;
+          cursor = docs[docs.length - 1]!.id;
+        }
+        return out;
+      },
     };
 
     return {
@@ -721,6 +1058,8 @@ export const diagnosticsKit: KitDefinition = {
               s.modelCalls++;
               if (p.taskId !== undefined) s.taskId ??= p.taskId;
               if (p.manifestId !== undefined) s.manifestId = p.manifestId;
+              if (p.agentDefId !== undefined) s.agentDefId = p.agentDefId;
+              if (p.releaseId !== undefined) s.releaseId = p.releaseId;
               if (p.step !== undefined) s.steps = Math.max(s.steps, p.step + 1);
               s.modelMs += p.durationMs ?? 0;
               if (p.modelId !== undefined) {
