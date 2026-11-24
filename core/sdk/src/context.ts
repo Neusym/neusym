@@ -81,6 +81,20 @@ export interface ActionProposal {
   meta?: Record<string, unknown>;
 }
 
+export interface RunGuardsOptions {
+  /**
+   * Evaluates structural checks and Phase 1 read-only guards without running Phase 2 commits.
+   * Used when a caller must confirm an action is not denied before performing side-channel reads
+   * (such as leasing credentials to read live target state).
+   */
+  readonly dryRun?: boolean;
+  /**
+   * When `dryRun` is `true` and the tally is `deny`, still emit the `guard.refused` event (so the
+   * caller can return the denial directly without running Phase 1 a second time).
+   */
+  readonly recordDeny?: boolean;
+}
+
 export interface RuntimeHandles {
   /**
    * Returns a store view bound to the tenant of `ctx`. `ctx` must be a context the kernel issued
@@ -110,7 +124,7 @@ export interface RuntimeHandles {
   getPort<T = unknown>(port: string): T | undefined;
   requirePort<T = unknown>(port: string): T;
   /** Runs 2-phase guard voting for an extension point declared in this kit's `runs`. */
-  runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput): Promise<GuardTallyResult>;
+  runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions): Promise<GuardTallyResult>;
   /** Runs intercept middleware chain for an extension point declared in this kit's `runs`. */
   runIntercepts<TInput, TOutput>(
     point: string,
