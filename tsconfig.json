@@ -399,6 +399,9 @@
     },
     {
       "path": "./engines/mcp-transport/scripted"
+    },
+    {
+      "path": "./kits/tools/mcp-bridge"
     }
   ]
 }

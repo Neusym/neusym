@@ -1,0 +1,41 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/mcp-transport"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    },
+    {
+      "path": "../../../engines/mcp-transport/scripted"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../tool-gateway"
+    },
+    {
+      "path": "../../../core/testkit"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

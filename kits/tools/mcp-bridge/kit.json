@@ -4,12 +4,10 @@
   "needs": {
     "minLevel": "draft"
   },
-  "status": "optional",
-  "when": "Tools live behind an external MCP server with pinned schema hashes.",
   "provides": [],
   "requires": [
-    "runner@1",
-    "blobs@1"
+    "tools@1",
+    "mcp-transport@1"
   ],
   "optional": [],
   "owns": [],
@@ -23,6 +21,100 @@
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "defaultTimeoutMs": {
+        "description": "Default timeout in milliseconds passed to mcp-transport callTool.",
+        "type": "integer",
+        "minimum": 100,
+        "maximum": 300000,
+        "default": 30000
+      },
+      "tools": {
+        "description": "Pinned remote MCP tools registered onto tools@1 with operator-authored Neusym input schemas and remote schema SHA-256 hashes.",
+        "type": "array",
+        "default": [],
+        "items": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "server",
+            "remoteName",
+            "name",
+            "effect",
+            "inputSchema",
+            "schemaSha256"
+          ],
+          "properties": {
+            "server": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "remoteName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "description": {
+              "type": "string",
+              "maxLength": 512
+            },
+            "effect": {
+              "type": "string",
+              "enum": [
+                "read",
+                "draft",
+                "execute",
+                "commit"
+              ]
+            },
+            "inputSchema": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "type",
+                "properties"
+              ],
+              "properties": {
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "object"
+                  ]
+                },
+                "required": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "properties": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "additionalProperties": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "schemaSha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 300000
+            }
+          }
+        }
+      }
+    }
   }
 }
