@@ -660,7 +660,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const loggedSessionOwner = async (tenantId: string, sessionId: string): Promise<string | undefined> => {
     let after: number | undefined;
     for (;;) {
-      const page = await kernel.readEvents(tenantId, { sessionId, limit: 50, ...(after !== undefined ? { after } : {}) });
+      const page = await kernel.readEvents(tenantId, {
+        sessionId,
+        limit: 50,
+        ...(after !== undefined ? { afterSeq: after } : {}),
+      });
       const named = page.find((e) => e.actorId !== undefined);
       if (named) return named.actorId;
       if (page.length < 50) return undefined;
