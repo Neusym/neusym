@@ -264,17 +264,99 @@ interface ContractJsonFile {
 }
 
 /**
- * The contract one package dependency names, or `undefined` when the dependency is not a contract
- * package (it exports no `contract.json`). A port contract that declares composition rules gets them
- * from its package's code (`CONTRACT_RULES`); a contract that declares rules it cannot supply is refused.
+ * The contract checks started under each shared verified set, keyed by `contract.json` path. Kits
+ * load in parallel over one set: a second loader must wait for a check already running (and fail
+ * with it), never take the path as verified while the check is still pending or after it failed.
  */
-async function readContractPackage(depName: string, fromPkgDir: string): Promise<{ path: string; source: ContractSource } | undefined> {
+const contractChecks = new WeakMap<Set<string>, Map<string, Promise<void>>>();
+
+async function verifyContractPackage(
+  depName: string,
+  fromPkgDir: string,
+  verifyPackage: VerifyPackageFn | undefined,
+  seen: Set<string>
+): Promise<{ contractPath: string; contractDir: string } | undefined> {
   let contractPath: string;
   try {
     contractPath = resolvePackagePath(depName, 'contract.json', fromPkgDir);
   } catch {
     return undefined;
   }
+  const contractDir = dirname(contractPath);
+  if (verifyPackage && !seen.has(contractPath)) {
+    let checks = contractChecks.get(seen);
+    if (!checks) {
+      checks = new Map();
+      contractChecks.set(seen, checks);
+    }
+    let check = checks.get(contractPath);
+    if (!check) {
+      check = (async () => {
+        const pkgPath = join(contractDir, 'package.json');
+        const pkg = existsSync(pkgPath)
+          ? readJsonFile<{ name?: string; version?: string }>(pkgPath)
+          : {};
+        let entryPath: string;
+        try {
+          entryPath = resolvePackageEntry(depName, fromPkgDir, [], 'Contract');
+        } catch {
+          entryPath = contractPath;
+        }
+        await runPackageVerification(verifyPackage, {
+          kind: 'contract',
+          packageName: pkg.name ?? depName,
+          version: pkg.version ?? '0.0.0',
+          digest: computePackageDigest(contractDir, entryPath),
+          entryPath,
+        });
+        // Only a check that passed marks the contract verified. A failed one stays in `checks`, so
+        // every later loader of this boot is refused the same way.
+        seen.add(contractPath);
+      })();
+      checks.set(contractPath, check);
+    }
+    await check;
+  }
+  return { contractPath, contractDir };
+}
+
+/**
+ * Verifies every direct dependency of `pkgDir` that exports `contract.json`, using `seen`
+ * (resolved `contract.json` paths) so each contract package is checked once per boot.
+ */
+export async function verifyContractDependencies(
+  pkgDir: string,
+  verifyPackage: VerifyPackageFn | undefined,
+  seen: Set<string> = new Set()
+): Promise<void> {
+  if (!verifyPackage) return;
+  const pkgPath = join(pkgDir, 'package.json');
+  if (!existsSync(pkgPath)) return;
+  const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgPath);
+  for (const dep of Object.keys(pkg.dependencies ?? {})) {
+    await verifyContractPackage(dep, pkgDir, verifyPackage, seen);
+  }
+}
+
+/**
+ * The contract one package dependency names, or `undefined` when the dependency is not a contract
+ * package (it exports no `contract.json`). A port contract that declares composition rules gets them
+ * from its package's code (`CONTRACT_RULES`); a contract that declares rules it cannot supply is refused.
+ */
+async function readContractPackage(
+  depName: string,
+  fromPkgDir: string,
+  verifyPackage?: VerifyPackageFn,
+  verifiedContracts?: Set<string>
+): Promise<{ path: string; source: ContractSource } | undefined> {
+  const verified = await verifyContractPackage(
+    depName,
+    fromPkgDir,
+    verifyPackage,
+    verifiedContracts ?? new Set<string>()
+  );
+  if (!verified) return undefined;
+  const { contractPath } = verified;
   const cj = readJsonFile<ContractJsonFile>(contractPath);
   const ports: PortContract[] = [];
   if (cj.port && (cj.kind === 'engine' || cj.kind === 'kit')) {
@@ -317,6 +399,8 @@ export interface LoadWorkspaceContractsOptions {
   engineSpecs: readonly string[];
   fromDir: string;
   fallbackDirs?: readonly string[];
+  /** Optional pre-import verifier invoked on every contract package before any code runs. */
+  verifyPackage?: VerifyPackageFn;
 }
 
 /**
@@ -330,11 +414,12 @@ export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOpti
   const fallbackDirs = options.fallbackDirs ?? [];
   const sources: ContractSource[] = [];
   const seen = new Set<string>();
+  const verifiedContracts = new Set<string>();
   const visit = async (spec: string, manifest: 'kit.json' | 'engine.json'): Promise<void> => {
     const pkgDir = dirname(resolvePackagePath(spec, manifest, options.fromDir, fallbackDirs));
     const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(join(pkgDir, 'package.json'));
     for (const dep of Object.keys(pkg.dependencies ?? {})) {
-      const found = await readContractPackage(dep, pkgDir);
+      const found = await readContractPackage(dep, pkgDir, options.verifyPackage, verifiedContracts);
       if (!found || seen.has(found.path)) continue;
       seen.add(found.path);
       sources.push(found.source);
@@ -351,7 +436,7 @@ export const CODE_PACKAGE_ENTRY_OUTSIDE = 'PACKAGE_ENTRY_OUTSIDE' as const;
 export const CODE_PACKAGE_MANIFEST_MISMATCH = 'PACKAGE_MANIFEST_MISMATCH' as const;
 
 export interface PackageVerificationInput {
-  readonly kind: 'kit' | 'engine' | 'connector';
+  readonly kind: 'kit' | 'engine' | 'connector' | 'contract';
   readonly packageName: string;
   readonly version: string;
   /** Deterministic `sha256:<64 hex>` digest computed from package files BEFORE dynamic `import()`. */
@@ -369,9 +454,30 @@ export type VerifyPackageFn = (
   pkg: PackageVerificationInput
 ) => Promise<PackageVerificationVerdict> | PackageVerificationVerdict;
 
+/** Every verifier must allow. Returns the first denial. `undefined` when none is given. */
+export function composePackageVerifiers(
+  ...verifiers: readonly (VerifyPackageFn | undefined)[]
+): VerifyPackageFn | undefined {
+  const active = verifiers.filter((v): v is VerifyPackageFn => typeof v === 'function');
+  if (active.length === 0) return undefined;
+  if (active.length === 1) return active[0];
+  return async (pkg) => {
+    for (const verify of active) {
+      const verdict = await verify(pkg);
+      if (!verdict.allowed) return verdict;
+    }
+    return { allowed: true };
+  };
+}
+
 export interface LoadPackageOptions {
   /** Optional pre-import supply-chain/integrity verifier; rejecting blocks `import()` before code runs. */
   readonly verifyPackage?: VerifyPackageFn;
+  /**
+   * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
+   * joins it only after its check passed; loaders sharing the set wait on a check in progress.
+   */
+  readonly verifiedContracts?: Set<string>;
 }
 
 const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git']);
@@ -497,6 +603,7 @@ export async function loadKitDefinition(
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
   if (options.verifyPackage) {
     const pkgDir = dirname(manifestPath);
+    await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
       kind: 'kit',
       packageName: parsePackageSpec(spec).name,
@@ -528,6 +635,7 @@ export async function loadEngineDefinition(
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Engine');
   if (options.verifyPackage) {
     const pkgDir = dirname(manifestPath);
+    await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
       kind: 'engine',
       packageName: parsePackageSpec(spec).name,
@@ -1203,6 +1311,11 @@ export interface LoadEnginesFromProfileOptions {
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Optional pre-import verifier invoked before each engine driver package is imported. */
   verifyPackage?: VerifyPackageFn;
+  /**
+   * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
+   * joins it only after its check passed; loaders sharing the set wait on a check in progress.
+   */
+  verifiedContracts?: Set<string>;
 }
 
 /**
@@ -1225,12 +1338,14 @@ export async function loadEnginesFromProfile(
       loadEngineManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
 
+  const verifiedContracts = options.verifiedContracts ?? new Set<string>();
   const definitions = new Map<string, EngineDefinition>();
   for (const portName of selectedManifests.keys()) {
     const driver =
       options.bindingOverrides?.[portName]?.driver ?? options.profile.bindings[portName]!.driver;
     const def = await loadEngineDefinition(driver, options.fromDir, fallbackDirs, {
       ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
+      verifiedContracts,
     });
     definitions.set(portName, def);
   }

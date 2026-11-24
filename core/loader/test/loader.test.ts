@@ -654,6 +654,91 @@ export default {
     }
   });
 
+  it('kits loading in parallel over one verified set wait for a contract check in progress, and share its refusal', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parallel-contract-'));
+    try {
+      const contractDir = join(dir, 'node_modules', '@acme', 'contract-shared');
+      mkdirSync(contractDir, { recursive: true });
+      writeFileSync(
+        join(contractDir, 'package.json'),
+        JSON.stringify({
+          name: '@acme/contract-shared',
+          version: '1.0.0',
+          type: 'module',
+          exports: { '.': './index.mjs', './contract.json': './contract.json' },
+        })
+      );
+      writeFileSync(join(contractDir, 'contract.json'), JSON.stringify({ port: 'shared@1', kind: 'kit', rules: [] }));
+      writeFileSync(join(contractDir, 'index.mjs'), 'export const SHARED_PORT = "shared@1";\n');
+      const manifest = {
+        id: 'k',
+        version: '1.0.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        runs: [],
+        contributes: [],
+        authorityFor: [],
+        owns: [],
+        collections: {},
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      };
+      const markers: string[] = [];
+      for (const name of ['kit-a', 'kit-b']) {
+        const kitDir = join(dir, 'node_modules', '@acme', name);
+        mkdirSync(kitDir, { recursive: true });
+        const marker = join(dir, `${name}-ran.marker`);
+        markers.push(marker);
+        writeFileSync(
+          join(kitDir, 'package.json'),
+          JSON.stringify({
+            name: `@acme/${name}`,
+            version: '1.0.0',
+            type: 'module',
+            dependencies: { '@acme/contract-shared': '^1.0.0' },
+            exports: { '.': './index.mjs', './kit.json': './kit.json' },
+          })
+        );
+        writeFileSync(join(kitDir, 'kit.json'), JSON.stringify({ ...manifest, id: name }));
+        writeFileSync(
+          join(kitDir, 'index.mjs'),
+          `import { writeFileSync } from 'node:fs'; import m from './kit.json' with { type: 'json' }; writeFileSync(${JSON.stringify(marker)}, 'RAN'); export default { manifest: m, create: () => ({}) };\n`
+        );
+      }
+
+      // The contract check is slow and refuses; everything else is allowed.
+      let contractChecks = 0;
+      const verifyPackage = async (input: { kind: string }) => {
+        if (input.kind !== 'contract') return { allowed: true };
+        contractChecks++;
+        await new Promise((r) => setTimeout(r, 30));
+        return { allowed: false, code: 'CONTRACT_REFUSED', reason: 'refused contract' };
+      };
+      const verifiedContracts = new Set<string>();
+      const results = await Promise.allSettled([
+        loadKitDefinition('@acme/kit-a', dir, [], { verifyPackage, verifiedContracts }),
+        loadKitDefinition('@acme/kit-b', dir, [], { verifyPackage, verifiedContracts }),
+      ]);
+      for (const r of results) {
+        assert.equal(r.status, 'rejected');
+        assert.equal((r as PromiseRejectedResult).reason.code, 'CONTRACT_REFUSED');
+      }
+      assert.equal(contractChecks, 1, 'the second loader waited on the first check instead of starting its own');
+      for (const marker of markers) assert.equal(existsSync(marker), false, 'no kit code ran');
+      assert.equal(verifiedContracts.size, 0);
+
+      // A later loader of the same boot is refused too.
+      await assert.rejects(
+        loadKitDefinition('@acme/kit-a', dir, [], { verifyPackage, verifiedContracts }),
+        (err: unknown) => (err as { code?: unknown }).code === 'CONTRACT_REFUSED'
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('enforces full manifest parity and bounded path connector lookup', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parity-'));
     try {
