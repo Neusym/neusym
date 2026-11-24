@@ -5,9 +5,11 @@ import {
 } from '@nsym/contract-executor';
 import { IDENTITY_CONTRACT } from '@nsym/contract-identity';
 import { QUEUE_CONTRACT, QUEUE_PORT, type QueueKitPort } from '@nsym/contract-queue';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
+  isActionNotStarted,
   TOOLS_POINTS,
   type ActionExecuteInput,
   type ActionExecuteOutput,
@@ -60,13 +62,20 @@ function isRetryableError(err: unknown): boolean {
 }
 
 function isIdempotentCall(input: ActionExecuteInput): boolean {
-  return input.effect === 'read' || (typeof input.opKey === 'string' && input.opKey.trim().length > 0);
+  if (input.effect === 'read') return true;
+  // Non-read actions are only safe to retry when the tool explicitly declares connector-side
+  // idempotency by opKey (forwarding `env.opKey` to a remotely idempotent API) AND an opKey is set.
+  return (
+    input.idempotentByOpKey === true &&
+    typeof input.opKey === 'string' &&
+    input.opKey.trim().length > 0
+  );
 }
 
 export const resilienceKit: KitDefinition = {
   manifest: RESILIENCE_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT],
+    ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT, SECRETS_CONTRACT],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
   },
   create(handles, config) {
@@ -154,6 +163,9 @@ export const resilienceKit: KitDefinition = {
               }
               return result;
             } catch (err) {
+              if (isActionNotStarted(err)) {
+                throw err;
+              }
               lastError = err;
               if (attempt < attemptsAllowed && isRetryableError(err)) {
                 lastBackoffMs = baseBackoffMs * 2 ** (attempt - 1);
@@ -166,7 +178,9 @@ export const resilienceKit: KitDefinition = {
           }
 
           const errCode = errorCodeOf(lastError);
-          const errMessage = lastError instanceof Error ? lastError.message : String(lastError);
+          const rawErrMessage = lastError instanceof Error ? lastError.message : String(lastError);
+          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+          const errMessage = secrets ? secrets.redactText(ctx, rawErrMessage) : rawErrMessage;
           await updateQuarantine(ctx, input.toolName, (curr) => {
             const failures = (curr?.consecutiveFailures ?? 0) + 1;
             const opened = failures >= failureThreshold;

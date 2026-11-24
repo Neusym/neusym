@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -117,15 +118,18 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
     assert.equal(recovered.status, 'ok');
     assert.equal(unkeyedCalls, 3);
 
-    // 3. Keyed write WITH opKey IS retried transiently unless retryable:false
+    // 3. Keyed write WITH opKey and idempotentByOpKey: true IS retried transiently and receives env.opKey
     let keyedAttempts = 0;
+    const seenOpKeys: (string | undefined)[] = [];
     tools.registerTool({
       name: 'keyed_draft',
-      description: 'Keyed draft',
+      description: 'Keyed idempotent draft',
       effect: 'draft',
+      idempotentByOpKey: true,
       inputSchema: { type: 'object', additionalProperties: false, properties: { fatal: { type: 'boolean' } } },
-      execute: (args) => {
+      execute: (args, env) => {
         keyedAttempts++;
+        seenOpKeys.push(env.opKey);
         if (args.fatal) {
           throw Object.assign(new Error('non-retryable'), { retryable: false });
         }
@@ -140,6 +144,7 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
     });
     assert.equal(keyedOk.status, 'ok');
     assert.equal(keyedAttempts, 2);
+    assert.deepEqual(seenOpKeys, ['op-1', 'op-1']);
 
     const fatalRes = await tools.invoke(ctx, {
       toolName: 'keyed_draft',
@@ -148,7 +153,69 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
     });
     assert.equal(fatalRes.status, 'error');
     assert.equal(keyedAttempts, 3, 'retryable:false must stop after first attempt');
+
+    // 4. Keyed write WITHOUT idempotentByOpKey is NEVER retried on timeout (prevents double-execution)
+    let nonIdemAttempts = 0;
+    tools.registerTool({
+      name: 'non_idempotent_draft',
+      description: 'Write that does not support remote opKey deduplication',
+      effect: 'draft',
+      inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+      execute: () => {
+        nonIdemAttempts++;
+        throw new Error('upstream response timed out after mutation');
+      },
+    });
+    const nonIdemRes = await tools.invoke(ctx, {
+      toolName: 'non_idempotent_draft',
+      args: {},
+      opKey: 'op-non-idem',
+    });
+    assert.equal(nonIdemRes.status, 'error');
+    assert.equal(nonIdemAttempts, 1, 'non-idempotent write must never auto-retry even when opKey is present');
     await h.stop();
+  });
+
+  it('redacts leased secrets before persisting lastErrorMessage in quarantine_records', async () => {
+    const SECRET = 'sk-live-secret-999';
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        return { leaseId: 'l1', refId: 'r1', target, secretValue: SECRET, expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: (_ctx, s) => s.includes(SECRET),
+    };
+    const h = await bootKitInIsolation(resilienceKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, toolGatewayKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      kitConfig: { maxRetries: 0, failureThreshold: 1, quarantineMs: 5_000 },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      tools.registerTool({
+        name: 'leaky_tool',
+        description: 'Echoes secret in thrown error',
+        effect: 'read',
+        credentialTarget: 'upstream',
+        inputSchema: { type: 'object', properties: {} },
+        execute: (_args, env) => {
+          throw new Error(`HTTP 502 with header Bearer ${env.secretValue}`);
+        },
+      });
+      const res = await tools.invoke(ctx, { toolName: 'leaky_tool', args: {} });
+      assert.equal(res.status, 'error');
+      const rec = await h.store.get<{ lastErrorMessage?: string }>('t1', 'quarantine_records', 'tool:leaky_tool');
+      assert.ok(rec, 'quarantine record should be written');
+      assert.ok(!rec.data.lastErrorMessage?.includes(SECRET), 'secret must be redacted in quarantine record');
+      assert.match(rec.data.lastErrorMessage ?? '', /\[REDACTED\]/);
+    } finally {
+      await h.stop();
+    }
   });
 
   it('run-lease guard denies stale claimEpoch and expired queue lease on harness.step', async () => {

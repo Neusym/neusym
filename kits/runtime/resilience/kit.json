@@ -15,7 +15,8 @@
     "queue@1"
   ],
   "optional": [
-    "identity@1"
+    "identity@1",
+    "secrets@1"
   ],
   "owns": [
     "quarantine_record"

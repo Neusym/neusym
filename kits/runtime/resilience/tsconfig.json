@@ -10,6 +10,7 @@
     { "path": "../../../contracts/executor" },
     { "path": "../../../contracts/identity" },
     { "path": "../../../contracts/queue" },
+    { "path": "../../../contracts/secrets" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
     { "path": "../../tasks/tasks" },
