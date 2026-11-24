@@ -54,7 +54,8 @@
       "point": "context.build",
       "kind": "collect",
       "stage": "memory-claims",
-      "phase": "knowledge"
+      "phase": "knowledge",
+      "optional": true
     }
   ],
   "events": {
