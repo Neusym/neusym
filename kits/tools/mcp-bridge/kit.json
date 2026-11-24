@@ -29,6 +29,13 @@
         "maximum": 300000,
         "default": 30000
       },
+      "schemaPinCacheMs": {
+        "description": "How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call.",
+        "type": "integer",
+        "minimum": 0,
+        "maximum": 3600000,
+        "default": 0
+      },
       "tools": {
         "description": "Pinned remote MCP tools registered onto tools@1 with operator-authored Neusym input schemas and remote schema SHA-256 hashes.",
         "type": "array",

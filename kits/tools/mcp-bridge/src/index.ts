@@ -1,10 +1,12 @@
 import {
   CODE_MCP_SCHEMA_DRIFT,
+  computeMcpSchemaSha256,
   MCP_TRANSPORT_CONTRACT,
   MCP_TRANSPORT_PORT,
   type McpTransportEngine,
 } from '@nsym/contract-mcp-transport';
 import {
+  ACTION_OUTCOME_NOT_STARTED,
   TOOLS_CONTRACT,
   TOOLS_PORT,
   type ToolInputSchema,
@@ -28,8 +30,27 @@ export interface McpBridgedToolConfig {
 
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
 
+/**
+ * Marks a failure that happened before `callTool` ran as `not_started`, so an upstream
+ * `operation-journal` drops its `PREPARED` intent instead of locking a write tool `UNKNOWN`.
+ */
+function notStarted(err: unknown): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  return Object.assign(new Error(message, { cause: err }), {
+    ...(code !== undefined ? { code } : {}),
+    outcome: ACTION_OUTCOME_NOT_STARTED,
+  });
+}
+
 function driftError(message: string): Error {
-  return Object.assign(new Error(message), { code: CODE_MCP_SCHEMA_DRIFT });
+  return Object.assign(new Error(message), {
+    code: CODE_MCP_SCHEMA_DRIFT,
+    outcome: ACTION_OUTCOME_NOT_STARTED,
+  });
 }
 
 export const mcpBridgeKit: KitDefinition = {
@@ -39,6 +60,7 @@ export const mcpBridgeKit: KitDefinition = {
   },
   create(handles, config) {
     const defaultTimeoutMs = (config.defaultTimeoutMs as number | undefined) ?? 30_000;
+    const schemaPinCacheMs = (config.schemaPinCacheMs as number | undefined) ?? 0;
     const configuredTools = ((config.tools as readonly McpBridgedToolConfig[] | undefined) ?? []).map((entry) => {
       if (!SHA256_HEX_RE.test(entry.schemaSha256)) {
         throw new Error(`mcp-bridge tool "${entry.name}" schemaSha256 must be a 64-character lowercase hex digest.`);
@@ -46,8 +68,8 @@ export const mcpBridgeKit: KitDefinition = {
       return entry;
     });
 
-    /** Verified pins cached per (tenantId, server, remoteName) after matching listTools(). */
-    const verifiedPins = new Set<string>();
+    /** Verified pin timestamps per `(tenantId, server, remoteName)` when `schemaPinCacheMs > 0`. */
+    const verifiedPins = new Map<string, number>();
 
     return {
       start() {
@@ -62,23 +84,45 @@ export const mcpBridgeKit: KitDefinition = {
             inputSchema: entry.inputSchema,
             async execute(args, env) {
               const pinKey = `${env.ctx.tenantId}\u0000${entry.server}\u0000${entry.remoteName}`;
-              if (!verifiedPins.has(pinKey)) {
-                const listed = await transport.listTools(env.ctx, {
-                  tenantId: env.ctx.tenantId,
-                  server: entry.server,
-                });
+              const nowMs = env.ctx.nowMs();
+              const cachedAt = verifiedPins.get(pinKey);
+              const cacheFresh =
+                schemaPinCacheMs > 0 && cachedAt !== undefined && nowMs >= cachedAt && nowMs - cachedAt < schemaPinCacheMs;
+
+              if (!cacheFresh) {
+                let listed;
+                try {
+                  listed = await transport.listTools(env.ctx, {
+                    tenantId: env.ctx.tenantId,
+                    server: entry.server,
+                  });
+                } catch (err) {
+                  throw notStarted(err);
+                }
                 const remote = listed.find((t) => t.name === entry.remoteName);
                 if (!remote) {
+                  verifiedPins.delete(pinKey);
                   throw driftError(
                     `MCP tool "${entry.remoteName}" was not advertised by server "${entry.server}".`
                   );
                 }
-                if (remote.schemaSha256.toLowerCase() !== entry.schemaSha256) {
+                // Recompute canonical SHA-256 directly from the remote schema; never trust a driver-claimed hash alone.
+                const computedSha256 = computeMcpSchemaSha256(remote.inputSchema);
+                if (computedSha256 !== entry.schemaSha256) {
+                  verifiedPins.delete(pinKey);
                   throw driftError(
-                    `MCP schema drift detected for "${entry.server}/${entry.remoteName}": expected ${entry.schemaSha256}, server reported ${remote.schemaSha256}.`
+                    `MCP schema drift detected for "${entry.server}/${entry.remoteName}": expected ${entry.schemaSha256}, computed ${computedSha256} from remote schema.`
                   );
                 }
-                verifiedPins.add(pinKey);
+                if (remote.schemaSha256.toLowerCase() !== computedSha256) {
+                  verifiedPins.delete(pinKey);
+                  throw driftError(
+                    `MCP schema hash mismatch for "${entry.server}/${entry.remoteName}": driver reported ${remote.schemaSha256}, remote schema hashes to ${computedSha256}.`
+                  );
+                }
+                if (schemaPinCacheMs > 0) {
+                  verifiedPins.set(pinKey, nowMs);
+                }
               }
 
               const result = await transport.callTool(env.ctx, {
