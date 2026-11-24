@@ -26,6 +26,7 @@ import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RELAY_SOCKET_UNAVAILABLE,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_SOURCE_INVALID,
   CODE_SESSION_UNSAFE_SYMLINK,
   CODE_UNKNOWN_RUNNER_WORKSPACE,
@@ -600,8 +601,45 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       assert.equal(closedSessions[0]!.sessionId, handle.sessionId);
       assert.ok(closedSessions[0]!.relaySocketPath?.includes(`${handle.sessionId}-1.sock`));
 
-      // Provider returning a socket outside allowedRelaySocketDirs is refused fail-closed.
+      // Takeover to epoch 2 invokes onSessionClosed for epoch 1's superseded socket; failed openSession
+      // (expectedBaseDigestSha256 mismatch) invokes onSessionClosed for the newly allocated socket.
+      const h1 = await runner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_takeover',
+        claimEpoch: 1,
+        baseDir,
+      });
+      await runner.openSession!({
+        tenantId: 't-relay',
+        sessionKey: 'run_takeover',
+        claimEpoch: 2,
+        baseDir,
+      });
+      assert.ok(
+        closedSessions.some((c) => c.sessionId === h1.sessionId && c.relaySocketPath?.includes(`${h1.sessionId}-1.sock`)),
+        'takeover must clean up superseded epoch 1 relay socket'
+      );
+      await runner.closeSession!({ tenantId: 't-relay', sessionId: h1.sessionId, claimEpoch: 2 });
+
+      await assert.rejects(
+        () =>
+          runner.openSession!({
+            tenantId: 't-relay',
+            sessionKey: 'run_digest_fail',
+            claimEpoch: 1,
+            baseDir,
+            expectedBaseDigestSha256: '0'.repeat(64),
+          }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_SESSION_BASE_CHANGED
+      );
+      assert.ok(
+        closedSessions.some((c) => c.relaySocketPath?.includes('-1.sock') && c.sessionId !== handle.sessionId && c.sessionId !== h1.sessionId),
+        'failed openSession must clean up freshly allocated relay socket'
+      );
+
+      // Provider returning a socket outside allowedRelaySocketDirs is refused fail-closed and triggers cleanup.
       const badSock = await makeSocket(outsideDir, 'escaped.sock');
+      const strictClosed: Array<{ sessionId: string; relaySocketPath?: string }> = [];
       const strictRunner = createDockerRunnerEngine({
         network: 'none',
         defaultImage: 'node:22-alpine',
@@ -610,6 +648,9 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
         allowedRelaySocketDirs: [sockDir],
         sessionRootDir,
         relaySocketProvider: () => badSock,
+        onSessionClosed: (info) => {
+          strictClosed.push(info);
+        },
         execFn: async () => ({
           exitCode: 0,
           stdout: '',
@@ -629,6 +670,8 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
           }),
         (err: unknown) => (err as { code?: unknown }).code === CODE_RELAY_SOCKET_NOT_ALLOWED
       );
+      assert.equal(strictClosed.length, 1);
+      assert.equal(strictClosed[0]!.relaySocketPath, badSock);
     } finally {
       for (const srv of servers) {
         await new Promise<void>((res) => srv.close(() => res()));

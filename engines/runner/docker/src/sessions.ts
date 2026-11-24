@@ -523,25 +523,52 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     const paths = sessionPaths(rootDir, sessionId);
     let existing = readMeta(paths.metaPath);
 
-    const resolveSessionRelaySocket = async (): Promise<string | undefined> => {
-      const candidate =
-        request.relaySocketPath !== undefined
-          ? request.relaySocketPath
-          : config.relaySocketProvider !== undefined
-            ? await config.relaySocketProvider({
-                sessionId,
-                tenantId,
-                sessionKey: request.sessionKey,
-                claimEpoch: request.claimEpoch,
-                ...(request.runId !== undefined ? { runId: request.runId } : {}),
-                ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
-                ...(request.budgetScopeId !== undefined ? { budgetScopeId: request.budgetScopeId } : {}),
-                ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
-              })
-            : undefined;
-      return candidate !== undefined
-        ? resolveAllowedRelaySocket(candidate, config.allowedRelaySocketDirs)
-        : undefined;
+    const notifySessionClosedBestEffort = async (sid: string, relaySocketPath?: string): Promise<void> => {
+      if (!config.onSessionClosed) return;
+      try {
+        await config.onSessionClosed({
+          sessionId: sid,
+          ...(relaySocketPath !== undefined ? { relaySocketPath } : {}),
+        });
+      } catch {
+        // best effort cleanup
+      }
+    };
+
+    const resolveSessionRelaySocket = async (): Promise<{
+      readonly resolved?: string;
+      readonly allocatedByProvider?: string;
+    }> => {
+      let allocatedByProvider: string | undefined;
+      let candidate: string | undefined;
+      if (request.relaySocketPath !== undefined) {
+        candidate = request.relaySocketPath;
+      } else if (config.relaySocketProvider !== undefined) {
+        allocatedByProvider = await config.relaySocketProvider({
+          sessionId,
+          tenantId,
+          sessionKey: request.sessionKey,
+          claimEpoch: request.claimEpoch,
+          ...(request.runId !== undefined ? { runId: request.runId } : {}),
+          ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
+          ...(request.budgetScopeId !== undefined ? { budgetScopeId: request.budgetScopeId } : {}),
+          ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
+        });
+        candidate = allocatedByProvider;
+      }
+      if (candidate === undefined) return {};
+      try {
+        const resolved = resolveAllowedRelaySocket(candidate, config.allowedRelaySocketDirs);
+        return {
+          resolved,
+          ...(allocatedByProvider !== undefined ? { allocatedByProvider } : {}),
+        };
+      } catch (err) {
+        if (allocatedByProvider !== undefined) {
+          await notifySessionClosedBestEffort(sessionId, allocatedByProvider);
+        }
+        throw err;
+      }
     };
 
     const excludeDirs = [
@@ -588,110 +615,124 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
     }
 
-    const resolvedRelaySocket = await resolveSessionRelaySocket();
+    const { resolved: resolvedRelaySocket, allocatedByProvider } = await resolveSessionRelaySocket();
+    const supersededRelaySocket =
+      existing?.relaySocketPath !== undefined && existing.relaySocketPath !== resolvedRelaySocket
+        ? existing.relaySocketPath
+        : undefined;
 
-    if (existing) {
-      // Stop the old epochs' containers/processes and wait for an in-flight exec of this process to unwind.
-      const priorExec = busySessions.get(sessionId);
-      await hooks.stopSession(sessionId, request.claimEpoch - 1);
-      if (priorExec && priorExec.epoch < request.claimEpoch) await priorExec.done;
-      // A still newer holder, or a close at this very epoch, may have run during the awaits.
-      const claimed = readMeta(paths.metaPath);
-      if (!claimed) throw sessionNotFoundError(sessionId, ' (closed while being taken over)');
-      if (claimed.claimEpoch !== request.claimEpoch) {
-        throw staleEpochError(sessionId, claimed.claimEpoch, request.claimEpoch);
+    try {
+      if (existing) {
+        // Stop the old epochs' containers/processes and wait for an in-flight exec of this process to unwind.
+        const priorExec = busySessions.get(sessionId);
+        await hooks.stopSession(sessionId, request.claimEpoch - 1);
+        if (priorExec && priorExec.epoch < request.claimEpoch) await priorExec.done;
+        // A still newer holder, or a close at this very epoch, may have run during the awaits.
+        const claimed = readMeta(paths.metaPath);
+        if (!claimed) throw sessionNotFoundError(sessionId, ' (closed while being taken over)');
+        if (claimed.claimEpoch !== request.claimEpoch) {
+          throw staleEpochError(sessionId, claimed.claimEpoch, request.claimEpoch);
+        }
+        const takeover = request.onTakeover ?? 'reset';
+        if (takeover === 'adopt') {
+          const { takeoverPending: _pending, ...kept } = claimed;
+          const adopted: StoredSessionMeta = {
+            ...kept,
+            expiresAtMs,
+            ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
+          };
+          writeJsonAtomic(paths.metaPath, adopted);
+          if (supersededRelaySocket !== undefined) {
+            await notifySessionClosedBestEffort(sessionId, supersededRelaySocket);
+          }
+          return {
+            sessionId: adopted.sessionId,
+            sessionKey: adopted.sessionKey,
+            claimEpoch: adopted.claimEpoch,
+            baseDigestSha256: adopted.baseDigestSha256,
+            expiresAtMs: adopted.expiresAtMs,
+          };
+        }
+        // Reset: wipe work/ and re-snapshot from base. Until the new meta is written the claim stays
+        // pending, so a failed reset is finished by opening again at this epoch.
+        rmSync(paths.workDir, { recursive: true, force: true });
       }
-      const takeover = request.onTakeover ?? 'reset';
-      if (takeover === 'adopt') {
-        const { takeoverPending: _pending, ...kept } = claimed;
-        const adopted: StoredSessionMeta = {
-          ...kept,
-          expiresAtMs,
-          ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
-        };
-        writeJsonAtomic(paths.metaPath, adopted);
-        return {
-          sessionId: adopted.sessionId,
-          sessionKey: adopted.sessionKey,
-          claimEpoch: adopted.claimEpoch,
-          baseDigestSha256: adopted.baseDigestSha256,
-          expiresAtMs: adopted.expiresAtMs,
-        };
-      }
-      // Reset: wipe work/ and re-snapshot from base. Until the new meta is written the claim stays
-      // pending, so a failed reset is finished by opening again at this epoch.
-      rmSync(paths.workDir, { recursive: true, force: true });
-    }
 
-    mkdirSync(paths.workDir, { recursive: true });
-    const snapshotAndPersist = (): RunnerSessionHandle => {
-      if (effectiveBaseDir !== undefined) {
-        snapshotTree(effectiveBaseDir, paths.workDir, {
-          excludeDirs: new Set(excludeDirs),
-          excludePatterns,
+      mkdirSync(paths.workDir, { recursive: true });
+      const snapshotAndPersist = (): RunnerSessionHandle => {
+        if (effectiveBaseDir !== undefined) {
+          snapshotTree(effectiveBaseDir, paths.workDir, {
+            excludeDirs: new Set(excludeDirs),
+            excludePatterns,
+            relativeMountTargets,
+            maxFiles: config.maxSessionFiles,
+          });
+        }
+        for (const relTarget of relativeMountTargets) {
+          rmSync(join(paths.workDir, relTarget), { recursive: true, force: true });
+          mkdirSync(join(paths.workDir, relTarget), { recursive: true });
+        }
+        if (hooks.prepareRelativeMounts) {
+          hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
+        }
+        const baseEntries = scanTree(paths.workDir, {
+          ignoreDirs: new Set(exportIgnoreDirs),
           relativeMountTargets,
           maxFiles: config.maxSessionFiles,
         });
-      }
-      for (const relTarget of relativeMountTargets) {
-        rmSync(join(paths.workDir, relTarget), { recursive: true, force: true });
-        mkdirSync(join(paths.workDir, relTarget), { recursive: true });
-      }
-      if (hooks.prepareRelativeMounts) {
-        hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
-      }
-      const baseEntries = scanTree(paths.workDir, {
-        ignoreDirs: new Set(exportIgnoreDirs),
-        relativeMountTargets,
-        maxFiles: config.maxSessionFiles,
-      });
-      const baseDigestSha256 = computeTreeDigest(baseEntries);
-      if (
-        request.expectedBaseDigestSha256 !== undefined &&
-        baseDigestSha256 !== request.expectedBaseDigestSha256
-      ) {
-        if (!existing) {
-          rmSync(paths.dir, { recursive: true, force: true });
+        const baseDigestSha256 = computeTreeDigest(baseEntries);
+        if (
+          request.expectedBaseDigestSha256 !== undefined &&
+          baseDigestSha256 !== request.expectedBaseDigestSha256
+        ) {
+          if (!existing) {
+            rmSync(paths.dir, { recursive: true, force: true });
+          }
+          throw Object.assign(
+            new Error(
+              `Session base digest changed: expected "${request.expectedBaseDigestSha256}", got "${baseDigestSha256}".`
+            ),
+            { code: CODE_SESSION_BASE_CHANGED }
+          );
         }
-        throw Object.assign(
-          new Error(
-            `Session base digest changed: expected "${request.expectedBaseDigestSha256}", got "${baseDigestSha256}".`
-          ),
-          { code: CODE_SESSION_BASE_CHANGED }
-        );
-      }
-      const meta: StoredSessionMeta = {
-        sessionId,
-        tenantId,
-        sessionKey: request.sessionKey,
-        claimEpoch: request.claimEpoch,
-        baseDigestSha256,
-        image: effectiveImage,
-        excludeDirs,
-        excludePatterns,
-        exportIgnoreDirs,
-        mounts: validatedMounts,
-        relativeMountTargets: [...relativeMountTargets],
-        ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
-        expiresAtMs,
-        createdAtMs: existing?.createdAtMs ?? nowMs,
+        const meta: StoredSessionMeta = {
+          sessionId,
+          tenantId,
+          sessionKey: request.sessionKey,
+          claimEpoch: request.claimEpoch,
+          baseDigestSha256,
+          image: effectiveImage,
+          excludeDirs,
+          excludePatterns,
+          exportIgnoreDirs,
+          mounts: validatedMounts,
+          relativeMountTargets: [...relativeMountTargets],
+          ...(resolvedRelaySocket !== undefined ? { relaySocketPath: resolvedRelaySocket } : {}),
+          expiresAtMs,
+          createdAtMs: existing?.createdAtMs ?? nowMs,
+        };
+        writeJsonAtomic(paths.basePath, baseEntries);
+        writeJsonAtomic(paths.metaPath, meta);
+        return {
+          sessionId,
+          sessionKey: meta.sessionKey,
+          claimEpoch: meta.claimEpoch,
+          baseDigestSha256,
+          expiresAtMs,
+        };
       };
-      writeJsonAtomic(paths.basePath, baseEntries);
-      writeJsonAtomic(paths.metaPath, meta);
-      return {
-        sessionId,
-        sessionKey: meta.sessionKey,
-        claimEpoch: meta.claimEpoch,
-        baseDigestSha256,
-        expiresAtMs,
-      };
-    };
 
-    try {
-      return snapshotAndPersist();
+      const handle = snapshotAndPersist();
+      if (supersededRelaySocket !== undefined) {
+        await notifySessionClosedBestEffort(sessionId, supersededRelaySocket);
+      }
+      return handle;
     } catch (err) {
       if (!existing && (err as { code?: unknown })?.code !== CODE_SESSION_BASE_CHANGED) {
         rmSync(paths.dir, { recursive: true, force: true });
+      }
+      if (allocatedByProvider !== undefined) {
+        await notifySessionClosedBestEffort(sessionId, resolvedRelaySocket ?? allocatedByProvider);
       }
       throw err;
     }
