@@ -31,5 +31,11 @@
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/engine-bus-inproc": "^0.1.0",
     "@nsym/engine-queue-memory": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/kit.json",
+    "kit.json"
+  ]
 }
