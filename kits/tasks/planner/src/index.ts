@@ -14,6 +14,9 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import {
+  CODE_INVALID_PLAN_CYCLE,
+  CODE_INVALID_PLAN_DEPENDENCY,
+  HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
   PLAN_INACTIVE,
@@ -26,6 +29,7 @@ import {
   type PlanRecord,
   type PlanStatus,
   type PlanStep,
+  type PlanStepInput,
   type RevisePlanInput,
 } from '@nsym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
@@ -35,6 +39,7 @@ import {
   TASKS_CONTRACT,
   TASKS_EVENTS,
   TASKS_PORT,
+  isTaskCreateRefusal,
   isTerminalTaskStatus,
   type SignalResolvedPayload,
   type TaskChangedPayload,
@@ -56,15 +61,52 @@ function codedError(code: string, message: string): Error & { code: string } {
 }
 
 function isCasConflict(err: unknown): boolean {
-  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+  if (err instanceof StoreError && err.code === 'CAS_CONFLICT') return true;
+  return (err as { code?: unknown } | null)?.code === 'CAS_CONFLICT';
 }
 
-function normalizeSteps(
-  rawSteps: readonly { readonly id?: string; readonly title: string; readonly prompt: string }[] | undefined
-): PlanStep[] {
+function activeIdsOf(plan: Pick<PlanRecord, 'activeTaskId' | 'activeTaskIds'>): readonly string[] {
+  if (plan.activeTaskIds !== undefined) return plan.activeTaskIds;
+  return plan.activeTaskId !== undefined ? [plan.activeTaskId] : [];
+}
+
+function withActiveIds(plan: PlanRecord, ids: readonly string[]): PlanRecord {
+  const { activeTaskId: _oldOne, activeTaskIds: _oldMany, ...rest } = plan;
+  if (ids.length === 0) return rest;
+  return {
+    ...rest,
+    activeTaskId: ids[0],
+    activeTaskIds: [...ids],
+  };
+}
+
+function resetStepToPending(step: PlanStep, decrementAttempt = false): PlanStep {
+  const { taskId: _t, completedAt: _c, failureCode: _f, attempt, ...rest } = step;
+  const nextAttempt =
+    decrementAttempt && attempt !== undefined ? (attempt > 1 ? attempt - 1 : undefined) : attempt;
+  return {
+    ...rest,
+    ...(nextAttempt !== undefined ? { attempt: nextAttempt } : {}),
+    status: 'pending',
+  };
+}
+
+/** The highest attempt number used per step id, over the current steps and every earlier revision. */
+function usedStepAttempts(plan: Pick<PlanRecord, 'steps' | 'stepAttempts'>): Record<string, number> {
+  const used: Record<string, number> = { ...(plan.stepAttempts ?? {}) };
+  for (const s of plan.steps) {
+    if (s.attempt !== undefined && s.attempt > (used[s.id] ?? 0)) used[s.id] = s.attempt;
+  }
+  return used;
+}
+
+function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanStep[] {
   if (!rawSteps) return [];
   const seen = new Set<string>();
-  return rawSteps.map((s, idx) => {
+  const steps: PlanStep[] = rawSteps.map((s, idx) => {
+    if (s === null || typeof s !== 'object' || Array.isArray(s)) {
+      throw codedError('INVALID_PLAN', `Plan step at index ${idx} must be an object.`);
+    }
     const id = typeof s.id === 'string' && s.id.trim().length > 0 ? s.id.trim() : `step-${idx + 1}`;
     const title = typeof s.title === 'string' ? s.title.trim() : '';
     const prompt = typeof s.prompt === 'string' ? s.prompt.trim() : '';
@@ -75,8 +117,112 @@ function normalizeSteps(
       throw codedError('INVALID_PLAN', `Duplicate plan step id "${id}".`);
     }
     seen.add(id);
-    return { id, title, prompt, status: 'pending' };
+
+    let dependsOn: string[] | undefined;
+    if (s.dependsOn !== undefined) {
+      if (!Array.isArray(s.dependsOn)) {
+        throw codedError(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" dependsOn must be an array of step ids.`);
+      }
+      const cleanedDeps: string[] = [];
+      for (const dep of s.dependsOn) {
+        if (typeof dep !== 'string' || dep.trim().length === 0) {
+          throw codedError(CODE_INVALID_PLAN_DEPENDENCY, `Plan step "${id}" contains an empty dependency id.`);
+        }
+        const d = dep.trim();
+        if (!cleanedDeps.includes(d)) cleanedDeps.push(d);
+      }
+      dependsOn = cleanedDeps;
+    }
+
+    let workerRole: string | undefined;
+    if (s.workerRole !== undefined) {
+      if (typeof s.workerRole !== 'string' || s.workerRole.trim().length === 0) {
+        throw codedError('INVALID_PLAN', `Plan step "${id}" workerRole must be a non-empty string.`);
+      }
+      workerRole = s.workerRole.trim();
+    }
+
+    let agentDefId: string | undefined;
+    if (s.agentDefId !== undefined) {
+      if (typeof s.agentDefId !== 'string' || s.agentDefId.trim().length === 0) {
+        throw codedError('INVALID_PLAN', `Plan step "${id}" agentDefId must be a non-empty string.`);
+      }
+      agentDefId = s.agentDefId.trim();
+    }
+
+    return {
+      id,
+      title,
+      prompt,
+      status: 'pending',
+      ...(dependsOn !== undefined ? { dependsOn } : {}),
+      ...(workerRole !== undefined ? { workerRole } : {}),
+      ...(agentDefId !== undefined ? { agentDefId } : {}),
+    };
   });
+
+  // Validate dependency existence, self-cycles, and DAG acyclicity via 3-color DFS.
+  const byId = new Map<string, PlanStep>();
+  for (const step of steps) byId.set(step.id, step);
+
+  for (const step of steps) {
+    for (const dep of step.dependsOn ?? []) {
+      if (dep === step.id) {
+        throw codedError(CODE_INVALID_PLAN_CYCLE, `Plan step "${step.id}" cannot depend on itself.`);
+      }
+      if (!byId.has(dep)) {
+        throw codedError(
+          CODE_INVALID_PLAN_DEPENDENCY,
+          `Plan step "${step.id}" depends on unknown step "${dep}".`
+        );
+      }
+    }
+  }
+
+  const color = new Map<string, 0 | 1 | 2>();
+  const visit = (id: string): void => {
+    color.set(id, 1);
+    const step = byId.get(id)!;
+    for (const dep of step.dependsOn ?? []) {
+      const c = color.get(dep) ?? 0;
+      if (c === 1) {
+        throw codedError(CODE_INVALID_PLAN_CYCLE, `Plan dependency cycle detected involving step "${dep}".`);
+      }
+      if (c === 0) visit(dep);
+    }
+    color.set(id, 2);
+  };
+  for (const step of steps) {
+    if ((color.get(step.id) ?? 0) === 0) visit(step.id);
+  }
+
+  return steps;
+}
+
+/**
+ * Dependency rule: if NO step of a plan declares `dependsOn`, the plan is a sequential chain
+ * (each step depends on the previous step). If ANY step declares `dependsOn`, the plan is a DAG
+ * and steps without `dependsOn` (or with `[]`) are roots.
+ */
+function effectiveDependencies(steps: readonly PlanStep[], index: number, isGraph: boolean): readonly string[] {
+  if (!isGraph) {
+    return index === 0 ? [] : [steps[index - 1]!.id];
+  }
+  return steps[index]!.dependsOn ?? [];
+}
+
+function readyStepIndices(steps: readonly PlanStep[]): number[] {
+  const isGraph = steps.some((s) => s.dependsOn !== undefined);
+  const completedIds = new Set(steps.filter((s) => s.status === 'completed').map((s) => s.id));
+  const ready: number[] = [];
+  for (let i = 0; i < steps.length; i++) {
+    if (steps[i]!.status !== 'pending') continue;
+    const deps = effectiveDependencies(steps, i, isGraph);
+    if (deps.every((d) => completedIds.has(d))) {
+      ready.push(i);
+    }
+  }
+  return ready;
 }
 
 function isNoActionOutput(structured: unknown): boolean {
@@ -101,6 +247,7 @@ export const plannerKit: KitDefinition = {
     const maxSubtasksPerGoal = typeof config.maxSubtasksPerGoal === 'number' ? config.maxSubtasksPerGoal : 12;
     const defaultCheckIntervalMs =
       typeof config.defaultCheckIntervalMs === 'number' ? config.defaultCheckIntervalMs : 60_000;
+    const maxParallelSteps = typeof config.maxParallelSteps === 'number' ? config.maxParallelSteps : 1;
 
     const hasBudgetCapacity = async (ctx: RuntimeContext, goalId: string): Promise<boolean> => {
       if (await budget.isKillSwitchEnabled(ctx)) return false;
@@ -153,11 +300,45 @@ export const plannerKit: KitDefinition = {
       return plans[plans.length - 1];
     };
 
+    const haltTaskBestEffort = async (ctx: RuntimeContext, taskId: string, reason: string): Promise<void> => {
+      try {
+        const current = await tasks.getTask(ctx, taskId);
+        if (!current || isTerminalTaskStatus(current.status)) return;
+        await tasks.transitionTask(ctx, taskId, 'halted', {
+          haltCode: HALT_PLAN_REVISED,
+          haltReason: reason,
+        });
+      } catch {
+        // Tolerate concurrent task transitions.
+      }
+    };
+
+    /**
+     * Refuses steps the tasks kit would refuse, before the plan is written: a refusal found only when
+     * the step's turn comes would pause the plan halfway through.
+     */
+    const checkStepsCreatable = async (ctx: RuntimeContext, goalId: string, steps: readonly PlanStep[]): Promise<void> => {
+      for (const s of steps) {
+        await tasks.checkCreateTask(ctx, {
+          prompt: s.prompt,
+          goalId,
+          ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
+          ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+        });
+      }
+    };
+
+    interface ClaimedTaskSpec {
+      readonly taskId: string;
+      readonly prompt: string;
+      readonly workerRole?: string;
+      readonly agentDefId?: string;
+    }
+
     const spawnCheckOrStepTask = async (
       ctx: RuntimeContext,
       plan: PlanRecord,
-      goal: GoalRecord,
-      stepIndex?: number
+      goal: GoalRecord
     ): Promise<PlanRecord> => {
       if (
         plan.status !== 'active' ||
@@ -171,62 +352,160 @@ export const plannerKit: KitDefinition = {
         return plan;
       }
 
-      // review #52: claim the plan for the task before creating it, so a plan another caller claimed,
-      // paused or marked stale meanwhile never gets an orphan task. The task id is derived from the
-      // plan and its spawn count, so creating it again after a failure finds the same task.
       const now = ctx.nowIso();
+
+      if (plan.goalKind === 'finite') {
+        if (plan.steps.some((s) => s.status === 'failed')) {
+          return plan;
+        }
+
+        let claimedSpecs: ClaimedTaskSpec[] = [];
+        const claimed = await mutatePlan(ctx, plan.id, (curr) => {
+          claimedSpecs = [];
+          if (curr.status !== 'active' || curr.stale) return undefined;
+          if (curr.steps.some((s) => s.status === 'failed')) return undefined;
+          const active = activeIdsOf(curr);
+          const parallelSlots = maxParallelSteps - active.length;
+          const budgetSlots = maxSubtasksPerGoal - curr.subtasksCreated;
+          const slots = Math.min(parallelSlots, budgetSlots);
+          if (slots <= 0) return undefined;
+
+          const ready = readyStepIndices(curr.steps).slice(0, slots);
+          if (ready.length === 0) return undefined;
+
+          const readySet = new Set(ready);
+          const addedIds: string[] = [];
+          const nextSteps = curr.steps.map((s, i) => {
+            if (!readySet.has(i)) return s;
+            const nextAttempt = (s.attempt ?? 0) + 1;
+            const taskId = `${curr.id}-s-${s.id}-a${nextAttempt}`;
+            addedIds.push(taskId);
+            claimedSpecs.push({
+              taskId,
+              prompt: s.prompt,
+              ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
+              ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+            });
+            return {
+              ...s,
+              status: 'running' as const,
+              taskId,
+              attempt: nextAttempt,
+            };
+          });
+
+          const nextActive = [...active, ...addedIds];
+          return withActiveIds(
+            {
+              ...curr,
+              steps: nextSteps,
+              subtasksCreated: curr.subtasksCreated + addedIds.length,
+              updatedAt: now,
+            },
+            nextActive
+          );
+        });
+
+        if (!claimed || claimedSpecs.length === 0) return claimed ?? plan;
+
+        // Create each claimed task with its fixed step-keyed id; give back any uncreated claims on error.
+        for (let i = 0; i < claimedSpecs.length; i++) {
+          const spec = claimedSpecs[i]!;
+          try {
+            await tasks.createTask(ctx, {
+              id: spec.taskId,
+              prompt: spec.prompt,
+              goalId: goal.id,
+              ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
+              ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+            });
+          } catch (err) {
+            if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {
+              continue;
+            }
+            // A refusal is decided by the step itself (a role this workspace may not create, ...):
+            // retrying the delivery fails the same way and would hold back every later planner event
+            // of the tenant. Record the step as failed with the refusal code instead, and give back
+            // the other claims; the plan pauses once nothing of it is running.
+            const refused = isTaskCreateRefusal(err) ? spec.taskId : undefined;
+            const uncreatedIds = new Set(claimedSpecs.slice(i).map((s) => s.taskId));
+            const givenBack = await mutatePlan(ctx, plan.id, (curr) => {
+              const curActive = activeIdsOf(curr);
+              const removedCount = curActive.filter((id) => uncreatedIds.has(id)).length;
+              if (removedCount === 0) return undefined;
+              const remainingActive = curActive.filter((id) => !uncreatedIds.has(id));
+              const nextSteps = curr.steps.map((s): PlanStep => {
+                if (s.taskId === undefined || !uncreatedIds.has(s.taskId)) return s;
+                const pending = resetStepToPending(s, true);
+                return s.taskId === refused ? { ...pending, status: 'failed', failureCode: (err as { code: string }).code } : pending;
+              });
+              const pause = refused !== undefined && remainingActive.length === 0;
+              return withActiveIds(
+                {
+                  ...curr,
+                  steps: nextSteps,
+                  subtasksCreated: Math.max(0, curr.subtasksCreated - removedCount),
+                  ...(pause ? { status: 'paused' as const, haltCode: PLAN_STEP_FAILED } : {}),
+                  updatedAt: ctx.nowIso(),
+                },
+                remainingActive
+              );
+            }).catch((mutateErr: unknown) => {
+              if (refused !== undefined) throw mutateErr;
+              return undefined;
+            });
+            if (refused !== undefined) return givenBack ?? claimed;
+            throw err;
+          }
+        }
+        return claimed;
+      }
+
+      // Continuous monitoring goal: spawn periodic check task (at most 1 active at a time).
       let taskId = '';
       let prompt = '';
       let previousTimerId: string | undefined;
-      const claimable = (curr: PlanRecord): boolean =>
-        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.subtasksCreated < maxSubtasksPerGoal;
-      let claimed: PlanRecord | undefined;
-      if (plan.goalKind === 'finite') {
-        const pendingIdx = (curr: PlanRecord): number => stepIndex ?? curr.steps.findIndex((s) => s.status === 'pending');
-        claimed = await mutatePlan(ctx, plan.id, (curr) => {
-          const idx = pendingIdx(curr);
-          if (!claimable(curr) || idx < 0 || idx >= curr.steps.length || curr.steps[idx]!.status !== 'pending') return undefined;
-          taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
-          prompt = curr.steps[idx]!.prompt;
-          return {
+      const claimed = await mutatePlan(ctx, plan.id, (curr) => {
+        if (
+          curr.status !== 'active' ||
+          curr.stale ||
+          activeIdsOf(curr).length > 0 ||
+          curr.subtasksCreated >= maxSubtasksPerGoal
+        ) {
+          return undefined;
+        }
+        taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
+        prompt = curr.checkPrompt ?? goal.title;
+        previousTimerId = curr.nextTimerId;
+        return withActiveIds(
+          {
             ...curr,
-            steps: curr.steps.map((s, i) => (i === idx ? { ...s, status: 'running' as const, taskId } : s)),
-            activeTaskId: taskId,
+            nextTimerId: undefined,
             subtasksCreated: curr.subtasksCreated + 1,
             updatedAt: now,
-          };
-        });
-      } else {
-        // Continuous monitoring goal: spawn periodic check task
-        claimed = await mutatePlan(ctx, plan.id, (curr) => {
-          if (!claimable(curr)) return undefined;
-          taskId = `${curr.id}-task-${curr.subtasksCreated + 1}`;
-          prompt = curr.checkPrompt ?? goal.title;
-          previousTimerId = curr.nextTimerId;
-          return { ...curr, activeTaskId: taskId, nextTimerId: undefined, subtasksCreated: curr.subtasksCreated + 1, updatedAt: now };
-        });
-      }
+          },
+          [taskId]
+        );
+      });
       if (!claimed || claimed.activeTaskId !== taskId || taskId === '') return claimed ?? plan;
 
       try {
         await tasks.createTask(ctx, { id: taskId, prompt, goalId: goal.id });
       } catch (err) {
-        // An earlier attempt of this same spawn already created it.
-        if (isCasConflict(err) && (await tasks.getTask(ctx, taskId).catch(() => undefined)) !== undefined) return claimed;
-        // Give the claim back, so the plan is not left waiting on a task that does not exist and a
-        // redelivery can spawn it again.
+        if (isCasConflict(err) && (await tasks.getTask(ctx, taskId).catch(() => undefined)) !== undefined) {
+          return claimed;
+        }
         await mutatePlan(ctx, plan.id, (curr) =>
-          curr.activeTaskId === taskId
-            ? {
-                ...curr,
-                steps: curr.steps.map((s) =>
-                  s.taskId === taskId ? { id: s.id, title: s.title, prompt: s.prompt, status: 'pending' as const } : s
-                ),
-                activeTaskId: undefined,
-                ...(previousTimerId !== undefined ? { nextTimerId: previousTimerId } : {}),
-                subtasksCreated: curr.subtasksCreated - 1,
-                updatedAt: ctx.nowIso(),
-              }
+          activeIdsOf(curr).includes(taskId)
+            ? withActiveIds(
+                {
+                  ...curr,
+                  ...(previousTimerId !== undefined ? { nextTimerId: previousTimerId } : {}),
+                  subtasksCreated: Math.max(0, curr.subtasksCreated - 1),
+                  updatedAt: ctx.nowIso(),
+                },
+                activeIdsOf(curr).filter((id) => id !== taskId)
+              )
             : undefined
         ).catch(() => undefined);
         throw err;
@@ -251,11 +530,15 @@ export const plannerKit: KitDefinition = {
           ? await store.query<PlanRecord>(PLANS_COLLECTION, { index: 'by_goal', values: [payload.goalId] })
           : await store.query<PlanRecord>(PLANS_COLLECTION, { index: 'by_status', values: ['active'] });
 
-      // review #49: a plan that already recorded this task's end (a redelivery after the follow-up
-      // failed) is matched too, so the next step or check is still started.
+      // Match active task, or already-recorded step/lastTaskId for redelivery safety.
       const matched =
-        candidates.find((d) => d.data.activeTaskId === payload.taskId)?.data ??
-        candidates.find((d) => d.data.activeTaskId === undefined && d.data.lastTaskId === payload.taskId)?.data;
+        candidates.find((d) => activeIdsOf(d.data).includes(payload.taskId))?.data ??
+        candidates.find(
+          (d) =>
+            d.data.goalKind === 'finite' &&
+            d.data.steps.some((s) => s.taskId === payload.taskId && (s.status === 'completed' || s.status === 'failed'))
+        )?.data ??
+        candidates.find((d) => activeIdsOf(d.data).length === 0 && d.data.lastTaskId === payload.taskId)?.data;
       if (!matched) return;
 
       const task = await tasks.getTask(ctx, payload.taskId);
@@ -265,15 +548,20 @@ export const plannerKit: KitDefinition = {
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
         const doc = await store.get<PlanRecord>(PLANS_COLLECTION, matched.id);
         if (!doc) return;
-        if (doc.data.activeTaskId === undefined && doc.data.lastTaskId === payload.taskId) {
-          transitioned = doc.data;
-          break;
-        }
-        if (doc.data.activeTaskId !== payload.taskId) return;
         const curr = doc.data;
+        const currActive = activeIdsOf(curr);
 
         if (curr.goalKind === 'finite') {
           const stepIdx = curr.steps.findIndex((s) => s.taskId === payload.taskId);
+          if (stepIdx < 0) return;
+          const step = curr.steps[stepIdx]!;
+          // Redelivery of an already recorded step end: do not double-transition.
+          if (step.status !== 'running' && !currActive.includes(payload.taskId)) {
+            transitioned = curr;
+            break;
+          }
+          if (!currActive.includes(payload.taskId)) return;
+
           const nextSteps = curr.steps.map((s, i) =>
             i === stepIdx
               ? {
@@ -283,19 +571,31 @@ export const plannerKit: KitDefinition = {
                 }
               : s
           );
-          const allCompleted = payload.status === 'completed' && nextSteps.every((s) => s.status === 'completed');
-          const nextStatus: PlanStatus =
-            payload.status !== 'completed' ? 'paused' : allCompleted ? 'completed' : curr.status;
-          const nextPlan: PlanRecord = {
-            ...curr,
-            status: nextStatus,
-            steps: nextSteps,
-            activeTaskId: undefined,
-            lastTaskId: payload.taskId,
-            // contract review #18: say why the plan paused itself, so a person knows what to resume.
-            ...(payload.status !== 'completed' ? { haltCode: PLAN_STEP_FAILED } : {}),
-            updatedAt: now,
-          };
+          const remainingActive = currActive.filter((id) => id !== payload.taskId);
+          const anyFailed = nextSteps.some((s) => s.status === 'failed');
+          const allCompleted = nextSteps.every((s) => s.status === 'completed');
+
+          let nextStatus: PlanStatus = curr.status;
+          let haltCode = curr.haltCode;
+          if (anyFailed && remainingActive.length === 0) {
+            nextStatus = 'paused';
+            haltCode = PLAN_STEP_FAILED;
+          } else if (allCompleted && remainingActive.length === 0) {
+            nextStatus = 'completed';
+          }
+
+          const nextPlan = withActiveIds(
+            {
+              ...curr,
+              status: nextStatus,
+              steps: nextSteps,
+              lastTaskId: payload.taskId,
+              ...(haltCode !== undefined ? { haltCode } : {}),
+              updatedAt: now,
+            },
+            remainingActive
+          );
+
           try {
             await store.commit({
               writes: [
@@ -314,22 +614,28 @@ export const plannerKit: KitDefinition = {
             if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
           }
         } else {
-          // Continuous goal check completed: keep plan & goal active!
+          if (currActive.length === 0 && curr.lastTaskId === payload.taskId) {
+            transitioned = curr;
+            break;
+          }
+          if (!currActive.includes(payload.taskId)) return;
           const nextOutcome =
             payload.status === 'completed'
               ? isNoActionOutput(task?.structuredOutput)
                 ? ('no_action' as const)
                 : ('action_taken' as const)
               : curr.lastCheckOutcome;
-          const nextPlan: PlanRecord = {
-            ...curr,
-            activeTaskId: undefined,
-            lastTaskId: payload.taskId,
-            checksCompleted: payload.status === 'completed' ? curr.checksCompleted + 1 : curr.checksCompleted,
-            ...(nextOutcome !== undefined ? { lastCheckOutcome: nextOutcome } : {}),
-            lastCheckAt: now,
-            updatedAt: now,
-          };
+          const nextPlan = withActiveIds(
+            {
+              ...curr,
+              lastTaskId: payload.taskId,
+              checksCompleted: payload.status === 'completed' ? curr.checksCompleted + 1 : curr.checksCompleted,
+              ...(nextOutcome !== undefined ? { lastCheckOutcome: nextOutcome } : {}),
+              lastCheckAt: now,
+              updatedAt: now,
+            },
+            currActive.filter((id) => id !== payload.taskId)
+          );
           try {
             await store.commit({
               writes: [
@@ -353,34 +659,55 @@ export const plannerKit: KitDefinition = {
       if (!transitioned || transitioned.status !== 'active' || transitioned.stale) return;
       const goal = await goals.getGoal(ctx, transitioned.goalId);
       if (!goal || goal.status !== 'active') return;
+
+      if (transitioned.goalKind === 'finite') {
+        // A failed step stops new dispatch; wait for any remaining running branches to drain.
+        if (transitioned.steps.some((s) => s.status === 'failed')) return;
+        if (transitioned.subtasksCreated >= maxSubtasksPerGoal) {
+          if (activeIdsOf(transitioned).length === 0) {
+            await mutatePlan(ctx, transitioned.id, (curr) =>
+              curr.status === 'active' && activeIdsOf(curr).length === 0
+                ? {
+                    ...curr,
+                    status: 'paused',
+                    haltCode: PLAN_BUDGET_LIMIT_EXCEEDED,
+                    nextTimerId: undefined,
+                    updatedAt: ctx.nowIso(),
+                  }
+                : undefined
+            );
+          }
+          return;
+        }
+        if (!(await hasBudgetCapacity(ctx, goal.id))) return;
+        await spawnCheckOrStepTask(ctx, transitioned, goal);
+        return;
+      }
+
       if (transitioned.subtasksCreated >= maxSubtasksPerGoal) {
-        // contract review #18: out of subtasks, the plan pauses with a reason instead of staying
-        // active with nothing scheduled.
         await mutatePlan(ctx, transitioned.id, (curr) =>
-          curr.status === 'active' && curr.activeTaskId === undefined
-            ? { ...curr, status: 'paused', haltCode: PLAN_BUDGET_LIMIT_EXCEEDED, nextTimerId: undefined, updatedAt: ctx.nowIso() }
+          curr.status === 'active' && activeIdsOf(curr).length === 0
+            ? {
+                ...curr,
+                status: 'paused',
+                haltCode: PLAN_BUDGET_LIMIT_EXCEEDED,
+                nextTimerId: undefined,
+                updatedAt: ctx.nowIso(),
+              }
             : undefined
         );
         return;
       }
       if (!(await hasBudgetCapacity(ctx, goal.id))) return;
-
-      if (transitioned.goalKind === 'finite') {
-        await spawnCheckOrStepTask(ctx, transitioned, goal);
-        return;
-      }
-
-      // Schedule next periodic monitoring check timer (do not set taskId: planner listener creates next check task)
       if (transitioned.nextTimerId !== undefined) return;
       const delayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
-      // Named after the check that ended, so a redelivery schedules the same timer, not a second one.
       const timer = await scheduler.scheduleTimer(ctx, {
         id: `${payload.taskId}-next-check`,
         delayMs,
         purpose: `plan:${transitioned.id}:check:${transitioned.checksCompleted + 1}`,
       });
       await mutatePlan(ctx, transitioned.id, (curr) =>
-        curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.nextTimerId === undefined
+        curr.status === 'active' && !curr.stale && activeIdsOf(curr).length === 0 && curr.nextTimerId === undefined
           ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
           : undefined
       );
@@ -412,6 +739,7 @@ export const plannerKit: KitDefinition = {
         if (goal.kind === 'finite' && steps.length === 0) {
           throw codedError('INVALID_PLAN', 'A finite goal plan must declare at least one step.');
         }
+        await checkStepsCreatable(ctx, goal.id, steps);
 
         const interval =
           input.checkIntervalMs !== undefined
@@ -434,9 +762,7 @@ export const plannerKit: KitDefinition = {
           status: 'active',
           steps,
           ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
-          ...(goal.kind === 'continuous'
-            ? { checkPrompt: input.checkPrompt?.trim() || goal.title }
-            : {}),
+          ...(goal.kind === 'continuous' ? { checkPrompt: input.checkPrompt?.trim() || goal.title } : {}),
           checksCompleted: 0,
           subtasksCreated: 0,
           createdAt: now,
@@ -514,30 +840,63 @@ export const plannerKit: KitDefinition = {
         if (!goal) {
           throw codedError('GOAL_NOT_FOUND', `Goal "${existing.goalId}" not found.`);
         }
-        if (patch.checkIntervalMs !== undefined && (!Number.isInteger(patch.checkIntervalMs) || patch.checkIntervalMs < 1_000)) {
+        if (
+          patch.checkIntervalMs !== undefined &&
+          (!Number.isInteger(patch.checkIntervalMs) || patch.checkIntervalMs < 1_000)
+        ) {
           throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
         }
 
+        const nextSteps = patch.steps !== undefined ? normalizeSteps(patch.steps) : undefined;
+        if (nextSteps !== undefined) await checkStepsCreatable(ctx, goal.id, nextSteps);
         await cancelPendingTimer(ctx, existing.nextTimerId);
-        const nextSteps = patch.steps !== undefined ? normalizeSteps(patch.steps) : existing.steps;
+
+        // Replace the steps first, then halt the step tasks the old list was running: once the plan no
+        // longer names them, their `halted` events cannot touch the new steps. A step id used before
+        // continues its attempt numbering, so its next task never reuses an earlier task's id.
         const now = ctx.nowIso();
+        let toHalt: string[] = [];
+        const revised = (await mutatePlan(ctx, planId, (curr) => {
+          toHalt = [];
+          const base: PlanRecord = {
+            ...curr,
+            goalRevision: goal.revision,
+            stale: false,
+            nextTimerId: undefined,
+            ...(patch.checkIntervalMs !== undefined ? { checkIntervalMs: patch.checkIntervalMs } : {}),
+            ...(patch.checkPrompt !== undefined ? { checkPrompt: patch.checkPrompt.trim() } : {}),
+            updatedAt: now,
+          };
+          if (nextSteps === undefined) return base;
+          const halt = new Set<string>(activeIdsOf(curr));
+          for (const s of curr.steps) {
+            if (s.status === 'running' && s.taskId !== undefined) halt.add(s.taskId);
+          }
+          toHalt = [...halt];
+          const used = usedStepAttempts(curr);
+          return withActiveIds(
+            {
+              ...base,
+              steps: nextSteps.map((s) => (used[s.id] !== undefined ? { ...s, attempt: used[s.id] } : s)),
+              ...(Object.keys(used).length > 0 ? { stepAttempts: used } : {}),
+            },
+            []
+          );
+        }))!;
+        for (const taskId of toHalt) {
+          await haltTaskBestEffort(ctx, taskId, `Plan "${planId}" steps were revised.`);
+        }
 
-        const revised = (await mutatePlan(ctx, planId, (curr) => ({
-          ...curr,
-          goalRevision: goal.revision,
-          stale: false,
-          nextTimerId: undefined,
-          steps: nextSteps,
-          ...(patch.checkIntervalMs !== undefined ? { checkIntervalMs: patch.checkIntervalMs } : {}),
-          ...(patch.checkPrompt !== undefined ? { checkPrompt: patch.checkPrompt.trim() } : {}),
-          updatedAt: now,
-        })))!;
-
+        if (revised.goalKind === 'finite') {
+          return revised.status === 'active' && goal.status === 'active'
+            ? spawnCheckOrStepTask(ctx, revised, goal)
+            : revised;
+        }
         if (
           revised.goalKind === 'continuous' &&
           revised.status === 'active' &&
           goal.status === 'active' &&
-          revised.activeTaskId === undefined &&
+          activeIdsOf(revised).length === 0 &&
           revised.subtasksCreated < maxSubtasksPerGoal
         ) {
           const timer = await scheduler.scheduleTimer(ctx, {
@@ -546,7 +905,7 @@ export const plannerKit: KitDefinition = {
           });
           return (
             (await mutatePlan(ctx, revised.id, (curr) =>
-              curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined
+              curr.status === 'active' && !curr.stale && activeIdsOf(curr).length === 0
                 ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
                 : undefined
             )) ?? revised
@@ -563,7 +922,6 @@ export const plannerKit: KitDefinition = {
         if (!existing) {
           throw codedError('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
         }
-        // contract review #18: a completed or cancelled plan is closed for good.
         if (existing.status === 'completed' || existing.status === 'cancelled') {
           if (existing.status === status) return existing;
           throw codedError(PLAN_CLOSED, `Plan "${planId}" is ${existing.status} and cannot be moved to "${status}".`);
@@ -579,7 +937,6 @@ export const plannerKit: KitDefinition = {
         }
         if (existing.status === 'active') return existing;
 
-        // Resuming a paused plan (contract review #18): it picks up where it stopped.
         if (existing.subtasksCreated >= maxSubtasksPerGoal) {
           throw codedError(
             PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -587,28 +944,33 @@ export const plannerKit: KitDefinition = {
           );
         }
         const { haltCode: _cleared, ...rest } = existing;
-        const resumed = (await mutatePlan(ctx, planId, (curr) => {
-          if (curr.status !== 'paused') return undefined;
-          const { haltCode: _old, ...open } = curr;
-          return {
-            ...open,
-            status: 'active' as const,
-            // A finite plan tries its failed step again.
-            steps: curr.steps.map((s) => (s.status === 'failed' ? { id: s.id, title: s.title, prompt: s.prompt, status: 'pending' as const } : s)),
-            updatedAt: ctx.nowIso(),
-          };
-        })) ?? { ...rest, status: 'active' as const };
+        const resumed =
+          (await mutatePlan(ctx, planId, (curr) => {
+            if (curr.status !== 'paused') return undefined;
+            const { haltCode: _old, ...open } = curr;
+            return {
+              ...open,
+              status: 'active' as const,
+              // A finite plan resets failed steps to pending while preserving dependsOn, workerRole, agentDefId, attempt.
+              steps: curr.steps.map((s) => (s.status === 'failed' ? resetStepToPending(s, false) : s)),
+              updatedAt: ctx.nowIso(),
+            };
+          })) ?? { ...rest, status: 'active' as const };
+
         const goal = await goals.getGoal(ctx, resumed.goalId);
-        if (!goal || goal.status !== 'active' || resumed.stale || resumed.activeTaskId !== undefined) return resumed;
+        if (!goal || goal.status !== 'active' || resumed.stale) return resumed;
         if (resumed.goalKind === 'finite') return spawnCheckOrStepTask(ctx, resumed, goal);
-        if (resumed.nextTimerId !== undefined) return resumed;
+        if (activeIdsOf(resumed).length > 0 || resumed.nextTimerId !== undefined) return resumed;
         const timer = await scheduler.scheduleTimer(ctx, {
           delayMs: resumed.checkIntervalMs ?? defaultCheckIntervalMs,
           purpose: `plan:${resumed.id}:check:${resumed.checksCompleted + 1}`,
         });
         return (
           (await mutatePlan(ctx, resumed.id, (curr) =>
-            curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.nextTimerId === undefined
+            curr.status === 'active' &&
+            !curr.stale &&
+            activeIdsOf(curr).length === 0 &&
+            curr.nextTimerId === undefined
               ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
               : undefined
           )) ?? resumed
@@ -704,7 +1066,7 @@ export const plannerKit: KitDefinition = {
             values: ['active'],
           });
           const matched = docs.find((d) => d.data.nextTimerId === payload.ref)?.data;
-          if (!matched || matched.stale || matched.activeTaskId !== undefined) return;
+          if (!matched || matched.stale || activeIdsOf(matched).length > 0) return;
           const goal = await goals.getGoal(ctx, matched.goalId);
           if (!goal || goal.status !== 'active') return;
           await spawnCheckOrStepTask(ctx, matched, goal);

@@ -73,6 +73,12 @@
         "type": "integer",
         "minimum": 1000,
         "default": 60000
+      },
+      "maxParallelSteps": {
+        "description": "Maximum number of independent DAG steps a finite plan may run concurrently.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 1
       }
     }
   }

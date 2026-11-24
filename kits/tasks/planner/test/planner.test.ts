@@ -3,14 +3,19 @@ import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import {
+  CODE_INVALID_PLAN_CYCLE,
+  CODE_INVALID_PLAN_DEPENDENCY,
+  HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
+  PLAN_STEP_FAILED,
   PLANNER_PORT,
   buildPlannerContractCases,
+  type PlanRecord,
   type PlannerPort,
 } from '@nsym/contract-planner';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
@@ -21,7 +26,7 @@ import schedulerKit from '@nsym/kit-scheduler';
 import tasksKit from '@nsym/kit-tasks';
 import toolGatewayKit from '@nsym/kit-tool-gateway';
 import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type EngineDefinition, type KitDefinition, type StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
 import plannerKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -234,5 +239,470 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
     assert.equal(pausedGuard.decision, 'deny');
     assert.equal(pausedGuard.code, PLAN_INACTIVE);
     await h.stop();
+  });
+
+  it('supports DAG dependencies, parallel branch/join dispatch, maxParallelSteps=1 ordering, validation, redelivery dedupe, failure draining, legacy activeTaskId, and revisePlan halting', async () => {
+    const stubHarnessRunner: KitDefinition = {
+      manifest: {
+        id: 'stub-harness-runner',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [POINT_HARNESS_STEP],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create: () => ({}),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [plannerKit, goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit, stubHarnessRunner],
+      engineDefinitions: engines(),
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfigs: {
+        planner: { maxParallelSteps: 2, maxSubtasksPerGoal: 20 },
+        tasks: { allowedCreateRoles: ['*'] },
+      },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+
+      // 1. Validation: cycle and unknown dependency rejected
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad DAG', kind: 'finite', requireEvidence: false });
+      await assert.rejects(
+        planner.createPlan(ctx, {
+          goalId: badGoal.id,
+          steps: [
+            { id: 'a', title: 'A', prompt: 'A', dependsOn: ['b'] },
+            { id: 'b', title: 'B', prompt: 'B', dependsOn: ['a'] },
+          ],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_PLAN_CYCLE
+      );
+      await assert.rejects(
+        planner.createPlan(ctx, {
+          goalId: badGoal.id,
+          steps: [{ id: 'a', title: 'A', prompt: 'A', dependsOn: ['a'] }],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_PLAN_CYCLE
+      );
+      await assert.rejects(
+        planner.createPlan(ctx, {
+          goalId: badGoal.id,
+          steps: [{ id: 'a', title: 'A', prompt: 'A', dependsOn: ['missing'] }],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_PLAN_DEPENDENCY
+      );
+
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt.startsWith('FAIL:')) {
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'STEP_ERR', haltReason: 'boom' });
+        }
+        const done = await tasks.completeTask(runCtx, task.id, { output: `ok:${task.id}` });
+        return done.task;
+      });
+
+      // 2. Diamond DAG: two independent branches run together; join runs ONLY after both complete!
+      const dagGoal = await goals.createGoal(ctx, { title: 'Diamond DAG', kind: 'finite', requireEvidence: false });
+      const dagPlan = await planner.createPlan(ctx, {
+        goalId: dagGoal.id,
+        steps: [
+          { id: 'b1', title: 'Branch 1', prompt: 'Run b1', dependsOn: [], workerRole: 'coder' },
+          { id: 'b2', title: 'Branch 2', prompt: 'Run b2', dependsOn: [], agentDefId: 'def@v1' },
+          { id: 'join', title: 'Join', prompt: 'Combine results', dependsOn: ['b1', 'b2'] },
+        ],
+      });
+      assert.equal(dagPlan.activeTaskIds?.length, 2);
+      assert.equal(dagPlan.activeTaskId, dagPlan.activeTaskIds![0]);
+      assert.equal(dagPlan.steps[0]!.status, 'running');
+      assert.equal(dagPlan.steps[1]!.status, 'running');
+      assert.equal(dagPlan.steps[2]!.status, 'pending');
+      assert.equal(dagPlan.steps[0]!.taskId, `${dagPlan.id}-s-b1-a1`);
+      assert.equal(dagPlan.steps[1]!.taskId, `${dagPlan.id}-s-b2-a1`);
+      assert.equal((await tasks.getTask(ctx, dagPlan.steps[0]!.taskId!))?.workerRole, 'coder');
+      assert.equal((await tasks.getTask(ctx, dagPlan.steps[1]!.taskId!))?.agentDefId, 'def@v1');
+
+      // Complete branch 1 -> join must still stay pending!
+      await tasks.runTask(ctx, dagPlan.steps[0]!.taskId!);
+      await h.kernel.drainEvents('t1');
+      // Redeliver branch 1 completion -> idempotent, advances once!
+      await h.store.commit({
+        tenantId: 't1',
+        events: [
+          {
+            type: EVENT_TASK_CHANGED,
+            source: 'redelivery-test',
+            traceId: ctx.traceId,
+            payload: { taskId: dagPlan.steps[0]!.taskId!, goalId: dagGoal.id, status: 'completed' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('t1');
+
+      const afterB1 = (await planner.getPlan(ctx, dagPlan.id))!;
+      assert.equal(afterB1.steps[0]!.status, 'completed');
+      assert.equal(afterB1.steps[1]!.status, 'running');
+      assert.equal(afterB1.steps[2]!.status, 'pending');
+      assert.deepEqual(afterB1.activeTaskIds, [dagPlan.steps[1]!.taskId!]);
+      assert.equal(afterB1.activeTaskId, dagPlan.steps[1]!.taskId!);
+      assert.equal(afterB1.subtasksCreated, 2);
+
+      // Complete branch 2 -> join now starts!
+      await tasks.runTask(ctx, dagPlan.steps[1]!.taskId!);
+      await h.kernel.drainEvents('t1');
+      const afterB2 = (await planner.getPlan(ctx, dagPlan.id))!;
+      assert.equal(afterB2.steps[2]!.status, 'running');
+      assert.equal(afterB2.steps[2]!.taskId, `${dagPlan.id}-s-join-a1`);
+
+      await tasks.runTask(ctx, afterB2.steps[2]!.taskId!);
+      await h.kernel.drainEvents('t1');
+      const doneDag = (await planner.getPlan(ctx, dagPlan.id))!;
+      assert.equal(doneDag.status, 'completed');
+      assert.equal(doneDag.activeTaskId, undefined);
+      assert.equal(doneDag.activeTaskIds, undefined);
+
+      // 3. Failed branch stops new dispatch and pauses plan only once other running branch finishes.
+      const failGoal = await goals.createGoal(ctx, { title: 'Fail branch DAG', kind: 'finite', requireEvidence: false });
+      const failPlan = await planner.createPlan(ctx, {
+        goalId: failGoal.id,
+        steps: [
+          { id: 'f1', title: 'Fails', prompt: 'FAIL:branch', dependsOn: [] },
+          { id: 'ok1', title: 'Succeeds', prompt: 'OK:branch', dependsOn: [] },
+          { id: 'after_ok', title: 'After OK', prompt: 'Should not start', dependsOn: ['ok1'] },
+        ],
+      });
+      assert.equal(failPlan.activeTaskIds?.length, 2);
+      await tasks.runTask(ctx, failPlan.steps[0]!.taskId!); // f1 fails
+      await h.kernel.drainEvents('t1');
+      const midFail = (await planner.getPlan(ctx, failPlan.id))!;
+      // ok1 is still running so plan has not paused yet, and after_ok was NOT started.
+      assert.equal(midFail.status, 'active');
+      assert.equal(midFail.steps[0]!.status, 'failed');
+      assert.equal(midFail.steps[2]!.status, 'pending');
+      assert.deepEqual(midFail.activeTaskIds, [failPlan.steps[1]!.taskId!]);
+
+      // Finish ok1 -> after_ok must NOT start, and plan now pauses with PLAN_STEP_FAILED!
+      await tasks.runTask(ctx, failPlan.steps[1]!.taskId!);
+      await h.kernel.drainEvents('t1');
+      const endFail = (await planner.getPlan(ctx, failPlan.id))!;
+      assert.equal(endFail.status, 'paused');
+      assert.equal(endFail.haltCode, PLAN_STEP_FAILED);
+      assert.equal(endFail.steps[2]!.status, 'pending');
+      assert.equal(endFail.activeTaskId, undefined);
+
+      // Resuming preserves dependsOn and retries f1 at attempt 2 (-a2)!
+      const resumedFail = await planner.setPlanStatus(ctx, failPlan.id, 'active');
+      assert.equal(resumedFail.steps[0]!.status, 'running');
+      assert.equal(resumedFail.steps[0]!.attempt, 2);
+      assert.equal(resumedFail.steps[0]!.taskId, `${failPlan.id}-s-f1-a2`);
+      assert.deepEqual(resumedFail.steps[0]!.dependsOn, []);
+
+      // 4. revisePlan halts running step tasks with PLAN_REVISED
+      const revGoal = await goals.createGoal(ctx, { title: 'Revise running DAG', kind: 'finite', requireEvidence: false });
+      const revPlan = await planner.createPlan(ctx, {
+        goalId: revGoal.id,
+        steps: [
+          { id: 'r1', title: 'R1', prompt: 'Work 1', dependsOn: [] },
+          { id: 'r2', title: 'R2', prompt: 'Work 2', dependsOn: [] },
+        ],
+      });
+      const oldIds = [...(revPlan.activeTaskIds ?? [])];
+      assert.equal(oldIds.length, 2);
+
+      const revised = await planner.revisePlan(ctx, revPlan.id, {
+        steps: [{ id: 'new1', title: 'New 1', prompt: 'Fresh work', dependsOn: [] }],
+      });
+      // The revised list starts at once: its ready step is running, and none of the old tasks is active.
+      assert.equal(revised.steps[0]!.status, 'running');
+      assert.equal(revised.steps[0]!.taskId, `${revPlan.id}-s-new1-a1`);
+      assert.deepEqual(revised.activeTaskIds, [`${revPlan.id}-s-new1-a1`]);
+      for (const oldId of oldIds) {
+        const oldTask = (await tasks.getTask(ctx, oldId))!;
+        assert.equal(oldTask.status, 'halted');
+        assert.equal(oldTask.haltCode, HALT_PLAN_REVISED);
+      }
+      // The old tasks' `halted` events do not touch the new steps.
+      await h.kernel.drainEvents('t1');
+      const afterHaltEvents = (await planner.getPlan(ctx, revPlan.id))!;
+      assert.equal(afterHaltEvents.status, 'active');
+      assert.equal(afterHaltEvents.steps[0]!.status, 'running');
+
+      // 5. Legacy stored plan with only `activeTaskId` (no `activeTaskIds`) is handled cleanly.
+      const legacyGoal = await goals.createGoal(ctx, { title: 'Legacy plan', kind: 'finite', requireEvidence: false });
+      const legacyTask = await tasks.createTask(ctx, { id: 'legacy-p1-t1', prompt: 'Legacy step', goalId: legacyGoal.id });
+      const legacyRecord: PlanRecord = {
+        id: 'legacy-p1',
+        tenantId: 't1',
+        goalId: legacyGoal.id,
+        goalKind: 'finite',
+        goalRevision: 1,
+        stale: false,
+        status: 'active',
+        steps: [
+          { id: 's1', title: 'S1', prompt: 'Legacy step', status: 'running', taskId: legacyTask.id },
+          { id: 's2', title: 'S2', prompt: 'Next step', status: 'pending' },
+        ],
+        checksCompleted: 0,
+        subtasksCreated: 1,
+        activeTaskId: legacyTask.id,
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'plans', id: legacyRecord.id, data: legacyRecord as unknown as Record<string, unknown>, expectedVersion: 0 }],
+      });
+      await tasks.runTask(ctx, legacyTask.id);
+      await h.kernel.drainEvents('t1');
+      const legacyAfter = (await planner.getPlan(ctx, legacyRecord.id))!;
+      assert.equal(legacyAfter.steps[0]!.status, 'completed');
+      assert.equal(legacyAfter.steps[1]!.status, 'running');
+      assert.ok(legacyAfter.activeTaskId);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('maxParallelSteps=1 on a DAG runs one step at a time in dependency order', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      kitConfig: { maxParallelSteps: 1 },
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+
+      const g = await goals.createGoal(ctx, { title: 'Serial DAG', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'a', title: 'A', prompt: 'A', dependsOn: [] },
+          { id: 'b', title: 'B', prompt: 'B', dependsOn: [] },
+          { id: 'c', title: 'C', prompt: 'C', dependsOn: ['a', 'b'] },
+        ],
+      });
+      assert.equal(p.activeTaskIds?.length, 1);
+      assert.equal(p.steps[0]!.status, 'running');
+      assert.equal(p.steps[1]!.status, 'pending');
+
+      await tasks.runTask(ctx, p.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      const p2 = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(p2.steps[0]!.status, 'completed');
+      assert.equal(p2.steps[1]!.status, 'running');
+      assert.equal(p2.steps[2]!.status, 'pending');
+
+      await tasks.runTask(ctx, p2.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      const p3 = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(p3.steps[2]!.status, 'running');
+
+      await tasks.runTask(ctx, p3.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+    } finally {
+      await h.stop();
+    }
+  });
+  it('a revision that keeps a step id never reuses an earlier task id, even after the step was dropped and brought back', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      kitConfig: { maxParallelSteps: 2 },
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+
+      const goal = await goals.createGoal(ctx, { title: 'Revise twice', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'x', title: 'X', prompt: 'Do x', dependsOn: [] },
+          { id: 'y', title: 'Y', prompt: 'Do y', dependsOn: [] },
+        ],
+      });
+      assert.deepEqual(plan.activeTaskIds, [`${plan.id}-s-x-a1`, `${plan.id}-s-y-a1`]);
+
+      // Same step id, new list: the step gets a fresh task, not the halted `-a1` one.
+      const r1 = await planner.revisePlan(ctx, plan.id, { steps: [{ id: 'x', title: 'X2', prompt: 'Do x again' }] });
+      assert.equal(r1.steps[0]!.taskId, `${plan.id}-s-x-a2`);
+      assert.equal((await tasks.getTask(ctx, `${plan.id}-s-x-a2`))?.prompt, 'Do x again');
+      assert.equal((await tasks.getTask(ctx, `${plan.id}-s-x-a1`))?.status, 'halted');
+
+      // Drop `x`, then bring it back: it continues after a2.
+      const r2 = await planner.revisePlan(ctx, plan.id, { steps: [{ id: 'z', title: 'Z', prompt: 'Do z' }] });
+      assert.equal(r2.steps[0]!.taskId, `${plan.id}-s-z-a1`);
+      const r3 = await planner.revisePlan(ctx, plan.id, { steps: [{ id: 'x', title: 'X3', prompt: 'Do x a third time' }] });
+      assert.equal(r3.steps[0]!.taskId, `${plan.id}-s-x-a3`);
+      assert.equal(r3.stepAttempts?.x, 2);
+
+      await tasks.runTask(ctx, r3.steps[0]!.taskId!);
+      await h.kernel.drainEvents('t1');
+      const done = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(done.status, 'completed');
+      assert.equal(done.steps[0]!.status, 'completed');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('revising a stale finite plan starts its ready steps again', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+
+      const goal = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'one', title: 'One', prompt: 'Do one' },
+          { id: 'two', title: 'Two', prompt: 'Do two' },
+        ],
+      });
+      await goals.reviseGoal(ctx, goal.id, { title: 'Two steps, revised' });
+      await h.kernel.drainEvents('t1');
+      // Step one ends while the plan is stale: step two must wait for the revision.
+      await tasks.runTask(ctx, plan.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      const stale = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(stale.stale, true);
+      assert.equal(stale.steps[1]!.status, 'pending');
+
+      const refreshed = await planner.revisePlan(ctx, plan.id, {});
+      assert.equal(refreshed.stale, false);
+      assert.equal(refreshed.steps[1]!.status, 'running');
+      assert.equal(refreshed.steps[1]!.taskId, `${plan.id}-s-two-a1`);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a step whose role this workspace may not create refuses the plan up front, and fails the step (not the event) when found later', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+
+      // The tasks kit allows no roles by default: the plan is refused before anything is written.
+      const goal = await goals.createGoal(ctx, { title: 'Publish', kind: 'finite', requireEvidence: false });
+      await assert.rejects(
+        planner.createPlan(ctx, {
+          goalId: goal.id,
+          steps: [
+            { id: 'draft', title: 'Draft', prompt: 'Write it' },
+            { id: 'publish', title: 'Publish', prompt: 'Publish it', workerRole: 'publisher' },
+          ],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'WORKER_ROLE_NOT_CREATABLE'
+      );
+      assert.equal(await planner.getPlanForGoal(ctx, goal.id), undefined);
+
+      const okPlan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [{ id: 'draft', title: 'Draft', prompt: 'Write it' }],
+      });
+      await assert.rejects(
+        planner.revisePlan(ctx, okPlan.id, {
+          steps: [{ id: 'publish', title: 'Publish', prompt: 'Publish it', workerRole: 'publisher' }],
+        }),
+        (err: unknown) => (err as { code?: unknown }).code === 'WORKER_ROLE_NOT_CREATABLE'
+      );
+      assert.equal((await planner.getPlan(ctx, okPlan.id))?.steps[0]!.id, 'draft');
+
+      // A plan stored before the check (or by another workspace) reaches the refused step from the
+      // task.changed listener: the step fails with the refusal code and the plan pauses; the event is
+      // handled, so the tenant's later planner events still flow.
+      const legacyGoal = await goals.createGoal(ctx, { title: 'Legacy publish', kind: 'finite', requireEvidence: false });
+      const first = await tasks.createTask(ctx, { id: 'legacy-pub-s-draft-a1', prompt: 'Write it', goalId: legacyGoal.id });
+      const legacy: PlanRecord = {
+        id: 'legacy-pub',
+        tenantId: 't1',
+        goalId: legacyGoal.id,
+        goalKind: 'finite',
+        goalRevision: 1,
+        stale: false,
+        status: 'active',
+        steps: [
+          { id: 'draft', title: 'Draft', prompt: 'Write it', status: 'running', taskId: first.id, attempt: 1 },
+          { id: 'publish', title: 'Publish', prompt: 'Publish it', status: 'pending', workerRole: 'publisher' },
+        ],
+        checksCompleted: 0,
+        subtasksCreated: 1,
+        activeTaskId: first.id,
+        activeTaskIds: [first.id],
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'plans', id: legacy.id, data: legacy as unknown as Record<string, unknown>, expectedVersion: 0 }],
+      });
+      await tasks.runTask(ctx, first.id);
+      await h.kernel.drainEvents('t1');
+      const paused = (await planner.getPlan(ctx, legacy.id))!;
+      assert.equal(paused.status, 'paused');
+      assert.equal(paused.haltCode, PLAN_STEP_FAILED);
+      assert.equal(paused.steps[1]!.status, 'failed');
+      assert.equal(paused.steps[1]!.failureCode, 'WORKER_ROLE_NOT_CREATABLE');
+      assert.equal(paused.steps[1]!.taskId, undefined);
+      assert.equal(paused.activeTaskIds, undefined);
+      assert.equal(paused.subtasksCreated, 1);
+
+      // The tenant's next planner event is handled normally.
+      await tasks.runTask(ctx, okPlan.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await planner.getPlan(ctx, okPlan.id))?.status, 'completed');
+
+      // Revising the refused step away resumes nothing by itself (the plan stays paused), and the
+      // revised step starts once a person resumes it.
+      await planner.revisePlan(ctx, legacy.id, {
+        steps: [
+          { id: 'draft', title: 'Draft', prompt: 'Write it' },
+          { id: 'publish', title: 'Publish', prompt: 'Hand it to a person to publish', dependsOn: ['draft'] },
+        ],
+      });
+      const resumed = await planner.setPlanStatus(ctx, legacy.id, 'active');
+      assert.equal(resumed.steps[0]!.taskId, 'legacy-pub-s-draft-a2');
+    } finally {
+      await h.stop();
+    }
   });
 });
