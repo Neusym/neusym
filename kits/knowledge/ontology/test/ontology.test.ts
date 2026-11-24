@@ -86,4 +86,47 @@ describe('@nsym/kit-ontology (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('enforces declared fieldTypes and exposes allowedRelations in the ontology glossary', async () => {
+    const h = await bootKitInIsolation(ontologyKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: {
+        strictEntityTypes: true,
+        terms: [
+          {
+            canonical: 'Contract',
+            requiredFields: ['contractId', 'valueUsd'],
+            fieldTypes: { contractId: 'string', valueUsd: 'number', mutual: 'boolean' },
+            allowedStatuses: ['draft', 'executed'],
+            allowedRelations: ['PARTY_TO', 'SUPERSEDES'],
+          },
+        ],
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'firm-1' });
+      const wrongType = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c-bad-type',
+        source: 'run-1',
+        content: { entityType: 'Contract', contractId: 'C-1', valueUsd: 'not-a-number', status: 'draft' },
+      });
+      assert.equal(wrongType.decision, 'deny');
+      assert.equal(wrongType.code, 'ONTOLOGY_INVALID_FIELD_TYPE');
+
+      const ok = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c-ok',
+        source: 'run-1',
+        content: { entityType: 'Contract', contractId: 'C-1', valueUsd: 75000, mutual: true, status: 'draft' },
+      });
+      assert.equal(ok.decision, 'allow');
+
+      const glossary = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      const terms = (glossary[0]!.content as { terms: { allowedRelations?: string[]; fieldTypes?: Record<string, string> }[] }).terms;
+      assert.deepEqual(terms[0]!.allowedRelations, ['PARTY_TO', 'SUPERSEDES']);
+      assert.equal(terms[0]!.fieldTypes?.valueUsd, 'number');
+    } finally {
+      await h.stop();
+    }
+  });
 });

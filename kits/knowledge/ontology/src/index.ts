@@ -5,12 +5,31 @@ import kitJson from '../kit.json' with { type: 'json' };
 
 export const ONTOLOGY_KIT: KitManifest = kitJson as KitManifest;
 
+export type OntologyFieldType = 'string' | 'number' | 'boolean' | 'object' | 'array';
+
 export interface OntologyTermConfig {
   readonly canonical: string;
   readonly description?: string;
   readonly aliases?: readonly string[];
   readonly requiredFields?: readonly string[];
   readonly allowedStatuses?: readonly string[];
+  readonly fieldTypes?: Readonly<Record<string, OntologyFieldType>>;
+  readonly allowedRelations?: readonly string[];
+}
+
+function matchesOntologyFieldType(expected: OntologyFieldType, value: unknown): boolean {
+  switch (expected) {
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isFinite(value);
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'array':
+      return Array.isArray(value);
+    case 'object':
+      return value !== null && typeof value === 'object' && !Array.isArray(value);
+  }
 }
 
 export const ontologyKit: KitDefinition = {
@@ -89,6 +108,19 @@ export const ontologyKit: KitDefinition = {
             }
           }
 
+          if (matched.fieldTypes) {
+            for (const [field, expectedType] of Object.entries(matched.fieldTypes)) {
+              if (!Object.hasOwn(rec, field) || rec[field] === undefined) continue;
+              if (!matchesOntologyFieldType(expectedType, rec[field])) {
+                return {
+                  decision: 'deny',
+                  code: 'ONTOLOGY_INVALID_FIELD_TYPE',
+                  reason: `Ontology term "${matched.canonical}" expects field "${field}" to be "${expectedType}".`,
+                };
+              }
+            }
+          }
+
           if (
             matched.allowedStatuses &&
             matched.allowedStatuses.length > 0 &&
@@ -122,6 +154,8 @@ export const ontologyKit: KitDefinition = {
                   ...(t.aliases !== undefined ? { aliases: t.aliases } : {}),
                   ...(t.requiredFields !== undefined ? { requiredFields: t.requiredFields } : {}),
                   ...(t.allowedStatuses !== undefined ? { allowedStatuses: t.allowedStatuses } : {}),
+                  ...(t.fieldTypes !== undefined ? { fieldTypes: t.fieldTypes } : {}),
+                  ...(t.allowedRelations !== undefined ? { allowedRelations: t.allowedRelations } : {}),
                 })),
               },
               tainted: false,
