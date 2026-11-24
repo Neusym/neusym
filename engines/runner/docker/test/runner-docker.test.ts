@@ -18,6 +18,11 @@ import { buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
 const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: 10_000 }).status === 0;
+if (!dockerAvailable && (process.env.NSYM_REQUIRE_DOCKER === '1' || process.env.NSYM_FAIL_ON_SKIP === '1')) {
+  throw new Error(
+    'Docker runner@1 contract suite is required (NSYM_REQUIRE_DOCKER / NSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
+  );
+}
 
 // contract review #27: the docker runner is held to the same runner@1 suite as the process runner,
 // running node inside the image, wherever a Docker daemon is available.

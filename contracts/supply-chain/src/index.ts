@@ -91,6 +91,8 @@ export interface SupplyChainPort {
 export interface SupplyChainContractFixture {
   supplyChain: SupplyChainPort;
   ctx: RuntimeContext;
+  /** Context belonging to a second distinct tenant, used to verify per-tenant vetting isolation. */
+  otherTenantCtx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -207,6 +209,41 @@ export function buildSupplyChainContractCases(
           await supplyChain.registerVetting(ctx, { packageName: '@acme/bad', version: '2.0.1', digest: digestB });
           assert.equal(
             (await supplyChain.checkInstall(ctx, { packageName: '@acme/bad', version: '2.0.1', digest: digestB })).allowed,
+            true
+          );
+        }),
+    },
+    {
+      name: 'isolates package vettings and revocations strictly per tenant',
+      run: () =>
+        withFixture(async ({ supplyChain, ctx, otherTenantCtx }) => {
+          assert.notEqual(ctx.tenantId, otherTenantCtx.tenantId, 'fixture must provide two distinct tenants');
+          const digest = 'sha256:' + 'e'.repeat(64);
+
+          await supplyChain.registerVetting(ctx, {
+            packageName: '@acme/tenant-scoped',
+            version: '1.0.0',
+            digest,
+          });
+
+          // Tenant B cannot see, list, install, or revoke Tenant A's vetting.
+          assert.equal(await supplyChain.getVetting(otherTenantCtx, '@acme/tenant-scoped', '1.0.0'), undefined);
+          assert.deepEqual(await supplyChain.listVettings(otherTenantCtx), []);
+          const otherCheck = await supplyChain.checkInstall(otherTenantCtx, {
+            packageName: '@acme/tenant-scoped',
+            version: '1.0.0',
+            digest,
+          });
+          assert.equal(otherCheck.allowed, false);
+          assert.equal(otherCheck.code, 'PACKAGE_NOT_VETTED');
+          assert.equal(
+            await supplyChain.revokeVetting(otherTenantCtx, '@acme/tenant-scoped', '1.0.0', 'cross-tenant attempt'),
+            undefined
+          );
+
+          // Tenant A's vetting remains intact and allowed.
+          assert.equal(
+            (await supplyChain.checkInstall(ctx, { packageName: '@acme/tenant-scoped', version: '1.0.0', digest })).allowed,
             true
           );
         }),
