@@ -1,0 +1,30 @@
+{
+  "port": "mcp-transport@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "slotKind": "service-port",
+  "description": "Invokes remote MCP servers to inspect tool schemas and execute pinned remote tools.",
+  "capabilities": [
+    "stdio",
+    "http",
+    "test-only"
+  ],
+  "members": [
+    "listTools",
+    "callTool"
+  ],
+  "readMembers": [
+    "listTools"
+  ],
+  "tenantBinding": {
+    "listTools": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "callTool": {
+      "arg": 0,
+      "field": "tenantId"
+    }
+  }
+}

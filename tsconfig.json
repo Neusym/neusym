@@ -393,6 +393,9 @@
     },
     {
       "path": "./kits/collaboration/blackboard"
+    },
+    {
+      "path": "./contracts/mcp-transport"
     }
   ]
 }
