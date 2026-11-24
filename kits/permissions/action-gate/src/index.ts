@@ -226,9 +226,14 @@ export const actionGateKit: KitDefinition = {
         ctx: RuntimeContext,
         filter?: { goalId?: string; status?: GrantStatus }
       ): Promise<readonly GrantRecord[]> {
-        const docs = await handles
-          .storeFor(ctx)
-          .query<GrantRecord>(GRANTS_COLLECTION, { index: 'by_tenant', values: [ctx.tenantId] });
+        const docs =
+          filter?.status !== undefined
+            ? await handles
+                .storeFor(ctx)
+                .query<GrantRecord>(GRANTS_COLLECTION, { index: 'by_status', values: [filter.status] })
+            : await handles
+                .storeFor(ctx)
+                .query<GrantRecord>(GRANTS_COLLECTION, { index: 'by_tenant', values: [ctx.tenantId] });
         return docs
           .map((d) => d.data)
           .filter((g) => {
@@ -318,15 +323,17 @@ export const actionGateKit: KitDefinition = {
           }
 
           const nowMs = ctx.nowMs();
-          const grantDocs = await store.query<GrantRecord>(GRANTS_COLLECTION, {
-            index: 'by_tenant',
-            values: [ctx.tenantId],
+          // Hot path: scan only currently active grants first so historical revoked grants never
+          // slow down normal authorization. Only query revoked grants when no active grant matched.
+          const activeGrantDocs = await store.query<GrantRecord>(GRANTS_COLLECTION, {
+            index: 'by_status',
+            values: ['active'],
           });
 
           const proposalParamsHash = sha256Hex(
             stableJson({ toolName: proposal.toolName, args: proposal.args ?? {} })
           );
-          const candidates = grantDocs.filter((doc) => {
+          const matchesCandidate = (doc: { data: GrantRecord }): boolean => {
             const g = doc.data;
             if (!matchesTool(g.tools, proposal.toolName)) return false;
             if (!g.effects.includes(proposal.effect)) return false;
@@ -337,7 +344,8 @@ export const actionGateKit: KitDefinition = {
             // review #58: a grant issued for one task's call is never spent by another task.
             if (g.taskId !== undefined && g.taskId !== ctx.taskId) return false;
             return true;
-          });
+          };
+          const candidates = activeGrantDocs.filter(matchesCandidate);
 
           const goals = handles.getPort<GoalsPort>(GOALS_PORT);
           // review #61: the revision a call is for: the one it names, else the goal's live revision.
@@ -416,6 +424,24 @@ export const actionGateKit: KitDefinition = {
               };
             }
             return { decision: 'allow' };
+          }
+
+          // Cold/failure path: only check revoked grants if no active grant authorized the call.
+          if (!sawRevoked) {
+            const revokedGrantDocs = await store.query<GrantRecord>(GRANTS_COLLECTION, {
+              index: 'by_status',
+              values: ['revoked'],
+            });
+            for (const doc of revokedGrantDocs) {
+              if (!matchesCandidate(doc)) continue;
+              const g = doc.data;
+              if (g.goalId !== undefined && g.goalRevision !== undefined) {
+                const callRevision = await revisionFor(g.goalId);
+                if (callRevision !== undefined && callRevision !== g.goalRevision) continue;
+              }
+              sawRevoked = g;
+              break;
+            }
           }
 
           // Optional standing-seal fallback when standingSealMode === 'enforce'
