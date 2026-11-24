@@ -38,19 +38,31 @@ export interface TriggerInput {
   eventId: string;
   /** Declared tenant on the incoming envelope (must match `ctx.tenantId`). */
   declaredTenantId: string;
-  /** Optional business-intent key for stale out-of-order event detection. */
+  /**
+   * Optional business-intent key for stale out-of-order event detection. Ordering is per producer
+   * (contract review #9): an event is stale only against events of the same `source` and intent,
+   * since producers' clocks are not comparable and one producer must not starve another's intent.
+   */
   intentKey?: string;
-  /** Producer-side timestamp (ms) used to reject stale events for the same `intentKey`. */
+  /**
+   * Producer-side timestamp (ms) used to reject stale events for the same `intentKey`. A timestamp
+   * further ahead of the receiver than the provider's allowed clock skew is refused
+   * (`CODE_EVENT_TIMESTAMP_IN_FUTURE`): accepted, it would mark every later event of the intent stale.
+   */
   eventTimestampMs?: number;
   /** Optional cryptographic or shared-secret signature token from producer. */
   producerToken?: string;
   prompt: string;
   contextItems?: readonly ContextItem[];
+  /** The goal the task works toward. When present, a non-blank id (`MALFORMED_TRIGGER` otherwise). */
   goalId?: string;
   meta?: Record<string, unknown>;
 }
 
 export type IntakeStatus = 'accepted' | 'deduplicated' | 'rejected_stale' | 'rejected_guard';
+
+/** A trigger dated further ahead of the receiver than the allowed clock skew (contract review #9). */
+export const CODE_EVENT_TIMESTAMP_IN_FUTURE = 'EVENT_TIMESTAMP_IN_FUTURE' as const;
 
 export interface IntakeDecision {
   status: IntakeStatus;
@@ -147,6 +159,15 @@ export function buildIntakeContractCases(
           });
           assert.equal(spoofed.status, 'rejected_guard');
           assert.equal(spoofed.code, 'SPOOFED_PRODUCER');
+          // A registered producer's name without its token proves nothing either.
+          const tokenless = await intake.admit(ctx, {
+            source: 'hook',
+            eventId: 'e2b',
+            declaredTenantId: ctx.tenantId,
+            prompt: 'hello',
+          });
+          assert.equal(tokenless.status, 'rejected_guard');
+          assert.equal(tokenless.code, 'SPOOFED_PRODUCER');
 
           const malformed = await intake.admit(ctx, {
             source: '',
@@ -156,6 +177,51 @@ export function buildIntakeContractCases(
           });
           assert.equal(malformed.status, 'rejected_guard');
           assert.equal(malformed.code, 'MALFORMED_TRIGGER');
+
+          // contract review #1: a blank goal id would stand in for the task's own budget scope.
+          for (const goalId of ['', '   ']) {
+            const blankGoal = await intake.admit(ctx, {
+              source: 'hook',
+              eventId: `e4-${goalId.length}`,
+              declaredTenantId: ctx.tenantId,
+              producerToken: 'secret-tok',
+              prompt: 'hello',
+              goalId,
+            });
+            assert.equal(blankGoal.status, 'rejected_guard');
+            assert.equal(blankGoal.code, 'MALFORMED_TRIGGER');
+          }
+        }),
+    },
+    {
+      name: 'contract review #9: orders an intent per producer and refuses a timestamp far ahead of the receiver',
+      run: () =>
+        withFixture(async ({ intake, ctx }) => {
+          intake.registerTrustedProducer('hook', 'tok-h');
+          intake.registerTrustedProducer('crm', 'tok-c');
+          const now = ctx.nowMs();
+          const admit = (source: string, token: string, eventId: string, eventTimestampMs: number) =>
+            intake.admit(ctx, {
+              source,
+              eventId,
+              declaredTenantId: ctx.tenantId,
+              producerToken: token,
+              intentKey: 'order:7',
+              eventTimestampMs,
+              prompt: `Order 7 from ${source}`,
+            });
+
+          const future = await admit('hook', 'tok-h', 'ev-future', now + 365 * 24 * 60 * 60 * 1000);
+          assert.equal(future.status, 'rejected_guard');
+          assert.equal(future.code, CODE_EVENT_TIMESTAMP_IN_FUTURE);
+
+          assert.equal((await admit('hook', 'tok-h', 'ev-h1', now)).status, 'accepted');
+          // Another producer's clock may run behind: its event for the same intent is not stale.
+          assert.equal((await admit('crm', 'tok-c', 'ev-c1', now - 60_000)).status, 'accepted');
+          // Within one producer, an older event still is.
+          const older = await admit('hook', 'tok-h', 'ev-h0', now - 1);
+          assert.equal(older.status, 'rejected_stale');
+          assert.equal(older.code, 'STALE_EVENT');
         }),
     },
     {
