@@ -20,5 +20,11 @@
     "@ai-sdk/provider": "^4.0.39",
     "@nsym/contract-model": "^0.1.0",
     "@nsym/sdk": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
 }
