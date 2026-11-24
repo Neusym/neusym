@@ -70,6 +70,8 @@ export interface ModelRequest {
   reasoningEffort?: 'low' | 'medium' | 'high';
   /** Caller cancellation signal (runtime-only; never persisted in checkpoints). */
   signal?: AbortSignal;
+  /** Optional runtime-only caller identity metadata (for example `claimEpoch`, `budgetScopeId`) forwarded to proxies when opted in. */
+  callerMetadata?: Readonly<Record<string, string>>;
 }
 
 export interface ModelToolCallProposal {
