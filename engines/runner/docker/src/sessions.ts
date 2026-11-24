@@ -118,6 +118,9 @@ export interface SessionManagerConfig {
   readonly defaultImage: string;
   readonly allowedImages?: ReadonlySet<string>;
   readonly allowedMountRoots?: readonly string[];
+  readonly defaultExcludeDirs?: readonly string[];
+  readonly defaultPatchIgnoreDirs?: readonly string[];
+  readonly extraSecretFilePatterns?: readonly string[];
   readonly allowWritableMounts: boolean;
   readonly allowedRelaySocketDirs?: readonly string[];
   readonly relaySocketProvider?: RelaySocketProvider;
@@ -599,12 +602,27 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       }
     };
 
+    const baseExcludes = config.defaultExcludeDirs ?? DEFAULT_EXCLUDE_DIRS;
+    const basePatchIgnores = config.defaultPatchIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS;
+    const useBaseExcludes = request.replaceDefaultExcludes !== true && wsSpec?.replaceDefaultExcludes !== true;
     const excludeDirs = [
-      ...new Set([...DEFAULT_EXCLUDE_DIRS, ...(wsSpec?.excludeDirs ?? []), ...(request.excludeDirs ?? [])]),
+      ...new Set([
+        ...(useBaseExcludes ? baseExcludes : []),
+        ...(wsSpec?.excludeDirs ?? []),
+        ...(request.excludeDirs ?? []),
+      ]),
     ];
-    const excludePatterns = [...(wsSpec?.excludePatterns ?? []), ...(request.excludePatterns ?? [])];
+    const excludePatterns = [
+      ...(config.extraSecretFilePatterns ?? []),
+      ...(wsSpec?.excludePatterns ?? []),
+      ...(request.excludePatterns ?? []),
+    ];
+    const wsPatchIgnores =
+      wsSpec?.replaceDefaultPatchIgnores === true
+        ? (wsSpec.patchIgnoreDirs ?? [])
+        : [...basePatchIgnores, ...(wsSpec?.patchIgnoreDirs ?? [])];
     const exportIgnoreDirs = [
-      ...new Set([...(request.exportIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS), ...excludeDirs]),
+      ...new Set([...(request.exportIgnoreDirs ?? wsPatchIgnores), ...excludeDirs]),
     ];
 
     const ttlMs = Math.max(1, Math.min(finiteOr(request.ttlMs, config.sessionTtlMs), config.sessionTtlMs));

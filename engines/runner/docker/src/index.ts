@@ -126,6 +126,9 @@ export interface DockerRunnerOptions {
   maxPatchFileBytes?: number;
   maxPatchTotalBytes?: number;
   allowedMountRoots?: readonly string[];
+  defaultExcludeDirs?: readonly string[];
+  defaultPatchIgnoreDirs?: readonly string[];
+  extraSecretFilePatterns?: readonly string[];
   allowWritableMounts?: boolean;
   workspaces?: Readonly<Record<string, RunnerWorkspaceSpec>>;
   sessionRootDir?: string;
@@ -744,6 +747,9 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   const maxPatchFileBytes = options.maxPatchFileBytes ?? DEFAULT_MAX_PATCH_FILE_BYTES;
   const maxPatchTotalBytes = options.maxPatchTotalBytes ?? DEFAULT_MAX_PATCH_TOTAL_BYTES;
   const allowWritableMounts = options.allowWritableMounts === true;
+  const defaultExcludeDirs = options.defaultExcludeDirs ?? DEFAULT_EXCLUDE_DIRS;
+  const defaultPatchIgnoreDirs = options.defaultPatchIgnoreDirs ?? DEFAULT_PATCH_IGNORE_DIRS;
+  const extraSecretFilePatterns = options.extraSecretFilePatterns ?? [];
   const configuredWorkspaces = options.workspaces ?? {};
   const execFn = options.execFn ?? defaultDockerExec;
   const userOption = options.user ?? 'auto';
@@ -777,6 +783,13 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
       defaultImage,
       ...(allowedImages !== undefined ? { allowedImages } : {}),
       ...(options.allowedMountRoots !== undefined ? { allowedMountRoots: options.allowedMountRoots } : {}),
+      ...(options.defaultExcludeDirs !== undefined ? { defaultExcludeDirs: options.defaultExcludeDirs } : {}),
+      ...(options.defaultPatchIgnoreDirs !== undefined
+        ? { defaultPatchIgnoreDirs: options.defaultPatchIgnoreDirs }
+        : {}),
+      ...(options.extraSecretFilePatterns !== undefined
+        ? { extraSecretFilePatterns: options.extraSecretFilePatterns }
+        : {}),
       allowWritableMounts,
       ...(options.allowedRelaySocketDirs !== undefined
         ? { allowedRelaySocketDirs: options.allowedRelaySocketDirs }
@@ -920,12 +933,13 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
 
       try {
         const baselineHashes = new Map<string, string>();
+        const useBaseExcludes = request.replaceDefaultExcludes !== true && wsSpec?.replaceDefaultExcludes !== true;
         const excludeDirs = new Set<string>([
-          ...DEFAULT_EXCLUDE_DIRS,
+          ...(useBaseExcludes ? defaultExcludeDirs : []),
           ...(wsSpec?.excludeDirs ?? []),
           ...(request.excludeDirs ?? []),
         ]);
-        const excludePatterns = wsSpec?.excludePatterns ?? [];
+        const excludePatterns = [...extraSecretFilePatterns, ...(wsSpec?.excludePatterns ?? [])];
 
         if (effectiveBaseDir !== undefined) {
           snapshotDirectory({
@@ -983,13 +997,16 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         const outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
         // A timed-out run's workspace is not trusted for patches: the container may have been
         // stopped mid-write, or not at all if its removal failed (review #35).
+        const useBasePatchIgnores =
+          request.replaceDefaultPatchIgnores !== true && wsSpec?.replaceDefaultPatchIgnores !== true;
         const patchResult =
           request.extractPatch && !outcome.timedOut
           ? collectPatchDiff({
               workDir,
               baselineHashes,
               ignoreDirs: new Set([
-                ...DEFAULT_PATCH_IGNORE_DIRS,
+                ...(useBasePatchIgnores ? defaultPatchIgnoreDirs : []),
+                ...(wsSpec?.patchIgnoreDirs ?? []),
                 ...excludeDirs,
                 ...(request.patchIgnoreDirs ?? []),
               ]),
@@ -1045,6 +1062,15 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(typeof config.maxPatchTotalBytes === 'number' ? { maxPatchTotalBytes: config.maxPatchTotalBytes } : {}),
       ...(Array.isArray(config.allowedMountRoots)
         ? { allowedMountRoots: config.allowedMountRoots as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.defaultExcludeDirs)
+        ? { defaultExcludeDirs: config.defaultExcludeDirs as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.defaultPatchIgnoreDirs)
+        ? { defaultPatchIgnoreDirs: config.defaultPatchIgnoreDirs as readonly string[] }
+        : {}),
+      ...(Array.isArray(config.extraSecretFilePatterns)
+        ? { extraSecretFilePatterns: config.extraSecretFilePatterns as readonly string[] }
         : {}),
       ...(typeof config.allowWritableMounts === 'boolean'
         ? { allowWritableMounts: config.allowWritableMounts }
