@@ -52,7 +52,7 @@ Every run is traced, summarized and can be rated; rated runs become eval cases t
 ```bash
 nsym run <dir> "Inspect item-1"            # run a task and print its trace tree and summary
 nsym runs <dir> --category loop            # recorded runs, filtered by status, category, feedback
-nsym report <dir> --by refusal             # failures grouped by category, haltCode, tool, refusal, manifest or model
+nsym report <dir> --by refusal             # failures grouped by category, haltCode, tool, refusal, manifest, model or defect
 nsym events <dir> --run <runId>            # the run's event timeline (who and what caused each event)
 nsym events <dir> --failures               # deliveries that failed or were set aside
 nsym feedback <dir> <runId> down --correction "item-1 is degraded"
