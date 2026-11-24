@@ -1993,7 +1993,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           throw new HttpError(400, 'INVALID_REPORT_GROUPING', `Invalid report grouping "${by}".`);
         }
         const includeShadow = parsedUrl.searchParams.get('includeShadow') === 'true';
-        const report = await diagnostics.report(makeContext(principal, req), by as ReportGrouping, { includeShadow });
+        const releaseId = parsedUrl.searchParams.get('releaseId')?.trim() || undefined;
+        const report = await diagnostics.report(makeContext(principal, req), by as ReportGrouping, {
+          includeShadow,
+          ...(releaseId !== undefined ? { releaseId } : {}),
+        });
         sendJson(res, 200, { report });
         return;
       }
