@@ -254,6 +254,7 @@ interface ContractJsonFile {
   capabilities?: readonly string[];
   members?: readonly string[];
   readMembers?: readonly string[];
+  hostMembers?: readonly string[];
   tenantBinding?: PortContract['tenantBinding'];
   rules?: readonly string[];
   description?: string;
@@ -296,6 +297,7 @@ async function readContractPackage(depName: string, fromPkgDir: string): Promise
       capabilities: cj.capabilities ?? [],
       ...(cj.members !== undefined ? { members: cj.members } : {}),
       ...(cj.readMembers !== undefined ? { readMembers: cj.readMembers } : {}),
+      ...(cj.hostMembers !== undefined ? { hostMembers: cj.hostMembers } : {}),
       ...(cj.tenantBinding !== undefined ? { tenantBinding: cj.tenantBinding } : {}),
       ...(rules.length > 0 ? { rules } : {}),
       ...(cj.description !== undefined ? { description: cj.description } : {}),
