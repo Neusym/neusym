@@ -358,23 +358,35 @@ export const toolGatewayKit: KitDefinition = {
                 );
               }
               let secretValue: string | undefined;
+              let leaseId: string | undefined;
               if (tool.credentialTarget) {
                 if (!secrets) {
                   throw notStarted(new Error(`Tool "${tool.name}" requires ${SECRETS_PORT} for "${tool.credentialTarget}".`));
                 }
                 try {
                   // A refused lease (VAULT_KEY_NOT_ALLOWED, an unknown target, an unreachable vault).
-                  secretValue = (await secrets.leaseForTarget(execCtx, tool.credentialTarget)).secretValue;
+                  const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
+                  secretValue = lease.secretValue;
+                  leaseId = lease.leaseId;
                 } catch (err) {
                   throw notStarted(err);
                 }
               }
-              // The tool gets its own copy: it may change it without touching the authorized one.
-              return registered.execute(structuredClone(authorizedArgs) as Record<string, unknown>, {
-                ctx: execCtx,
-                secretValue,
-                ...(request.callId !== undefined ? { callId: request.callId } : {}),
-              });
+              try {
+                // The tool gets its own copy: it may change it without touching the authorized one.
+                return await registered.execute(structuredClone(authorizedArgs) as Record<string, unknown>, {
+                  ctx: execCtx,
+                  secretValue,
+                  ...(request.callId !== undefined ? { callId: request.callId } : {}),
+                });
+              } finally {
+                // contract review #15: the credential was leased for this one call. A dynamic one is
+                // revoked now instead of living out its lease. Failing to release never fails a call
+                // that already ran: the lease still ends on its own.
+                if (leaseId !== undefined && secrets?.releaseLease !== undefined) {
+                  await secrets.releaseLease(execCtx, leaseId).catch(() => undefined);
+                }
+              }
             }
           );
 

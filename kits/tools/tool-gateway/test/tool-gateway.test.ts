@@ -114,6 +114,54 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
     await h.stop();
   });
 
+  it('contract review #15: releases a call\'s credential lease when the call settles, even when the tool throws', async () => {
+    let leases = 0;
+    const released: string[] = [];
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        return { leaseId: `l${++leases}`, refId: 'r1', target, secretValue: `cred-${leases}`, expiresAtMs: 999999 };
+      },
+      async releaseLease(_ctx, leaseId) {
+        released.push(leaseId);
+      },
+      redactText: (_ctx, s) => s,
+      redactValue: <T>(_ctx: unknown, v: T) => v,
+      containsSecret: () => false,
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      tools.registerTool({
+        name: 'db_read',
+        description: 'Reads with a leased credential.',
+        effect: 'read',
+        credentialTarget: 'db',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => ({ data: { rows: 1 } }),
+      });
+      tools.registerTool({
+        name: 'db_read_fails',
+        description: 'Fails after leasing.',
+        effect: 'read',
+        credentialTarget: 'db',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => {
+          throw new Error('upstream down');
+        },
+      });
+      assert.equal((await tools.invoke(ctx, { toolName: 'db_read', args: {} })).status, 'ok');
+      assert.equal((await tools.invoke(ctx, { toolName: 'db_read_fails', args: {} })).status, 'error');
+      assert.deepEqual(released, ['l1', 'l2']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('marks refusals before the tool ran as not started, so a write-ahead journal can forget them', async () => {
     const seen: { code?: unknown; notStarted: boolean }[] = [];
     const fakeSecrets: SecretsPort = {
