@@ -290,6 +290,8 @@ export const harnessKit: KitDefinition = {
     const maxTokenRequeues = config.maxTokenRequeues as number;
     const maxSeenToolChars = config.maxSeenToolChars as number;
     const synthesizeOnMaxSteps = config.synthesizeOnMaxSteps as boolean;
+    const billingMode = (config.billingMode as 'local' | 'external-proxy' | undefined) ?? 'local';
+    const externalProxyBilling = billingMode === 'external-proxy';
 
     const getAgentDef = async (ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined> => {
       const doc = await handles.storeFor(ctx).get<StoredAgentDefDoc | StoredAgentDefHead | StoredActiveAgentDefPointer>(AGENT_DEFS, agentDefId);
@@ -1079,6 +1081,7 @@ export const harnessKit: KitDefinition = {
                   manifestId,
                   ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
                   ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
+                  ...(externalProxyBilling ? { billingDelegated: true } : {}),
                   errorCode,
                   errorMessage,
                 });
@@ -1088,7 +1091,7 @@ export const harnessKit: KitDefinition = {
               // Settle or release the reservation with the exact same `usageKey` published above
               // whenever this attempt ends the step (last candidate OR non-retryable refusal), so
               // the call is never double-charged when the `model.called` event is delivered.
-              if (!willFallback) {
+              if (!willFallback && !externalProxyBilling) {
                 try {
                   if (spent && usageKey !== undefined) {
                     // Settles the step's reservation with what the call actually used.
@@ -1141,9 +1144,12 @@ export const harnessKit: KitDefinition = {
                 manifestId,
                 ...(pinnedAgentDef !== undefined ? { agentDefId: pinnedAgentDef.id } : {}),
                 ...(pinnedReleaseId !== undefined ? { releaseId: pinnedReleaseId } : {}),
+                ...(externalProxyBilling ? { billingDelegated: true } : {}),
               });
             } finally {
-              await budget?.recordModelUsage(span.ctx, budgetScopeId, response.usage, usageKey);
+              if (!externalProxyBilling) {
+                await budget?.recordModelUsage(span.ctx, budgetScopeId, response.usage, usageKey);
+              }
             }
             span.setAttributes({
               modelId: response.modelId,
@@ -1257,6 +1263,7 @@ export const harnessKit: KitDefinition = {
         estimatedInputTokens,
         ...(pricing.prices !== undefined ? { modelPrices: pricing.prices } : {}),
         ...(pricing.unpriced ? { modelUnpriced: true } : {}),
+        ...(externalProxyBilling ? { skipReservation: true } : {}),
       });
 
       /**

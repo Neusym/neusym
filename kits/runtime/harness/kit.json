@@ -92,6 +92,15 @@
         "description": "When true, reaching maxSteps runs one final tools-off synthesis call (still subject to step guards and completion gates) instead of immediately halting.",
         "type": "boolean",
         "default": false
+      },
+      "billingMode": {
+        "description": "Controls whether this harness charges model calls to the local budget kit ('local') or delegates per-call reservations and settlement to an external proxy ('external-proxy').",
+        "type": "string",
+        "enum": [
+          "local",
+          "external-proxy"
+        ],
+        "default": "local"
       }
     }
   }

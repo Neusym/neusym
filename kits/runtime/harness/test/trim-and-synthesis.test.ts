@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import {
+  EVENT_MODEL_CALLED,
+  EXECUTOR_PORT,
+  POINT_HARNESS_STEP,
+  type ExecutorPort,
+  type HarnessStepInput,
+  type ModelCalledPayload,
+} from '@nsym/contract-executor';
 import { MODEL_CONTRACT, type ModelEngine, type ModelMessage, type ModelRequest, type ModelResponse } from '@nsym/contract-model';
 import {
   TASKS_PORT,
@@ -307,6 +315,101 @@ describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
       assert.equal(requests.length, 2);
       assert.equal(stubs.completions.length, 1);
       assert.deepEqual(stubs.completions[0]!.evidenceIds, ['c1']);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('billingMode=external-proxy skips local budget billing, sets skipReservation, and emits billingDelegated', async () => {
+    const { engine: recModel, requests } = createRecordingModelEngine(() => ({
+      modelId: 'm1',
+      text: 'Delegated answer.',
+      toolCalls: [],
+      usage: { inputTokens: 15, outputTokens: 10, costUsd: 0.05 },
+      finishReason: 'stop',
+    }));
+
+    const budgetCalls: string[] = [];
+    const budgetStub: BudgetPort = {
+      async setScopeBudget() {
+        throw new Error('unexpected');
+      },
+      async getScopeBudget() {
+        return undefined;
+      },
+      async setKillSwitch() {
+        throw new Error('unexpected');
+      },
+      async isKillSwitchEnabled() {
+        return false;
+      },
+      async recordModelUsage() {
+        budgetCalls.push('recordModelUsage');
+        return undefined;
+      },
+      async releaseTokenReservation() {
+        budgetCalls.push('releaseTokenReservation');
+      },
+    };
+
+    const observedStepInputs: HarnessStepInput[] = [];
+    const stubs = createStubs(() => ({ status: 'ok', data: {}, untrusted: false }));
+    const harness = await bootKitInIsolation(harnessKit, {
+      kitConfig: { maxSteps: 3, billingMode: 'external-proxy' },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['model', recModel],
+      ]),
+      stubPorts: { ...stubs.ports, [BUDGET_PORT]: budgetStub },
+      extraKits: [
+        {
+          manifest: {
+            id: 'step-observer',
+            version: '0.1.0',
+            needs: { minLevel: 'review' },
+            provides: [],
+            requires: [],
+            optional: [],
+            owns: [],
+            collections: [],
+            runs: [],
+            contributes: [{ point: POINT_HARNESS_STEP, kind: 'guard', stage: 'observe', phase: 'budget' }],
+            events: { publishes: [], listens: [] },
+            configSchema: EMPTY_CONFIG_SCHEMA,
+          },
+          create() {
+            return {
+              guards: {
+                observe(_evalCtx, input: unknown) {
+                  observedStepInputs.push(input as HarnessStepInput);
+                  return { decision: 'allow' as const };
+                },
+              },
+            };
+          },
+        },
+      ],
+    });
+    try {
+      stubs.setExecutor(harness.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT));
+      const ctx: RuntimeContext = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Run under external proxy' });
+      const final = await tasks.runTask(ctx, task.id);
+
+      assert.equal(final.status, 'completed');
+      assert.deepEqual(budgetCalls, []);
+      assert.equal(observedStepInputs.length, 1);
+      assert.equal(observedStepInputs[0]!.skipReservation, true);
+
+      assert.equal(requests.length, 1);
+
+      const events = await harness.store.readEvents({ tenantId: 't1' });
+      const modelCalled = events.find((e) => e.type === EVENT_MODEL_CALLED);
+      assert.ok(modelCalled);
+      const payload = modelCalled.payload as ModelCalledPayload;
+      assert.equal(payload.billingDelegated, true);
     } finally {
       await harness.stop();
     }
