@@ -361,6 +361,12 @@
     },
     {
       "path": "../kits/runtime/cli-executor"
+    },
+    {
+      "path": "../contracts/blackboard"
+    },
+    {
+      "path": "../kits/collaboration/blackboard"
     }
   ],
   "include": [
