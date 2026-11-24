@@ -387,6 +387,9 @@
     },
     {
       "path": "./kits/runtime/procedure-executor"
+    },
+    {
+      "path": "./contracts/blackboard"
     }
   ]
 }

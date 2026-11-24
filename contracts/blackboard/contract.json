@@ -1,0 +1,14 @@
+{
+  "port": "blackboard@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Leased path claims for coordinating concurrent workers on shared resource scopes.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "blackboard.changed",
+      "description": "Emitted when a path lease is acquired, renewed, or released. Payload: { resourceScope, holderRunId, holderTaskId?, leaseId, action } (no paths)."
+    }
+  ]
+}
