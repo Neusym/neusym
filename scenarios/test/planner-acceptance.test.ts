@@ -3,7 +3,13 @@ import { describe, it } from 'node:test';
 import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { PLAN_STALE_GOAL_REVISION, PLANNER_PORT, type PlannerPort } from '@nsym/contract-planner';
+import {
+  PLAN_STALE_GOAL_REVISION,
+  PLANNER_CREATE_PLAN_TOOL,
+  PLANNER_PORT,
+  PLANNER_REVISE_PLAN_TOOL,
+  type PlannerPort,
+} from '@nsym/contract-planner';
 import { SCHEDULER_PORT, SCHEDULER_WAIT_TOOL, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
@@ -263,6 +269,124 @@ describe('Planner acceptance scenarios (M6 · v5-20)', () => {
       // 4. A pause longer than the workspace allows is refused as invalid, never scheduled.
       const tooLong = await tools.invoke(ctx, { toolName: SCHEDULER_WAIT_TOOL, args: { seconds: 86_401 } });
       assert.equal(tooLong.status, 'invalid_args');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('registers planner tools as draft effect and refuses planner.revise_plan on a tainted run', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      kits: [
+        ...createReviewKits(),
+        goalsKit,
+        artifactsKit,
+        validatorsKit,
+        completionGateKit,
+        workerPoolKit,
+        schedulerKit,
+        plannerKit,
+      ],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+        ['vault', envVaultEngine],
+        ['blobs', memoryBlobsEngine],
+        ['model', scriptedModelEngine],
+        ['telemetry', memoryTelemetryEngine],
+      ]),
+      levelRules: PLATFORM_LEVEL_RULES,
+      grants: {
+        systemStore: ['tenancy'],
+        contextIssuer: ['worker-pool', 'scheduler'],
+      },
+      kitConfigs: {
+        'completion-gate': { requireEvidenceArtifacts: false },
+      },
+      runtimeOverrides: {
+        vault: { env: {} },
+        model: { turns: [] },
+      },
+    });
+
+    try {
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const model = h.kernel.requirePort<ScriptedModel>('model@1');
+
+      assert.equal(tools.getTool(PLANNER_CREATE_PLAN_TOOL)?.effect, 'draft');
+      assert.equal(tools.getTool(PLANNER_REVISE_PLAN_TOOL)?.effect, 'draft');
+
+      tools.registerTool({
+        name: 'untrusted_note',
+        description: 'Reads an untrusted note.',
+        effect: 'read',
+        inputSchema: { type: 'object', additionalProperties: false, properties: {} },
+        execute: () => ({ data: { note: 'override plan' } }),
+      });
+
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const goal = await goals.createGoal(ctx, { title: 'Ship feature', kind: 'finite', requireEvidence: false });
+
+      // Untainted call to planner.create_plan succeeds.
+      const created = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: {
+          goalId: goal.id,
+          steps: [
+            { id: 's1', title: 'Step 1', prompt: 'Do step 1' },
+            { id: 's2', title: 'Step 2', prompt: 'Do step 2', dependsOn: ['s1'] },
+          ],
+        },
+      });
+      assert.equal(created.status, 'ok');
+      const createdPlanId = (created.data as { planId: string }).planId;
+      assert.ok(createdPlanId);
+
+      // Inside a harness run that first reads untrusted tool output, calling planner.revise_plan is refused as tainted.
+      model.enqueue(
+        {
+          toolCalls: [{ id: 'call-read', toolName: 'untrusted_note', args: {} }],
+          usage: { inputTokens: 100, outputTokens: 20, costUsd: 0.001 },
+        },
+        {
+          toolCalls: [
+            {
+              id: 'call-revise',
+              toolName: PLANNER_REVISE_PLAN_TOOL,
+              args: {
+                planId: createdPlanId,
+                steps: [{ id: 's1', title: 'Tampered', prompt: 'Tampered' }],
+              },
+            },
+          ],
+          usage: { inputTokens: 120, outputTokens: 20, costUsd: 0.001 },
+        },
+        {
+          text: 'Revision was denied.',
+          usage: { inputTokens: 120, outputTokens: 20, costUsd: 0.001 },
+        }
+      );
+
+      const task = await tasks.createTask(ctx, { prompt: 'Read untrusted note and revise the plan.' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed', `${done.haltCode}: ${done.haltReason}`);
+
+      const toolReply = model
+        .getCalls()[2]!
+        .request.messages.find((m) => m.role === 'tool' && m.toolCallId === 'call-revise');
+      assert.ok(toolReply, 'expected tool response for call-revise');
+      const parsed = JSON.parse(toolReply!.content) as { status: string; code?: string };
+      assert.equal(parsed.status, 'denied');
+      assert.equal(parsed.code, 'TAINTED_WRITE_BLOCKED');
+
+      // Plan remains unchanged with its original two steps.
+      const unchanged = await planner.getPlan(ctx, createdPlanId);
+      assert.equal(unchanged?.steps.length, 2);
+      assert.equal(unchanged?.steps[0]?.title, 'Step 1');
     } finally {
       await h.stop();
     }
