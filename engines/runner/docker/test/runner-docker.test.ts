@@ -12,7 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { describe, it } from 'node:test';
+import { before, describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
 import { buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
 
@@ -22,6 +22,13 @@ const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout
 // contract review #27: the docker runner is held to the same runner@1 suite as the process runner,
 // running node inside the image, wherever a Docker daemon is available.
 describe('@nsym/engine-runner-docker (runner@1 contract on a real daemon)', { skip: dockerAvailable ? false : 'no Docker daemon' }, () => {
+  // The cases time their commands; on a daemon that has never pulled the image, the first one would
+  // spend its time limit downloading it. Pull it once, outside any case.
+  before(() => {
+    if (spawnSync('docker', ['image', 'inspect', 'node:22-alpine'], { stdio: 'ignore' }).status === 0) return;
+    const pulled = spawnSync('docker', ['pull', 'node:22-alpine'], { stdio: 'ignore', timeout: 300_000 });
+    assert.equal(pulled.status, 0, 'docker pull node:22-alpine failed');
+  }, { timeout: 310_000 });
   for (const tc of buildRunnerContractCases(() => ({
     runner: createDockerRunnerEngine({ network: 'none', defaultImage: 'node:22-alpine', allowedImages: ['node:22-alpine'] }),
     nodeCommand: 'node',
