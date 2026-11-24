@@ -158,7 +158,7 @@ export class SqliteQueue implements QueueEngine {
       ...(await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, { index: 'by_queue_status', values: [queue, 'ready'] })),
       ...(await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, { index: 'by_queue_status', values: [queue, 'leased'] })),
     ]
-      .filter((doc) => isLeasable(doc.data, nowMs))
+      .filter((doc) => (options.tenantId === undefined || doc.data.tenantId === options.tenantId) && isLeasable(doc.data, nowMs))
       .sort((a, b) => byAvailability(a.data, b.data));
 
     const leases: JobLease<T>[] = [];
