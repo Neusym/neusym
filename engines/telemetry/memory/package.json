@@ -15,5 +15,11 @@
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-telemetry": "^0.1.0"
-  }
+  },
+  "license": "UNLICENSED",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
 }
