@@ -33,7 +33,8 @@
       "point": "context.build",
       "kind": "collect",
       "stage": "skill-playbook",
-      "phase": "skills"
+      "phase": "skills",
+      "optional": true
     }
   ],
   "events": {
