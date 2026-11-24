@@ -23,7 +23,9 @@ import {
   PLAN_STALE_GOAL_REVISION,
   PLAN_STEP_FAILED,
   PLANNER_CONTRACT,
+  PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
+  PLANNER_REVISE_PLAN_TOOL,
   type CreatePlanInput,
   type PlannerPort,
   type PlanRecord,
@@ -45,6 +47,7 @@ import {
   type TaskChangedPayload,
   type TasksPort,
 } from '@nsym/contract-tasks';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { StoreError, type ContextItem, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
@@ -231,10 +234,18 @@ function isNoActionOutput(structured: unknown): boolean {
   return obj.noAction === true || obj.silent === true;
 }
 
+function parseStepsFromToolArg(raw: unknown): PlanStepInput[] | undefined {
+  if (raw === undefined) return undefined;
+  if (!Array.isArray(raw)) {
+    throw codedError('INVALID_PLAN', 'steps must be an array.');
+  }
+  return raw as PlanStepInput[];
+}
+
 export const plannerKit: KitDefinition = {
   manifest: PLANNER_KIT,
   contracts: {
-    ports: [PLANNER_CONTRACT, GOALS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, SCHEDULER_CONTRACT],
+    ports: [PLANNER_CONTRACT, GOALS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, SCHEDULER_CONTRACT, TOOLS_CONTRACT],
     points: [...EXECUTOR_POINTS],
     events: [...GOALS_EVENTS, ...TASKS_EVENTS],
   },
@@ -980,6 +991,99 @@ export const plannerKit: KitDefinition = {
 
     return {
       ports: { [PLANNER_PORT]: plannerPort },
+      start() {
+        const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
+        if (!tools) return;
+
+        if (!tools.getTool(PLANNER_CREATE_PLAN_TOOL)) {
+          tools.registerTool({
+            name: PLANNER_CREATE_PLAN_TOOL,
+            description: 'Create an execution plan for a goal.',
+            effect: 'draft',
+            inputSchema: {
+              type: 'object',
+              required: ['goalId'],
+              additionalProperties: false,
+              properties: {
+                goalId: { type: 'string', minLength: 1 },
+                steps: { type: 'array' },
+                checkIntervalMs: { type: 'integer', minimum: 1000 },
+                checkPrompt: { type: 'string', minLength: 1 },
+                startImmediately: { type: 'boolean' },
+              },
+            },
+            async execute(args, env) {
+              if ((env.ctx.mode ?? 'live') !== 'live') {
+                return {
+                  untrusted: false,
+                  data: { status: 'skipped', reason: 'Plan creation is skipped outside live mode.' },
+                };
+              }
+              const plan = await plannerPort.createPlan(env.ctx, {
+                goalId: args.goalId as string,
+                ...(args.steps !== undefined ? { steps: parseStepsFromToolArg(args.steps) } : {}),
+                ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
+                ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
+                ...(typeof args.startImmediately === 'boolean' ? { startImmediately: args.startImmediately } : {}),
+              });
+              return {
+                untrusted: false,
+                data: {
+                  status: 'ok',
+                  planId: plan.id,
+                  goalId: plan.goalId,
+                  planStatus: plan.status,
+                  activeTaskIds: activeIdsOf(plan),
+                  stepCount: plan.steps.length,
+                },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool(PLANNER_REVISE_PLAN_TOOL)) {
+          tools.registerTool({
+            name: PLANNER_REVISE_PLAN_TOOL,
+            description: 'Revise an existing goal plan.',
+            effect: 'draft',
+            inputSchema: {
+              type: 'object',
+              required: ['planId'],
+              additionalProperties: false,
+              properties: {
+                planId: { type: 'string', minLength: 1 },
+                steps: { type: 'array' },
+                checkIntervalMs: { type: 'integer', minimum: 1000 },
+                checkPrompt: { type: 'string', minLength: 1 },
+              },
+            },
+            async execute(args, env) {
+              if ((env.ctx.mode ?? 'live') !== 'live') {
+                return {
+                  untrusted: false,
+                  data: { status: 'skipped', reason: 'Plan revision is skipped outside live mode.' },
+                };
+              }
+              const plan = await plannerPort.revisePlan(env.ctx, args.planId as string, {
+                ...(args.steps !== undefined ? { steps: parseStepsFromToolArg(args.steps) } : {}),
+                ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
+                ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
+              });
+              return {
+                untrusted: false,
+                data: {
+                  status: 'ok',
+                  planId: plan.id,
+                  goalId: plan.goalId,
+                  goalRevision: plan.goalRevision,
+                  stale: plan.stale,
+                  stepCount: plan.steps.length,
+                },
+              };
+            },
+          });
+        }
+      },
       collectors: {
         'active-plan': async (ctx: RuntimeContext, input: ContextBuildInput): Promise<readonly ContextItem[]> => {
           if (!input?.goalId) return [];

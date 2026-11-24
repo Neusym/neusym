@@ -10,13 +10,16 @@ import {
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
   PLAN_STEP_FAILED,
+  PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
+  PLANNER_REVISE_PLAN_TOOL,
   buildPlannerContractCases,
   type PlanRecord,
   type PlannerPort,
 } from '@nsym/contract-planner';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
@@ -274,7 +277,12 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+
+      // Tools registered with effect: 'draft'
+      assert.equal(tools.getTool(PLANNER_CREATE_PLAN_TOOL)?.effect, 'draft');
+      assert.equal(tools.getTool(PLANNER_REVISE_PLAN_TOOL)?.effect, 'draft');
 
       // 1. Validation: cycle and unknown dependency rejected
       const badGoal = await goals.createGoal(ctx, { title: 'Bad DAG', kind: 'finite', requireEvidence: false });

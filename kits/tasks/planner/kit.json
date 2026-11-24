@@ -13,7 +13,9 @@
     "budget@1",
     "scheduler@1"
   ],
-  "optional": [],
+  "optional": [
+    "tools@1"
+  ],
   "owns": [
     "plan"
   ],
