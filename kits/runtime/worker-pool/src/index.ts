@@ -377,9 +377,9 @@ export const workerPoolKit: KitDefinition = {
      * failed. A job that died while given back for a requeue gets a fresh job instead. The dead job's
      * tenant is known only from the job, so this lists every tenant's (`listAllJobs`, under `sweep`).
      */
-    const failAbandoned = async (sweep: RuntimeContext): Promise<void> => {
+    const failAbandoned = async (sweep: RuntimeContext, tenantId?: string): Promise<void> => {
       const dead = (await queue.listAllJobs<TaskJobPayload>(sweep, TASK_QUEUE, { status: 'dead' })).filter(
-        (job) => !settledDeadJobs.has(job.id)
+        (job) => !settledDeadJobs.has(job.id) && (tenantId === undefined || job.tenantId === tenantId)
       );
       if (dead.length === 0) return;
       const openKeys = new Set<string>();
@@ -432,10 +432,11 @@ export const workerPoolKit: KitDefinition = {
           workerId: options.workerId ?? handles.ids.next('worker'),
           limit: options.limit ?? concurrency,
           leaseMs,
+          ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
         });
         const outcomes = await Promise.all(leases.map((lease) => runJob(sweep, lease)));
         // After leasing, which is when expired jobs on their last attempt are marked dead.
-        await failAbandoned(sweep);
+        await failAbandoned(sweep, options.tenantId);
         return { leased: leases.length, outcomes };
       },
     };
