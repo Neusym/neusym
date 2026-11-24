@@ -328,6 +328,9 @@ export const retrievalKit: KitDefinition = {
           }
           const score = typeof meta.score === 'number' && Number.isFinite(meta.score) ? meta.score : 1;
           const sourceId = typeof meta.sourceId === 'string' ? meta.sourceId : undefined;
+          // The requested kinds and sources hold as the limit does, even for a retriever that ignores them.
+          if (input.kinds !== undefined && !input.kinds.includes(item.kind)) continue;
+          if (input.sourceIds !== undefined && (sourceId === undefined || !input.sourceIds.includes(sourceId))) continue;
           const title = typeof meta.title === 'string' ? meta.title : undefined;
           const allowedScopes = Array.isArray(meta.allowedScopes)
             ? (meta.allowedScopes.filter((s) => typeof s === 'string') as string[])

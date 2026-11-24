@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
+import { INDEX_PORT, isDocumentVisibleToScope, tokenizeIndexText, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
 import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
@@ -10,6 +10,8 @@ import {
   RETRIEVAL_POINTS,
   RETRIEVAL_PORT,
   buildRetrievalContractCases,
+  type RetrievalContractDocument,
+  type RetrievalContractFixture,
   type RetrievalPort,
   type RetrievalSearchInput,
 } from '@nsym/contract-retrieval';
@@ -116,41 +118,110 @@ function collectorKit(): KitDefinition {
   };
 }
 
-describe('@nsym/kit-retrieval (standalone isolation)', () => {
-  for (const tc of buildRetrievalContractCases(async () => {
-    const scopes = fakeScopes();
-    const h = await bootKitInIsolation(retrievalKit, {
-      level: 'review',
-      engineDefinitions: engines(),
-      extraKits: [collectorKit()],
-      stubPorts: { [SCOPES_PORT]: scopes },
-    });
-    const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
-    const grantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
-    const ungrantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
-    const scopeId = 'sc:ops';
-    await scopes.grantScope(grantedCtx, { id: scopeId, tenantId: 'tenant-a', actorId: 'alice' });
-    await scopes.grantScope(ungrantedCtx, { id: 'sc:other', tenantId: 'tenant-a', actorId: 'bob' });
-    const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
-    const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-    return {
-      retrieval,
-      ctx,
-      // The stub retriever reads index@1, so documents land there.
-      seed: async (tenantId, docs) => {
-        await index.upsert(docs.map((d) => ({ ...d, tenantId })));
+/**
+ * A retriever ranked the way an embedding retriever is: every document the caller may see comes
+ * back, scored by word overlap plus a floor, so unrelated documents rank low instead of missing.
+ * The contract suite must hold for it as it does for the keyword retriever.
+ */
+function denseCollectorKit(docsByTenant: Map<string, RetrievalContractDocument[]>): KitDefinition {
+  const similarity = (query: string, text: string): number => {
+    const q = new Set(tokenizeIndexText(query));
+    const t = new Set(tokenizeIndexText(text));
+    const shared = [...q].filter((w) => t.has(w)).length;
+    return 0.01 + shared / Math.max(1, new Set([...q, ...t]).size);
+  };
+  return {
+    manifest: {
+      id: 'stub-dense-retriever',
+      version: '0.1.0',
+      needs: { minLevel: 'review' },
+      provides: [],
+      requires: ['scopes@1'],
+      optional: [],
+      owns: [],
+      collections: [],
+      runs: [],
+      contributes: [{ point: POINT_RETRIEVAL_SEARCH, kind: 'collect', stage: 'dense', phase: 'retrieve' }],
+      events: { publishes: [], listens: [] },
+      configSchema: EMPTY_CONFIG_SCHEMA,
+    },
+    contracts: { points: [...RETRIEVAL_POINTS] },
+    create: (handles) => ({
+      collectors: {
+        dense: async (ctx, input: RetrievalSearchInput) => {
+          const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
+          const actorScopes = ctx.actorId ? await scopes.listActorScopes(ctx, ctx.actorId) : [];
+          const activeScopeIds = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
+          const scope = ctx.actorId
+            ? { actorId: ctx.actorId, activeScopeIds, revoked: actorScopes.length > 0 && activeScopeIds.length === 0 }
+            : undefined;
+          return (docsByTenant.get(ctx.tenantId) ?? [])
+            .filter((d) => isDocumentVisibleToScope(d, scope))
+            .filter((d) => !input.kinds || input.kinds.includes(d.kind))
+            .filter((d) => !input.sourceIds || (d.sourceId !== undefined && input.sourceIds.includes(d.sourceId)))
+            .map((d) => ({ doc: d, score: similarity(input.query, d.text) }))
+            .sort((a, b) => b.score - a.score)
+            .slice(0, input.limit)
+            .map(({ doc, score }) => ({
+              id: doc.id,
+              source: 'dense',
+              tenantId: ctx.tenantId,
+              kind: doc.kind,
+              content: doc.text,
+              tainted: true,
+              meta: {
+                score,
+                ...(doc.sourceId ? { sourceId: doc.sourceId } : {}),
+                ...(doc.allowedScopes ? { allowedScopes: doc.allowedScopes } : {}),
+              },
+            }));
+        },
       },
-      scopeId,
-      grantedCtx,
-      ungrantedCtx,
-      revokeGrant: async () => scopes.revoke('tenant-a', scopeId),
-      otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b' }),
-      cleanup: () => h.stop(),
-    };
-  })) {
-    it(tc.name, async () => {
-      await tc.run();
-    });
+    }),
+  };
+}
+
+async function retrievalContractFixture(retriever: 'keyword' | 'dense'): Promise<RetrievalContractFixture> {
+  const scopes = fakeScopes();
+  const docsByTenant = new Map<string, RetrievalContractDocument[]>();
+  const h = await bootKitInIsolation(retrievalKit, {
+    level: 'review',
+    engineDefinitions: engines(),
+    extraKits: [retriever === 'keyword' ? collectorKit() : denseCollectorKit(docsByTenant)],
+    stubPorts: { [SCOPES_PORT]: scopes },
+  });
+  const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+  const grantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+  const ungrantedCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+  const scopeId = 'sc:ops';
+  await scopes.grantScope(grantedCtx, { id: scopeId, tenantId: 'tenant-a', actorId: 'alice' });
+  await scopes.grantScope(ungrantedCtx, { id: 'sc:other', tenantId: 'tenant-a', actorId: 'bob' });
+  const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+  const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+  return {
+    retrieval,
+    ctx,
+    // The keyword retriever reads index@1; the dense one keeps its own copy.
+    seed: async (tenantId, docs) => {
+      await index.upsert(docs.map((d) => ({ ...d, tenantId })));
+      docsByTenant.set(tenantId, [...(docsByTenant.get(tenantId) ?? []), ...docs]);
+    },
+    scopeId,
+    grantedCtx,
+    ungrantedCtx,
+    revokeGrant: async () => scopes.revoke('tenant-a', scopeId),
+    otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b' }),
+    cleanup: () => h.stop(),
+  };
+}
+
+describe('@nsym/kit-retrieval (standalone isolation)', () => {
+  for (const retriever of ['keyword', 'dense'] as const) {
+    for (const tc of buildRetrievalContractCases(() => retrievalContractFixture(retriever))) {
+      it(`retrieval@1 contract (${retriever} retriever): ${tc.name}`, async () => {
+        await tc.run();
+      });
+    }
   }
 
   it('fails closed on revoked actor before drain, purges cache on events, and supplies retrieved-facts context', async () => {
