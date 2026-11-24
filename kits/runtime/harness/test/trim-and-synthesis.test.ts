@@ -100,6 +100,7 @@ function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationRes
         taskId,
         tenantId: ctx.tenantId,
         status: 'running',
+        claimEpoch: 3,
         checkpoint: { step: 0, tainted: false },
         createdAt: ctx.nowIso(),
         updatedAt: ctx.nowIso(),
@@ -320,7 +321,7 @@ describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
     }
   });
 
-  it('billingMode=external-proxy skips local budget billing, sets skipReservation, and emits billingDelegated', async () => {
+  it('billingMode=external-proxy skips local budget billing, sets skipReservation, emits billingDelegated, and forwards callerMetadata', async () => {
     const { engine: recModel, requests } = createRecordingModelEngine(() => ({
       modelId: 'm1',
       text: 'Delegated answer.',
@@ -404,6 +405,10 @@ describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
       assert.equal(observedStepInputs[0]!.skipReservation, true);
 
       assert.equal(requests.length, 1);
+      assert.deepEqual(requests[0]!.callerMetadata, {
+        claimEpoch: '3',
+        budgetScopeId: task.id,
+      });
 
       const events = await harness.store.readEvents({ tenantId: 't1' });
       const modelCalled = events.find((e) => e.type === EVENT_MODEL_CALLED);

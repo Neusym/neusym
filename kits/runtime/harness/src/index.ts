@@ -1036,7 +1036,15 @@ export const harnessKit: KitDefinition = {
                 effectiveRequest = withoutSchema;
               }
             }
-            const fullRequest = effectiveRequest;
+            const callerMetadata = externalProxyBilling
+              ? {
+                  ...(effectiveRequest.callerMetadata ?? {}),
+                  ...(run.claimEpoch !== undefined ? { claimEpoch: String(run.claimEpoch) } : {}),
+                  budgetScopeId,
+                }
+              : effectiveRequest.callerMetadata;
+            const fullRequest: ModelRequest =
+              callerMetadata !== undefined ? { ...effectiveRequest, callerMetadata } : effectiveRequest;
             let response: ModelResponse;
             try {
               response = await model.propose(fullRequest, span.ctx);
