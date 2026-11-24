@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import {
+  PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
   PLANNER_PORT,
@@ -142,6 +143,38 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       }
       created.sort();
       assert.deepEqual(created, [mid.steps[0]!.taskId, mid.steps[1]!.taskId].sort());
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('contract review #18: a plan out of subtasks pauses with MAX_SUBTASKS_EXCEEDED and refuses to resume', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { maxSubtasksPerGoal: 1 },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+      const goal = await goals.createGoal(ctx, { title: 'Watch', kind: 'continuous', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, { goalId: goal.id, checkIntervalMs: 10_000 });
+      await tasks.runTask(ctx, plan.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+
+      const capped = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(capped.status, 'paused');
+      assert.equal(capped.haltCode, PLAN_BUDGET_LIMIT_EXCEEDED);
+      assert.equal(capped.nextTimerId, undefined);
+      await assert.rejects(
+        planner.setPlanStatus(ctx, plan.id, 'active'),
+        (err: unknown) => (err as { code?: unknown }).code === PLAN_BUDGET_LIMIT_EXCEEDED
+      );
     } finally {
       await h.stop();
     }

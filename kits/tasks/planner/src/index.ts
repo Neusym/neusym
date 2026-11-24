@@ -14,8 +14,11 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import {
+  PLAN_BUDGET_LIMIT_EXCEEDED,
+  PLAN_CLOSED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
+  PLAN_STEP_FAILED,
   PLANNER_CONTRACT,
   PLANNER_PORT,
   type CreatePlanInput,
@@ -289,6 +292,8 @@ export const plannerKit: KitDefinition = {
             steps: nextSteps,
             activeTaskId: undefined,
             lastTaskId: payload.taskId,
+            // contract review #18: say why the plan paused itself, so a person knows what to resume.
+            ...(payload.status !== 'completed' ? { haltCode: PLAN_STEP_FAILED } : {}),
             updatedAt: now,
           };
           try {
@@ -348,7 +353,16 @@ export const plannerKit: KitDefinition = {
       if (!transitioned || transitioned.status !== 'active' || transitioned.stale) return;
       const goal = await goals.getGoal(ctx, transitioned.goalId);
       if (!goal || goal.status !== 'active') return;
-      if (transitioned.subtasksCreated >= maxSubtasksPerGoal) return;
+      if (transitioned.subtasksCreated >= maxSubtasksPerGoal) {
+        // contract review #18: out of subtasks, the plan pauses with a reason instead of staying
+        // active with nothing scheduled.
+        await mutatePlan(ctx, transitioned.id, (curr) =>
+          curr.status === 'active' && curr.activeTaskId === undefined
+            ? { ...curr, status: 'paused', haltCode: PLAN_BUDGET_LIMIT_EXCEEDED, nextTimerId: undefined, updatedAt: ctx.nowIso() }
+            : undefined
+        );
+        return;
+      }
       if (!(await hasBudgetCapacity(ctx, goal.id))) return;
 
       if (transitioned.goalKind === 'finite') {
@@ -549,15 +563,56 @@ export const plannerKit: KitDefinition = {
         if (!existing) {
           throw codedError('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
         }
+        // contract review #18: a completed or cancelled plan is closed for good.
+        if (existing.status === 'completed' || existing.status === 'cancelled') {
+          if (existing.status === status) return existing;
+          throw codedError(PLAN_CLOSED, `Plan "${planId}" is ${existing.status} and cannot be moved to "${status}".`);
+        }
         if (status === 'paused' || status === 'cancelled' || status === 'completed') {
           await cancelPendingTimer(ctx, existing.nextTimerId);
+          return (await mutatePlan(ctx, planId, (curr) => ({
+            ...curr,
+            status,
+            nextTimerId: undefined,
+            updatedAt: ctx.nowIso(),
+          })))!;
         }
-        return (await mutatePlan(ctx, planId, (curr) => ({
-          ...curr,
-          status,
-          ...(status !== 'active' ? { nextTimerId: undefined } : {}),
-          updatedAt: ctx.nowIso(),
-        })))!;
+        if (existing.status === 'active') return existing;
+
+        // Resuming a paused plan (contract review #18): it picks up where it stopped.
+        if (existing.subtasksCreated >= maxSubtasksPerGoal) {
+          throw codedError(
+            PLAN_BUDGET_LIMIT_EXCEEDED,
+            `Plan "${planId}" used its ${maxSubtasksPerGoal} subtasks; it cannot resume.`
+          );
+        }
+        const { haltCode: _cleared, ...rest } = existing;
+        const resumed = (await mutatePlan(ctx, planId, (curr) => {
+          if (curr.status !== 'paused') return undefined;
+          const { haltCode: _old, ...open } = curr;
+          return {
+            ...open,
+            status: 'active' as const,
+            // A finite plan tries its failed step again.
+            steps: curr.steps.map((s) => (s.status === 'failed' ? { id: s.id, title: s.title, prompt: s.prompt, status: 'pending' as const } : s)),
+            updatedAt: ctx.nowIso(),
+          };
+        })) ?? { ...rest, status: 'active' as const };
+        const goal = await goals.getGoal(ctx, resumed.goalId);
+        if (!goal || goal.status !== 'active' || resumed.stale || resumed.activeTaskId !== undefined) return resumed;
+        if (resumed.goalKind === 'finite') return spawnCheckOrStepTask(ctx, resumed, goal);
+        if (resumed.nextTimerId !== undefined) return resumed;
+        const timer = await scheduler.scheduleTimer(ctx, {
+          delayMs: resumed.checkIntervalMs ?? defaultCheckIntervalMs,
+          purpose: `plan:${resumed.id}:check:${resumed.checksCompleted + 1}`,
+        });
+        return (
+          (await mutatePlan(ctx, resumed.id, (curr) =>
+            curr.status === 'active' && !curr.stale && curr.activeTaskId === undefined && curr.nextTimerId === undefined
+              ? { ...curr, nextTimerId: timer.id, updatedAt: ctx.nowIso() }
+              : undefined
+          )) ?? resumed
+        );
       },
     };
 
