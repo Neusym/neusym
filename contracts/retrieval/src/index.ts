@@ -141,9 +141,13 @@ export const RETRIEVAL_POINTS: readonly ExtensionPointContract[] =
 
 export interface RetrievalSearchInput {
   readonly query: string;
+  /** The most hits returned: the highest scoring ones. */
   readonly limit?: number;
+  /** When set, only hits of these kinds. */
   readonly kinds?: readonly string[];
+  /** When set, only hits from these sources; a hit with no `sourceId` is left out. */
   readonly sourceIds?: readonly string[];
+  /** Searches afresh instead of serving a cached result (`fromCache` is then false). */
   readonly bypassCache?: boolean;
 }
 
@@ -174,6 +178,11 @@ export interface RetrievalCacheStats {
 }
 
 export interface RetrievalPort {
+  /**
+   * The hits of the caller's tenant that its scopes admit, highest score first. The same search over
+   * unchanged documents returns the same hits in the same order, cached or not. How documents are
+   * scored is the provider's: a keyword and an embedding retriever may rank them differently.
+   */
   search(ctx: RuntimeContext, input: RetrievalSearchInput): Promise<RetrievalSearchResult>;
   invalidateCache(
     ctx: RuntimeContext,
@@ -322,22 +331,80 @@ export function buildRetrievalContractCases(
           await seed(ctx.tenantId, [
             { id: 'doc-own', kind: 'chunk', text: 'quarterly revenue forecast' },
             { id: 'doc-own-only', kind: 'chunk', text: 'merger negotiation memo' },
+            { id: 'doc-same', kind: 'chunk', text: 'board meeting notes of tenant one' },
           ]);
           await seed(otherTenantCtx.tenantId, [
             { id: 'doc-other', kind: 'chunk', text: 'quarterly revenue forecast' },
+            { id: 'doc-same', kind: 'chunk', text: 'board meeting notes of tenant two' },
           ]);
+          // Which of a tenant's documents a query also returns is the provider's ranking; that no
+          // other tenant's document is ever among them is the contract.
+          const onlyTenant = (result: RetrievalSearchResult, tenantId: string, foreign: readonly string[]): void => {
+            assert.ok(result.hits.every((h) => h.tenantId === tenantId));
+            assert.ok(!hitIds(result).some((id) => foreign.includes(id)));
+          };
 
           // The first tenant's result is cached before the other tenant runs the same query, so a
           // cache shared across tenants would serve it.
           const own = await retrieval.search(ctx, { query: 'quarterly revenue forecast' });
-          assert.deepEqual(hitIds(own), ['doc-own']);
+          assert.ok(hitIds(own).includes('doc-own'));
+          onlyTenant(own, ctx.tenantId, ['doc-other']);
           const other = await retrieval.search(otherTenantCtx, { query: 'quarterly revenue forecast' });
-          assert.deepEqual(hitIds(other), ['doc-other']);
-          assert.ok(other.hits.every((h) => h.tenantId === otherTenantCtx.tenantId));
+          assert.ok(hitIds(other).includes('doc-other'));
+          onlyTenant(other, otherTenantCtx.tenantId, ['doc-own', 'doc-own-only']);
 
-          // A query only the first tenant's documents match finds nothing for the other one.
+          // One document id in both tenants names two documents: each tenant gets its own.
+          const sameOwn = await retrieval.search(ctx, { query: 'board meeting notes' });
+          assert.ok(hitIds(sameOwn).includes('doc-same'));
+          assert.ok(!sameOwn.hits.some((h) => h.content.includes('tenant two')));
+          const sameOther = await retrieval.search(otherTenantCtx, { query: 'board meeting notes' });
+          assert.ok(hitIds(sameOther).includes('doc-same'));
+          assert.ok(!sameOther.hits.some((h) => h.content.includes('tenant one')));
+          onlyTenant(sameOther, otherTenantCtx.tenantId, ['doc-own', 'doc-own-only']);
+
+          // A query only the first tenant's documents answer still finds none of them for the other.
           const onlyOwn = await retrieval.search(otherTenantCtx, { query: 'merger negotiation' });
-          assert.deepEqual(onlyOwn.hits, []);
+          onlyTenant(onlyOwn, otherTenantCtx.tenantId, ['doc-own', 'doc-own-only']);
+        }),
+    },
+    {
+      name: 'returns at most limit hits, best first, only of the requested kinds and sources, and the same hits each time',
+      run: () =>
+        withFixture(async ({ retrieval, ctx, seed }) => {
+          // Every document answers the query, so which ones come back is down to the input alone.
+          await seed(ctx.tenantId, [
+            { id: 'doc-a', kind: 'chunk', sourceId: 'src-1', text: 'rollout checklist for the api gateway' },
+            { id: 'doc-b', kind: 'chunk', sourceId: 'src-2', text: 'rollout checklist for the billing service' },
+            { id: 'doc-c', kind: 'note', sourceId: 'src-1', text: 'rollout checklist reminders' },
+            { id: 'doc-d', kind: 'note', sourceId: 'src-3', text: 'rollout checklist owners' },
+          ]);
+          const query = 'rollout checklist';
+          const sortedIds = (result: RetrievalSearchResult): string[] => hitIds(result).sort();
+
+          const all = await retrieval.search(ctx, { query });
+          assert.deepEqual(sortedIds(all), ['doc-a', 'doc-b', 'doc-c', 'doc-d']);
+          for (let i = 1; i < all.hits.length; i++) {
+            assert.ok(all.hits[i - 1]!.score >= all.hits[i]!.score, 'hits come highest score first');
+          }
+
+          // A limit keeps the best hits, whatever the ranking: none left out scores above one kept.
+          const top = await retrieval.search(ctx, { query, limit: 2 });
+          assert.equal(top.hits.length, 2);
+          const kept = new Set(hitIds(top));
+          const lowestKept = Math.min(...all.hits.filter((h) => kept.has(h.id)).map((h) => h.score));
+          assert.ok(all.hits.filter((h) => !kept.has(h.id)).every((h) => h.score <= lowestKept));
+
+          const notes = await retrieval.search(ctx, { query, kinds: ['note'] });
+          assert.deepEqual(sortedIds(notes), ['doc-c', 'doc-d']);
+          const fromSrc1 = await retrieval.search(ctx, { query, sourceIds: ['src-1'] });
+          assert.deepEqual(sortedIds(fromSrc1), ['doc-a', 'doc-c']);
+          const chunksOf = await retrieval.search(ctx, { query, kinds: ['chunk'], sourceIds: ['src-1', 'src-3'] });
+          assert.deepEqual(sortedIds(chunksOf), ['doc-a']);
+
+          // Searched afresh, the same search returns the same hits in the same order.
+          const fresh = await retrieval.search(ctx, { query, bypassCache: true });
+          assert.equal(fresh.fromCache, false);
+          assert.deepEqual(hitIds(fresh), hitIds(all));
         }),
     },
   ];
