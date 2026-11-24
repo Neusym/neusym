@@ -39,7 +39,10 @@ npm run build          # Compile TypeScript project references (tsc -b)
 npm test               # Build and run all node:test suites
 npm run sync:docs      # Regenerate auto-checked tables in ARCHITECTURE.md from JSON manifests
 node apps/cli/dist/src/index.js plan examples/demo-product   # Plan the demo workspace (after build)
+node apps/cli/dist/src/index.js lock examples/demo-product --write   # Pin package digests in nsym.lock.json
 ```
+
+Hosts verify package digests before importing any kit, engine, contract or connector code when `NSYM_PACKAGE_LOCK` names a lock file written by `nsym lock` (see [apps/cli](./apps/cli/README.md#package-verification-nsym-lock); the server reads the same variables).
 
 ### The learning loop from the command line
 
