@@ -288,6 +288,7 @@ export const schedulerKit: KitDefinition = {
           workerId: options?.workerId ?? handles.ids.next('timer-firer'),
           limit: options?.limit ?? fireBatchSize,
           leaseMs,
+          ...(options?.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
         });
         const outcomes: FireOutcome[] = [];
         for (const lease of leases) outcomes.push(await fireOne(sweep, lease));
