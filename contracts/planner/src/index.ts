@@ -15,7 +15,15 @@ export const PLANNER_CONTRACT: PortContract = {
 
 export const PLAN_STALE_GOAL_REVISION = 'PLAN_STALE_GOAL_REVISION' as const;
 export const PLAN_INACTIVE = 'PLAN_INACTIVE' as const;
+/**
+ * The plan used up the provider's subtask allowance for its goal: it is paused with this
+ * `haltCode`, and refuses to resume with it (contract review #18).
+ */
 export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
+/** A finite plan's step task did not complete: the plan is paused with this `haltCode`. */
+export const PLAN_STEP_FAILED = 'PLAN_STEP_FAILED' as const;
+/** `setPlanStatus` on a completed or cancelled plan: a closed plan is never reopened. */
+export const PLAN_CLOSED = 'PLAN_CLOSED' as const;
 
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
 export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
@@ -51,6 +59,11 @@ export interface PlanRecord {
    */
   readonly lastTaskId?: string;
   readonly nextTimerId?: string;
+  /**
+   * Why the plan paused itself (`PLAN_STEP_FAILED`, `PLAN_BUDGET_LIMIT_EXCEEDED`); absent when a
+   * person paused it or it is running. Cleared when it resumes.
+   */
+  readonly haltCode?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -84,6 +97,13 @@ export interface PlannerPort {
   getPlanForGoal(ctx: RuntimeContext, goalId: string): Promise<PlanRecord | undefined>;
   listPlans(ctx: RuntimeContext, filter?: { readonly status?: PlanStatus }): Promise<readonly PlanRecord[]>;
   revisePlan(ctx: RuntimeContext, planId: string, patch: RevisePlanInput): Promise<PlanRecord>;
+  /**
+   * Moves a plan (contract review #18). `paused`, `cancelled` and `completed` cancel its pending
+   * timer. `active` on a paused plan resumes it: a finite plan retries its failed step (or starts
+   * its next pending one) now, a continuous one schedules its next check one interval out; a plan
+   * whose subtask allowance is spent refuses (`PLAN_BUDGET_LIMIT_EXCEEDED`). A completed or
+   * cancelled plan is closed and refuses every move (`PLAN_CLOSED`).
+   */
   setPlanStatus(ctx: RuntimeContext, planId: string, status: PlanStatus): Promise<PlanRecord>;
 }
 
@@ -229,6 +249,81 @@ export function buildPlannerContractCases(
           assert.ok(afterTimer.activeTaskId);
           assert.notEqual(afterTimer.activeTaskId, firstTaskId);
           assert.equal(afterTimer.nextTimerId, undefined);
+        }),
+    },
+    {
+      name: 'contract review #18: a paused continuous plan resumes its checks, and a closed plan stays closed',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, advanceMs, fireDueTimers, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, { title: 'Watch queue depth', kind: 'continuous', requireEvidence: false });
+          const plan = await planner.createPlan(ctx, { goalId: goal.id, checkIntervalMs: 10_000 });
+          tasks.registerExecutor(async (runCtx, task) => {
+            const done = await tasks.completeTask(runCtx, task.id, { output: 'ok', structuredOutput: { noAction: true } });
+            return done.task;
+          });
+          await tasks.runTask(ctx, plan.activeTaskId!);
+          await drainEvents(ctx.tenantId);
+          assert.ok((await planner.getPlan(ctx, plan.id))?.nextTimerId);
+
+          const paused = await planner.setPlanStatus(ctx, plan.id, 'paused');
+          assert.equal(paused.status, 'paused');
+          assert.equal(paused.nextTimerId, undefined);
+          advanceMs(10_000);
+          await fireDueTimers();
+          await drainEvents(ctx.tenantId);
+          assert.equal((await planner.getPlan(ctx, plan.id))?.subtasksCreated, 1, 'a paused plan runs no check');
+
+          const resumed = await planner.setPlanStatus(ctx, plan.id, 'active');
+          assert.equal(resumed.status, 'active');
+          assert.ok(resumed.nextTimerId, 'resuming schedules the next check');
+          advanceMs(10_000);
+          await fireDueTimers();
+          await drainEvents(ctx.tenantId);
+          const checking = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(checking.subtasksCreated, 2);
+          assert.ok(checking.activeTaskId);
+
+          const cancelled = await planner.setPlanStatus(ctx, plan.id, 'cancelled');
+          assert.equal(cancelled.status, 'cancelled');
+          await assert.rejects(
+            planner.setPlanStatus(ctx, plan.id, 'active'),
+            (err: unknown) => (err as { code?: unknown }).code === PLAN_CLOSED
+          );
+        }),
+    },
+    {
+      name: 'contract review #18: a finite plan pauses on a failed step and retries it when resumed',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, { title: 'Two-step job', kind: 'finite', requireEvidence: false });
+          const plan = await planner.createPlan(ctx, {
+            goalId: goal.id,
+            steps: [
+              { id: 's1', title: 'One', prompt: 'Do one' },
+              { id: 's2', title: 'Two', prompt: 'Do two' },
+            ],
+          });
+          let failNext = true;
+          tasks.registerExecutor(async (runCtx, task) => {
+            if (failNext) {
+              failNext = false;
+              return tasks.transitionTask(runCtx, task.id, 'failed', { haltReason: 'flaky' });
+            }
+            return (await tasks.completeTask(runCtx, task.id, { output: 'done' })).task;
+          });
+          await tasks.runTask(ctx, plan.activeTaskId!).catch(() => undefined);
+          await drainEvents(ctx.tenantId);
+          const halted = (await planner.getPlan(ctx, plan.id))!;
+          assert.equal(halted.status, 'paused');
+          assert.equal(halted.haltCode, PLAN_STEP_FAILED);
+          assert.equal(halted.steps[0]!.status, 'failed');
+
+          const resumed = await planner.setPlanStatus(ctx, plan.id, 'active');
+          assert.equal(resumed.status, 'active');
+          assert.equal(resumed.haltCode, undefined);
+          assert.equal(resumed.steps[0]!.status, 'running', 'the failed step is tried again');
+          assert.ok(resumed.activeTaskId);
+          assert.notEqual(resumed.activeTaskId, plan.activeTaskId);
         }),
     },
     {
