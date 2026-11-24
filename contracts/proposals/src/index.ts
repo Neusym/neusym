@@ -83,16 +83,20 @@ export function isOpenProposalState(state: ProposalState): boolean {
 /** What opened a proposal: an explicit `draftProposal` call, or enough corrections arriving. */
 export type ProposalTrigger = 'on_demand' | 'feedback';
 
-/** One correction a proposal learned from: a rated-down run of the base definition. */
+/** One correction or defect record a proposal learned from on the base definition. */
 export interface ProposalSource {
   readonly runId: string;
   readonly taskId?: string;
-  readonly feedbackId: string;
-  readonly feedbackSource: FeedbackSource;
+  /** Present when the source is a feedback correction (mutually exclusive with `defectRecordId`). */
+  readonly feedbackId?: string;
+  /** Present when the source is a feedback correction. */
+  readonly feedbackSource?: FeedbackSource;
+  /** Present when the source is a run defect record (mutually exclusive with `feedbackId`). */
+  readonly defectRecordId?: string;
   /**
-   * Whether untrusted content came with this correction: the run read untrusted data (tool results,
-   * outside documents), the task carried context from an untrusted source, or the rating came from a
-   * scorer rather than a person.
+   * Whether untrusted content came with this source: the run read untrusted data (tool results,
+   * outside documents), the task carried context from an untrusted source, the rating came from a
+   * scorer rather than a person, or the source is a defect record.
    */
   readonly untrusted: boolean;
 }
@@ -110,9 +114,12 @@ export interface ProposalDiff {
   readonly lines: readonly ProposalDiffLine[];
 }
 
-/** A correction the draft says it addresses, with the model's short rationale (redacted, bounded). */
+/** A source (correction or defect record) the draft says it addresses, with a bounded rationale. */
 export interface ProposalAddressed {
-  readonly feedbackId: string;
+  /** Neutral identifier of the addressed source (`feedbackId` or `defectRecordId`). */
+  readonly sourceId: string;
+  /** Present when `sourceId` names a feedback record (omitted for defect sources). */
+  readonly feedbackId?: string;
   readonly rationale: string;
 }
 
