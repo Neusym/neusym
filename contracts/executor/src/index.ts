@@ -147,6 +147,10 @@ export interface RunManifestRecord {
   releaseId?: string;
   /** Deterministic hash of the active `model-router@1` route policy when routing is enabled. */
   routePolicyHash?: string;
+  /** CLI adapter pinned for CLI executor runs. */
+  adapter?: string;
+  /** Container image pinned for CLI executor runs. */
+  image?: string;
   createdAt: string;
   /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
   resumedUnder?: readonly string[];
