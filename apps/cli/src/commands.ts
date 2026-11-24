@@ -687,6 +687,22 @@ async function decideApproval(
   const ctx = session.newContext({ actorId: decider(args, usage) });
   const reason = one(args, 'reason');
   const targetState = one(args, 'target-state');
+  // An approval bound to the state of what its call would change is approved for a state the
+  // person saw: show the current one and its hash, and let them pass the hash back.
+  if (decision === 'approved' && targetState === undefined) {
+    const pending = await approvals.getApproval(ctx, approvalId);
+    if (pending?.targetStateHash !== undefined) {
+      const reading = await session.port<ToolsPort>(TOOLS_PORT)?.readTargetState?.(ctx, pending.toolName, { ...pending.args });
+      throw new Error(
+        reading
+          ? `Approval ${approvalId} is bound to the state of what ${pending.toolName} would change. Its current state is:\n` +
+              `${JSON.stringify(reading.state, null, 2)}\n` +
+              (reading.hash !== pending.targetStateHash ? 'It changed since the request was made, so this request can no longer be approved.\n' : '') +
+              `To approve this state: nsym approve <dir> ${approvalId} --as <actorId> --target-state ${reading.hash}`
+          : `Approval ${approvalId} is bound to the state of what ${pending.toolName} would change, which cannot be read here: pass --target-state with the hash of the state you checked.`
+      );
+    }
+  }
   const approval = await approvals.decideApproval(ctx, approvalId, {
     decision,
     ...(reason !== undefined ? { reason } : {}),

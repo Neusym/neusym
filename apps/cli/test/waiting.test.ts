@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { POINT_ACTION_EXECUTE, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@nsym/contract-tools';
 import { executeCommand, openWorkspace, renderWaiting, runCli, type CliWaitingSnapshot } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -80,6 +80,26 @@ describe('@nsym/cli waiting module', () => {
       const settled = await executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed', '--as', 'carol', '--note', 'Seen in the CRM']);
       assert.match(settled.stdout, /^operation op-crm-2: CONFIRMED by carol · tool=crm\.write\nnote: Seen in the CRM$/);
       assert.equal((await executeCommand(session, 'waiting', [])).stdout, 'waiting (default): nothing pending.');
+
+      // An approval bound to its target's state: nsym approve shows the state and takes its hash back.
+      const tools = session.port<ToolsPort>(TOOLS_PORT)!;
+      tools.registerTool({
+        name: 'bank.pay_invoice',
+        description: 'Pay an invoice',
+        effect: 'commit',
+        inputSchema: { type: 'object', required: ['invoiceId'], additionalProperties: false, properties: { invoiceId: { type: 'string', minLength: 1 } } },
+        readTargetState: () => ({ invoiceId: 'INV-3', amount: 75 }),
+        execute: () => ({ untrusted: false, data: { paid: 75 } }),
+      });
+      const payer = session.kernel.createContext({ tenantId: session.tenantId, actorId: 'agent-1', taskId: 'task-3' });
+      const held = await tools.invoke(payer, { toolName: 'bank.pay_invoice', args: { invoiceId: 'INV-3' } });
+      const shown = await executeCommand(session, 'approve', [held.wait!.ref, '--as', 'alice']).then(
+        () => assert.fail('a bound approval needs the state the person saw'),
+        (err: Error) => err.message
+      );
+      assert.match(shown, /"amount": 75/);
+      const hash = /--target-state ([0-9a-f]{64})/.exec(shown)![1]!;
+      assert.match((await executeCommand(session, 'approve', [held.wait!.ref, '--as', 'alice', '--target-state', hash])).stdout, /approved by alice/);
 
       // review #95: the approval's grant is on the audit chain; its head is handed out to keep elsewhere.
       const anchored = await executeCommand(session, 'audit', ['--json'], 'anchor');
