@@ -15,6 +15,9 @@
       "path": "../../../contracts/operations"
     },
     {
+      "path": "../../../contracts/secrets"
+    },
+    {
       "path": "../../../contracts/tasks"
     },
     {

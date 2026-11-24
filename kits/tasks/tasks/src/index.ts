@@ -17,6 +17,7 @@ import {
   type OperationChangedPayload,
   type OperationsPort,
 } from '@nsym/contract-operations';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_SIGNAL_RESOLVED,
@@ -170,7 +171,7 @@ const TASK_RUN_SPAN = 'task.run';
 export const tasksKit: KitDefinition = {
   manifest: TASKS_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT, OPERATIONS_CONTRACT],
+    ports: [TASKS_CONTRACT, EXECUTOR_CONTRACT, OPERATIONS_CONTRACT, SECRETS_CONTRACT],
     points: TASKS_POINTS,
     events: [...TASKS_EVENTS, ...BUDGET_EVENTS, ...OPERATIONS_EVENTS],
   },
@@ -804,6 +805,12 @@ export const tasksKit: KitDefinition = {
         }
 
         // 4. Release guards (secret leak, taint, tenant DLP) run here, so no executor can skip them.
+        //    Warm tenant static secrets outside Phase 1 before running output.release so cold or
+        //    stale processes always have up-to-date redaction sets while keeping Phase 1 read-only.
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        if (secrets?.warmTenant) {
+          await secrets.warmTenant(ctx);
+        }
         //    Taint only ever grows: what the run already persisted counts even if the caller says otherwise.
         const tainted = runDoc?.data.checkpoint.tainted === true || payload.finalCheckpoint?.tainted === true;
         const releaseInput: OutputReleaseInput = {
