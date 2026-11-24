@@ -29,6 +29,8 @@ export const PLAN_STEP_FAILED = 'PLAN_STEP_FAILED' as const;
 export const PLAN_CLOSED = 'PLAN_CLOSED' as const;
 export const CODE_INVALID_PLAN_CYCLE = 'INVALID_PLAN_CYCLE' as const;
 export const CODE_INVALID_PLAN_DEPENDENCY = 'INVALID_PLAN_DEPENDENCY' as const;
+/** Refused when a live sandbox evaluation trial task tries to create, revise, or change a production goal plan. */
+export const CODE_PLAN_TRIAL_DENIED = 'PLAN_TRIAL_DENIED' as const;
 export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
 export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
 export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
