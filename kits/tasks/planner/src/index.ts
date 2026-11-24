@@ -16,6 +16,7 @@ import {
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_PLAN_TRIAL_DENIED,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
@@ -724,8 +725,25 @@ export const plannerKit: KitDefinition = {
       );
     };
 
+    /**
+     * Refuses plan mutations from a live sandbox trial task: a plan's timers and later steps run
+     * outside the trial task's context and would create unmarked production tasks charged to a
+     * production goal's budget.
+     */
+    const assertNotTrialContext = async (ctx: RuntimeContext): Promise<void> => {
+      if (ctx.taskId === undefined) return;
+      const callerTask = await tasks.getTask(ctx, ctx.taskId);
+      if (callerTask?.evalTrial !== undefined) {
+        throw codedError(
+          CODE_PLAN_TRIAL_DENIED,
+          `Sandbox trial task "${callerTask.id}" (evalRun "${callerTask.evalTrial.evalRunId}") cannot create, revise, or modify goal plans.`
+        );
+      }
+    };
+
     const plannerPort: PlannerPort = {
       async createPlan(ctx: RuntimeContext, input: CreatePlanInput): Promise<PlanRecord> {
+        await assertNotTrialContext(ctx);
         const goalId = typeof input.goalId === 'string' ? input.goalId.trim() : '';
         if (goalId.length === 0) {
           throw codedError('INVALID_PLAN', 'Plan requires a non-empty goalId.');
@@ -843,6 +861,7 @@ export const plannerKit: KitDefinition = {
       },
 
       async revisePlan(ctx: RuntimeContext, planId: string, patch: RevisePlanInput): Promise<PlanRecord> {
+        await assertNotTrialContext(ctx);
         const existing = await plannerPort.getPlan(ctx, planId);
         if (!existing) {
           throw codedError('PLAN_NOT_FOUND', `Plan "${planId}" not found.`);
@@ -926,6 +945,7 @@ export const plannerKit: KitDefinition = {
       },
 
       async setPlanStatus(ctx: RuntimeContext, planId: string, status: PlanStatus): Promise<PlanRecord> {
+        await assertNotTrialContext(ctx);
         if (!VALID_PLAN_STATUSES.includes(status)) {
           throw codedError('INVALID_PLAN', `Invalid plan status "${String(status)}".`);
         }
