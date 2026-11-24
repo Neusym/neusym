@@ -23,6 +23,7 @@ export interface ServerRoutePolicy {
     | 'workspace.snapshot'
     | 'workspace.run'
     | 'workspace.task_tree'
+    | 'events.stream'
     | 'artifacts.list'
     | 'artifacts.get'
     | 'artifacts.content'
@@ -218,6 +219,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     access: 'read',
     port: 'workspace-ui@1',
+  },
+  // events stream (tenant-scoped SSE with closed EVENT_STREAM_FIELDS projection)
+  {
+    id: 'events.stream',
+    method: 'GET',
+    segments: ['events', 'stream'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
   },
   // artifacts@1
   {
@@ -575,6 +585,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_ANCHOR',
   'INVALID_APPROVAL_REQUEST',
   'INVALID_CAPTURE',
+  'INVALID_CURSOR',
   'INVALID_DECISION',
   'INVALID_EVAL_CAPTURE',
   'INVALID_FEEDBACK',
@@ -623,6 +634,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'SERVER_OVERLOADED',
   'SESSION_NOT_FOUND',
   'SESSION_OWNER_MISMATCH',
+  'STREAM_LIMIT_REACHED',
   'TASK_ACTOR_MISMATCH',
   'TASK_NOT_FOUND',
   'UNAUTHORIZED',
@@ -633,6 +645,30 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'WEBHOOK_TIMESTAMP_EXPIRED',
   'WEBHOOK_TIMESTAMP_INVALID',
 ]);
+
+/**
+ * Closed allowlist of scalar payload fields forwarded over `GET /events/stream` for each declared
+ * event type. Event types absent from this table send their envelope alone; non-scalar values and
+ * free-text fields (such as `reason`, `outcome`, or `errorMessage`) are never streamed.
+ */
+export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = Object.freeze({
+  'task.changed': Object.freeze(['taskId', 'status', 'runId', 'haltCode', 'goalId', 'scopeId', 'workerRole']),
+  'signal.resolved': Object.freeze(['kind', 'ref', 'taskId', 'byClock']),
+  'budget.exceeded': Object.freeze(['scopeId', 'usedTokens', 'usedCostUsd']),
+  'kill_switch.changed': Object.freeze(['enabled']),
+  'model.called': Object.freeze([
+    'taskId',
+    'runId',
+    'modelId',
+    'inputTokens',
+    'outputTokens',
+    'costUsd',
+    'status',
+    'step',
+    'durationMs',
+  ]),
+  'blackboard.changed': Object.freeze(['resourceScope', 'holderRunId', 'action']),
+});
 
 export interface MatchedRoute {
   readonly policy: ServerRoutePolicy;

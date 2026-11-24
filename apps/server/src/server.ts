@@ -71,9 +71,10 @@ import {
   type IdGenerator,
   type PruneEventsResult,
   type RuntimeContext,
+  type StoredEvent,
   isCaptureLevel,
 } from '@nsym/sdk';
-import { matchRoutePolicy } from './route-policy.js';
+import { EVENT_STREAM_FIELDS, matchRoutePolicy } from './route-policy.js';
 import { collectWaitingSnapshot } from './waiting.js';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
@@ -150,6 +151,18 @@ export interface OperatorServerOptions {
   readonly shutdownTimeoutMs?: number;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
+  /** Poll interval for `GET /events/stream` in ms (default: 1_000). */
+  readonly eventStreamPollMs?: number;
+  /** Maximum concurrent SSE streams across all tenants (default: 64). */
+  readonly maxEventStreams?: number;
+  /** Maximum concurrent SSE streams per tenant (default: 8). */
+  readonly maxEventStreamsPerTenant?: number;
+  /** Maximum lifetime of one SSE stream in seconds before the server ends it for re-auth (default: 900). */
+  readonly maxEventStreamSeconds?: number;
+  /** Keepalive comment interval for SSE streams in ms (default: 15_000). */
+  readonly eventStreamKeepAliveMs?: number;
+  /** Maximum time an SSE stream may stall waiting for `drain` before its socket is destroyed (default: 30_000). */
+  readonly eventStreamDrainTimeoutMs?: number;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
@@ -197,8 +210,16 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 60_000;
 const DEFAULT_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES = 1_048_576;
+const DEFAULT_EVENT_STREAM_POLL_MS = 1_000;
+const DEFAULT_MAX_EVENT_STREAMS = 64;
+const DEFAULT_MAX_EVENT_STREAMS_PER_TENANT = 8;
+const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
+const DEFAULT_EVENT_STREAM_KEEPALIVE_MS = 15_000;
+const DEFAULT_EVENT_STREAM_DRAIN_TIMEOUT_MS = 30_000;
+const EVENT_CURSOR_RE = /^\d{1,15}$/;
 const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
 const VALID_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
+const RESPONSE_TAKEN = Symbol('nsym.server.response-taken');
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
   'x-content-type-options': 'nosniff',
@@ -357,6 +378,34 @@ function decodeUtf8Strict(bytes: Uint8Array): string | undefined {
   }
 }
 
+function projectStreamEvent(ev: StoredEvent): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    seq: ev.seq,
+    id: ev.id,
+    type: ev.type,
+    source: ev.source,
+    occurredAt: ev.occurredAt,
+    ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+    ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+    ...(ev.actorId !== undefined ? { actorId: ev.actorId } : {}),
+    ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+  };
+  const allowedFields = EVENT_STREAM_FIELDS[ev.type];
+  if (allowedFields && ev.payload !== null && typeof ev.payload === 'object' && !Array.isArray(ev.payload)) {
+    const raw = ev.payload as Record<string, unknown>;
+    const projected: Record<string, string | number | boolean> = {};
+    for (const field of allowedFields) {
+      if (!Object.hasOwn(raw, field)) continue;
+      const val = raw[field];
+      if (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean') {
+        projected[field] = val;
+      }
+    }
+    out.payload = projected;
+  }
+  return out;
+}
+
 function parseBoundedIntParam(
   raw: string | null,
   name: string,
@@ -467,6 +516,25 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     1,
     options.maxArtifactResponseBytes ?? DEFAULT_MAX_ARTIFACT_RESPONSE_BYTES
   );
+  const eventStreamPollMs = Math.max(10, options.eventStreamPollMs ?? DEFAULT_EVENT_STREAM_POLL_MS);
+  const maxEventStreams = Math.max(1, options.maxEventStreams ?? DEFAULT_MAX_EVENT_STREAMS);
+  const maxEventStreamsPerTenant = Math.max(
+    1,
+    options.maxEventStreamsPerTenant ?? DEFAULT_MAX_EVENT_STREAMS_PER_TENANT
+  );
+  const maxEventStreamMs = Math.max(1, options.maxEventStreamSeconds ?? DEFAULT_MAX_EVENT_STREAM_SECONDS) * 1_000;
+  const eventStreamKeepAliveMs = Math.max(100, options.eventStreamKeepAliveMs ?? DEFAULT_EVENT_STREAM_KEEPALIVE_MS);
+  const eventStreamDrainTimeoutMs = Math.max(
+    100,
+    options.eventStreamDrainTimeoutMs ?? DEFAULT_EVENT_STREAM_DRAIN_TIMEOUT_MS
+  );
+  interface ActiveEventStream {
+    readonly tenantId: string;
+    close(destroySocket?: boolean): void;
+  }
+  const activeStreams = new Set<ActiveEventStream>();
+  const activeStreamsByTenant = new Map<string, Set<ActiveEventStream>>();
+  let closing = false;
   const rateLimitCfg =
     options.rateLimit === false
       ? undefined
@@ -868,7 +936,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         requireRole(principal, policy.roles);
       }
 
-      await dispatchAuthenticated(policy.id, principal, req, res, parsedUrl, params, method);
+      const dispatched = await dispatchAuthenticated(policy.id, principal, req, res, parsedUrl, params, method);
+      if (dispatched === RESPONSE_TAKEN) return;
     } finally {
       inFlightRequests--;
     }
@@ -882,7 +951,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     parsedUrl: URL,
     params: Readonly<Record<string, string>>,
     method: string
-  ): Promise<void> => {
+  ): Promise<void | typeof RESPONSE_TAKEN> => {
     switch (routeId) {
       case 'tasks.create': {
         const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
@@ -1264,6 +1333,210 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           truncated: tree.truncated,
         });
         return;
+      }
+
+      case 'events.stream': {
+        if (closing) {
+          throw new HttpError(503, 'SERVER_OVERLOADED', 'Server is shutting down.');
+        }
+
+        const lastEventIdHeader = headerValue(req, 'last-event-id');
+        const afterSeqParam = parsedUrl.searchParams.get('afterSeq');
+        const rawCursor =
+          lastEventIdHeader !== undefined
+            ? lastEventIdHeader.trim()
+            : afterSeqParam !== null
+              ? afterSeqParam.trim()
+              : undefined;
+
+        let cursor: number;
+        const explicitCursor = rawCursor !== undefined;
+        if (rawCursor !== undefined) {
+          if (!EVENT_CURSOR_RE.test(rawCursor)) {
+            throw new HttpError(400, 'INVALID_CURSOR', 'Event stream cursor must be a 1 to 15 digit non-negative integer.');
+          }
+          cursor = Number(rawCursor);
+        } else {
+          const latest = await kernel.readEvents(principal.tenantId, { order: 'desc', limit: 1 });
+          cursor = latest[0]?.seq ?? 0;
+        }
+
+        // Re-check shutdown and stream concurrency limits after async tail read.
+        if (closing) {
+          throw new HttpError(503, 'SERVER_OVERLOADED', 'Server is shutting down.');
+        }
+        const tenantSet = activeStreamsByTenant.get(principal.tenantId);
+        if (activeStreams.size >= maxEventStreams || (tenantSet?.size ?? 0) >= maxEventStreamsPerTenant) {
+          throw new HttpError(
+            429,
+            'STREAM_LIMIT_REACHED',
+            'Maximum concurrent event stream connections reached.'
+          );
+        }
+
+        req.setTimeout(0);
+        res.setTimeout(0);
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'content-type': 'text/event-stream; charset=utf-8',
+          'x-accel-buffering': 'no',
+          connection: 'close',
+        });
+        res.flushHeaders?.();
+
+        // `streamClosed`: no more polls or writes. `released`: no longer counted against
+        // `maxEventStreams` / `maxEventStreamsPerTenant`, which waits for the socket to close.
+        let streamClosed = false;
+        let released = false;
+        let polling = false;
+        let waitingForDrain = false;
+        let pollTimer: ReturnType<typeof setInterval> | undefined;
+        let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
+        let maxAgeTimer: ReturnType<typeof setTimeout> | undefined;
+        let drainTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const onDrain = () => {
+          waitingForDrain = false;
+          if (drainTimer !== undefined) {
+            clearTimeout(drainTimer);
+            drainTimer = undefined;
+          }
+        };
+
+        const stop = () => {
+          if (streamClosed) return;
+          streamClosed = true;
+          if (pollTimer !== undefined) {
+            clearInterval(pollTimer);
+            pollTimer = undefined;
+          }
+          if (keepAliveTimer !== undefined) {
+            clearInterval(keepAliveTimer);
+            keepAliveTimer = undefined;
+          }
+          if (maxAgeTimer !== undefined) {
+            clearTimeout(maxAgeTimer);
+            maxAgeTimer = undefined;
+          }
+          res.removeListener('drain', onDrain);
+        };
+
+        const release = () => {
+          if (released) return;
+          released = true;
+          if (drainTimer !== undefined) {
+            clearTimeout(drainTimer);
+            drainTimer = undefined;
+          }
+          activeStreams.delete(streamHandle);
+          const perTenant = activeStreamsByTenant.get(principal.tenantId);
+          if (perTenant) {
+            perTenant.delete(streamHandle);
+            if (perTenant.size === 0) activeStreamsByTenant.delete(principal.tenantId);
+          }
+        };
+
+        const streamHandle: ActiveEventStream = {
+          tenantId: principal.tenantId,
+          close(destroySocket = false) {
+            stop();
+            if (destroySocket || res.destroyed) {
+              res.destroy();
+              release();
+              return;
+            }
+            if (!res.writableEnded) res.end();
+            // `end()` flushes what is buffered first, which a client that stopped reading never lets
+            // finish. Until the socket closes the stream keeps its place under the limits, or a
+            // stalled client could open stream after stream; and the socket is destroyed when the
+            // drain deadline passes (the one already running if the stream was waiting for `drain`).
+            if (!released && drainTimer === undefined) {
+              drainTimer = setTimeout(() => {
+                streamHandle.close(true);
+              }, eventStreamDrainTimeoutMs);
+              drainTimer.unref?.();
+            }
+          },
+        };
+
+        const writeChunk = (chunk: string): boolean => {
+          if (streamClosed || res.destroyed || res.writableEnded) {
+            streamHandle.close(false);
+            return false;
+          }
+          const ok = res.write(chunk);
+          if (!ok && !waitingForDrain) {
+            waitingForDrain = true;
+            drainTimer = setTimeout(() => {
+              streamHandle.close(true);
+            }, eventStreamDrainTimeoutMs);
+            drainTimer.unref?.();
+            res.once('drain', onDrain);
+          }
+          return ok;
+        };
+
+        const runPoll = async (): Promise<void> => {
+          if (streamClosed || polling || waitingForDrain) return;
+          polling = true;
+          try {
+            const events = await kernel.readEvents(principal.tenantId, {
+              afterSeq: cursor,
+              limit: 200,
+            });
+            for (const ev of events) {
+              if (streamClosed) break;
+              cursor = ev.seq;
+              const projected = projectStreamEvent(ev);
+              const frame = `id: ${ev.seq}\nevent: ${ev.type}\ndata: ${JSON.stringify(projected)}\n\n`;
+              if (!writeChunk(frame)) break;
+            }
+          } catch {
+            streamHandle.close(true);
+          } finally {
+            polling = false;
+          }
+        };
+
+        activeStreams.add(streamHandle);
+        let bucket = activeStreamsByTenant.get(principal.tenantId);
+        if (!bucket) {
+          bucket = new Set<ActiveEventStream>();
+          activeStreamsByTenant.set(principal.tenantId, bucket);
+        }
+        bucket.add(streamHandle);
+
+        req.on('close', () => streamHandle.close(false));
+        // The response closes once its socket is done with it (flushed, or the connection is gone).
+        res.on('close', () => {
+          stop();
+          release();
+        });
+        res.on('error', () => streamHandle.close(true));
+
+        writeChunk(': connected\n\n');
+
+        pollTimer = setInterval(() => {
+          void runPoll();
+        }, eventStreamPollMs);
+        pollTimer.unref?.();
+
+        keepAliveTimer = setInterval(() => {
+          if (!streamClosed && !waitingForDrain) {
+            writeChunk(': keepalive\n\n');
+          }
+        }, eventStreamKeepAliveMs);
+        keepAliveTimer.unref?.();
+
+        maxAgeTimer = setTimeout(() => {
+          streamHandle.close(false);
+        }, maxEventStreamMs);
+        maxAgeTimer.unref?.();
+
+        if (explicitCursor) {
+          void runPoll();
+        }
+        return RESPONSE_TAKEN;
       }
 
       // artifacts@1
@@ -2004,7 +2277,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
   let workerTimer: ReturnType<typeof setInterval> | undefined;
   let workerTickInFlight: Promise<void> | undefined;
-  let closing = false;
 
   return {
     server,
@@ -2042,6 +2314,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     async close() {
       closing = true;
+      for (const stream of [...activeStreams]) {
+        stream.close(false);
+      }
       if (workerTimer !== undefined) {
         clearInterval(workerTimer);
         workerTimer = undefined;

@@ -1,19 +1,28 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { connect, type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKSPACE_UI_PORT, type WorkspaceTaskTree, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
 import type { Kernel } from '@nsym/kernel';
-import { createOperatorServer, openServerWorkspace } from '../src/index.js';
+import { createOperatorServer, openServerWorkspace, type ServerPrincipal } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+
+interface ParsedSseEvent {
+  readonly id?: string;
+  readonly event?: string;
+  readonly data?: Record<string, unknown>;
+}
 
 async function reqJson(
   baseUrl: string,
@@ -31,6 +40,97 @@ async function reqJson(
     ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
   });
   return { status: res.status, body: (await res.json()) as Record<string, unknown>, headers: res.headers };
+}
+
+class SseClient {
+  private readonly controller = new AbortController();
+  private reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  private readonly decoder = new TextDecoder();
+  private buffer = '';
+  readonly events: ParsedSseEvent[] = [];
+  private status = 0;
+  private closed = false;
+
+  async connect(url: string, token: string, extraHeaders?: Record<string, string>): Promise<number> {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(extraHeaders ?? {}),
+      },
+      signal: this.controller.signal,
+    });
+    this.status = res.status;
+    if (res.status !== 200 || !res.body) {
+      await res.text().catch(() => {});
+      this.closed = true;
+      return res.status;
+    }
+    this.reader = res.body.getReader();
+    return res.status;
+  }
+
+  get httpStatus(): number {
+    return this.status;
+  }
+
+  async readUntil(predicate: (events: readonly ParsedSseEvent[]) => boolean, timeoutMs = 4_000): Promise<void> {
+    if (predicate(this.events)) return;
+    if (!this.reader) throw new Error('SSE reader not open');
+    const deadline = Date.now() + timeoutMs;
+    while (!predicate(this.events)) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw new Error(`Timed out waiting for SSE events (received ${this.events.length})`);
+      }
+      const chunk = await Promise.race([
+        this.reader.read(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error(`SSE read timeout (received ${this.events.length})`)), remaining)
+        ),
+      ]);
+      if (chunk.done) break;
+      this.buffer += this.decoder.decode(chunk.value, { stream: true });
+      this.drainFrames();
+    }
+  }
+
+  private drainFrames(): void {
+    for (;;) {
+      const sep = this.buffer.indexOf('\n\n');
+      if (sep < 0) break;
+      const rawFrame = this.buffer.slice(0, sep);
+      this.buffer = this.buffer.slice(sep + 2);
+      const lines = rawFrame.split('\n');
+      let id: string | undefined;
+      let event: string | undefined;
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('id:')) id = line.slice(3).trim();
+        else if (line.startsWith('event:')) event = line.slice(6).trim();
+        else if (line.startsWith('data:')) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length > 0) {
+        this.events.push({
+          ...(id !== undefined ? { id } : {}),
+          ...(event !== undefined ? { event } : {}),
+          data: JSON.parse(dataLines.join('\n')) as Record<string, unknown>,
+        });
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    try {
+      await this.reader?.cancel();
+    } catch {
+      // ignore
+    }
+    this.controller.abort();
+  }
 }
 
 function createCockpitWorkspaceDir(): string {
@@ -67,7 +167,7 @@ function createCockpitWorkspaceDir(): string {
   return dir;
 }
 
-describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget scopes)', () => {
+describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget scopes, SSE)', () => {
   it('enforces role guards, task tree ownership/redaction/truncation, artifact safety/redaction/size cap, goals, and budget scopes', async () => {
     const dir = createCockpitWorkspaceDir();
     const coldSecret = 'sk_live_cold_secret_token_88421';
@@ -162,8 +262,9 @@ describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget sc
       // Confirm cold process does not yet redact without warmTenant
       assert.equal(secretsPort.redactText(ctxOp, coldSecret), coldSecret);
 
-      // 1. Client role is 403 on artifacts.*, goals.*, budget.scope.get
+      // 1. Client role is 403 on events.stream, artifacts.*, goals.*, budget.scope.get
       for (const path of [
+        '/events/stream',
         `/artifacts?goalId=${goal1.id}`,
         `/artifacts/${htmlArt.artifact.id}`,
         `/artifacts/${htmlArt.artifact.id}/content`,
@@ -355,6 +456,101 @@ describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget sc
     }
   });
 
+  it('a stream ended while its client stalls counts against the limits until its socket closes, within the drain timeout', async () => {
+    const dir = createCockpitWorkspaceDir();
+    const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
+    // Large events from a stand-in event log fill the socket buffers of a client that never reads.
+    let flood = true;
+    const bigText = 'x'.repeat(64 * 1024);
+    const kernelProxy = new Proxy(ws.kernel, {
+      get(target, prop, receiver) {
+        if (prop === 'readEvents') {
+          return async (tenantId: string, query: { afterSeq?: number; order?: string; limit?: number }) => {
+            if (query.order === 'desc' || !flood) return [];
+            const after = query.afterSeq ?? 0;
+            return Array.from({ length: query.limit ?? 200 }, (_, i) => ({
+              seq: after + i + 1,
+              id: `ev-${after + i + 1}`,
+              type: 'task.changed',
+              source: 'test',
+              tenantId,
+              traceId: 'trace',
+              payload: { taskId: bigText, status: 'queued' },
+              occurredAt: '2026-01-01T00:00:00.000Z',
+            }));
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as Kernel;
+    const drainTimeoutMs = 2_500;
+    const srv = createOperatorServer({
+      kernel: kernelProxy,
+      tokens: { 'op-t1': { tenantId: 't1', actorId: 'op-1', roles: ['operator'] } },
+      rateLimit: false,
+      eventStreamPollMs: 25,
+      maxEventStreamsPerTenant: 1,
+      maxEventStreamSeconds: 1,
+      eventStreamDrainTimeoutMs: drainTimeoutMs,
+    });
+    const serverSockets: Socket[] = [];
+    srv.server.on('connection', (s: Socket) => serverSockets.push(s));
+    let raw: Socket | undefined;
+    const clients: SseClient[] = [];
+    try {
+      const { url, port } = await srv.listen(0, '127.0.0.1');
+      const startedAt = Date.now();
+      raw = connect(port, '127.0.0.1');
+      await once(raw, 'connect');
+      raw.write('GET /events/stream?afterSeq=0 HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer op-t1\r\n\r\n');
+      raw.pause();
+
+      // Precondition: the server holds bytes the stalled client has not taken.
+      const stalledSocket = await (async () => {
+        const deadline = Date.now() + 900;
+        for (;;) {
+          const s = serverSockets[0];
+          if (s && s.writableLength > 0) return s;
+          if (Date.now() > deadline) throw new Error('the stream never stalled');
+          await delay(25);
+        }
+      })();
+      flood = false;
+      let socketClosedAt: number | undefined;
+      stalledSocket.once('close', () => {
+        socketClosedAt = Date.now();
+      });
+
+      // The stream's lifetime (1s) ends while it still waits for `drain`. Its socket is still open,
+      // so it still counts: a second stream for the tenant is refused.
+      await delay(Math.max(0, startedAt + 1_300 - Date.now()));
+      assert.equal(socketClosedAt, undefined, 'socket closed before the drain timeout');
+      const second = new SseClient();
+      clients.push(second);
+      const secondStatus = await second.connect(`${url}/events/stream`, 'op-t1');
+      assert.equal(secondStatus, 429, 'a stream whose socket is still open must keep counting');
+      await second.close();
+
+      // The server destroys the stalled socket within the drain timeout, not never.
+      const deadline = startedAt + drainTimeoutMs + 2_000;
+      while (socketClosedAt === undefined && Date.now() < deadline) await delay(25);
+      assert.ok(socketClosedAt !== undefined, 'the stalled socket was never closed');
+
+      // Once the socket is gone, the stream no longer counts.
+      const third = new SseClient();
+      clients.push(third);
+      assert.equal(await third.connect(`${url}/events/stream`, 'op-t1'), 200);
+      await third.close();
+    } finally {
+      raw?.destroy();
+      await Promise.all(clients.map((c) => c.close()));
+      await srv.close();
+      await ws.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('redacts every artifact whose bytes are text, whatever content type it was stored under', async () => {
     const dir = createCockpitWorkspaceDir();
     const secret = 'sk_live_textual_types_secret_55120';
@@ -434,6 +630,168 @@ describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget sc
     } finally {
       if (prevEnvSecret === undefined) delete process.env.COCKPIT_TEXTUAL_SECRET;
       else process.env.COCKPIT_TEXTUAL_SECRET = prevEnvSecret;
+      await srv.close();
+      await ws.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('streams tenant-scoped SSE events with tail default, Last-Event-ID resume, closed field projection, concurrency caps, and prompt close()', async () => {
+    const dir = createCockpitWorkspaceDir();
+    const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
+
+    const tasksPort = ws.kernel.requirePort<TasksPort>(TASKS_PORT);
+    const budgetPort = ws.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+
+    // Build tokens for 9 tenants so we can open 64 streams (8 tenants x 8 streams) and still run normal requests!
+    const tokens: Record<string, ServerPrincipal> = {};
+    for (let i = 1; i <= 9; i++) {
+      tokens[`op-t${i}`] = { tenantId: `t${i}`, actorId: `op-${i}`, roles: ['operator'] };
+    }
+
+    const srv = createOperatorServer({
+      kernel: ws.kernel,
+      tokens,
+      rateLimit: false,
+      maxConcurrentRequests: 16,
+      eventStreamPollMs: 25,
+      maxEventStreams: 64,
+      maxEventStreamsPerTenant: 8,
+    });
+
+    const openClients: SseClient[] = [];
+    const track = (c: SseClient): SseClient => {
+      openClients.push(c);
+      return c;
+    };
+
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const ctxT1 = ws.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const ctxT2 = ws.kernel.createContext({ tenantId: 't2', actorId: 'op-2' });
+
+      // 1. Emit historical events BEFORE opening the tail stream
+      const preTask: TaskRecord = await tasksPort.createTask(ctxT1, { prompt: 'Before stream connects' });
+      await ws.kernel.settleEvents();
+      const preTail = await ws.kernel.readEvents('t1', { order: 'desc', limit: 1 });
+      const preSeq = preTail[0]!.seq;
+      assert.ok(preSeq >= 1);
+
+      // 2. Malformed cursors -> 400 INVALID_CURSOR
+      for (const bad of ['abc', '-5', '1234567890123456', '']) {
+        const res = await reqJson(url, 'GET', `/events/stream?afterSeq=${encodeURIComponent(bad)}`, 'op-t1');
+        assert.equal(res.status, 400, `expected 400 for cursor "${bad}"`);
+        assert.equal(res.body.error, 'INVALID_CURSOR');
+      }
+
+      // 3. Stream with no cursor starts at tail (nothing from before connection)
+      const tailClient = track(new SseClient());
+      assert.equal(await tailClient.connect(`${url}/events/stream`, 'op-t1'), 200);
+
+      // Emit a task event and a kill_switch.changed event WITH a secret reason
+      const afterTask = await tasksPort.createTask(ctxT1, { prompt: 'After stream connects' });
+      await budgetPort.setKillSwitch(ctxT1, true, 'SENSITIVE_OPERATOR_REASON_DO_NOT_STREAM');
+      await ws.kernel.settleEvents();
+
+      await tailClient.readUntil(
+        (evs) => evs.some((e) => e.event === 'kill_switch.changed') && evs.some((e) => e.event === 'task.changed')
+      );
+
+      // Verify NO event at or before preSeq (including preTask's pre-connection queued event) was replayed
+      for (const ev of tailClient.events) {
+        assert.ok(Number(ev.id) > preSeq, `tail stream replayed pre-connection seq ${ev.id} <= ${preSeq}`);
+      }
+      assert.equal(
+        tailClient.events.some(
+          (e) =>
+            (e.data?.payload as { taskId?: string; status?: string } | undefined)?.taskId === preTask.id &&
+            (e.data?.payload as { status?: string } | undefined)?.status === 'queued'
+        ),
+        false,
+        'tail stream must not replay pre-connection queued event'
+      );
+      assert.equal(
+        tailClient.events.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === afterTask.id),
+        true
+      );
+
+      // Verify kill_switch.changed carries `enabled` and NEVER `reason`
+      const ksEv = tailClient.events.find((e) => e.event === 'kill_switch.changed')!;
+      assert.equal((ksEv.data?.payload as { enabled?: boolean }).enabled, true);
+      assert.equal(JSON.stringify(ksEv).includes('SENSITIVE_OPERATOR_REASON_DO_NOT_STREAM'), false);
+      assert.equal('reason' in ((ksEv.data?.payload ?? {}) as Record<string, unknown>), false);
+
+      const firstSeq = tailClient.events[0]!.id!;
+      await tailClient.close();
+
+      // 4. Resume with Last-Event-ID receives events strictly after it in order
+      const t1ExtraTask = await tasksPort.createTask(ctxT1, { prompt: 'Resume check' });
+      await ws.kernel.settleEvents();
+      const resumeClient = track(new SseClient());
+      assert.equal(
+        await resumeClient.connect(`${url}/events/stream`, 'op-t1', { 'last-event-id': firstSeq }),
+        200
+      );
+      await resumeClient.readUntil((evs) =>
+        evs.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === t1ExtraTask.id)
+      );
+      const seqs = resumeClient.events.map((e) => Number(e.id));
+      for (let i = 0; i < seqs.length; i++) {
+        assert.ok(seqs[i]! > Number(firstSeq), 'resumed events must be strictly after Last-Event-ID');
+        if (i > 0) assert.ok(seqs[i]! > seqs[i - 1]!, 'resumed events must be in ascending seq order');
+      }
+      await resumeClient.close();
+
+      // 5. Tenant B connects with a cursor taken from Tenant A -> sees ONLY Tenant B's events
+      const t2Task = await tasksPort.createTask(ctxT2, { prompt: 'Tenant 2 work' });
+      await ws.kernel.settleEvents();
+      const t2Client = track(new SseClient());
+      assert.equal(
+        await t2Client.connect(`${url}/events/stream`, 'op-t2', { 'last-event-id': firstSeq }),
+        200
+      );
+      await t2Client.readUntil((evs) =>
+        evs.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === t2Task.id)
+      );
+      assert.equal(
+        t2Client.events.some((e) => (e.data?.payload as { taskId?: string } | undefined)?.taskId === t1ExtraTask.id),
+        false,
+        'tenant B must never see tenant A events'
+      );
+      await t2Client.close();
+
+      // 6. Open 8 streams for t1 -> 9th for t1 gets 429 STREAM_LIMIT_REACHED
+      for (let i = 0; i < 8; i++) {
+        const c = track(new SseClient());
+        assert.equal(await c.connect(`${url}/events/stream`, 'op-t1'), 200);
+      }
+      const ninth = await reqJson(url, 'GET', '/events/stream', 'op-t1');
+      assert.equal(ninth.status, 429);
+      assert.equal(ninth.body.error, 'STREAM_LIMIT_REACHED');
+
+      // 7. Fill remaining 56 streams across t2..t8 (64 total open > maxConcurrentRequests=16!)
+      for (let t = 2; t <= 8; t++) {
+        for (let i = 0; i < 8; i++) {
+          const c = track(new SseClient());
+          assert.equal(await c.connect(`${url}/events/stream`, `op-t${t}`), 200);
+        }
+      }
+      // 65th stream across any tenant hits global cap -> 429 STREAM_LIMIT_REACHED
+      const sixtyFifth = await reqJson(url, 'GET', '/events/stream', 'op-t9');
+      assert.equal(sixtyFifth.status, 429);
+      assert.equal(sixtyFifth.body.error, 'STREAM_LIMIT_REACHED');
+
+      // Normal request with 64 open streams returns 200, NOT 503 SERVER_OVERLOADED!
+      const normalReq = await reqJson(url, 'GET', '/goals', 'op-t9');
+      assert.equal(normalReq.status, 200);
+
+      // 8. Server close() with open streams returns promptly (well under shutdownTimeoutMs)
+      const closeStart = Date.now();
+      await srv.close();
+      const closeElapsed = Date.now() - closeStart;
+      assert.ok(closeElapsed < 2_000, `server.close() with 64 open SSE streams took ${closeElapsed}ms`);
+    } finally {
+      await Promise.all(openClients.map((c) => c.close()));
       await srv.close();
       await ws.close();
       rmSync(dir, { recursive: true, force: true });

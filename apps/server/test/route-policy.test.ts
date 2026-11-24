@@ -8,6 +8,7 @@ import type { Kernel } from '@nsym/kernel';
 import type { DeliveryFailureRecord, RuntimeContext } from '@nsym/sdk';
 import {
   collectWaitingSnapshot,
+  EVENT_STREAM_FIELDS,
   matchRoutePolicy,
   SERVER_ERROR_CODES,
   SERVER_ROUTES,
@@ -15,6 +16,7 @@ import {
 } from '../src/index.js';
 
 const serverSrcDir = resolve(import.meta.dirname, '../../src');
+const contractsRootDir = resolve(import.meta.dirname, '../../../../contracts');
 
 describe('@nsym/server closed-table route & error-code policy', () => {
   it('routes every declared policy entry unambiguously and rejects unknown paths/methods', () => {
@@ -78,6 +80,28 @@ describe('@nsym/server closed-table route & error-code policy', () => {
 
     const unused = [...SERVER_ERROR_CODES].filter((code) => !emitted.has(code));
     assert.deepEqual(unused, [], `Unused SERVER_ERROR_CODES entries: ${unused.join(', ')}`);
+  });
+
+  it('declares every EVENT_STREAM_FIELDS key as a real event type in contracts/*/contract.json', () => {
+    const declaredEvents = new Set<string>();
+    for (const entry of readdirSync(contractsRootDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const contractFile = join(contractsRootDir, entry.name, 'contract.json');
+      try {
+        const parsed = JSON.parse(readFileSync(contractFile, 'utf8')) as {
+          events?: readonly { type: string }[];
+        };
+        for (const ev of parsed.events ?? []) {
+          declaredEvents.add(ev.type);
+        }
+      } catch {
+        // Ignore directories without contract.json
+      }
+    }
+    const keys = Object.keys(EVENT_STREAM_FIELDS);
+    assert.ok(keys.length > 0, 'EVENT_STREAM_FIELDS must not be empty');
+    const unknown = keys.filter((k) => !declaredEvents.has(k));
+    assert.deepEqual(unknown, [], `EVENT_STREAM_FIELDS contains undeclared event type(s): ${unknown.join(', ')}`);
   });
 
   it('collectWaitingSnapshot aggregates pending approvals, unresolved operations, and delivery failures', async () => {
