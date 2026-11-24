@@ -42,6 +42,7 @@ import type {
   PruneEventsOptions,
   PruneEventsResult,
   ReadEventsOptions,
+  RunGuardsOptions,
   RuntimeContext,
   RuntimeHandles,
   SpanSink,
@@ -823,9 +824,9 @@ export class Kernel {
         },
         // Every runner checks the context: guards read and commit for `ctx.tenantId`, so a forged
         // context would let a kit run them against another tenant's data.
-        runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput) => {
+        runGuards: async <TInput>(point: string, ctx: RuntimeContext, input: TInput, options?: RunGuardsOptions) => {
           assertCanRun(point);
-          return this.executor.runGuards(point, this.checkedContext(ctx, kitId), input);
+          return this.executor.runGuards(point, this.checkedContext(ctx, kitId), input, options);
         },
         runIntercepts: async <TInput, TOutput>(
           point: string,
@@ -1272,8 +1273,13 @@ export class Kernel {
     return this.executor.runGuards('action.authorize', ctx, proposal);
   }
 
-  runGuards<TInput>(point: string, ctx: RuntimeContext, input: TInput): Promise<GuardTallyResult> {
-    return this.executor.runGuards(point, ctx, input);
+  runGuards<TInput>(
+    point: string,
+    ctx: RuntimeContext,
+    input: TInput,
+    options?: RunGuardsOptions
+  ): Promise<GuardTallyResult> {
+    return this.executor.runGuards(point, ctx, input, options);
   }
 
   runIntercepts<TInput, TOutput>(

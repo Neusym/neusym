@@ -22,6 +22,7 @@ import {
   type InterceptNext,
   type KitInstance,
   type KitManifest,
+  type RunGuardsOptions,
   type RuntimeContext,
   type SpanAttributes,
   type StoreSlot,
@@ -207,12 +208,20 @@ export class ExtensionExecutor {
   async runGuards<TInput>(
     point: string,
     ctx: RuntimeContext,
-    input: TInput
+    input: TInput,
+    options?: RunGuardsOptions
   ): Promise<GuardTallyResult> {
-    return this.tracer.run(ctx, `guard ${point}`, undefined, { point }, async (span) => {
-      const result = await this.tallyGuards(point, span.ctx, input);
-      const recorded =
-        result.decision === 'allow' ? undefined : await this.recordRefusal(point, span.ctx, input, result);
+    const dryRun = options?.dryRun === true;
+    const shouldRecordRefusal = (decision: GuardDecision): boolean => {
+      if (decision === 'allow') return false;
+      if (!dryRun) return true;
+      return decision === 'deny' && options?.recordDeny === true;
+    };
+    return this.tracer.run(ctx, `guard ${point}`, undefined, { point, ...(dryRun ? { dryRun: true } : {}) }, async (span) => {
+      const result = await this.tallyGuards(point, span.ctx, input, dryRun);
+      const recorded = shouldRecordRefusal(result.decision)
+        ? await this.recordRefusal(point, span.ctx, input, result)
+        : undefined;
       span.setAttributes({
         decision: result.decision,
         stages: result.stageOutcomes.length,
@@ -271,7 +280,8 @@ export class ExtensionExecutor {
   private async tallyGuards<TInput>(
     point: string,
     ctx: RuntimeContext,
-    input: TInput
+    input: TInput,
+    dryRun = false
   ): Promise<GuardTallyResult> {
     const authorityKit = this.authorities.get(point);
 
@@ -348,7 +358,7 @@ export class ExtensionExecutor {
         }
       }
 
-      if (pendingWrites.length === 0 && pendingEvents.length === 0) {
+      if (dryRun || (pendingWrites.length === 0 && pendingEvents.length === 0)) {
         return { decision: 'allow', authorityKit, stageOutcomes, committed: false };
       }
 
