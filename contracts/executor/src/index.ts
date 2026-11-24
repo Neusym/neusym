@@ -74,6 +74,12 @@ export interface HarnessStepInput {
    * know, and then no cost is reserved for the call.
    */
   readonly modelPrices?: { readonly inputUsdPerToken: number; readonly outputUsdPerToken: number };
+  /**
+   * True when the model engine answers `pricing` but knows no price for the step's model, or for one
+   * of its routing fallbacks. Such calls are recorded at $0, so a budget with `maxCostUsd` refuses the
+   * step (`BUDGET_COST_UNPRICED`) instead of letting a cost cap that can never trip stand in for one.
+   */
+  readonly modelUnpriced?: boolean;
 }
 
 export interface AgentDefRecord {
