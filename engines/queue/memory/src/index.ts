@@ -154,7 +154,8 @@ export class MemoryQueue implements QueueEngine {
         (j) =>
           j.queue === queue &&
           (filter.tenantId === undefined || j.tenantId === filter.tenantId) &&
-          (filter.status === undefined || j.status === filter.status)
+          (filter.status === undefined || j.status === filter.status) &&
+          (filter.key === undefined || j.key === filter.key)
       )
       .map((j) => structuredClone(j) as QueueJob<T>);
   }
