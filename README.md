@@ -38,6 +38,7 @@ npm run check          # Run static checks only (manifests, schemas, ports/point
 npm run build          # Compile TypeScript project references (tsc -b)
 npm test               # Build and run all node:test suites
 npm run sync:docs      # Regenerate auto-checked tables in ARCHITECTURE.md from JSON manifests
+npm run pack:release   # Build, then pack every publishable package into release/ with a digest list
 node apps/cli/dist/src/index.js plan examples/demo-product   # Plan the demo workspace (after build)
 node apps/cli/dist/src/index.js lock examples/demo-product --write   # Pin package digests in nsym.lock.json
 ```
