@@ -980,7 +980,7 @@ export function mergeProfileBinding(
 }
 
 /** Config keys in engine manifests that hold filesystem paths relative to the workspace directory. */
-const ENGINE_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir'];
+const ENGINE_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir', 'sessionRootDir'];
 
 function resolveEngineConfigPaths(
   config: Record<string, unknown>,
@@ -996,18 +996,21 @@ function resolveEngineConfigPaths(
       changed = true;
     }
   }
-  if (Array.isArray(out.allowedMountRoots)) {
-    let rootsChanged = false;
-    const nextRoots = out.allowedMountRoots.map((entry) => {
-      if (typeof entry === 'string' && entry.length > 0 && !isAbsolute(entry)) {
-        rootsChanged = true;
-        return resolve(baseDir, entry);
+  for (const arrayKey of ['allowedMountRoots', 'allowedRelaySocketDirs'] as const) {
+    const rawArr = out[arrayKey];
+    if (Array.isArray(rawArr)) {
+      let arrChanged = false;
+      const nextArr = rawArr.map((entry) => {
+        if (typeof entry === 'string' && entry.length > 0 && !isAbsolute(entry)) {
+          arrChanged = true;
+          return resolve(baseDir, entry);
+        }
+        return entry;
+      });
+      if (arrChanged) {
+        out[arrayKey] = nextArr;
+        changed = true;
       }
-      return entry;
-    });
-    if (rootsChanged) {
-      out.allowedMountRoots = nextRoots;
-      changed = true;
     }
   }
   if (isPlainObject(out.workspaces)) {
