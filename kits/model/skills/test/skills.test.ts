@@ -78,4 +78,77 @@ describe('@nsym/kit-skills (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('filters triggered skill playbooks by ContextBuildInput.query and parses YAML block-list triggers', async () => {
+    const ndaMd = `---
+id: nda-review
+workKind: legal
+title: NDA Playbook
+triggers:
+  - nda
+  - confidentiality
+---
+Verify mutual confidentiality exceptions and survival term.
+`;
+    const taxMd = `---
+id: vat-check
+workKind: finance
+title: VAT Playbook
+triggers:
+  - vat
+  - invoice
+---
+Verify EU VAT reverse-charge wording.
+`;
+    const h = await bootKitInIsolation(skillsKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+      ]),
+      kitConfig: {
+        packages: [
+          {
+            id: 'always-on',
+            workKind: 'general',
+            title: 'General Citation Standard',
+            instructions: 'Cite source document sections.',
+          },
+        ],
+        markdownPackages: [ndaMd, taxMd],
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      // Matching query injects only always-on + matching triggered skill
+      const ndaItems = await h.kernel.runContextPipeline(
+        POINT_CONTEXT_BUILD,
+        ctx,
+        { query: 'Review this mutual NDA before signature' },
+        []
+      );
+      assert.deepEqual(
+        ndaItems.map((i) => i.id),
+        ['skill:always-on', 'skill:nda-review']
+      );
+
+      // Unrelated query injects only untriggered skills
+      const otherItems = await h.kernel.runContextPipeline(
+        POINT_CONTEXT_BUILD,
+        ctx,
+        { query: 'Schedule quarterly board meeting' },
+        []
+      );
+      assert.deepEqual(
+        otherItems.map((i) => i.id),
+        ['skill:always-on']
+      );
+
+      // Absent query keeps all skills active (backwards-compatible default)
+      const allItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      assert.equal(allItems.length, 3);
+    } finally {
+      await h.stop();
+    }
+  });
 });

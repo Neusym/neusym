@@ -69,21 +69,45 @@ export function parseSkillMarkdown(markdown: string): SkillPackageConfig {
   const headerLines = normalized.slice(4, closingIdx).split('\n');
   const instructions = normalized.slice(closingIdx + 5).trim();
   const fields: Record<string, string> = {};
+  const listFields: Record<string, string[]> = {};
+  let activeListKey: string | undefined;
+
   for (const line of headerLines) {
     const trimmed = line.trim();
     if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+    if (activeListKey !== undefined && trimmed.startsWith('-')) {
+      const item = stripQuotes(trimmed.slice(1));
+      if (item.length > 0) listFields[activeListKey]!.push(item);
+      continue;
+    }
+    activeListKey = undefined;
     const colon = trimmed.indexOf(':');
     if (colon <= 0) {
       throw new Error(`Invalid frontmatter line in SKILL.md: "${trimmed}".`);
     }
     const key = trimmed.slice(0, colon).trim();
-    const val = stripQuotes(trimmed.slice(colon + 1));
-    fields[key] = val;
+    const rawVal = trimmed.slice(colon + 1).trim();
+    if (rawVal.length === 0) {
+      listFields[key] = [];
+      activeListKey = key;
+    } else {
+      fields[key] = stripQuotes(rawVal);
+    }
   }
 
-  const triggers = fields.triggers !== undefined ? parseListValue(fields.triggers) : undefined;
+  const triggers =
+    listFields.triggers !== undefined
+      ? listFields.triggers
+      : fields.triggers !== undefined
+        ? parseListValue(fields.triggers)
+        : undefined;
   const scriptCommand = fields.command;
-  const scriptArgs = fields.args !== undefined ? parseListValue(fields.args) : undefined;
+  const scriptArgs =
+    listFields.args !== undefined
+      ? listFields.args
+      : fields.args !== undefined
+        ? parseListValue(fields.args)
+        : undefined;
 
   const pkg: SkillPackageConfig = {
     id: fields.id ?? '',

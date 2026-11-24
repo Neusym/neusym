@@ -56,21 +56,23 @@ export const skillsKit: KitDefinition = {
 
     return {
       collectors: {
-        'skill-playbook': (ctx: RuntimeContext, _input: ContextBuildInput): readonly ContextItem[] =>
-          packages.map((pkg) => ({
-            id: `skill:${pkg.id}`,
-            source: 'system',
-            tenantId: ctx.tenantId,
-            kind: 'skill_playbook',
-            content: {
-              id: pkg.id,
-              workKind: pkg.workKind,
-              title: pkg.title,
-              instructions: pkg.instructions,
-              ...(pkg.script !== undefined && runner !== undefined ? { toolName: `skill.${pkg.id}` } : {}),
-            },
-            tainted: false,
-          })),
+        'skill-playbook': (ctx: RuntimeContext, input: ContextBuildInput): readonly ContextItem[] =>
+          packages
+            .filter((pkg) => matchesSkillTriggers(pkg, input?.query))
+            .map((pkg) => ({
+              id: `skill:${pkg.id}`,
+              source: 'system',
+              tenantId: ctx.tenantId,
+              kind: 'skill_playbook',
+              content: {
+                id: pkg.id,
+                workKind: pkg.workKind,
+                title: pkg.title,
+                instructions: pkg.instructions,
+                ...(pkg.script !== undefined && runner !== undefined ? { toolName: `skill.${pkg.id}` } : {}),
+              },
+              tainted: false,
+            })),
       },
       start() {
         const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
