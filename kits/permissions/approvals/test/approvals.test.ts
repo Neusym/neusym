@@ -206,7 +206,8 @@ describe('@nsym/kit-approvals (standalone isolation & approvals@1 contract)', ()
       assert.equal((await approvals.getApproval(requester, pending.id))?.status, 'expired');
       const signals = await h.kernel.readEvents('tenant-a', { types: [EVENT_SIGNAL_RESOLVED] });
       assert.deepEqual(signals.map((e) => e.payload), [
-        { kind: 'approval', ref: pending.id, taskId: 'task-9', outcome: 'expired' },
+        // contract review #19: an expiry is time's doing, not a person's decision.
+        { kind: 'approval', ref: pending.id, taskId: 'task-9', outcome: 'expired', byClock: true },
       ]);
     } finally {
       await h.stop();

@@ -333,6 +333,7 @@ export const approvalsKit: KitDefinition = {
                   ref: approvalId,
                   ...(a.taskId !== undefined ? { taskId: a.taskId } : {}),
                   outcome: 'expired',
+                  byClock: true,
                 } satisfies SignalResolvedPayload,
               },
             ],
