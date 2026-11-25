@@ -47,7 +47,7 @@
     "@nsym/kit-tool-gateway": "^0.1.0",
     "@nsym/kit-validators": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/kit.json",
