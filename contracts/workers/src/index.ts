@@ -108,6 +108,13 @@ export interface RunPendingOptions {
   readonly tenantId?: string;
   /** Lease only this role's queue. Refused when the pool does not serve it. */
   readonly role?: string;
+  /**
+   * Keep the pool full until the queue runs dry: whenever a job ends (or a requeued job's backoff
+   * runs out while others still run), lease the next ready job, with at most `limit` running at
+   * once. Returns when no job runs and none is ready. Without it, one call runs one batch of up to
+   * `limit` jobs and returns when the slowest one ends, so a task requeued mid-batch waits for it.
+   */
+  readonly refill?: boolean;
 }
 
 /**
@@ -139,7 +146,8 @@ export interface WorkersPort {
   /**
    * Leases up to `limit` queued tasks and runs them concurrently, each through `tasks@1` `runTask`
    * under a context the kernel issues from the task's origin (trace, cause, depth) for the task's
-   * own actor. Returns once they all ended.
+   * own actor. Returns once they all ended; with `refill`, keeps leasing into free slots until the
+   * queue has nothing ready (`leased` then counts every job taken).
    *
    * @platformScope Acts for no single caller: every job runs under a context issued for its own
    * tenant and its task's actor.
