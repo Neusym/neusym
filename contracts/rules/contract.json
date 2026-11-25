@@ -1,0 +1,10 @@
+{
+  "port": "rules@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Versioned declarative policy rule tables with tenant-scoped storage, active pointers, and shadow-mode evaluation overrides.",
+  "capabilities": [
+    "versioned-rules"
+  ]
+}
