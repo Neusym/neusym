@@ -541,6 +541,8 @@ export class Kernel {
   private booted = false;
   /** Set once stop() ran: engines are closed and registrations stay behind, so this kernel never boots again (review #10). */
   private stopped = false;
+  /** Set when boot() failed: what it started was stopped, but its registrations stay, so it never boots again. */
+  private bootFailed = false;
 
   constructor(private readonly options: KernelBootOptions) {
     const storeEntry = options.engines.get('store');
@@ -741,6 +743,11 @@ export class Kernel {
     return this.tracer.droppedSpans;
   }
 
+  /**
+   * Starts the workspace: kits are created and started, then automatic delivery. All or nothing: when a
+   * step fails, the kits whose start ran (the failing one included) are stopped, newest first, and the
+   * error is thrown. The engines stay open either way; on failure the host that opened them closes them.
+   */
   async boot(): Promise<this> {
     if (this.booted) return this;
     if (this.stopped) {
@@ -749,8 +756,31 @@ export class Kernel {
         { code: 'KERNEL_STOPPED' }
       );
     }
+    if (this.bootFailed) {
+      throw Object.assign(
+        new Error('This kernel failed to boot and was rolled back; its kits stay registered. Boot a new kernel.'),
+        { code: 'KERNEL_BOOT_FAILED' }
+      );
+    }
     this.stopping = false;
+    const started: KitInstance[] = [];
+    try {
+      await this.bootSteps(started);
+    } catch (err) {
+      this.bootFailed = true;
+      const rollbackErrors = await this.stopRunningParts(started);
+      // stop() must not stop these kits a second time; the engines are still the host's to close.
+      this.kitInstances.clear();
+      if (rollbackErrors.length > 0 && err instanceof Error && Object.isExtensible(err)) {
+        Object.defineProperty(err, 'rollbackErrors', { value: rollbackErrors, enumerable: false });
+      }
+      throw err;
+    }
+    this.booted = true;
+    return this;
+  }
 
+  private async bootSteps(started: KitInstance[]): Promise<void> {
     // 1. Register declared collections on store
     const colSpecs = [...this.plan.collections.values()].map((entry) => entry.spec);
     if (colSpecs.length > 0) {
@@ -950,8 +980,10 @@ export class Kernel {
     await this.bus.start?.();
     this.deliveryStarted = true;
 
-    // 5. Start kits
+    // 5. Start kits. A kit counts as started before its start() returns: one that fails part-way is
+    //    stopped too, so what it set up before failing does not outlive the boot.
     for (const instance of this.kitInstances.values()) {
+      started.push(instance);
       await instance.start?.();
     }
 
@@ -975,14 +1007,16 @@ export class Kernel {
         },
       });
     }
-
-    this.booted = true;
-    return this;
   }
 
-  async stop(): Promise<void> {
-    // Finish automatic deliveries first: they run kit handlers and write through the engines. Pending
-    // retries are dropped: what they would retry stays in the log for the next start's delivery.
+  /**
+   * Stops what the kernel itself runs, for stop() and for a boot that failed: automatic delivery first
+   * (the bus watch and pending retries; what they would retry stays in the log for the next start),
+   * then, once deliveries in flight have ended (they run kit handlers), `kits` newest first, then the
+   * span writes. One failing step must not leave the rest running: every step runs, and the failures
+   * are returned.
+   */
+  private async stopRunningParts(kits: readonly KitInstance[]): Promise<unknown[]> {
     this.stopping = true;
     for (const timer of this.retryTimers.values()) clearTimeout(timer);
     this.retryTimers.clear();
@@ -1000,15 +1034,26 @@ export class Kernel {
       this.stopBusWatch = undefined;
       await attempt(() => stopWatch());
     }
-    await this.settleEvents();
-    // One failing kit or engine must not leave the rest running or open (the store closes last):
-    // every step runs, and the failures are thrown together at the end.
-    for (const instance of [...this.kitInstances.values()].reverse()) {
+    await attempt(() => this.settleEvents());
+    for (const instance of [...kits].reverse()) {
       await attempt(() => instance.stop?.());
     }
     // Wait for any in-flight async SpanSink.recordSpan writes before flushing/closing telemetry.
     await attempt(() => this.tracer.flush(this.options.spanFlushTimeoutMs));
-    // Rule 9: Flush and close ALL bound engines in reverse dependency order
+    this.deliveryStarted = false;
+    return errors;
+  }
+
+  async stop(): Promise<void> {
+    const errors = await this.stopRunningParts([...this.kitInstances.values()]);
+    const attempt = async (step: () => unknown): Promise<void> => {
+      try {
+        await step();
+      } catch (err) {
+        errors.push(err);
+      }
+    };
+    // Rule 9: Flush and close ALL bound engines in reverse dependency order (the store closes last)
     for (const portName of this.engineStopOrder) {
       const inst = this.options.engines.get(portName)?.instance as EngineInstance | undefined;
       await attempt(() => inst?.flush?.());
@@ -1016,7 +1061,6 @@ export class Kernel {
     }
     this.booted = false;
     this.stopped = true;
-    this.deliveryStarted = false;
     if (errors.length === 1) throw errors[0];
     if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or engines failed to stop.`);
   }
