@@ -1,0 +1,183 @@
+#!/usr/bin/env node
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = fileURLToPath(new URL('../..', import.meta.url));
+const editionsPath = join(ROOT, 'scripts/release/editions.json');
+const errors = [];
+
+function fail(msg) {
+  errors.push(msg);
+}
+
+function readJson(rel) {
+  return JSON.parse(readFileSync(join(ROOT, rel), 'utf8'));
+}
+
+function expandWorkspacePattern(pat) {
+  const segs = pat.split('/');
+  let curr = [ROOT];
+  for (const seg of segs) {
+    const next = [];
+    for (const c of curr) {
+      if (seg === '*') {
+        if (!existsSync(c)) continue;
+        for (const n of readdirSync(c)) {
+          const f = join(c, n);
+          if (statSync(f).isDirectory()) next.push(f);
+        }
+      } else {
+        const f = join(c, seg);
+        if (existsSync(f) && statSync(f).isDirectory()) next.push(f);
+      }
+    }
+    curr = next;
+  }
+  return curr;
+}
+
+const editions = existsSync(editionsPath)
+  ? JSON.parse(readFileSync(editionsPath, 'utf8'))
+  : { licenses: { oss: 'Apache-2.0', ee: 'SEE LICENSE IN LICENSE-EE' }, eePackages: [] };
+const OSS_LICENSE = editions.licenses?.oss ?? 'Apache-2.0';
+const EE_LICENSE = editions.licenses?.ee ?? 'SEE LICENSE IN LICENSE-EE';
+const eeDirSet = new Set(editions.eePackages ?? []);
+
+// 1. Root license files
+const licensePath = join(ROOT, 'LICENSE');
+if (!existsSync(licensePath)) {
+  fail('Missing root LICENSE file (Apache-2.0).');
+} else {
+  const txt = readFileSync(licensePath, 'utf8');
+  if (!txt.includes('Apache License') || !txt.includes('Version 2.0')) {
+    fail('Root LICENSE file does not contain Apache License Version 2.0 text.');
+  }
+}
+
+const rootPkg = readJson('package.json');
+const workspacePackages = [];
+for (const pat of rootPkg.workspaces ?? []) {
+  for (const dir of expandWorkspacePattern(pat)) {
+    const pkgFile = join(dir, 'package.json');
+    if (!existsSync(pkgFile)) continue;
+    const rel = relative(ROOT, dir).split('\\').join('/');
+    const pkg = JSON.parse(readFileSync(pkgFile, 'utf8'));
+    workspacePackages.push({ dir, rel, pkg });
+  }
+}
+
+const presentEeDirs = new Set();
+const eePkgNames = new Set();
+const ossPackages = [];
+const eePackages = [];
+
+for (const entry of workspacePackages) {
+  const isEe = eeDirSet.has(entry.rel);
+  if (isEe) {
+    presentEeDirs.add(entry.rel);
+    eePkgNames.add(entry.pkg.name);
+    eePackages.push(entry);
+  } else {
+    ossPackages.push(entry);
+  }
+}
+
+const hasEe = eePackages.length > 0;
+if (hasEe) {
+  if (!existsSync(join(ROOT, 'LICENSE-EE'))) {
+    fail('Enterprise Edition packages are present in workspace, but root LICENSE-EE file is missing.');
+  }
+  // Ensure editions.json has no stale eePackages paths in the combined repo
+  for (const eeRel of eeDirSet) {
+    if (!presentEeDirs.has(eeRel)) {
+      fail(`scripts/release/editions.json lists EE package "${eeRel}" which is not in workspace packages.`);
+    }
+  }
+}
+
+// 2. Verify every publishable package carries the exact license for its edition
+for (const { rel, pkg } of ossPackages) {
+  if (pkg.private === true) continue;
+  if (pkg.license !== OSS_LICENSE) {
+    fail(`${rel}/package.json (OSS) must declare "license": "${OSS_LICENSE}", got ${JSON.stringify(pkg.license)}.`);
+  }
+}
+for (const { rel, pkg } of eePackages) {
+  if (pkg.private === true) continue;
+  if (pkg.license !== EE_LICENSE) {
+    fail(`${rel}/package.json (EE) must declare "license": "${EE_LICENSE}", got ${JSON.stringify(pkg.license)}.`);
+  }
+}
+
+// 3. Enforce zero OSS -> EE package dependencies
+for (const { rel, pkg } of ossPackages) {
+  if (pkg.private === true) continue;
+  for (const field of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
+    for (const dep of Object.keys(pkg[field] ?? {})) {
+      if (eePkgNames.has(dep)) {
+        fail(`OSS package ${rel} (${pkg.name}) must not depend on EE package "${dep}" in "${field}".`);
+      }
+    }
+  }
+}
+
+// 4. Enforce zero OSS kit -> EE-only required port coupling
+const ossProvidedPorts = new Set();
+const eeProvidedPorts = new Set();
+for (const { dir, pkg } of ossPackages) {
+  if (pkg.private === true) continue;
+  const kitJson = join(dir, 'kit.json');
+  const engJson = join(dir, 'engine.json');
+  if (existsSync(kitJson)) {
+    const m = JSON.parse(readFileSync(kitJson, 'utf8'));
+    if (!m.status) for (const p of m.provides ?? []) ossProvidedPorts.add(p);
+  } else if (existsSync(engJson)) {
+    const m = JSON.parse(readFileSync(engJson, 'utf8'));
+    if (m.port) ossProvidedPorts.add(m.port);
+  }
+}
+for (const { dir } of eePackages) {
+  const kitJson = join(dir, 'kit.json');
+  const engJson = join(dir, 'engine.json');
+  if (existsSync(kitJson)) {
+    const m = JSON.parse(readFileSync(kitJson, 'utf8'));
+    if (!m.status) for (const p of m.provides ?? []) eeProvidedPorts.add(p);
+  } else if (existsSync(engJson)) {
+    const m = JSON.parse(readFileSync(engJson, 'utf8'));
+    if (m.port) eeProvidedPorts.add(m.port);
+  }
+}
+for (const { dir, rel } of ossPackages) {
+  const kitJson = join(dir, 'kit.json');
+  if (!existsSync(kitJson)) continue;
+  const m = JSON.parse(readFileSync(kitJson, 'utf8'));
+  for (const reqPort of m.requires ?? []) {
+    if (eeProvidedPorts.has(reqPort) && !ossProvidedPorts.has(reqPort)) {
+      fail(`OSS kit ${rel} requires EE-only port "${reqPort}".`);
+    }
+  }
+}
+
+// 5. Enforce OSS profiles bind ONLY OSS engines
+const profilesDir = join(ROOT, 'profiles');
+if (existsSync(profilesDir)) {
+  for (const f of readdirSync(profilesDir).filter((n) => n.endsWith('.profile.json'))) {
+    const prof = JSON.parse(readFileSync(join(profilesDir, f), 'utf8'));
+    for (const [port, binding] of Object.entries(prof.bindings ?? {})) {
+      if (eePkgNames.has(binding.driver)) {
+        fail(`OSS profile profiles/${f} binds "${port}" to EE engine "${binding.driver}".`);
+      }
+    }
+  }
+}
+
+if (errors.length > 0) {
+  console.error(`FAIL check-licensing (${errors.length} error(s)):`);
+  for (const e of errors) console.error(`  - ${e}`);
+  process.exit(1);
+}
+
+console.log(
+  `PASS licensing & edition boundaries (${ossPackages.filter((p) => !p.pkg.private).length} OSS Apache-2.0 packages, ${eePackages.filter((p) => !p.pkg.private).length} EE commercial packages, 0 OSS->EE leaks).`
+);

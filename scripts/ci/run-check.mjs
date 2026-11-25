@@ -449,9 +449,14 @@ for (const [, { manifest: m, rel, pkg, pkgRel }] of kitMap) {
     }
   }
 
-  for (const reqPort of [...m.requires, ...m.optional]) {
+  for (const reqPort of m.requires) {
     if (!providedPorts.has(reqPort)) {
-      fail(`${rel} requires/uses unresolved port "${reqPort}" (not provided by any engine or kit)`);
+      fail(`${rel} requires unresolved port "${reqPort}" (not provided by any engine or kit)`);
+    }
+  }
+  for (const optPort of m.optional) {
+    if (!providedPorts.has(optPort) && !portContractBySpec.has(optPort)) {
+      fail(`${rel} uses unknown optional port "${optPort}" (not defined by any contract)`);
     }
   }
 
@@ -546,49 +551,52 @@ for (const s of [...catalog.scenarios, ...(catalog.platformProofs || [])]) {
 }
 
 // Validate profiles against schemas, engine packages, capabilities, and engine configSchema (Rules 9, 10, 11)
-for (const pf of readdirSync(join(ROOT, 'profiles')).filter((f) => f.endsWith('.profile.json'))) {
-  const rel = `profiles/${pf}`;
-  const prof = readJson(rel);
-  validateSchema(schemas.profile, prof, rel);
-  if ('extraKits' in prof || 'extraParts' in prof) {
-    fail(`${rel} must not load kits: a workspace lists its kits, a profile only binds engines`);
-  }
-  const boundByVersionedPort = new Map();
-  for (const [port, binding] of Object.entries(prof.bindings)) {
-    const eng = engineByPkg.get(binding.driver);
-    if (!eng) {
-      fail(`${rel} binds "${port}" to unknown engine package "${binding.driver}"`);
-      continue;
+const profileDirs = ['profiles', 'profiles-ee'].filter((d) => existsSync(join(ROOT, d)));
+for (const profileDir of profileDirs) {
+  for (const pf of readdirSync(join(ROOT, profileDir)).filter((f) => f.endsWith('.profile.json'))) {
+    const rel = `${profileDir}/${pf}`;
+    const prof = readJson(rel);
+    validateSchema(schemas.profile, prof, rel);
+    if ('extraKits' in prof || 'extraParts' in prof) {
+      fail(`${rel} must not load kits: a workspace lists its kits, a profile only binds engines`);
     }
-    if (eng.port !== port) {
-      fail(`${rel} binds "${port}" to engine "${binding.driver}" of wrong port "${eng.port}"`);
-    }
-    boundByVersionedPort.set(eng.manifest.port, eng);
-    validateConfigValueAgainstSchema(
-      eng.manifest.configSchema,
-      binding.config,
-      rel,
-      `$.bindings.${port}.config`
-    );
-  }
-  for (const [, binding] of Object.entries(prof.bindings)) {
-    const eng = engineByPkg.get(binding.driver);
-    if (!eng) continue;
-    for (const reqPort of eng.manifest.requires || []) {
-      if (!boundByVersionedPort.has(reqPort)) {
-        fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}", which is not bound`);
-      }
-    }
-    for (const [reqPort, reqCaps] of Object.entries(eng.manifest.requiresCapabilities || {})) {
-      const target = boundByVersionedPort.get(reqPort);
-      if (!target) {
-        fail(`${rel}: engine "${eng.manifest.id}" requires capabilities on unbound "${reqPort}"`);
+    const boundByVersionedPort = new Map();
+    for (const [port, binding] of Object.entries(prof.bindings)) {
+      const eng = engineByPkg.get(binding.driver);
+      if (!eng) {
+        fail(`${rel} binds "${port}" to unknown engine package "${binding.driver}"`);
         continue;
       }
-      const provided = new Set(target.manifest.capabilities);
-      for (const cap of reqCaps) {
-        if (!provided.has(cap)) {
-          fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}" capability "${cap}", got [${[...provided].join(', ')}]`);
+      if (eng.port !== port) {
+        fail(`${rel} binds "${port}" to engine "${binding.driver}" of wrong port "${eng.port}"`);
+      }
+      boundByVersionedPort.set(eng.manifest.port, eng);
+      validateConfigValueAgainstSchema(
+        eng.manifest.configSchema,
+        binding.config,
+        rel,
+        `$.bindings.${port}.config`
+      );
+    }
+    for (const [, binding] of Object.entries(prof.bindings)) {
+      const eng = engineByPkg.get(binding.driver);
+      if (!eng) continue;
+      for (const reqPort of eng.manifest.requires || []) {
+        if (!boundByVersionedPort.has(reqPort)) {
+          fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}", which is not bound`);
+        }
+      }
+      for (const [reqPort, reqCaps] of Object.entries(eng.manifest.requiresCapabilities || {})) {
+        const target = boundByVersionedPort.get(reqPort);
+        if (!target) {
+          fail(`${rel}: engine "${eng.manifest.id}" requires capabilities on unbound "${reqPort}"`);
+          continue;
+        }
+        const provided = new Set(target.manifest.capabilities);
+        for (const cap of reqCaps) {
+          if (!provided.has(cap)) {
+            fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}" capability "${cap}", got [${[...provided].join(', ')}]`);
+          }
         }
       }
     }
@@ -764,9 +772,10 @@ for (const [c, cj] of contractMap) {
   for (const c of contractNames) visit(c, []);
 }
 
-// Verify SQLite & Postgres SQL invariants
+// Verify SQLite & (when present) Postgres SQL invariants
 for (const eng of ['sqlite', 'postgres']) {
   const sqlPath = `engines/store/${eng}/migrations/001_init.sql`;
+  if (eng === 'postgres' && !existsSync(join(ROOT, sqlPath))) continue;
   const sql = readFileSync(join(ROOT, sqlPath), 'utf8');
   if (/\bPRAGMA\b/i.test(sql)) fail(`${sqlPath} must not contain PRAGMAs (set in connection code)`);
   if (/acked_json/i.test(sql)) fail(`${sqlPath} must keep events append-only (no acked_json)`);
@@ -879,6 +888,7 @@ console.log(
   `PASS structural, kit, schema, port, point, event, capability, configSchema, SQL, profile & boundary checks (${allPackages.size} workspace packages, ${kitMap.size} kits in ${actualSections.length} sections: ${builtKits} built, ${kitMap.size - builtKits - plannedKits} designed, ${plannedKits} optional or shelved; ${scannedSourceFiles} src files verified).`
 );
 execFileSync(process.execPath, [join(ROOT, 'scripts/ci/domain-free.mjs')], { stdio: 'inherit' });
+execFileSync(process.execPath, [join(ROOT, 'scripts/ci/check-licensing.mjs')], { stdio: 'inherit' });
 execFileSync(process.execPath, [join(ROOT, 'scripts/ci/sync-docs.mjs'), '--check'], { stdio: 'inherit' });
 execFileSync(process.execPath, [join(ROOT, 'scripts/ci/check-self-test.mjs')], { stdio: 'inherit' });
 console.log('ALL CHECKS PASSED ✓');

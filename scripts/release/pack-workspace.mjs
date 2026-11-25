@@ -10,6 +10,16 @@ import { computePackageDigest, versionSatisfies } from '../../core/loader/dist/s
 const execFileAsync = promisify(execFile);
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const dryRun = process.argv.includes('--dry-run');
+const editionArg = process.argv.find((a) => a.startsWith('--edition='))?.slice('--edition='.length) ?? 'all';
+if (!['all', 'oss', 'ee'].includes(editionArg)) {
+  console.error(`FAIL pack-workspace: invalid --edition="${editionArg}" (expected all, oss, or ee).`);
+  process.exit(1);
+}
+const editionsPath = join(ROOT, 'scripts', 'release', 'editions.json');
+const editions = existsSync(editionsPath)
+  ? JSON.parse(readFileSync(editionsPath, 'utf8'))
+  : { licenses: { oss: 'Apache-2.0', ee: 'SEE LICENSE IN LICENSE-EE' }, eePackages: [] };
+const eeDirSet = new Set(editions.eePackages ?? []);
 const CONCURRENCY = 8;
 
 function fail(msg) {
@@ -78,14 +88,26 @@ for (const dir of workspaceDirs) {
   const pkg = JSON.parse(raw);
   if (pkg.name && pkg.version) versionByName.set(pkg.name, pkg.version);
   if (pkg.private === true) continue;
-  publishable.push({ dir, rel: relative(ROOT, dir).split('\\').join('/'), raw, pkg });
+  const rel = relative(ROOT, dir).split('\\').join('/');
+  const isEe = eeDirSet.has(rel);
+  if (editionArg === 'oss' && isEe) continue;
+  if (editionArg === 'ee' && !isEe) continue;
+  publishable.push({ dir, rel, raw, pkg, edition: isEe ? 'ee' : 'oss' });
 }
 
-// Step 2: static metadata & dependency validation
-for (const { dir, rel, raw, pkg } of publishable) {
+if (publishable.length === 0) {
+  fail(`No publishable packages matched --edition=${editionArg}.`);
+}
+
+// Step 2: static metadata, license & dependency validation
+for (const { dir, rel, raw, pkg, edition } of publishable) {
   if (!pkg.name) fail(`${rel}/package.json is missing "name".`);
   if (!pkg.version) fail(`${rel}/package.json is missing "version".`);
   if (!pkg.license) fail(`${rel}/package.json is missing "license".`);
+  const expectedLicense = edition === 'ee' ? editions.licenses.ee : editions.licenses.oss;
+  if (pkg.license !== expectedLicense) {
+    fail(`${rel}/package.json (${edition}) must declare "license": "${expectedLicense}", got ${JSON.stringify(pkg.license)}.`);
+  }
   if (!Array.isArray(pkg.files) || pkg.files.length === 0) fail(`${rel}/package.json is missing non-empty "files".`);
   if (raw.includes('workspace:')) fail(`${rel}/package.json contains forbidden "workspace:" protocol.`);
 
@@ -106,7 +128,7 @@ for (const { dir, rel, raw, pkg } of publishable) {
   }
 }
 
-const releaseDir = join(ROOT, 'release');
+const releaseDir = editionArg === 'all' ? join(ROOT, 'release') : join(ROOT, 'release', editionArg);
 const tarballsDir = join(releaseDir, 'tarballs');
 if (!dryRun) {
   rmSync(releaseDir, { recursive: true, force: true });
@@ -160,6 +182,8 @@ async function packOne(entry) {
   return {
     name: pkg.name,
     version: pkg.version,
+    license: pkg.license,
+    edition: entry.edition,
     filename: info.filename,
     integrity: info.integrity,
     digest,
@@ -209,6 +233,8 @@ for (const r of results) {
   manifest.push({
     name: r.name,
     version: r.version,
+    license: r.license,
+    edition: r.edition,
     filename: r.filename,
     integrity: r.integrity,
   });
@@ -217,10 +243,10 @@ for (const r of results) {
 writeFileSync(join(releaseDir, 'digests.json'), JSON.stringify({ packages: digests }, null, 2) + '\n', 'utf8');
 writeFileSync(
   join(releaseDir, 'manifest.json'),
-  JSON.stringify({ ...(provenance ?? {}), packages: manifest }, null, 2) + '\n',
+  JSON.stringify({ edition: editionArg, ...(provenance ?? {}), packages: manifest }, null, 2) + '\n',
   'utf8'
 );
 
 console.log(
-  `PASS pack-workspace (${results.length} tarballs in ${relative(ROOT, tarballsDir)}, digests.json and manifest.json written${provenance ? `, commit ${provenance.commit.slice(0, 12)}${provenance.dirty ? ' [dirty]' : ''}` : ''}).`
+  `PASS pack-workspace [${editionArg}] (${results.length} tarballs in ${relative(ROOT, tarballsDir)}, digests.json and manifest.json written${provenance ? `, commit ${provenance.commit.slice(0, 12)}${provenance.dirty ? ' [dirty]' : ''}` : ''}).`
 );
