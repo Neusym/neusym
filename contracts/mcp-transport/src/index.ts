@@ -7,6 +7,7 @@ export const MCP_TRANSPORT_PORT = 'mcp-transport@1' as const;
 export const CODE_MCP_SCHEMA_DRIFT = 'MCP_SCHEMA_DRIFT' as const;
 export const CODE_MCP_SERVER_UNKNOWN = 'MCP_SERVER_UNKNOWN' as const;
 export const CODE_MCP_TOOL_NOT_FOUND = 'MCP_TOOL_NOT_FOUND' as const;
+export const CODE_MCP_TOOL_ERROR = 'MCP_TOOL_ERROR' as const;
 
 export const MCP_TRANSPORT_CONTRACT: PortContract = {
   port: MCP_TRANSPORT_PORT,
