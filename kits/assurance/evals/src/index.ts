@@ -42,6 +42,7 @@ import {
   type EvalsPort,
   type EvalSuiteKind,
   type EvalSuiteSummary,
+  type EvalTargetRef,
   type EvalVerdict,
   type ImplicitSessionSignalResult,
   type RecordedToolCall,
@@ -68,6 +69,7 @@ import {
 import { SKILLS_CONTRACT, SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  CODE_TRIAL_TARGET_NOT_FOUND,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   isTerminalTaskStatus,
@@ -905,7 +907,7 @@ export const evalsKit: KitDefinition = {
       const scorerResult = await evaluateScorerWithBudget(
         ctx,
         trialCase.id,
-        slot.agentDefId,
+        slot.target ? `${slot.agentDefId ?? ''}:${slot.target.kind}:${slot.target.id}` : slot.agentDefId,
         trialCase.input.prompt,
         outcome.output ?? '',
         slotExpect,
@@ -1619,14 +1621,78 @@ export const evalsKit: KitDefinition = {
             `Trial suite "${suite}" contains evidence checks, which require a bound artifacts provider.`
           );
         }
-        if (options.pairWith === undefined) {
+        if (options.pairWith === undefined && options.pairWithTarget === undefined) {
           const ratioCase = cases.find(
             (c) =>
               c.check.expect?.maxCostRatio !== undefined || c.check.expect?.maxTokenRatio !== undefined
           );
           if (ratioCase) {
             throw new Error(
-              `Trial case "${ratioCase.id}" specifies maxCostRatio/maxTokenRatio, which requires pairWith.`
+              `Trial case "${ratioCase.id}" specifies maxCostRatio/maxTokenRatio, which requires pairWith or pairWithTarget.`
+            );
+          }
+        }
+        /** Validates `ref` and, when its port is bound, that the version exists; returns its logical name. */
+        const verifyTargetExists = async (ref: EvalTargetRef, label: string): Promise<string | undefined> => {
+          if (
+            !ref ||
+            typeof ref !== 'object' ||
+            (ref.kind !== 'agent_def' &&
+              ref.kind !== 'skill' &&
+              ref.kind !== 'rule_table' &&
+              ref.kind !== 'model_route') ||
+            typeof ref.id !== 'string' ||
+            ref.id.trim().length === 0
+          ) {
+            throw new Error(`startTrialRun ${label} must carry a valid target kind and non-empty id.`);
+          }
+          const notFound = (): Error =>
+            codedError(CODE_TRIAL_TARGET_NOT_FOUND, `Trial ${label} ${ref.kind} "${ref.id}" was not found.`);
+          if (ref.kind === 'skill') {
+            const skills = handles.getPort<SkillsPort>(SKILLS_PORT);
+            if (!skills) return undefined;
+            const found = await skills.getSkill(ctx, ref.id);
+            if (!found) throw notFound();
+            return found.name;
+          }
+          if (ref.kind === 'rule_table') {
+            const rules = handles.getPort<RulesPort>(RULES_PORT);
+            if (!rules) return undefined;
+            const found = await rules.getRuleTable(ctx, ref.id);
+            if (!found) throw notFound();
+            return found.name;
+          }
+          if (ref.kind === 'model_route') {
+            const router = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
+            if (!router?.getRouteVersion) return undefined;
+            const found = await router.getRouteVersion(ctx, ref.id);
+            if (!found) throw notFound();
+            return found.name;
+          }
+          return undefined;
+        };
+        const targetName = options.target !== undefined ? await verifyTargetExists(options.target, 'target') : undefined;
+        if (options.pairWithTarget !== undefined) {
+          // A paired baseline must be another version of the very target under trial; agent definitions
+          // pair through `pairWith`, which the agent pin already carries.
+          if (options.target === undefined) {
+            throw new Error('startTrialRun pairWithTarget requires target.');
+          }
+          if (options.pairWithTarget.kind === 'agent_def') {
+            throw new Error('startTrialRun pairWithTarget cannot be an agent_def; pair agent definitions with pairWith.');
+          }
+          if (options.pairWithTarget.kind !== options.target.kind) {
+            throw new Error(
+              `startTrialRun pairWithTarget kind "${options.pairWithTarget.kind}" must match target kind "${options.target.kind}".`
+            );
+          }
+          if (options.pairWithTarget.id === options.target.id) {
+            throw new Error('startTrialRun pairWithTarget must name a different version than target.');
+          }
+          const baselineName = await verifyTargetExists(options.pairWithTarget, 'pairWithTarget');
+          if (targetName !== undefined && baselineName !== undefined && targetName !== baselineName) {
+            throw new Error(
+              `startTrialRun pairWithTarget "${options.pairWithTarget.id}" is a version of "${baselineName}", not of "${targetName}".`
             );
           }
         }
@@ -1650,7 +1716,7 @@ export const evalsKit: KitDefinition = {
         const startedMs = ctx.nowMs();
         const startedAt = ctx.nowIso();
         const deadlineAt = new Date(startedMs + deadlineMs).toISOString();
-        const paired = options.pairWith !== undefined;
+        const paired = options.pairWith !== undefined || options.pairWithTarget !== undefined;
         const slots: TrialSlot[] = [];
         for (const trialCase of cases) {
           for (let attempt = 1; attempt <= repeats; attempt++) {
@@ -1660,6 +1726,7 @@ export const evalsKit: KitDefinition = {
               arm: 'candidate',
               taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'candidate'])}`,
               ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+              ...(options.target !== undefined ? { target: options.target } : {}),
             });
             if (paired) {
               slots.push({
@@ -1667,7 +1734,12 @@ export const evalsKit: KitDefinition = {
                 attempt,
                 arm: 'baseline',
                 taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'baseline'])}`,
-                agentDefId: options.pairWith!,
+                ...(options.pairWith !== undefined
+                  ? { agentDefId: options.pairWith }
+                  : options.agentDefId !== undefined
+                    ? { agentDefId: options.agentDefId }
+                    : {}),
+                ...(options.pairWithTarget !== undefined ? { target: options.pairWithTarget } : {}),
               });
             }
           }
@@ -1694,6 +1766,7 @@ export const evalsKit: KitDefinition = {
               caseId: trialCase.id,
               attempt: slot.attempt,
               ...(paired ? { arm: slot.arm } : {}),
+              ...(slot.target !== undefined ? { target: slot.target } : {}),
             },
           });
         }
@@ -1716,6 +1789,7 @@ export const evalsKit: KitDefinition = {
           budgetScopeId,
           budgetBound: false,
           ...(options.pairWith !== undefined ? { baselineAgentDefId: options.pairWith } : {}),
+          ...(options.pairWithTarget !== undefined ? { baselineTarget: options.pairWithTarget } : {}),
           cases: [],
           passRate: 0,
           passAllRate: 0,
@@ -1782,6 +1856,7 @@ export const evalsKit: KitDefinition = {
                 caseId: trialCase.id,
                 attempt: slot.attempt,
                 ...(paired ? { arm: slot.arm } : {}),
+                ...(slot.target !== undefined ? { target: slot.target } : {}),
               },
             });
           } catch (err) {

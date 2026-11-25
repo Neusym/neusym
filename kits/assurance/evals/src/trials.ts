@@ -7,6 +7,7 @@ import {
   type EvalOutcome,
   type EvalRunReport,
   type EvalRunState,
+  type EvalTargetRef,
   type EvalVerdict,
   type EvidenceFieldCheck,
   type TrialArm,
@@ -138,6 +139,7 @@ export interface TrialSlot {
   readonly arm: TrialArm;
   readonly taskId: string;
   readonly agentDefId?: string;
+  readonly target?: EvalTargetRef;
   result?: EvalAttempt;
 }
 
@@ -391,6 +393,7 @@ export function finalizeTrialRun(
     ...(doc.budgetScopeId !== undefined ? { budgetScopeId: doc.budgetScopeId } : {}),
     budgetBound,
     ...(doc.baselineAgentDefId !== undefined ? { baselineAgentDefId: doc.baselineAgentDefId } : {}),
+    ...(doc.baselineTarget !== undefined ? { baselineTarget: doc.baselineTarget } : {}),
     ...(durationDeltaMs !== undefined ? { durationDeltaMs } : {}),
     ...(durationRatio !== undefined ? { durationRatio } : {}),
     ...(baselinePassRate !== undefined ? { baselinePassRate } : {}),
