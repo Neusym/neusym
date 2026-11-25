@@ -1,0 +1,10 @@
+{
+  "port": "skills@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Versioned skill playbooks with tenant-scoped storage, active pointers, and shadow-mode evaluation overrides.",
+  "capabilities": [
+    "versioned-skills"
+  ]
+}

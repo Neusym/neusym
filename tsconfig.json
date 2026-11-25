@@ -23,6 +23,9 @@
       "path": "./contracts/model-router"
     },
     {
+      "path": "./contracts/skills"
+    },
+    {
       "path": "./contracts/rules"
     },
     {

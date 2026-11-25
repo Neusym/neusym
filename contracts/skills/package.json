@@ -1,0 +1,24 @@
+{
+  "name": "@nsym/contract-skills",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Versioned skill playbooks with tenant-scoped storage and active release pointers.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
+}
