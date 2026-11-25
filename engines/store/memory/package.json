@@ -16,7 +16,7 @@
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-store": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/engine.json",
