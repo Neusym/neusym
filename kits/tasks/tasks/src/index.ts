@@ -25,6 +25,7 @@ import {
   CODE_INVALID_WORKER_ROLE,
   CODE_WORKER_ROLE_NOT_CREATABLE,
   COMPLETION_NEEDS_RECONCILIATION,
+  describeInvalidTaskCriteria,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   MAX_AGENT_DEF_ID_LENGTH,
@@ -224,6 +225,12 @@ export const tasksKit: KitDefinition = {
           throw Object.assign(new Error(`Task outputSchema cannot be enforced: ${issues.join(' ')}`), {
             code: CODE_INVALID_TASK_INPUT,
           });
+        }
+      }
+      if (input.acceptanceCriteria !== undefined) {
+        const invalid = describeInvalidTaskCriteria(input.acceptanceCriteria);
+        if (invalid !== undefined) {
+          throw Object.assign(new Error(`Task ${invalid}`), { code: CODE_INVALID_TASK_INPUT });
         }
       }
       // The prompt reaches the executor as a context item of its own: no context item may pose as it.
@@ -770,6 +777,9 @@ export const tasksKit: KitDefinition = {
           ...(workerRole !== undefined ? { workerRole } : {}),
           ...(procedureInput !== undefined ? { procedureInput } : {}),
           ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
+          ...(input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0
+            ? { acceptanceCriteria: structuredClone(input.acceptanceCriteria) }
+            : {}),
           ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
           // A trial belongs to no person's session, so session summaries never count it.
           ...(ctx.sessionId !== undefined && evalTrial === undefined ? { sessionId: ctx.sessionId } : {}),
@@ -1017,6 +1027,7 @@ export const tasksKit: KitDefinition = {
           output,
           structuredOutput,
           evidenceIds,
+          ...(existing.acceptanceCriteria !== undefined ? { acceptanceCriteria: existing.acceptanceCriteria } : {}),
         };
         const guardRes = await handles.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
         if (guardRes.decision !== 'allow') {

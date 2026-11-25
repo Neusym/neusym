@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@nsym/contract-budget';
 import {
   buildTasksContractCases,
+  CODE_INVALID_TASK_INPUT,
   CODE_WORKER_ROLE_NOT_CREATABLE,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -43,6 +44,64 @@ describe('@nsym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('keeps a task\'s own acceptanceCriteria, refuses invalid ones, and hands them to task.complete guards', async () => {
+    const seen: unknown[] = [];
+    const h = await bootKitInIsolation(tasksKit, {
+      engineDefinitions: engines(),
+      extraKits: [
+        {
+          manifest: {
+            id: 'capture-complete',
+            version: '0.1.0',
+            needs: { minLevel: 'review' },
+            provides: [],
+            requires: [],
+            optional: [],
+            owns: [],
+            collections: [],
+            runs: [],
+            authorityFor: ['task.complete'],
+            contributes: [{ point: 'task.complete', kind: 'guard', stage: 'capture', phase: 'authority' }],
+            events: { publishes: [], listens: [] },
+            configSchema: { type: 'object', additionalProperties: false, properties: {} },
+          },
+          create: () => ({
+            guards: {
+              capture: (_g: unknown, input: unknown) => {
+                seen.push(input);
+                return { decision: 'allow' };
+              },
+            },
+          }),
+        },
+      ],
+    });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const criteria = [{ id: 'tests-pass', description: 'tests pass', requiredEvidenceFields: [{ path: 'passed', equals: true }] }];
+      const task = await tasks.createTask(ctx, { prompt: 'verify', acceptanceCriteria: criteria });
+      assert.deepEqual((await tasks.getTask(ctx, task.id))?.acceptanceCriteria, criteria);
+      for (const bad of [
+        [{ id: 'x' }],
+        [{ id: 'a', description: 'd', requiredEvidenceFields: [{ path: 'no spaces allowed', equals: true }] }],
+        [{ id: 'a', description: 'd', minEvidenceCount: -1 }],
+        [{ id: 'a', description: 'd', evidenceGoalRevisionPath: 'rev' }],
+      ]) {
+        await assert.rejects(
+          () => tasks.createTask(ctx, { prompt: 'bad', acceptanceCriteria: bad as never }),
+          (err: unknown) => (err as { code?: unknown }).code === CODE_INVALID_TASK_INPUT,
+          JSON.stringify(bad)
+        );
+      }
+      tasks.registerExecutor(async (runCtx, t) => (await tasks.completeTask(runCtx, t.id, { output: 'done' })).task);
+      await tasks.runTask(ctx, task.id);
+      assert.deepEqual((seen.at(-1) as { acceptanceCriteria?: unknown }).acceptanceCriteria, criteria);
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('enforces allowedCreateRoles (default none, explicit allow-list, and wildcard)', async () => {
     // Default config denies any workerRole, allows unroled tasks
