@@ -31,6 +31,7 @@ import {
   DEFAULT_EXCLUDE_DIRS,
   DEFAULT_PATCH_IGNORE_DIRS,
   RUNNER_SESSION_ARCHIVE_FORMAT,
+  validateSessionArchive,
   type RunnerExecResult,
   type RunnerMountSpec,
   type RunnerOpenSessionRequest,
@@ -41,7 +42,7 @@ import {
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import type { Clock } from '@nsym/sdk';
-import { diffTrees, readSessionFileNoFollow, scanTree, snapshotTree } from './session-tree.js';
+import { applySessionArchiveToDir, diffTrees, readSessionFileNoFollow, scanTree, snapshotTree } from './session-tree.js';
 
 export const DEFAULT_SESSION_TTL_MS = 3_600_000;
 export const DEFAULT_MAX_SESSION_ARCHIVE_BYTES = 33_554_432;
@@ -468,6 +469,11 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
 
   const openSession = async (request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle> => {
     const rootDir = requireSessionRoot();
+    // An archive applies to a fresh snapshot of its base; an adopted session keeps a tree that has
+    // moved on, so the two cannot be combined (refused before any takeover side effect).
+    if (request.applyArchive !== undefined && request.onTakeover === 'adopt') {
+      throw sourceInvalid('applyArchive needs a fresh session tree and cannot be combined with onTakeover "adopt".');
+    }
     await reapExpiredSessions();
 
     const tenantId = request.tenantId?.trim() ?? '';
@@ -753,6 +759,42 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
             ),
             { code: CODE_SESSION_BASE_CHANGED }
           );
+        }
+        if (request.applyArchive !== undefined) {
+          const archiveToApply = request.applyArchive;
+          try {
+            withCode(CODE_SESSION_SOURCE_INVALID, () => validateSessionArchive(archiveToApply));
+            if (archiveToApply.baseDigestSha256 !== baseDigestSha256) {
+              throw Object.assign(
+                new Error(
+                  `Session base digest changed: archive expects "${archiveToApply.baseDigestSha256}", got "${baseDigestSha256}".`
+                ),
+                { code: CODE_SESSION_BASE_CHANGED }
+              );
+            }
+            withCode(CODE_SESSION_SOURCE_INVALID, () =>
+              applySessionArchiveToDir(paths.workDir, archiveToApply, {
+                expectedBaseDigestSha256: baseDigestSha256,
+                ignoreDirs: new Set(exportIgnoreDirs),
+                relativeMountTargets,
+              })
+            );
+            const postApplyEntries = scanTree(paths.workDir, {
+              ignoreDirs: new Set(exportIgnoreDirs),
+              relativeMountTargets,
+              maxFiles: config.maxSessionFiles,
+            });
+            const postApplyDigest = computeTreeDigest(postApplyEntries);
+            if (postApplyDigest !== archiveToApply.resultDigestSha256) {
+              throw sourceInvalid(
+                `Applied session archive digest mismatch: expected "${archiveToApply.resultDigestSha256}", got "${postApplyDigest}".`
+              );
+            }
+          } catch (err) {
+            // A refused or half-applied archive must not leave a session tree behind.
+            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
+            throw err;
+          }
         }
         const meta: StoredSessionMeta = {
           sessionId,

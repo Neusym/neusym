@@ -22,6 +22,7 @@ import { dirname, join } from 'node:path';
 import {
   assertSafeRelativePath,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
+  CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_UNREPRESENTABLE_ENTRY,
   CODE_SESSION_UNSAFE_SYMLINK,
   computeTreeDigest,
@@ -546,6 +547,8 @@ export interface ApplySessionArchiveOptions {
    */
   readonly symlinks?: 'reject-escaping' | 'preserve';
   readonly ignoreDirs?: ReadonlySet<string>;
+  readonly relativeMountTargets?: ReadonlySet<string>;
+  readonly expectedBaseDigestSha256?: string;
 }
 
 /**
@@ -565,8 +568,20 @@ export function applySessionArchiveToDir(
   options: ApplySessionArchiveOptions = {}
 ): { readonly resultDigestSha256: string; readonly entries: readonly RunnerTreeEntry[] } {
   validateSessionArchive(archive);
+  if (
+    options.expectedBaseDigestSha256 !== undefined &&
+    archive.baseDigestSha256 !== options.expectedBaseDigestSha256
+  ) {
+    throw Object.assign(
+      new Error(
+        `Archive base digest mismatch: expected "${options.expectedBaseDigestSha256}", archive has "${archive.baseDigestSha256}".`
+      ),
+      { code: CODE_SESSION_BASE_CHANGED }
+    );
+  }
   const symlinkPolicy = options.symlinks ?? 'reject-escaping';
   const ignoreDirs = options.ignoreDirs ?? new Set<string>(DEFAULT_PATCH_IGNORE_DIRS);
+  const relativeMountTargets = options.relativeMountTargets ?? new Set<string>();
   // Parents sort before their children, so a directory is made before anything goes into it.
   const entries = [...archive.entries].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   const byPath = new Map<string, RunnerArchiveEntry>(entries.map((e) => [e.path, e]));
@@ -711,7 +726,7 @@ export function applySessionArchiveToDir(
     }
   }
 
-  const finalEntries = scanTree(dir, { ignoreDirs });
+  const finalEntries = scanTree(dir, { ignoreDirs, relativeMountTargets });
   const resultDigestSha256 = computeTreeDigest(finalEntries);
   if (resultDigestSha256 !== archive.resultDigestSha256) {
     throw new Error(
