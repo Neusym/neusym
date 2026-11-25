@@ -376,6 +376,18 @@
     },
     {
       "path": "../kits/runtime/procedure-executor"
+    },
+    {
+      "path": "../contracts/mcp-transport"
+    },
+    {
+      "path": "../engines/mcp-transport/scripted"
+    },
+    {
+      "path": "../kits/tools/mcp-bridge"
+    },
+    {
+      "path": "../apps/server"
     }
   ],
   "include": [
