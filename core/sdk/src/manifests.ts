@@ -176,6 +176,20 @@ export interface DomainSeedsManifest {
   readonly defectDefinitions?: readonly Readonly<Record<string, unknown>>[];
   readonly policyRuleFiles?: readonly string[];
   readonly policyRules?: readonly Readonly<Record<string, unknown>>[];
+  readonly versionedSkillFiles?: readonly string[];
+  readonly versionedSkills?: readonly Readonly<Record<string, unknown>>[];
+  readonly versionedRuleTableFiles?: readonly string[];
+  readonly versionedRuleTables?: readonly Readonly<Record<string, unknown>>[];
+  readonly versionedModelRouteFiles?: readonly string[];
+  readonly versionedModelRoutes?: readonly Readonly<Record<string, unknown>>[];
+  readonly budgetScopeFiles?: readonly string[];
+  readonly budgetScopes?: readonly Readonly<Record<string, unknown>>[];
+  readonly standingSealFiles?: readonly string[];
+  readonly standingSeals?: readonly Readonly<Record<string, unknown>>[];
+  readonly grantFiles?: readonly string[];
+  readonly grants?: readonly Readonly<Record<string, unknown>>[];
+  readonly actorScopeFiles?: readonly string[];
+  readonly actorScopes?: readonly Readonly<Record<string, unknown>>[];
 }
 
 export interface DomainConfigManifest {
