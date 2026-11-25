@@ -81,6 +81,39 @@ export interface ModelRouteFallbackPayload {
   readonly policyHash?: string;
 }
 
+export interface ModelRouteVersionRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly version: number;
+  readonly rule: ModelRouteRule;
+  readonly specHash: string;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export interface RegisterRouteVersionInput {
+  readonly name: string;
+  readonly candidates: readonly string[];
+  readonly maxInputUsdPerMillion?: number;
+  readonly maxOutputUsdPerMillion?: number;
+  readonly requireTools?: boolean;
+  readonly requireJsonSchema?: boolean;
+}
+
+export interface ActivateRouteVersionInput {
+  readonly routeVersionId: string;
+  readonly releaseId?: string;
+}
+
+export interface ActiveRoutePointer {
+  readonly name: string;
+  readonly routeVersionId: string;
+  readonly version: number;
+  readonly releaseId?: string;
+  readonly activatedAt: string;
+  readonly activatedBy?: string;
+}
+
 export interface ModelRouterPort {
   setRoute(ctx: RuntimeContext, rule: ModelRouteRule): Promise<ModelRouteRule>;
   getRoute(ctx: RuntimeContext, routeId: string): Promise<ModelRouteRule | undefined>;
@@ -88,6 +121,16 @@ export interface ModelRouterPort {
   selectRoute(ctx: RuntimeContext, input?: RouteSelectInput): Promise<ModelRouteDecision>;
   recordOutcome(ctx: RuntimeContext, outcome: ModelRouteOutcomeInput): Promise<ModelHealthRecord>;
   getHealth(ctx: RuntimeContext, modelId: string): Promise<ModelHealthRecord | undefined>;
+  registerRouteVersion?(ctx: RuntimeContext, input: RegisterRouteVersionInput): Promise<ModelRouteVersionRecord>;
+  getRouteVersion?(ctx: RuntimeContext, routeVersionId: string): Promise<ModelRouteVersionRecord | undefined>;
+  listRouteVersions?(ctx: RuntimeContext, name?: string): Promise<readonly ModelRouteVersionRecord[]>;
+  setActiveRouteVersion?(ctx: RuntimeContext, input: ActivateRouteVersionInput): Promise<ActiveRoutePointer>;
+  getActiveRouteVersion?(ctx: RuntimeContext, name: string): Promise<ActiveRoutePointer | undefined>;
+  /**
+   * Binds an inactive candidate route version for shadow-mode evaluation under `ctx.traceId`
+   * without mutating the live route. Pass `undefined` to clear. Ignored in live mode.
+   */
+  setShadowRouteOverride?(ctx: RuntimeContext, routeVersionId: string | undefined): Promise<void>;
 }
 
 export interface ModelRouterContractFixture {
