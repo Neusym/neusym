@@ -14,7 +14,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { before, describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
-import { buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
+import { assertSafeDockerNetwork, buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
 import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
@@ -375,6 +375,18 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     }).exec({ command: 'node', files: { 'kept.txt': 'x'.repeat(64) }, extractPatch: true });
     assert.deepEqual(unchanged.patches, []);
     assert.equal(unchanged.patchesTruncated, undefined);
+  });
+
+  it('joins none, bridge, or a user-defined network by name, and refuses host and container networks', () => {
+    const base = { workDir: '/tmp/ws', image: 'node:22-alpine', command: 'node', args: [] as string[] };
+    for (const network of ['none', 'bridge', 'nsym-egress', 'agents_internal.1']) {
+      const args = buildDockerRunArgs({ ...base, network });
+      assert.equal(args[args.indexOf('--network') + 1], network);
+    }
+    for (const network of ['host', 'default', 'container:abc123', '--privileged', '', 'a b']) {
+      assert.throws(() => buildDockerRunArgs({ ...base, network }), /is not allowed/, network);
+      assert.throws(() => assertSafeDockerNetwork(network), /is not allowed/, network);
+    }
   });
 
   it('passes env values to the docker CLI through its environment, and only the names as arguments', async () => {

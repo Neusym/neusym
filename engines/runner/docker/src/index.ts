@@ -119,7 +119,8 @@ export type DockerExecFn = (
 ) => Promise<DockerSpawnResult>;
 
 export interface DockerRunnerOptions {
-  network?: 'none' | 'bridge';
+  /** `none`, `bridge`, or a user-defined network's name (see `assertSafeDockerNetwork`). */
+  network?: string;
   runtime?: string;
   defaultImage?: string;
   allowedImages?: readonly string[];
@@ -229,9 +230,24 @@ function resolveAllowedHostDir(
  * Builds hardened `docker run` CLI arguments enforcing offline isolation, dropped capabilities,
  * read-only rootfs, no-new-privileges, bounded tmpfs/memory/CPU/PIDs, explicit env, and validated mounts.
  */
+const DOCKER_NETWORK_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$/;
+
+/**
+ * The network a session container may join: `none`, Docker's `bridge` (open egress), or a network the
+ * operator created by name, typically `--internal` with an allowlisting proxy as its only way out.
+ * `host` (the host's own network stack) and `container:<id>` (another container's) are refused.
+ */
+export function assertSafeDockerNetwork(network: string): string {
+  if (network === 'none' || network === 'bridge') return network;
+  if (network === 'host' || network === 'default' || !DOCKER_NETWORK_RE.test(network)) {
+    throw new Error(`runner-docker network "${network}" is not allowed: use "none", "bridge", or a user-defined network name.`);
+  }
+  return network;
+}
+
 export function buildDockerRunArgs(params: {
   workDir: string;
-  network: 'none' | 'bridge';
+  network: string;
   runtime?: string;
   containerName?: string;
   image: string;
@@ -280,7 +296,7 @@ export function buildDockerRunArgs(params: {
     '--init',
     ...(params.containerName ? ['--name', params.containerName] : []),
     '--network',
-    params.network,
+    assertSafeDockerNetwork(params.network),
     '--cap-drop=ALL',
     '--security-opt=no-new-privileges',
     '--read-only',
@@ -1063,7 +1079,7 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
         ? (env.runtime.onSessionClosed as RelaySocketCleanupFn)
         : undefined;
     return createDockerRunnerEngine({
-      network: config.network as 'none' | 'bridge',
+      network: assertSafeDockerNetwork(typeof config.network === 'string' ? config.network : 'none'),
       ...(typeof config.runtime === 'string' ? { runtime: config.runtime } : {}),
       ...(typeof config.defaultImage === 'string' ? { defaultImage: config.defaultImage } : {}),
       ...(Array.isArray(config.allowedImages) ? { allowedImages: config.allowedImages as readonly string[] } : {}),

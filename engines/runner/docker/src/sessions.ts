@@ -256,6 +256,14 @@ function resolveAllowedRelaySocket(
   ) {
     deny(`Invalid relaySocketPath "${String(socketPath)}".`);
   }
+  // sun_path holds 104 bytes on macOS and 108 on Linux, terminating NUL included: a longer path is
+  // cut short without an error where the socket is bound or reached, so refuse it here instead.
+  const maxSocketPathBytes = process.platform === 'darwin' ? 103 : 107;
+  if (Buffer.byteLength(socketPath, 'utf8') > maxSocketPathBytes) {
+    deny(
+      `Relay socket path "${socketPath}" is ${Buffer.byteLength(socketPath, 'utf8')} bytes; Unix socket paths may be at most ${maxSocketPathBytes} bytes here. Use a shorter directory.`
+    );
+  }
   if (!(allowedRelayDirs ?? []).some((d) => typeof d === 'string' && d.trim().length > 0)) {
     deny('Relay sockets are disabled: configure allowedRelaySocketDirs to permit relaySocketPath.');
   }

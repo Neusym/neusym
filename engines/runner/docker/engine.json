@@ -15,11 +15,9 @@
     "properties": {
       "network": {
         "type": "string",
-        "enum": [
-          "none",
-          "bridge"
-        ],
-        "default": "none"
+        "pattern": "^(none|bridge|[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})$",
+        "default": "none",
+        "description": "\"none\" (no network), \"bridge\" (Docker's default network, open egress), or the name of a user-defined network the operator created, such as an --internal network whose only way out is an allowlisting proxy. \"host\" and \"container:...\" are refused."
       },
       "runtime": {
         "type": "string",

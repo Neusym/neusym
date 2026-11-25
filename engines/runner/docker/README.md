@@ -20,7 +20,7 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `network` | `"none"` \| `"bridge"` | `"none"` | No | — |
+| `network` | `string` | `"none"` | No | `"none"`, `"bridge"` (open egress), or a user-defined network by name, such as an `--internal` network whose only way out is an allowlisting proxy. `"host"` and `"container:..."` are refused. |
 | `runtime` | `string` | — | No | *(minLength: 1)* |
 | `defaultImage` | `string` | `"node:22-alpine"` | No | *(minLength: 1)* |
 | `allowedImages` | `string[]` | — | No | — |
