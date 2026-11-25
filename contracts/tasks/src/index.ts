@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
-import type {
-  CaptureLevel,
-  ExecutionMode,
-  ContextItem,
-  EventContract,
-  ExtensionPointContract,
-  JsonSchema,
-  PortContract,
-  RuntimeContext,
+import {
+  EVIDENCE_FIELD_PATH_RE,
+  type CaptureLevel,
+  type EvidenceFieldCheck,
+  type ExecutionMode,
+  type ContextItem,
+  type EventContract,
+  type ExtensionPointContract,
+  type JsonSchema,
+  type PortContract,
+  type RuntimeContext,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -76,6 +78,77 @@ export const TASK_CREATE_REFUSAL_CODES: readonly string[] = Object.freeze([
   CODE_INVALID_PROCEDURE_INPUT,
   CODE_INVALID_TASK_INPUT,
 ]);
+
+/**
+ * A check this one task's completion must pass, on top of its goal's acceptance criteria (the
+ * `task.complete` guards, such as the completion-gate kit, evaluate both). It lets tasks of one goal
+ * differ: a plan's verification step can require trusted evidence its build step does not have.
+ * The fields mean what they mean on a goal criterion.
+ */
+export interface TaskAcceptanceCriterion {
+  readonly id: string;
+  readonly description: string;
+  readonly requiredEvidenceKinds?: readonly string[];
+  readonly minEvidenceCount?: number;
+  /** Every check must hold in one trusted (`trusted: true`) JSON evidence artifact of the task. */
+  readonly requiredEvidenceFields?: readonly EvidenceFieldCheck[];
+}
+
+const MAX_TASK_CRITERIA = 16;
+const MAX_TASK_EVIDENCE_FIELD_CHECKS = 16;
+
+/**
+ * Why `criteria` is not a valid `acceptanceCriteria` list, or `undefined` when it is. `createTask`
+ * refuses an invalid list with `CODE_INVALID_TASK_INPUT`; producers (the planner) check theirs first.
+ */
+export function describeInvalidTaskCriteria(criteria: unknown): string | undefined {
+  if (!Array.isArray(criteria)) return 'acceptanceCriteria must be an array.';
+  if (criteria.length > MAX_TASK_CRITERIA) return `acceptanceCriteria cannot have more than ${MAX_TASK_CRITERIA} entries.`;
+  const seen = new Set<string>();
+  for (const c of criteria as unknown[]) {
+    if (c === null || typeof c !== 'object' || Array.isArray(c)) return 'acceptanceCriteria entries must be objects.';
+    const crit = c as Record<string, unknown>;
+    if (typeof crit.id !== 'string' || crit.id.trim().length === 0 || seen.has(crit.id)) {
+      return `acceptanceCriteria must have unique non-empty ids (invalid: "${String(crit.id)}").`;
+    }
+    seen.add(crit.id);
+    if (typeof crit.description !== 'string') return `Criterion "${crit.id}" needs a description string.`;
+    for (const key of Object.keys(crit)) {
+      if (!['id', 'description', 'requiredEvidenceKinds', 'minEvidenceCount', 'requiredEvidenceFields'].includes(key)) {
+        return `Criterion "${crit.id}" has unknown field "${key}".`;
+      }
+    }
+    if (
+      crit.requiredEvidenceKinds !== undefined &&
+      (!Array.isArray(crit.requiredEvidenceKinds) || crit.requiredEvidenceKinds.some((k) => typeof k !== 'string' || k.length === 0))
+    ) {
+      return `Criterion "${crit.id}" requiredEvidenceKinds must be an array of non-empty strings.`;
+    }
+    if (crit.minEvidenceCount !== undefined && (!Number.isInteger(crit.minEvidenceCount) || (crit.minEvidenceCount as number) < 0)) {
+      return `Criterion "${crit.id}" minEvidenceCount must be a non-negative integer.`;
+    }
+    if (crit.requiredEvidenceFields !== undefined) {
+      const checks = crit.requiredEvidenceFields;
+      if (!Array.isArray(checks) || checks.length > MAX_TASK_EVIDENCE_FIELD_CHECKS) {
+        return `Criterion "${crit.id}" requiredEvidenceFields must be an array of at most ${MAX_TASK_EVIDENCE_FIELD_CHECKS} checks.`;
+      }
+      for (const check of checks as unknown[]) {
+        const ch = check as Record<string, unknown> | null;
+        if (ch === null || typeof ch !== 'object' || Array.isArray(ch)) {
+          return `Criterion "${crit.id}" requiredEvidenceFields entries must be objects.`;
+        }
+        if (typeof ch.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(ch.path)) {
+          return `Criterion "${crit.id}" has invalid evidence field path "${String(ch.path)}" (must match ${EVIDENCE_FIELD_PATH_RE}).`;
+        }
+        const eq = ch.equals;
+        if (!(typeof eq === 'string' || typeof eq === 'boolean' || (typeof eq === 'number' && Number.isFinite(eq)))) {
+          return `Criterion "${crit.id}" check "${ch.path}" equals must be a string, boolean, or finite number.`;
+        }
+      }
+    }
+  }
+  return undefined;
+}
 
 /** True when `err` is a `createTask` input refusal (see `TASK_CREATE_REFUSAL_CODES`). */
 export function isTaskCreateRefusal(err: unknown): err is Error & { readonly code: string } {
@@ -268,6 +341,8 @@ export interface TaskRecord {
    * match. When set, `completeTask` refuses a completion without matching `structuredOutput`.
    */
   outputSchema?: JsonSchema;
+  /** Checks this task's completion must pass besides its goal's (see `TaskAcceptanceCriterion`). */
+  acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   /** Evidence the completion cited (tool call ids of observations in the run). */
   evidenceIds?: readonly string[];
   /**
@@ -323,6 +398,8 @@ export interface CreateTaskInput {
   procedureInput?: Readonly<Record<string, unknown>>;
   /** See `TaskRecord.outputSchema`. A schema using keywords that cannot be enforced is refused. */
   outputSchema?: JsonSchema;
+  /** See `TaskRecord.acceptanceCriteria`. An invalid list is refused (`CODE_INVALID_TASK_INPUT`). */
+  acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   /** Optional live sandbox evaluation trial marker (immutable once set). */
   evalTrial?: EvalTrialRef;
 }
@@ -366,6 +443,8 @@ export interface TaskCompleteInput {
   readonly output?: string;
   readonly structuredOutput?: unknown;
   readonly evidenceIds: readonly string[];
+  /** The task's own acceptance criteria, checked besides its goal's. */
+  readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
 }
 
 export interface TaskChangedPayload {
