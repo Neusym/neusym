@@ -1,0 +1,29 @@
+# @nsym/contract-executor
+
+The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).
+
+## Contract Overview
+
+| Field | Value |
+|---|---|
+| **Package** | `@nsym/contract-executor@0.1.0` |
+| **Port** | `executor@1` |
+| **Kind** | `kit` |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Composition Rules** | — |
+| **Capabilities** | — |
+| **Contract Suite** | Yes (`build*ContractCases`) |
+| **Host-Only Members** | `subscribeStream` |
+
+## Owned Extension Points
+
+| Point | Phases | Requires Authority | Description |
+|---|---|---|---|
+| `context.build` | `collect`: `goal` → `plan` → `skills` → `knowledge`<br>`filter`: `redact` → `isolate` → `taint` | No | Collects and filters context items before model input. |
+| `harness.step` | `guard`: `budget` → `compat` → `plan` | No | Guards checked before each model step in the execution loop. |
+
+## Owned Events
+
+| Event Type | Publisher | Description |
+|---|---|---|
+| `model.called` | Kit provider | Emitted after each model proposal call, successful or failed, with token, cost, latency, finish reason and run manifest. |
