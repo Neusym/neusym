@@ -184,6 +184,12 @@ export interface StartTrialRunOptions {
   readonly target?: EvalTargetRef;
   /** Optional baseline agent definition id run interleaved case-by-case under the same budget cap. */
   readonly pairWith?: string;
+  /**
+   * Optional baseline version of the same non-agent target, run interleaved case-by-case under the same
+   * budget cap. Requires `target` of the same kind (`skill`, `rule_table` or `model_route`) and logical
+   * name, with a different id; use `pairWith` to pair agent definitions.
+   */
+  readonly pairWithTarget?: EvalTargetRef;
   /** Mandatory budget scope limits for `eval:<evalRunId>` (`maxCostUsd` is required). */
   readonly limits: {
     readonly maxCostUsd: number;
@@ -387,6 +393,8 @@ export interface EvalRunReport {
   /** True when at least one trial attempt was halted by its budget scope limits. */
   budgetBound?: boolean;
   baselineAgentDefId?: string;
+  /** Baseline non-agent target version of a run paired with `pairWithTarget`. */
+  baselineTarget?: EvalTargetRef;
   /** Candidate minus baseline mean duration in ms across paired trial runs. */
   durationDeltaMs?: number;
   /** Candidate / baseline mean duration ratio across paired trial runs (when baseline > 0). */
