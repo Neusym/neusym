@@ -1,0 +1,53 @@
+# @nsym/kit-delegation
+
+Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out batches, `all`/`any` barriers, shared parent budget scope inheritance, named-arbiter disputes with optional scheduler timeouts, and `delegation.*` wait/resume tools.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `delegation` |
+| **Package** | `@nsym/kit-delegation@0.1.0` |
+| **Section** | `collaboration` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | `delegation@1` |
+| **Requires Ports** | `tasks@1`, `budget@1` |
+| **Optional Ports** | `tools@1`, `scheduler@1` |
+
+## Extension Points
+
+- **Runs:** `delegation.spawn`
+
+## Events
+
+- **Publishes:** `signal.resolved`
+- **Listens:** `task.changed`, `signal.resolved`
+
+## Owned State & Collections
+
+- **Owns:** `delegation_record`, `delegation_dispute`, `delegation_batch`, `delegation_barrier`
+
+| Collection | Indexes |
+|---|---|
+| `delegation_records` | `by_parent` (`parentTaskId`), `by_child` (`childTaskId`) |
+| `delegation_disputes` | `by_task` (`taskId`), `by_status` (`status`) |
+| `delegation_batches` | `by_parent` (`parentTaskId`) |
+| `delegation_barriers` | `by_parent` (`parentTaskId`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `maxDepth` | `integer` | `2` | No | *(min: 0)* |
+| `defaultArbiterId` | `string` | — | No | *(minLength: 1)* |
+| `maxBatchSize` | `integer` | `8` | No | *(min: 1, max: 32)* |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-delegation@0.1.0"
+```
