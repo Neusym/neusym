@@ -12,6 +12,18 @@
       "path": "../../../contracts/mcp-transport"
     },
     {
+      "path": "../../../contracts/approvals"
+    },
+    {
+      "path": "../../../contracts/executor"
+    },
+    {
+      "path": "../../../contracts/grants"
+    },
+    {
+      "path": "../../../contracts/operations"
+    },
+    {
       "path": "../../../contracts/tools"
     },
     {
@@ -25,6 +37,18 @@
     },
     {
       "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../permissions/action-gate"
+    },
+    {
+      "path": "../../permissions/approvals"
+    },
+    {
+      "path": "../../permissions/injection-guard"
+    },
+    {
+      "path": "../../runtime/operation-journal"
     },
     {
       "path": "../tool-gateway"

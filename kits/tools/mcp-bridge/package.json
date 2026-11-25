@@ -17,10 +17,18 @@
     "@nsym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
+    "@nsym/contract-approvals": "^0.1.0",
+    "@nsym/contract-executor": "^0.1.0",
+    "@nsym/contract-grants": "^0.1.0",
+    "@nsym/contract-operations": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/engine-bus-inproc": "^0.1.0",
     "@nsym/engine-mcp-transport-scripted": "^0.1.0",
     "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/kit-action-gate": "^0.1.0",
+    "@nsym/kit-approvals": "^0.1.0",
+    "@nsym/kit-injection-guard": "^0.1.0",
+    "@nsym/kit-operation-journal": "^0.1.0",
     "@nsym/kit-tool-gateway": "^0.1.0",
     "@nsym/testkit": "^0.1.0"
   },

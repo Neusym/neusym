@@ -118,6 +118,83 @@
               "type": "integer",
               "minimum": 100,
               "maximum": 300000
+            },
+            "isErrorOutcome": {
+              "description": "How remote isError: true responses are classified for write journaling: \"unknown\" (default, parks for reconciliation) or \"rejected\" (definitive pre-mutation rejection).",
+              "type": "string",
+              "enum": [
+                "rejected",
+                "unknown"
+              ]
+            },
+            "parallelSafe": {
+              "description": "Opt-in concurrent execution marker; allowed only when effect is \"read\".",
+              "type": "boolean"
+            },
+            "idempotentByOpKey": {
+              "description": "Marks an \"execute\" or \"commit\" tool as remotely idempotent by opKey; requires opKeyArgName so the remote server receives the opKey.",
+              "type": "boolean"
+            },
+            "opKeyArgName": {
+              "description": "Remote MCP argument name into which env.opKey is injected for \"execute\" or \"commit\" calls (required with idempotentByOpKey).",
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "declassifies": {
+              "description": "Structured taint declassification policy for \"read\" tools (requires tool-gateway declassificationAllowlist).",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "outputSchema"
+              ],
+              "properties": {
+                "outputSchema": {
+                  "type": "object",
+                  "additionalProperties": true
+                },
+                "parseTextJson": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "targetStateReader": {
+              "description": "Live target-state reader MCP tool bound to \"commit\" approvals for state-hash verification.",
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "remoteName",
+                "schemaSha256"
+              ],
+              "properties": {
+                "server": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "remoteName": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                },
+                "schemaSha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "argMap": {
+                  "description": "Maps each remote reader parameter name to a commit argument key or dotted path.",
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "timeoutMs": {
+                  "type": "integer",
+                  "minimum": 100,
+                  "maximum": 300000
+                }
+              }
             }
           }
         }

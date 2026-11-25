@@ -24,6 +24,20 @@ Schema-pinned Model Context Protocol (MCP) tool bridge connecting operator-decla
 | `schemaPinCacheMs` | `integer` | `0` | No | How long in milliseconds a verified remote schema hash is cached per (tenant, server, tool). 0 (default) re-verifies before every call. *(min: 0, max: 3600000)* |
 | `tools` | `object[]` | `[]` | No | Pinned remote MCP tools registered onto tools@1 with operator-authored Neusym input schemas and remote schema SHA-256 hashes. |
 
+### Per-tool options (`tools[]`)
+
+| Field | Allowed effects | Behaviour |
+|---|---|---|
+| `isErrorOutcome` | `execute`, `commit` | How a remote `isError: true` is journaled: `"unknown"` (default) parks the operation for reconciliation (`UNKNOWN`); `"rejected"` marks it `REJECTED` (use only when the remote sets `isError` solely on definitive pre-mutation refusals). |
+| `parallelSafe` | `read` | Lets the gateway run the tool concurrently. |
+| `idempotentByOpKey` + `opKeyArgName` | `execute`, `commit` | Declares the remote idempotent by opKey; `opKeyArgName` is required and names the remote argument that receives `env.opKey`, so a retried write carries its key. |
+| `declassifies` | `read` | `{ outputSchema, parseTextJson? }`: the bridge returns the extracted JSON object so `tool-gateway` validates it (and its `declassificationAllowlist`) before `injection-guard` treats it as declassified. |
+| `targetStateReader` | `commit` | `{ server?, remoteName, schemaSha256, argMap?, timeoutMs? }`: a schema-pinned remote read the gateway hashes so a `commit` approval is bound to live target state (`APPROVAL_TARGET_STATE_CHANGED` on drift; a failing reader fails closed with `TARGET_STATE_UNREADABLE`). |
+
+### Remote errors
+
+A remote result with `isError: true` never resolves as success: the bridge throws `MCP_TOOL_ERROR` (with a bounded text summary, `retryable: false`, never `not_started`), so `operation-journal` records `UNKNOWN` or `REJECTED`, never `CONFIRMED`. Transport failures stay retryable; schema drift (`MCP_SCHEMA_DRIFT`) is refused before the call is sent.
+
 ## Workspace Wiring
 
 ```yaml

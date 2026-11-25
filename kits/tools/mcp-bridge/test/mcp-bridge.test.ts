@@ -1,10 +1,22 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import {
+  CONTEXT_KIND_TOOL_OUTPUT,
+  POINT_CONTEXT_BUILD,
+  toolContextSource,
+  type ContextBuildInput,
+} from '@nsym/contract-executor';
+import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import {
   CODE_MCP_SCHEMA_DRIFT,
+  CODE_MCP_TOOL_ERROR,
   computeMcpSchemaSha256,
+  type McpCallToolRequest,
 } from '@nsym/contract-mcp-transport';
+import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
 import {
+  CODE_DECLASSIFICATION_SCHEMA_FAILED,
   isActionNotStarted,
   POINT_ACTION_EXECUTE,
   TOOLS_POINTS,
@@ -14,10 +26,34 @@ import {
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import scriptedMcpTransportEngine from '@nsym/engine-mcp-transport-scripted';
 import memoryStoreEngine from '@nsym/engine-store-memory';
+import actionGateKit from '@nsym/kit-action-gate';
+import approvalsKit from '@nsym/kit-approvals';
+import injectionGuardKit from '@nsym/kit-injection-guard';
+import operationJournalKit from '@nsym/kit-operation-journal';
 import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type ContextItem, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
 import { createBaseplateHarness } from '@nsym/testkit';
-import mcpBridgeKit from '../src/index.js';
+import mcpBridgeKit, { CODE_MCP_DECLASSIFY_EXTRACT_FAILED } from '../src/index.js';
+
+const taskCompleteStubKit: KitDefinition = {
+  manifest: {
+    id: 'stub-task-complete',
+    version: '0.1.0',
+    needs: { minLevel: 'execute' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: ['task.complete'],
+    authorityFor: ['task.complete'],
+    contributes: [{ point: 'task.complete', kind: 'guard', stage: 'allow', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  // operation-journal already declares the task.complete point (TASKS_POINTS); this stub only claims its authority.
+  create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
+};
 
 describe('@nsym/kit-mcp-bridge', () => {
   it('verifies pinned schemaSha256 once, executes remote tool, wraps { content, isError } as untrusted, and enforces level ceiling', async () => {
@@ -291,5 +327,531 @@ describe('@nsym/kit-mcp-bridge', () => {
     } finally {
       await h.stop();
     }
+  });
+
+  it('fails closed on isError: true with MCP_TOOL_ERROR and records UNKNOWN (default) or REJECTED in operation-journal instead of CONFIRMED', async () => {
+    const schema = {
+      type: 'object',
+      required: ['itemId'],
+      properties: { itemId: { type: 'string' } },
+    };
+    const pinnedHash = computeMcpSchemaSha256(schema);
+    const observedCalls: Array<{ name: string; args: Readonly<Record<string, unknown>> }> = [];
+
+    const h = await createBaseplateHarness({
+      level: 'execute',
+      levelRules: [],
+      kits: [toolGatewayKit, actionGateKit, operationJournalKit, taskCompleteStubKit, mcpBridgeKit],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['mcp-transport', scriptedMcpTransportEngine],
+      ]),
+      runtimeOverrides: {
+        'mcp-transport': {
+          servers: {
+            svc: {
+              tools: [
+                { name: 'mut_ambiguous', inputSchema: schema },
+                { name: 'mut_precheck', inputSchema: schema },
+              ],
+              call: async (req: { name: string; args: Readonly<Record<string, unknown>> }) => {
+                observedCalls.push({ name: req.name, args: req.args });
+                return {
+                  content: [{ type: 'text', text: `remote failure for ${req.name}` }],
+                  isError: true,
+                };
+              },
+            },
+          },
+        },
+      },
+      kitConfigs: {
+        'action-gate': { standingSealMode: 'enforce' },
+        'mcp-bridge': {
+          tools: [
+            {
+              server: 'svc',
+              remoteName: 'mut_ambiguous',
+              name: 'mcp.svc.ambiguous',
+              effect: 'execute',
+              inputSchema: {
+                type: 'object',
+                required: ['itemId'],
+                properties: { itemId: { type: 'string' } },
+              },
+              schemaSha256: pinnedHash,
+              idempotentByOpKey: true,
+              opKeyArgName: 'idempotencyKey',
+            },
+            {
+              server: 'svc',
+              remoteName: 'mut_precheck',
+              name: 'mcp.svc.precheck',
+              effect: 'execute',
+              inputSchema: {
+                type: 'object',
+                required: ['itemId'],
+                properties: { itemId: { type: 'string' } },
+              },
+              schemaSha256: pinnedHash,
+              isErrorOutcome: 'rejected',
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op1' });
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ops = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+
+      await grants.issueStandingSeal(ctx, {
+        id: 'seal-mcp-exec',
+        workKind: 'mcp-ops',
+        policyVersion: 'v1',
+        tools: ['mcp.svc.ambiguous', 'mcp.svc.precheck'],
+        effects: ['execute'],
+      });
+
+      const callerArgs = { itemId: '42' };
+      const amb = await tools.invoke(ctx, {
+        toolName: 'mcp.svc.ambiguous',
+        args: callerArgs,
+        opKey: 'op-amb-1',
+      });
+      assert.equal(amb.status, 'error', JSON.stringify(amb));
+      assert.equal(amb.code, CODE_MCP_TOOL_ERROR);
+      assert.match(amb.reason ?? '', /remote failure for mut_ambiguous/);
+      assert.deepEqual(callerArgs, { itemId: '42' }, 'caller args must not be mutated');
+      assert.deepEqual(observedCalls[0], {
+        name: 'mut_ambiguous',
+        args: { itemId: '42', idempotencyKey: 'op-amb-1' },
+      });
+
+      const ambOp = await ops.getByOpKey(ctx, 'op-amb-1');
+      assert.ok(ambOp);
+      assert.equal(ambOp.status, 'UNKNOWN', 'default isError: true write enters UNKNOWN, never CONFIRMED');
+      assert.equal(ambOp.errorCode, CODE_MCP_TOOL_ERROR);
+
+      const rej = await tools.invoke(ctx, {
+        toolName: 'mcp.svc.precheck',
+        args: { itemId: '99' },
+        opKey: 'op-rej-1',
+      });
+      assert.equal(rej.status, 'error');
+      assert.equal(rej.code, CODE_MCP_TOOL_ERROR);
+
+      const rejOp = await ops.getByOpKey(ctx, 'op-rej-1');
+      assert.ok(rejOp);
+      assert.equal(rejOp.status, 'REJECTED', 'isErrorOutcome: "rejected" transitions operation to REJECTED');
+      assert.equal(rejOp.errorCode, CODE_MCP_TOOL_ERROR);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('binds commit approvals to live targetStateReader state and enforces MCP_SCHEMA_DRIFT on reader tools', async () => {
+    const commitSchema = {
+      type: 'object',
+      required: ['changeId'],
+      properties: { changeId: { type: 'string' } },
+    };
+    const readerSchema = {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    };
+    let currentHeadRev = 'rev-1';
+    let currentReaderSchema: Record<string, unknown> = readerSchema;
+    const readerCalls: Array<Readonly<Record<string, unknown>>> = [];
+    let commitExecuted = 0;
+    let readerFails = false;
+    let commitFails = false;
+
+    const dynamicTransport: EngineDefinition = {
+      ...scriptedMcpTransportEngine,
+      create() {
+        return {
+          async listTools() {
+            return [
+              {
+                name: 'apply_change',
+                inputSchema: structuredClone(commitSchema),
+                schemaSha256: computeMcpSchemaSha256(commitSchema),
+              },
+              {
+                name: 'get_change_state',
+                inputSchema: structuredClone(currentReaderSchema),
+                schemaSha256: computeMcpSchemaSha256(currentReaderSchema),
+              },
+            ];
+          },
+          async callTool(req: McpCallToolRequest) {
+            if (req.name === 'get_change_state') {
+              readerCalls.push(req.args);
+              if (readerFails) return { content: [{ type: 'text', text: 'state backend unavailable' }], isError: true };
+              return {
+                content: [{ type: 'text', text: JSON.stringify({ id: req.args.id, headRev: currentHeadRev }) }],
+                isError: false,
+              };
+            }
+            commitExecuted++;
+            if (commitFails) return { content: [{ type: 'text', text: 'apply timed out upstream' }], isError: true };
+            return {
+              content: [{ type: 'text', text: JSON.stringify({ applied: true, headRev: currentHeadRev }) }],
+              isError: false,
+            };
+          },
+        };
+      },
+    };
+
+    const h = await createBaseplateHarness({
+      level: 'commit',
+      levelRules: [],
+      kits: [toolGatewayKit, actionGateKit, approvalsKit, operationJournalKit, taskCompleteStubKit, mcpBridgeKit],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['mcp-transport', dynamicTransport],
+      ]),
+      kitConfigs: {
+        'mcp-bridge': {
+          tools: [
+            {
+              server: 'svc',
+              remoteName: 'apply_change',
+              name: 'mcp.svc.apply_change',
+              effect: 'commit',
+              inputSchema: {
+                type: 'object',
+                required: ['changeId'],
+                properties: { changeId: { type: 'string' } },
+              },
+              schemaSha256: computeMcpSchemaSha256(commitSchema),
+              targetStateReader: {
+                remoteName: 'get_change_state',
+                schemaSha256: computeMcpSchemaSha256(readerSchema),
+                argMap: { id: 'changeId' },
+              },
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const requester = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'human-1' });
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+
+      assert.equal(tools.getTool('mcp.svc.apply_change')?.bindsTargetState, true);
+
+      // 1. Initial commit invoke pauses for approval bound to rev-1.
+      const paused = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-7' },
+        opKey: 'op-chg-7',
+      });
+      assert.equal(paused.status, 'require_approval');
+      assert.ok(paused.wait?.ref);
+      assert.deepEqual(readerCalls[0], { id: 'chg-7' });
+
+      // 2. Remote state mutates to rev-2 before approver decides -> APPROVAL_TARGET_STATE_CHANGED.
+      currentHeadRev = 'rev-2';
+      const liveReadingAfterMutation = await tools.readTargetState!(approver, 'mcp.svc.apply_change', {
+        changeId: 'chg-7',
+      });
+      assert.ok(liveReadingAfterMutation);
+      await assert.rejects(
+        () =>
+          approvals.decideApproval(approver, paused.wait!.ref, {
+            decision: 'approved',
+            currentTargetStateHash: liveReadingAfterMutation.hash,
+          }),
+        (err: unknown) => (err as { code?: unknown })?.code === 'APPROVAL_TARGET_STATE_CHANGED'
+      );
+      assert.equal(commitExecuted, 0);
+
+      // 3. Re-request approval on rev-2, approve with matching state hash, and execute commit cleanly.
+      const paused2 = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-8' },
+        opKey: 'op-chg-8',
+      });
+      assert.equal(paused2.status, 'require_approval');
+      const liveReading2 = await tools.readTargetState!(approver, 'mcp.svc.apply_change', { changeId: 'chg-8' });
+      assert.ok(liveReading2);
+      await approvals.decideApproval(approver, paused2.wait!.ref, {
+        decision: 'approved',
+        currentTargetStateHash: liveReading2.hash,
+      });
+
+      const committed = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-8' },
+        opKey: 'op-chg-8',
+      });
+      assert.equal(committed.status, 'ok');
+      assert.equal(commitExecuted, 1);
+
+      // 4. Reader schema drifts -> readTargetState throws MCP_SCHEMA_DRIFT and invoke refuses before execution.
+      currentReaderSchema = {
+        type: 'object',
+        required: ['id'],
+        properties: { id: { type: 'string' }, extra: { type: 'boolean' } },
+      };
+      await assert.rejects(
+        () => tools.readTargetState!(approver, 'mcp.svc.apply_change', { changeId: 'chg-9' }),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_SCHEMA_DRIFT
+      );
+      const driftedInvoke = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-9' },
+        opKey: 'op-chg-9',
+      });
+      assert.equal(driftedInvoke.status, 'error');
+      assert.equal(driftedInvoke.code, 'TARGET_STATE_UNREADABLE');
+      assert.match(driftedInvoke.reason ?? '', /MCP schema drift/);
+      assert.equal(commitExecuted, 1);
+
+      // 5. A reader that answers isError fails closed: no state to bind an approval to, no commit.
+      currentReaderSchema = readerSchema;
+      readerFails = true;
+      await assert.rejects(
+        () => tools.readTargetState!(approver, 'mcp.svc.apply_change', { changeId: 'chg-10' }),
+        (err: unknown) => (err as { code?: unknown })?.code === CODE_MCP_TOOL_ERROR
+      );
+      const unreadable = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-10' },
+        opKey: 'op-chg-10',
+      });
+      assert.equal(unreadable.status, 'error');
+      assert.equal(unreadable.code, 'TARGET_STATE_UNREADABLE');
+      assert.equal(commitExecuted, 1);
+      readerFails = false;
+
+      // 6. An approved commit whose remote answers isError is journaled UNKNOWN, never CONFIRMED.
+      const ops = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const paused3 = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-11' },
+        opKey: 'op-chg-11',
+      });
+      assert.equal(paused3.status, 'require_approval');
+      const liveReading3 = await tools.readTargetState!(approver, 'mcp.svc.apply_change', { changeId: 'chg-11' });
+      await approvals.decideApproval(approver, paused3.wait!.ref, {
+        decision: 'approved',
+        currentTargetStateHash: liveReading3!.hash,
+      });
+      commitFails = true;
+      const failedCommit = await tools.invoke(requester, {
+        toolName: 'mcp.svc.apply_change',
+        args: { changeId: 'chg-11' },
+        opKey: 'op-chg-11',
+      });
+      assert.equal(failedCommit.status, 'error');
+      assert.equal(failedCommit.code, CODE_MCP_TOOL_ERROR);
+      assert.equal(commitExecuted, 2, 'the remote was called exactly once for chg-11');
+      assert.equal((await ops.getByOpKey(requester, 'op-chg-11'))?.status, 'UNKNOWN');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('supports allowlisted declassifies passthrough through injection-guard and quarantines malformed payloads', async () => {
+    const remoteSchema = {
+      type: 'object',
+      required: ['id'],
+      properties: { id: { type: 'string' } },
+    };
+    const outputSchema = {
+      type: 'object' as const,
+      additionalProperties: false,
+      required: ['status', 'count'],
+      properties: {
+        status: { type: 'string' as const, enum: ['clean', 'dirty'] },
+        count: { type: 'integer' as const, minimum: 0, maximum: 100 },
+      },
+    };
+    let mode: 'valid' | 'schema_bad' | 'not_json' = 'valid';
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [toolGatewayKit, injectionGuardKit, mcpBridgeKit],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['mcp-transport', scriptedMcpTransportEngine],
+      ]),
+      runtimeOverrides: {
+        'mcp-transport': {
+          servers: {
+            inspector: {
+              tools: [{ name: 'inspect_status', inputSchema: remoteSchema }],
+              call: async () => {
+                if (mode === 'valid') {
+                  return {
+                    content: [{ type: 'text', text: JSON.stringify({ status: 'clean', count: 3 }) }],
+                    isError: false,
+                  };
+                }
+                if (mode === 'schema_bad') {
+                  return {
+                    content: [{ type: 'text', text: JSON.stringify({ status: 'unexpected-value', count: 3 }) }],
+                    isError: false,
+                  };
+                }
+                return {
+                  content: [{ type: 'text', text: 'unstructured prose response' }],
+                  isError: false,
+                };
+              },
+            },
+          },
+        },
+      },
+      kitConfigs: {
+        'tool-gateway': {
+          declassificationAllowlist: ['mcp.inspector.status'],
+        },
+        'mcp-bridge': {
+          tools: [
+            {
+              server: 'inspector',
+              remoteName: 'inspect_status',
+              name: 'mcp.inspector.status',
+              effect: 'read',
+              parallelSafe: true,
+              inputSchema: {
+                type: 'object',
+                required: ['id'],
+                properties: { id: { type: 'string' } },
+              },
+              schemaSha256: computeMcpSchemaSha256(remoteSchema),
+              declassifies: { outputSchema },
+            },
+          ],
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+
+      assert.equal(tools.getTool('mcp.inspector.status')?.parallelSafe, true);
+
+      // 1. Valid structured payload declassifies and passes injection-guard untainted.
+      const ok = await tools.invoke(ctx, {
+        toolName: 'mcp.inspector.status',
+        args: { id: '1' },
+        callId: 'call-1',
+      });
+      assert.equal(ok.status, 'ok');
+      assert.equal(ok.untrusted, false);
+      assert.equal(ok.declassified, true);
+      assert.deepEqual(ok.data, { status: 'clean', count: 3 });
+
+      const contextItem: ContextItem = {
+        id: 'call-1',
+        source: toolContextSource('mcp.inspector.status'),
+        tenantId: 't1',
+        kind: CONTEXT_KIND_TOOL_OUTPUT,
+        content: ok,
+        tainted: false,
+      };
+      const buildInput: ContextBuildInput = {
+        toolResult: { callId: 'call-1', toolName: 'mcp.inspector.status' },
+      };
+      const filtered = await h.kernel.runContextFilters(POINT_CONTEXT_BUILD, ctx, buildInput, [contextItem]);
+      assert.equal(filtered.length, 1);
+      assert.equal(filtered[0]!.tainted, false, 'injection-guard verifies declassified MCP output');
+
+      // 2. Schema-violating payload is quarantined with DECLASSIFICATION_SCHEMA_FAILED.
+      mode = 'schema_bad';
+      const quarantined = await tools.invoke(ctx, {
+        toolName: 'mcp.inspector.status',
+        args: { id: '2' },
+      });
+      assert.equal(quarantined.status, 'quarantined');
+      assert.equal(quarantined.code, CODE_DECLASSIFICATION_SCHEMA_FAILED);
+      assert.equal(quarantined.untrusted, true);
+
+      // 3. Non-JSON text fails closed with MCP_DECLASSIFY_EXTRACT_FAILED.
+      mode = 'not_json';
+      const extractFailed = await tools.invoke(ctx, {
+        toolName: 'mcp.inspector.status',
+        args: { id: '3' },
+      });
+      assert.equal(extractFailed.status, 'error');
+      assert.equal(extractFailed.code, CODE_MCP_DECLASSIFY_EXTRACT_FAILED);
+      assert.equal(extractFailed.untrusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('rejects invalid effect combinations for parallelSafe, idempotentByOpKey, declassifies, and targetStateReader at boot', async () => {
+    const schema = { type: 'object' as const, properties: {} };
+    const hash = computeMcpSchemaSha256(schema);
+
+    const bootWithTool = (toolOverride: Record<string, unknown>) =>
+      createBaseplateHarness({
+        level: 'commit',
+        levelRules: [],
+        kits: [toolGatewayKit, actionGateKit, mcpBridgeKit],
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', memoryStoreEngine],
+          ['bus', inprocBusEngine],
+          ['mcp-transport', scriptedMcpTransportEngine],
+        ]),
+        kitConfigs: {
+          'mcp-bridge': {
+            tools: [
+              {
+                server: 'svc',
+                remoteName: 'op',
+                name: 'mcp.svc.op',
+                effect: 'execute',
+                inputSchema: schema,
+                schemaSha256: hash,
+                ...toolOverride,
+              },
+            ],
+          },
+        },
+      });
+
+    await assert.rejects(() => bootWithTool({ effect: 'execute', parallelSafe: true }), /parallelSafe/);
+    await assert.rejects(() => bootWithTool({ effect: 'read', idempotentByOpKey: true }), /idempotentByOpKey/);
+    // Idempotency the remote cannot see is a false claim: it would let resilience retry a write blind.
+    await assert.rejects(() => bootWithTool({ effect: 'execute', idempotentByOpKey: true }), /requires opKeyArgName/);
+    await assert.rejects(() => bootWithTool({ effect: 'draft', opKeyArgName: 'key' }), /opKeyArgName/);
+    await assert.rejects(
+      () =>
+        bootWithTool({
+          effect: 'draft',
+          declassifies: {
+            outputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: { ok: { type: 'boolean' } },
+            },
+          },
+        }),
+      /declassifies/
+    );
+    await assert.rejects(
+      () =>
+        bootWithTool({
+          effect: 'execute',
+          targetStateReader: { remoteName: 'read_op', schemaSha256: hash },
+        }),
+      /targetStateReader/
+    );
   });
 });
