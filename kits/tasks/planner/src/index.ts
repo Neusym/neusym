@@ -16,6 +16,7 @@ import {
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   CODE_PLAN_TRIAL_DENIED,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -37,6 +38,7 @@ import {
 } from '@nsym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import {
+  CODE_INVALID_PROCEDURE_INPUT,
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   TASKS_CONTRACT,
@@ -154,6 +156,22 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       agentDefId = s.agentDefId.trim();
     }
 
+    let procedureInput: Readonly<Record<string, unknown>> | undefined;
+    if (s.procedureInput !== undefined) {
+      if (s.procedureInput === null || typeof s.procedureInput !== 'object' || Array.isArray(s.procedureInput)) {
+        throw codedError(
+          CODE_INVALID_PROCEDURE_INPUT,
+          `Plan step "${id}" procedureInput must be a plain JSON object.`
+        );
+      }
+      // A plain-JSON copy, as the tasks kit stores it: what the plan records is what its tasks get.
+      try {
+        procedureInput = JSON.parse(JSON.stringify(s.procedureInput)) as Readonly<Record<string, unknown>>;
+      } catch {
+        throw codedError(CODE_INVALID_PROCEDURE_INPUT, `Plan step "${id}" procedureInput must be plain JSON.`);
+      }
+    }
+
     return {
       id,
       title,
@@ -162,6 +180,7 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       ...(dependsOn !== undefined ? { dependsOn } : {}),
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
+      ...(procedureInput !== undefined ? { procedureInput } : {}),
     };
   });
 
@@ -235,10 +254,25 @@ function isNoActionOutput(structured: unknown): boolean {
   return obj.noAction === true || obj.silent === true;
 }
 
-function parseStepsFromToolArg(raw: unknown): PlanStepInput[] | undefined {
+function parseStepsFromToolArg(raw: unknown, allowModelProcedureInput: boolean): PlanStepInput[] | undefined {
   if (raw === undefined) return undefined;
   if (!Array.isArray(raw)) {
     throw codedError('INVALID_PLAN', 'steps must be an array.');
+  }
+  if (!allowModelProcedureInput) {
+    for (const item of raw) {
+      if (
+        item !== null &&
+        typeof item === 'object' &&
+        !Array.isArray(item) &&
+        (item as Record<string, unknown>).procedureInput !== undefined
+      ) {
+        throw codedError(
+          CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
+          'Model tool calls cannot supply step procedureInput unless allowModelProcedureInput is enabled.'
+        );
+      }
+    }
   }
   return raw as PlanStepInput[];
 }
@@ -260,6 +294,7 @@ export const plannerKit: KitDefinition = {
     const defaultCheckIntervalMs =
       typeof config.defaultCheckIntervalMs === 'number' ? config.defaultCheckIntervalMs : 60_000;
     const maxParallelSteps = typeof config.maxParallelSteps === 'number' ? config.maxParallelSteps : 1;
+    const allowModelProcedureInput = config.allowModelProcedureInput === true;
 
     const hasBudgetCapacity = async (ctx: RuntimeContext, goalId: string): Promise<boolean> => {
       if (await budget.isKillSwitchEnabled(ctx)) return false;
@@ -336,6 +371,7 @@ export const plannerKit: KitDefinition = {
           goalId,
           ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
           ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+          ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
         });
       }
     };
@@ -345,6 +381,7 @@ export const plannerKit: KitDefinition = {
       readonly prompt: string;
       readonly workerRole?: string;
       readonly agentDefId?: string;
+      readonly procedureInput?: Readonly<Record<string, unknown>>;
     }
 
     const spawnCheckOrStepTask = async (
@@ -397,6 +434,7 @@ export const plannerKit: KitDefinition = {
               prompt: s.prompt,
               ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
               ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+              ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
             });
             return {
               ...s,
@@ -430,6 +468,7 @@ export const plannerKit: KitDefinition = {
               goalId: goal.id,
               ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
               ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
+              ...(spec.procedureInput !== undefined ? { procedureInput: spec.procedureInput } : {}),
             });
           } catch (err) {
             if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {
@@ -1041,7 +1080,9 @@ export const plannerKit: KitDefinition = {
               }
               const plan = await plannerPort.createPlan(env.ctx, {
                 goalId: args.goalId as string,
-                ...(args.steps !== undefined ? { steps: parseStepsFromToolArg(args.steps) } : {}),
+                ...(args.steps !== undefined
+                  ? { steps: parseStepsFromToolArg(args.steps, allowModelProcedureInput) }
+                  : {}),
                 ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
                 ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
                 ...(typeof args.startImmediately === 'boolean' ? { startImmediately: args.startImmediately } : {}),
@@ -1084,8 +1125,24 @@ export const plannerKit: KitDefinition = {
                   data: { status: 'skipped', reason: 'Plan revision is skipped outside live mode.' },
                 };
               }
+              let revisedSteps = args.steps !== undefined ? parseStepsFromToolArg(args.steps, allowModelProcedureInput) : undefined;
+              if (revisedSteps !== undefined && !allowModelProcedureInput) {
+                // The model may not write procedureInput, so a revision keeps what the operator gave each
+                // step id; otherwise every model revision would silently strip the steps' inputs.
+                const current = await plannerPort.getPlan(env.ctx, args.planId as string);
+                const inputsById = new Map(
+                  (current?.steps ?? [])
+                    .filter((st) => st.procedureInput !== undefined)
+                    .map((st) => [st.id, st.procedureInput!] as const)
+                );
+                revisedSteps = revisedSteps.map((st) => {
+                  const id = typeof st?.id === 'string' ? st.id.trim() : undefined;
+                  const carried = id !== undefined ? inputsById.get(id) : undefined;
+                  return carried !== undefined ? { ...st, procedureInput: carried } : st;
+                });
+              }
               const plan = await plannerPort.revisePlan(env.ctx, args.planId as string, {
-                ...(args.steps !== undefined ? { steps: parseStepsFromToolArg(args.steps) } : {}),
+                ...(revisedSteps !== undefined ? { steps: revisedSteps } : {}),
                 ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
                 ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
               });
@@ -1122,7 +1179,11 @@ export const plannerKit: KitDefinition = {
                 goalRevision: plan.goalRevision,
                 stale: plan.stale,
                 status: plan.status,
-                steps: plan.steps,
+                // procedureInput is the creator's input to the step's procedure, not model context: the
+                // model sees only that a step carries one (and may not rewrite it, see revise_plan).
+                steps: plan.steps.map(({ procedureInput, ...st }) =>
+                  procedureInput !== undefined ? { ...st, hasProcedureInput: true } : st
+                ),
                 checksCompleted: plan.checksCompleted,
                 subtasksCreated: plan.subtasksCreated,
                 ...(plan.checkIntervalMs !== undefined ? { checkIntervalMs: plan.checkIntervalMs } : {}),

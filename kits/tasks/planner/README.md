@@ -44,6 +44,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | `maxSubtasksPerGoal` | `integer` | `12` | No | *(min: 0)* |
 | `defaultCheckIntervalMs` | `integer` | `60000` | No | *(min: 1000)* |
 | `maxParallelSteps` | `integer` | `1` | No | Maximum number of independent DAG steps a finite plan may run concurrently. *(min: 1)* |
+| `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked `planner.create_plan` / `planner.revise_plan` calls may supply step `procedureInput` (otherwise `PLAN_PROCEDURE_INPUT_FORBIDDEN`; a model revision keeps each step id's existing input). |
 
 ## Workspace Wiring
 

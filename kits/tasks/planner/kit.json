@@ -81,6 +81,11 @@
         "type": "integer",
         "minimum": 1,
         "default": 1
+      },
+      "allowModelProcedureInput": {
+        "description": "Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

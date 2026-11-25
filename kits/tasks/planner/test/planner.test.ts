@@ -5,6 +5,7 @@ import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
@@ -711,6 +712,120 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.equal(resumed.steps[0]!.taskId, 'legacy-pub-s-draft-a2');
     } finally {
       await h.stop();
+    }
+  });
+
+  it('blocks step procedureInput on planner.create_plan and planner.revise_plan model tools by default and permits it when allowModelProcedureInput is true', async () => {
+    const hDefault = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const ctx = hDefault.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = hDefault.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tools = hDefault.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const planner = hDefault.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goal = await goals.createGoal(ctx, { title: 'Guarded plan', kind: 'finite', requireEvidence: false });
+
+      const forbiddenCreate = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: {
+          goalId: goal.id,
+          steps: [{ id: 's1', title: 'Step 1', prompt: 'Do s1', procedureInput: { injected: true } }],
+        },
+      });
+      assert.equal(forbiddenCreate.status, 'error');
+      assert.equal(forbiddenCreate.code, CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN);
+      assert.equal(await planner.getPlanForGoal(ctx, goal.id), undefined);
+
+      const cleanPlan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        startImmediately: false,
+        steps: [{ id: 's1', title: 'Step 1', prompt: 'Do s1' }],
+      });
+      const forbiddenRevise = await tools.invoke(ctx, {
+        toolName: PLANNER_REVISE_PLAN_TOOL,
+        args: {
+          planId: cleanPlan.id,
+          steps: [{ id: 's1', title: 'Step 1', prompt: 'Do s1', procedureInput: { injected: true } }],
+        },
+      });
+      assert.equal(forbiddenRevise.status, 'error');
+      assert.equal(forbiddenRevise.code, CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN);
+
+      // A model revision that omits procedureInput keeps the operator's input for that step id.
+      const opGoal = await goals.createGoal(ctx, { title: 'Operator inputs', kind: 'finite', requireEvidence: false });
+      const opPlan = await planner.createPlan(ctx, {
+        goalId: opGoal.id,
+        startImmediately: false,
+        steps: [
+          { id: 'build', title: 'Build', prompt: 'Build it', procedureInput: { session: { workspace: 'main' } } },
+          { id: 'ship', title: 'Ship', prompt: 'Ship it', dependsOn: ['build'] },
+        ],
+      });
+      const modelRevise = await tools.invoke(ctx, {
+        toolName: PLANNER_REVISE_PLAN_TOOL,
+        args: {
+          planId: opPlan.id,
+          steps: [
+            { id: 'build', title: 'Build', prompt: 'Build it more carefully' },
+            { id: 'ship', title: 'Ship', prompt: 'Ship it', dependsOn: ['build'] },
+          ],
+        },
+      });
+      assert.equal(modelRevise.status, 'ok');
+      const revised = (await planner.getPlan(ctx, opPlan.id))!;
+      assert.deepEqual(revised.steps[0]!.procedureInput, { session: { workspace: 'main' } });
+      assert.equal(revised.steps[0]!.prompt, 'Build it more carefully');
+      assert.equal(revised.steps[1]!.procedureInput, undefined);
+
+      // A procedureInput that is not a plain object refuses the plan before anything is written.
+      const badGoal = await goals.createGoal(ctx, { title: 'Bad input', kind: 'finite', requireEvidence: false });
+      for (const bad of [[1, 2], null, 'text']) {
+        await assert.rejects(
+          () =>
+            planner.createPlan(ctx, {
+              goalId: badGoal.id,
+              steps: [{ id: 's1', title: 'S', prompt: 'P', procedureInput: bad as never }],
+            }),
+          (err: unknown) => (err as { code?: unknown })?.code === 'INVALID_PROCEDURE_INPUT'
+        );
+      }
+      assert.equal(await planner.getPlanForGoal(ctx, badGoal.id), undefined);
+    } finally {
+      await hDefault.stop();
+    }
+
+    const hAllowed = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfig: { allowModelProcedureInput: true },
+    });
+    try {
+      const ctx = hAllowed.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = hAllowed.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tools = hAllowed.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const tasks = hAllowed.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const goal = await goals.createGoal(ctx, { title: 'Opt-in plan', kind: 'finite', requireEvidence: false });
+
+      const allowed = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: {
+          goalId: goal.id,
+          steps: [{ id: 's1', title: 'Step 1', prompt: 'Do s1', procedureInput: { session: { workspace: 'main' } } }],
+        },
+      });
+      assert.equal(allowed.status, 'ok');
+      const taskIds = (allowed.data as { activeTaskIds: string[] }).activeTaskIds;
+      assert.equal(taskIds.length, 1);
+      const created = (await tasks.getTask(ctx, taskIds[0]!))!;
+      assert.deepEqual(created.procedureInput, { session: { workspace: 'main' } });
+    } finally {
+      await hAllowed.stop();
     }
   });
 });
