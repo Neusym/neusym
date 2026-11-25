@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -20,6 +21,7 @@ import cliExecutorKit from '@nsym/kit-cli-executor';
 import completionGateKit from '@nsym/kit-completion-gate';
 import goalsKit from '@nsym/kit-goals';
 import injectionGuardKit from '@nsym/kit-injection-guard';
+import procedureExecutorKit from '@nsym/kit-procedure-executor';
 import secretsKit from '@nsym/kit-secrets';
 import tasksKit from '@nsym/kit-tasks';
 import tenancyKit from '@nsym/kit-tenancy';
@@ -103,6 +105,78 @@ describe('parallel runs sharing one budget scope', () => {
     } finally {
       await h.stop();
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('procedure-executor: six procedure runs of one goal at once all complete; each tool runs exactly once', async () => {
+    const N = 6;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+        ['vault', envVaultEngine],
+        ['blobs', memoryBlobsEngine],
+      ]),
+      kits: [
+        tenancyKit,
+        secretsKit,
+        injectionGuardKit,
+        budgetKit,
+        toolGatewayKit,
+        tasksKit,
+        goalsKit,
+        artifactsKit,
+        validatorsKit,
+        completionGateKit,
+        procedureExecutorKit,
+        workerPoolKit,
+      ],
+      grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool'] },
+      kitConfigs: {
+        'procedure-executor': { defaultTool: 'contention.check' },
+        'worker-pool': { concurrency: N, retryAfterMs: 0, maxRetryAfterMs: 0 },
+      },
+    });
+    try {
+      const executed: string[] = [];
+      h.kernel.requirePort<ToolsPort>(TOOLS_PORT).registerTool({
+        name: 'contention.check',
+        description: 'A check every parallel verification runs',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: {} },
+        async execute(_args, env) {
+          executed.push(env.ctx.taskId ?? '?');
+          await new Promise((r) => setTimeout(r, 5));
+          return { data: { passed: true }, untrusted: false };
+        },
+      });
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op' });
+      const goal = await h.kernel.requirePort<GoalsPort>(GOALS_PORT).createGoal(ctx, {
+        title: 'parallel verifications',
+        kind: 'finite',
+        requireEvidence: false,
+      });
+      await h.kernel.requirePort<BudgetPort>(BUDGET_PORT).setScopeBudget(ctx, goal.id, { maxCostUsd: 100 });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ids: string[] = [];
+      for (let i = 0; i < N; i++) ids.push((await tasks.createTask(ctx, { prompt: `verify ${i}`, goalId: goal.id })).id);
+
+      const workers = h.kernel.requirePort<WorkersPort>(WORKERS_PORT);
+      for (let round = 0; round < 20; round++) {
+        await h.kernel.settleEvents();
+        await h.kernel.drainEvents('t1');
+        const report = await workers.runPending({ tenantId: 't1' });
+        if (report.leased === 0) break;
+      }
+
+      const finished = await Promise.all(ids.map((id) => tasks.getTask(ctx, id)));
+      const notDone = finished.filter((t) => t?.status !== 'completed').map((t) => `${t?.id}: ${t?.status} ${t?.haltCode ?? ''}`);
+      assert.deepEqual(notDone, [], 'every parallel run completes');
+      assert.deepEqual([...executed].sort(), [...ids].sort(), 'each task ran its tool exactly once');
+    } finally {
+      await h.stop();
     }
   });
 });
