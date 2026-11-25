@@ -48,7 +48,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local') or delegate billing to an external proxy ('external-proxy'). |
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
-| `maxTokenRequeues` | `integer` | `10` | No | Consecutive TOKENS_RESERVED step refusals allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `maxTokenRequeues` | `integer` | `10` | No | Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
 | `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking `procedureInput.lease` (`CLI_LEASE_REQUIRED`). |
 | `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported archive is covered by the held lease paths (`CLI_LEASE_SCOPE_VIOLATION`, forensic archive still saved with `leaseViolationPaths`). |
 | `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when `blackboard.acquireLease` returns `RESOURCE_LOCK_CONFLICT`. |

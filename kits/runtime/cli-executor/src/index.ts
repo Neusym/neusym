@@ -35,6 +35,7 @@ import {
   EXECUTOR_EVENTS,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  GUARD_COMMIT_CONFLICT,
   HALT_LEASE_LOST,
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
@@ -829,7 +830,7 @@ export const cliExecutorKit: KitDefinition = {
         if (haltCode === HALT_LEASE_LOST) {
           throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
         }
-        if (haltCode === HALT_TOKENS_RESERVED) {
+        if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
           const requeues = (tokenRequeues?.step === step ? tokenRequeues.count : 0) + 1;
           if (requeues > maxTokenRequeues) {
             return tasks.transitionTask(ctx, task.id, 'halted', {

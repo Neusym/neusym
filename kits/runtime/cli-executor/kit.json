@@ -137,7 +137,7 @@
         "default": 1048576
       },
       "maxTokenRequeues": {
-        "description": "Consecutive TOKENS_RESERVED step refusals allowed before halting with REQUEUE_LIMIT_EXCEEDED.",
+        "description": "Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED.",
         "type": "integer",
         "minimum": 0,
         "default": 10
