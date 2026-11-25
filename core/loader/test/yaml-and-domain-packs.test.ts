@@ -78,6 +78,45 @@ rules:
     assert.equal(rules[1]!.summary, 'Folded paragraph text');
   });
 
+  it('reads plain scalars as the YAML 1.2 core schema does, and refuses numbers YAML tools read differently', () => {
+    assert.deepEqual(
+      parseYaml(`
+nulls: [null, Null, NULL, ~]
+trues: [true, True, TRUE]
+falses: [false, False, FALSE]
+enabled: False
+numbers: [0, -0.5, +1, 1., .5, 1e3, 0x1F, 0o17]
+strings: [yes, no, on, off, 1_000, 0x, 0o8, Truely, nullable, 1.2.3, '0755', "True"]
+`),
+      {
+        nulls: [null, null, null, null],
+        trues: [true, true, true],
+        falses: [false, false, false],
+        enabled: false,
+        numbers: [0, -0.5, 1, 1, 0.5, 1000, 31, 15],
+        strings: ['yes', 'no', 'on', 'off', '1_000', '0x', '0o8', 'Truely', 'nullable', '1.2.3', '0755', 'True'],
+      }
+    );
+    assert.throws(() => parseYaml('mode: 0755'), /ambiguous number "0755".*octal/);
+    assert.throws(() => parseYaml('list: [1, -007]'), /ambiguous number "-007"/);
+    assert.throws(() => parseYaml('limit: .inf'), /not a finite number/);
+    assert.throws(() => parseYaml('limit: -.Inf'), /not a finite number/);
+    assert.throws(() => parseYaml('x: .NaN'), /not a finite number/);
+    assert.throws(() => parseYaml('id: 123456789012345678901'), /cannot be held exactly/);
+    assert.throws(() => parseYaml('big: 1e999'), /cannot be held exactly/);
+  });
+
+  it('reads one document: a second document or content after "..." is refused', () => {
+    assert.deepEqual(parseYaml('---\na: 1\n...\n'), { a: 1 });
+    assert.deepEqual(parseYaml('# head\n---\na: 1\n...\n# tail\n'), { a: 1 });
+    assert.equal(parseYaml('---\n'), null);
+    assert.deepEqual(parseYaml('text: |\n  ---\n  ...\n'), { text: '---\n...\n' });
+    assert.throws(() => parseYaml('a: 1\n---\nb: 2\n', 'two.yaml'), /two\.yaml:2: a second YAML document/);
+    assert.throws(() => parseYaml('---\na: 1\n---\na: 2\n'), /line 3: a second YAML document/);
+    assert.throws(() => parseYaml('a: 1\n...\nb: 2\n'), /line 3: content after the document end marker/);
+    assert.throws(() => parseYaml('a: 1\n...\n---\nb: 2\n'), /a second YAML document/);
+  });
+
   it('refuses tabs, duplicate keys, prototype keys, and anchors/aliases/tags', () => {
     assert.throws(() => parseYaml('a:\n\tb: 1'), /tabs/i);
     assert.throws(() => parseYaml('a: 1\na: 2'), /duplicate mapping key/i);

@@ -8,10 +8,15 @@
  * - Block sequences (`- item`, compact sequence-of-mappings `- key: value`)
  * - Flow sequences (`[a, b]`) and flow mappings (`{ a: 1, b: [2, 3] }`), including multiline flow
  * - Block scalars (`|`, `|-`, `|+`, `>`, `>-`, `>+`)
- * - Quoted strings (`"..."` with escapes, `'...'` with `''`), booleans, null/`~`, finite numbers
- * - `#` comments and `---` / `...` document markers
+ * - Quoted strings (`"..."` with escapes, `'...'` with `''`), and plain scalars read as the YAML 1.2
+ *   core schema reads them: null (`null`/`Null`/`NULL`/`~`), booleans (`true`/`True`/`TRUE`, and
+ *   false alike), numbers (`1`, `+1`, `1.`, `.5`, `1e3`, `0x1F`, `0o17`); anything else is a string
+ * - `#` comments, a leading `---` and a closing `...` document marker
  *
  * Refused fail-closed:
+ * - A second document (`---` after content) and content after `...`
+ * - Numbers YAML tools read differently or JSON cannot hold: a leading zero (`0755`: octal in YAML
+ *   1.1, decimal in 1.2), `.inf`/`.nan`, and integers beyond 2^53
  * - Tabs in indentation
  * - Anchors/aliases (`&`, `*`) and custom tags (`!`)
  * - Duplicate keys within one mapping and prototype-polluting keys (`__proto__`, `constructor`, `prototype`)
@@ -213,12 +218,28 @@ function parseScalar(raw: string, fileLabel: string | undefined, lineNo: number)
   if (trimmed.startsWith('&') || trimmed.startsWith('*') || trimmed.startsWith('!')) {
     throw yamlError(fileLabel, lineNo, `unsupported YAML anchor/alias/tag "${trimmed}".`);
   }
-  if (trimmed === 'null' || trimmed === '~') return null;
-  if (trimmed === 'true') return true;
-  if (trimmed === 'false') return false;
-  if (/^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(trimmed)) {
+  // The YAML 1.2 core schema, which other YAML tools reading the same file follow: `False` is false,
+  // not the (truthy) string "False".
+  if (/^(?:null|Null|NULL|~)$/.test(trimmed)) return null;
+  if (/^(?:true|True|TRUE)$/.test(trimmed)) return true;
+  if (/^(?:false|False|FALSE)$/.test(trimmed)) return false;
+  if (/^[-+]?0[0-9]+$/.test(trimmed)) {
+    throw yamlError(
+      fileLabel,
+      lineNo,
+      `ambiguous number "${trimmed}": YAML 1.1 reads a leading zero as octal, YAML 1.2 as decimal. Drop the zero, write 0o for octal, or quote it.`
+    );
+  }
+  if (/^(?:[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$/.test(trimmed)) {
+    throw yamlError(fileLabel, lineNo, `"${trimmed}" is not a finite number; quote it for a string.`);
+  }
+  const isInteger = /^(?:[-+]?[0-9]+|0x[0-9a-fA-F]+|0o[0-7]+)$/.test(trimmed);
+  if (isInteger || /^[-+]?(?:\.[0-9]+|[0-9]+(?:\.[0-9]*)?)(?:[eE][-+]?[0-9]+)?$/.test(trimmed)) {
     const n = Number(trimmed);
-    if (Number.isFinite(n)) return n;
+    if (!Number.isFinite(n) || (isInteger && !Number.isSafeInteger(n))) {
+      throw yamlError(fileLabel, lineNo, `number "${trimmed}" cannot be held exactly; quote it for a string.`);
+    }
+    return n;
   }
   return trimmed;
 }
@@ -472,6 +493,22 @@ export function parseYaml(source: string, fileLabel?: string): unknown {
       indent,
       text: stripInlineComment(raw.slice(indent)),
     });
+  }
+
+  // One document per file: `---` may open it and `...` may close it. A marker after content used to
+  // be skipped like a comment, silently merging a second document into the first.
+  let seenContent = false;
+  let ended = false;
+  for (const l of lines) {
+    if (l.text.length === 0) continue;
+    const marker = l.indent === 0 && (l.text === '---' || l.text === '...') ? l.text : undefined;
+    if (marker === '---' && (seenContent || ended)) {
+      throw yamlError(fileLabel, l.lineNo, 'a second YAML document starts here; a file holds one document.');
+    }
+    if (marker === '...') ended = true;
+    else if (marker === undefined && ended) {
+      throw yamlError(fileLabel, l.lineNo, 'content after the document end marker "...".');
+    } else if (marker === undefined) seenContent = true;
   }
 
   let idx = 0;
