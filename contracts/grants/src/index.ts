@@ -136,6 +136,8 @@ export interface GrantsPort {
   listGrants(ctx: RuntimeContext, filter?: { goalId?: string; status?: GrantStatus }): Promise<readonly GrantRecord[]>;
   issueStandingSeal(ctx: RuntimeContext, input: IssueStandingSealInput): Promise<StandingSealRecord>;
   revokeStandingSeal(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord>;
+  getStandingSeal?(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord | undefined>;
+  listStandingSeals?(ctx: RuntimeContext, filter?: { activeOnly?: boolean }): Promise<readonly StandingSealRecord[]>;
 }
 
 export interface GrantsContractFixture {
