@@ -148,6 +148,8 @@ export interface ReleaseGateVerdict {
   readonly durationRatio?: number;
   /** Baseline agent definition id used in paired trial evaluation. */
   readonly pairedBaselineAgentDefId?: string;
+  /** Baseline non-agent target version used in paired trial evaluation (`pairWithTarget`). */
+  readonly pairedBaselineTarget?: ReleaseTargetRef;
   readonly evaluatedAt: string;
 }
 
