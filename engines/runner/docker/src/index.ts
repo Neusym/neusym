@@ -110,6 +110,11 @@ export type DockerExecFn = (
     workDir: string;
     signal?: AbortSignal;
     onStdout?: (chunk: string) => void;
+    /**
+     * Values of the variables `dockerArgs` names with `-e NAME`: set in the docker CLI's own
+     * environment, never on its command line.
+     */
+    env?: Readonly<Record<string, string>>;
   }
 ) => Promise<DockerSpawnResult>;
 
@@ -319,11 +324,14 @@ export function buildDockerRunArgs(params: {
     out.push('-v', `${mount.hostPath}:${containerTarget}:${mode}`);
   }
 
-  for (const [key, value] of Object.entries(params.env ?? {})) {
+  // Names only: `docker run -e NAME` takes the value from the docker CLI's own environment (see
+  // `dockerEnvValues`). A value on the command line would show in the host's process list and in
+  // shell history, and a runner env often carries credentials (an agent's API key).
+  for (const key of Object.keys(params.env ?? {})) {
     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
       throw new Error(`Invalid runner environment variable name "${key}".`);
     }
-    out.push('-e', `${key}=${value}`);
+    out.push('-e', key);
   }
   out.push(params.image, params.command, ...params.args);
   return out;
@@ -602,7 +610,7 @@ export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number)
     });
   });
 
-const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout }) =>
+const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout, env }) =>
   new Promise((resolvePromise, reject) => {
     if (signal?.aborted) {
       resolvePromise({
@@ -618,6 +626,7 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     const child = spawn('docker', [...dockerArgs], {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
+      ...(env !== undefined && Object.keys(env).length > 0 ? { env: { ...process.env, ...env } } : {}),
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -843,6 +852,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           workDir,
           ...(request.signal !== undefined ? { signal: request.signal } : {}),
           ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
+          ...(request.env !== undefined ? { env: request.env } : {}),
         });
         return {
           ...outcome,
@@ -994,7 +1004,12 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           ...(runAs !== undefined ? { user: runAs } : {}),
         });
 
-        const outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
+        const outcome = await execFn(dockerArgs, {
+          timeoutMs,
+          maxOutputBytes,
+          workDir,
+          ...(request.env !== undefined ? { env: request.env } : {}),
+        });
         // A timed-out run's workspace is not trusted for patches: the container may have been
         // stopped mid-write, or not at all if its removal failed (review #35).
         const useBasePatchIgnores =

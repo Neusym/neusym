@@ -57,7 +57,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
       image: 'node:22-alpine',
       command: 'node',
       args: ['-e', 'console.log(1)'],
-      env: { FOO: 'bar' },
+      env: { FOO: 'bar', API_KEY: 'sk-secret-value' },
     });
     assert.ok(args.includes('--rm'));
     assert.ok(args.includes('--cap-drop=ALL'));
@@ -65,7 +65,10 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     assert.ok(args.includes('--read-only'));
     assert.equal(args[args.indexOf('--network') + 1], 'none');
     assert.equal(args[args.indexOf('--runtime') + 1], 'runsc');
-    assert.equal(args[args.indexOf('-e') + 1], 'FOO=bar');
+    // Env names only: values travel in the docker CLI's environment, never on its command line.
+    assert.equal(args[args.indexOf('-e') + 1], 'FOO');
+    assert.ok(args.includes('API_KEY'));
+    assert.ok(!args.some((a) => a.includes('bar') || a.includes('sk-secret-value')), 'no env value on the command line');
 
     // Reject option injection in image name or invalid env key
     assert.throws(
@@ -372,6 +375,22 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     }).exec({ command: 'node', files: { 'kept.txt': 'x'.repeat(64) }, extractPatch: true });
     assert.deepEqual(unchanged.patches, []);
     assert.equal(unchanged.patchesTruncated, undefined);
+  });
+
+  it('passes env values to the docker CLI through its environment, and only the names as arguments', async () => {
+    let seenArgs: readonly string[] = [];
+    let seenEnv: Readonly<Record<string, string>> | undefined;
+    const runner = createDockerRunnerEngine({
+      execFn: async (args, { env }) => {
+        seenArgs = args;
+        seenEnv = env;
+        return ok();
+      },
+    });
+    await runner.exec({ command: 'node', env: { AGENT_API_KEY: 'sk-live-123' } });
+    assert.equal(seenArgs[seenArgs.indexOf('-e') + 1], 'AGENT_API_KEY');
+    assert.ok(!seenArgs.some((a) => a.includes('sk-live-123')), 'the value is not on the command line');
+    assert.deepEqual(seenEnv, { AGENT_API_KEY: 'sk-live-123' });
   });
 
   it('review #43: a non-finite output limit falls back to the default instead of disabling it', async () => {
