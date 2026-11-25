@@ -1,9 +1,60 @@
 # @nsym/engine-runner-docker
 
-The `runner@1` driver that runs each command in a fresh, hardened container (`--network none`,
-`--cap-drop=ALL`, read-only root file system, `no-new-privileges`, bounded memory, CPU and PIDs).
-Persistent sessions keep a work folder per session under `sessionRootDir` and bind-mount it at
-`/workspace` for every command.
+Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only rootfs, bounded resources).
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Engine ID** | `runner-docker` |
+| **Package** | `@nsym/engine-runner-docker@0.1.0` |
+| **Port** | `runner@1` |
+| **Target Profile** | `local` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Network Access** | No (`network: false`) |
+| **Capabilities** | `offline-container`, `sessions` |
+| **Requires Ports** | — |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `network` | `"none"` \| `"bridge"` | `"none"` | No | — |
+| `runtime` | `string` | — | No | *(minLength: 1)* |
+| `defaultImage` | `string` | `"node:22-alpine"` | No | *(minLength: 1)* |
+| `allowedImages` | `string[]` | — | No | — |
+| `memory` | `string` | `"256m"` | No | *(pattern: `^[1-9][0-9]*[bBkKmMgG]?$`)* |
+| `cpus` | `number` | `1` | No | *(min: 0.1, max: 64)* |
+| `pidsLimit` | `integer` | `128` | No | *(min: 16, max: 16384)* |
+| `tmpfsSize` | `string` | `"64m"` | No | *(pattern: `^[1-9][0-9]*[bBkKmMgG]?$`)* |
+| `maxTimeoutMs` | `integer` | `120000` | No | *(min: 1000, max: 3600000)* |
+| `maxPatchFileBytes` | `integer` | `1048576` | No | *(min: 1024)* |
+| `maxPatchTotalBytes` | `integer` | `4194304` | No | *(min: 1024)* |
+| `allowedMountRoots` | `string[]` | — | No | — |
+| `defaultExcludeDirs` | `string[]` | — | No | Overrides the built-in default excludeDirs used when snapshotting host trees (set to [] for non-coding workspaces). |
+| `defaultPatchIgnoreDirs` | `string[]` | — | No | Overrides the built-in default patch/archive ignore dirs (set to [] so folders like dist/ or target/ are preserved). |
+| `extraSecretFilePatterns` | `string[]` | — | No | Additional wildcard patterns treated as confidential/secret files during host tree snapshots. |
+| `allowWritableMounts` | `boolean` | `false` | No | — |
+| `workspaces` | `object` | — | No | — |
+| `user` | `string` | `"auto"` | No | *(minLength: 1)* |
+| `sessionRootDir` | `string` | — | No | *(minLength: 1)* |
+| `sessionTtlMs` | `integer` | `3600000` | No | *(min: 1000)* |
+| `maxSessionArchiveBytes` | `integer` | `33554432` | No | *(min: 1024)* |
+| `maxSessionFiles` | `integer` | `20000` | No | *(min: 1)* |
+| `allowedRelaySocketDirs` | `string[]` | `[]` | No | — |
+
+## Profile / Override Binding
+
+```json
+{
+  "runner": {
+    "driver": "@nsym/engine-runner-docker",
+    "config": {},
+    "secrets": {}
+  }
+}
+```
 
 ## Relay socket
 
