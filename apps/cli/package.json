@@ -41,7 +41,7 @@
     "@nsym/contract-workers": "^0.1.0",
     "@nsym/contract-telemetry": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src"
   ]
