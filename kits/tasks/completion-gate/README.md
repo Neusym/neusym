@@ -30,6 +30,13 @@ Authority kit for `task.complete` verifying computed evidence observations, trus
 |---|---|---|---|---|
 | `requireEvidenceArtifacts` | `boolean` | `true` | No | — |
 
+## Task Criteria
+
+Besides its goal's `acceptanceCriteria` (`GOAL_CRITERIA_UNMET`), a task's own `acceptanceCriteria` (`tasks@1`
+`TaskAcceptanceCriterion`, set at creation, for example by a planner step) must hold, or completion is refused with
+`TASK_CRITERIA_UNMET`. They are evaluated the same way: evidence counts and kinds, and `requiredEvidenceFields`
+checked against trusted JSON evidence artifacts of the task.
+
 ## Workspace Wiring
 
 ```yaml

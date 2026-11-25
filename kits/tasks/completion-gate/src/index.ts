@@ -8,15 +8,24 @@ import {
   GOALS_CONTRACT,
   GOALS_PORT,
   readOwnDottedPath,
+  type GoalCriterion,
   type GoalRecord,
   type GoalsPort,
 } from '@nsym/contract-goals';
 import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, TASKS_POINTS, type TaskCompleteInput } from '@nsym/contract-tasks';
+import {
+  COMPLETION_NEEDS_RECONCILIATION,
+  TASKS_POINTS,
+  type TaskAcceptanceCriterion,
+  type TaskCompleteInput,
+} from '@nsym/contract-tasks';
 import { compareText, type KitDefinition, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const COMPLETION_GATE_KIT: KitManifest = kitJson as KitManifest;
+
+/** The refusal when a task's own `acceptanceCriteria` are not met (goal criteria: `GOAL_CRITERIA_UNMET`). */
+export const TASK_CRITERIA_UNMET = 'TASK_CRITERIA_UNMET' as const;
 
 /** Maximum trusted JSON evidence artifact size (bytes) inspected for structured criteria checks. */
 const MAX_EVIDENCE_JSON_BYTES = 262_144;
@@ -105,71 +114,65 @@ export const completionGateKit: KitDefinition = {
             }
           }
 
-          // 4. Enforce goal acceptance criteria (minimum evidence counts & required artifact kinds)
-          if (goal && goal.acceptanceCriteria.length > 0) {
-            const availableEvidenceCount =
-              requireEvidenceArtifacts && artifacts !== undefined
-                ? evidenceArtifacts.length
-                : Math.max(citedObservations, evidenceArtifacts.length);
-            const presentKinds = new Set<string>(taskArtifacts.map((a) => a.kind));
+          // 4. Enforce acceptance criteria: the goal's (shared by all its tasks), then the task's own.
+          const availableEvidenceCount =
+            requireEvidenceArtifacts && artifacts !== undefined
+              ? evidenceArtifacts.length
+              : Math.max(citedObservations, evidenceArtifacts.length);
+          const presentKinds = new Set<string>(taskArtifacts.map((a) => a.kind));
 
-            // Lazily load trusted JSON evidence artifacts only when at least one criterion checks fields/revision.
-            let parsedTrustedEvidence: unknown[] | undefined;
-            const loadTrustedEvidenceDocs = async (): Promise<readonly unknown[]> => {
-              if (parsedTrustedEvidence !== undefined) return parsedTrustedEvidence;
-              parsedTrustedEvidence = [];
-              if (!artifacts) return parsedTrustedEvidence;
-              const candidates = evidenceArtifacts
-                .filter(
-                  (a) =>
-                    a.trusted === true &&
-                    isJsonContentType(a.contentType) &&
-                    a.sizeBytes <= MAX_EVIDENCE_JSON_BYTES
-                )
-                .sort(
-                  (a, b) =>
-                    compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id)
-                )
-                .slice(0, MAX_EVIDENCE_CANDIDATES);
-              for (const candidate of candidates) {
-                const loaded = await artifacts.getArtifactContent(ctx, candidate.id);
-                if (!loaded) continue;
-                const rawText =
-                  loaded.text !== undefined
-                    ? loaded.text
-                    : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
-                try {
-                  parsedTrustedEvidence.push(JSON.parse(rawText));
-                } catch {
-                  // Malformed JSON cannot satisfy a structured evidence criterion.
-                }
+          // Lazily load trusted JSON evidence artifacts only when at least one criterion checks fields/revision.
+          let parsedTrustedEvidence: unknown[] | undefined;
+          const loadTrustedEvidenceDocs = async (): Promise<readonly unknown[]> => {
+            if (parsedTrustedEvidence !== undefined) return parsedTrustedEvidence;
+            parsedTrustedEvidence = [];
+            if (!artifacts) return parsedTrustedEvidence;
+            const candidates = evidenceArtifacts
+              .filter(
+                (a) =>
+                  a.trusted === true &&
+                  isJsonContentType(a.contentType) &&
+                  a.sizeBytes <= MAX_EVIDENCE_JSON_BYTES
+              )
+              .sort(
+                (a, b) =>
+                  compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id)
+              )
+              .slice(0, MAX_EVIDENCE_CANDIDATES);
+            for (const candidate of candidates) {
+              const loaded = await artifacts.getArtifactContent(ctx, candidate.id);
+              if (!loaded) continue;
+              const rawText =
+                loaded.text !== undefined
+                  ? loaded.text
+                  : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+              try {
+                parsedTrustedEvidence.push(JSON.parse(rawText));
+              } catch {
+                // Malformed JSON cannot satisfy a structured evidence criterion.
               }
-              return parsedTrustedEvidence;
-            };
+            }
+            return parsedTrustedEvidence;
+          };
 
-            for (const criterion of goal.acceptanceCriteria) {
-              if (
-                criterion.minEvidenceCount !== undefined &&
-                availableEvidenceCount < criterion.minEvidenceCount
-              ) {
-                return {
-                  decision: 'deny',
-                  code: 'GOAL_CRITERIA_UNMET',
-                  reason: `Goal "${goal.id}" criterion "${criterion.id}" requires at least ${criterion.minEvidenceCount} evidence item(s); found ${availableEvidenceCount}.`,
-                };
+          /** Why `criteria` is unmet (named after `owner`), or `undefined` when every criterion holds. */
+          const unmetReason = async (
+            criteria: readonly (GoalCriterion | TaskAcceptanceCriterion)[],
+            owner: string,
+            goalRevision: number | undefined
+          ): Promise<string | undefined> => {
+            for (const criterion of criteria) {
+              if (criterion.minEvidenceCount !== undefined && availableEvidenceCount < criterion.minEvidenceCount) {
+                return `${owner} criterion "${criterion.id}" requires at least ${criterion.minEvidenceCount} evidence item(s); found ${availableEvidenceCount}.`;
               }
               if (criterion.requiredEvidenceKinds && criterion.requiredEvidenceKinds.length > 0) {
                 const missingKinds = criterion.requiredEvidenceKinds.filter((k) => !presentKinds.has(k));
                 if (missingKinds.length > 0) {
-                  return {
-                    decision: 'deny',
-                    code: 'GOAL_CRITERIA_UNMET',
-                    reason: `Goal "${goal.id}" criterion "${criterion.id}" requires artifact kind(s): ${missingKinds.join(', ')}.`,
-                  };
+                  return `${owner} criterion "${criterion.id}" requires artifact kind(s): ${missingKinds.join(', ')}.`;
                 }
               }
               const fieldChecks = criterion.requiredEvidenceFields;
-              const revPath = criterion.evidenceGoalRevisionPath;
+              const revPath = 'evidenceGoalRevisionPath' in criterion ? criterion.evidenceGoalRevisionPath : undefined;
               if ((fieldChecks && fieldChecks.length > 0) || revPath !== undefined) {
                 // Structural check on platform-vouched (`trusted: true`) JSON evidence; cryptographic
                 // signature verification over external claims is left to the product layer.
@@ -183,19 +186,25 @@ export const completionGateKit: KitDefinition = {
                   }
                   if (revPath !== undefined) {
                     const rev = readOwnDottedPath(doc, revPath);
-                    if (!rev.found || rev.value !== goal.revision) return false;
+                    if (!rev.found || rev.value !== goalRevision) return false;
                   }
                   return true;
                 });
                 if (!satisfied) {
-                  return {
-                    decision: 'deny',
-                    code: 'GOAL_CRITERIA_UNMET',
-                    reason: `Goal "${goal.id}" criterion "${criterion.id}" was not satisfied by any trusted JSON evidence artifact.`,
-                  };
+                  return `${owner} criterion "${criterion.id}" was not satisfied by any trusted JSON evidence artifact.`;
                 }
               }
             }
+            return undefined;
+          };
+
+          if (goal && goal.acceptanceCriteria.length > 0) {
+            const reason = await unmetReason(goal.acceptanceCriteria, `Goal "${goal.id}"`, goal.revision);
+            if (reason !== undefined) return { decision: 'deny', code: 'GOAL_CRITERIA_UNMET', reason };
+          }
+          if (input.acceptanceCriteria && input.acceptanceCriteria.length > 0) {
+            const reason = await unmetReason(input.acceptanceCriteria, `Task "${input.taskId}"`, undefined);
+            if (reason !== undefined) return { decision: 'deny', code: TASK_CRITERIA_UNMET, reason };
           }
 
           // Explicit allow as authority for `task.complete`

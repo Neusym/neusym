@@ -8,7 +8,7 @@ import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import type { EngineDefinition } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
-import completionGateKit from '../src/index.js';
+import completionGateKit, { TASK_CRITERIA_UNMET } from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
   new Map<string, EngineDefinition>([
@@ -472,6 +472,79 @@ describe('@nsym/kit-completion-gate (standalone isolation)', () => {
       );
       const rOk = await check();
       assert.equal(rOk.decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a task's own acceptanceCriteria gate it on top of the goal's: two tasks of one goal can differ", async () => {
+    const goal: GoalRecord = {
+      id: 'goal-plan',
+      tenantId: 'tenant-a',
+      title: 'Build and verify',
+      kind: 'finite',
+      status: 'active',
+      revision: 1,
+      scope: {},
+      acceptanceCriteria: [],
+      requireEvidence: false,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const arts: ArtifactRecord[] = [];
+    const contents = new Map<string, string>();
+    const addVerdict = (id: string, taskId: string, passed: boolean, trusted: boolean) => {
+      const text = JSON.stringify({ passed, exitCode: passed ? 0 : 1 });
+      arts.push({
+        id,
+        key: `verdict/${id}`,
+        version: 1,
+        tenantId: 'tenant-a',
+        kind: 'evidence',
+        contentType: 'application/json',
+        sha256: 'b'.repeat(64),
+        sizeBytes: text.length,
+        taskId,
+        ...(trusted ? { trusted: true } : {}),
+        createdAt: '2026-01-01T00:00:00.000Z',
+      });
+      contents.set(id, text);
+    };
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      stubPorts: {
+        [GOALS_PORT]: stubGoals(new Map([['goal-plan', goal]])),
+        [ARTIFACTS_PORT]: stubArtifacts(arts, contents),
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const criteria = [{ id: 'tests-pass', description: 'tests pass', requiredEvidenceFields: [{ path: 'passed', equals: true }] }];
+      const check = (taskId: string, withCriteria: boolean) =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+          taskId,
+          goalId: 'goal-plan',
+          output: 'done',
+          evidenceIds: [],
+          ...(withCriteria ? { acceptanceCriteria: criteria } : {}),
+        });
+
+      // The build task of the goal has no criteria of its own and completes without a verdict.
+      assert.equal((await check('t-build', false)).decision, 'allow');
+
+      // The verification task needs a trusted verdict with passed == true.
+      const none = await check('t-verify', true);
+      assert.equal(none.decision, 'deny');
+      assert.equal(none.code, TASK_CRITERIA_UNMET);
+      assert.match(String(none.reason), /Task "t-verify" criterion "tests-pass"/);
+
+      addVerdict('v-untrusted', 't-verify', true, false);
+      assert.equal((await check('t-verify', true)).code, TASK_CRITERIA_UNMET, 'an untrusted verdict does not count');
+      addVerdict('v-failed', 't-verify', false, true);
+      assert.equal((await check('t-verify', true)).code, TASK_CRITERIA_UNMET, 'a trusted failing verdict does not count');
+      addVerdict('v-passed', 't-verify', true, true);
+      assert.equal((await check('t-verify', true)).decision, 'allow');
     } finally {
       await h.stop();
     }
