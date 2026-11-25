@@ -2,10 +2,28 @@
   "port": "embedding@1",
   "kind": "engine",
   "rules": [],
-  "hasContractSuite": false,
+  "hasContractSuite": true,
   "description": "Versioned text-to-vector embedding interface (by-need for semantic search).",
   "slotKind": "service-port",
   "capabilities": [
     "vectors"
-  ]
+  ],
+  "members": [
+    "id",
+    "embed",
+    "dimensions"
+  ],
+  "readMembers": [
+    "id",
+    "embed",
+    "dimensions"
+  ],
+  "tenantBinding": {
+    "embed": {
+      "ctx": 1
+    },
+    "dimensions": {
+      "ctx": 0
+    }
+  }
 }

@@ -23,6 +23,35 @@
       "defaultModel": {
         "type": "string",
         "minLength": 1
+      },
+      "dimensions": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "maxBatchSize": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 64
+      },
+      "defaultHeaders": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      },
+      "maxResponseBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 16777216
+      },
+      "allowInsecureHttp": {
+        "type": "boolean",
+        "default": false
       }
     }
   },

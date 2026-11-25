@@ -4,26 +4,82 @@
   "needs": {
     "minLevel": "review"
   },
-  "status": "optional",
-  "when": "Keyword search misses semantic matches (requires engines/embedding).",
   "provides": [],
   "requires": [
     "scopes@1",
     "index@1",
     "embedding@1"
   ],
-  "optional": [],
-  "owns": [],
-  "collections": [],
+  "optional": [
+    "tools@1"
+  ],
+  "owns": [
+    "vector_embedding"
+  ],
+  "collections": [
+    {
+      "name": "vector_embeddings",
+      "indexes": [
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_source",
+          "fields": [
+            "sourceId"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    }
+  ],
   "runs": [],
-  "contributes": [],
+  "contributes": [
+    {
+      "point": "retrieval.search",
+      "kind": "collect",
+      "stage": "vector-search",
+      "phase": "retrieve"
+    }
+  ],
   "events": {
     "publishes": [],
-    "listens": []
+    "listens": [
+      "source.changed",
+      "derived.invalidated",
+      "memory.changed"
+    ]
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "minSimilarity": {
+        "description": "Minimum cosine similarity threshold in [-1, 1] for returning a vector match.",
+        "type": "number",
+        "minimum": -1,
+        "maximum": 1,
+        "default": 0.15
+      },
+      "maxScanDocs": {
+        "description": "Maximum number of stored embeddings scanned per query within the tenant.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5000
+      },
+      "model": {
+        "description": "Optional embedding model id override forwarded to embedding@1.",
+        "type": "string",
+        "minLength": 1
+      }
+    }
   }
 }

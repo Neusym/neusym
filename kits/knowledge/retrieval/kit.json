@@ -93,6 +93,21 @@
         "type": "integer",
         "minimum": 1,
         "default": 500
+      },
+      "fusionStrategy": {
+        "description": "How hits from multiple retrievers are combined: 'rrf' (Reciprocal Rank Fusion) when 2+ retrievers contribute, or 'max' (highest raw score).",
+        "type": "string",
+        "enum": [
+          "rrf",
+          "max"
+        ],
+        "default": "rrf"
+      },
+      "rrfK": {
+        "description": "Reciprocal Rank Fusion constant k (score contribution = 1 / (k + rank)).",
+        "type": "integer",
+        "minimum": 1,
+        "default": 60
       }
     }
   }

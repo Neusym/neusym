@@ -1,0 +1,65 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/embedding"
+    },
+    {
+      "path": "../../../contracts/index"
+    },
+    {
+      "path": "../../../contracts/ingestion"
+    },
+    {
+      "path": "../../../contracts/lineage"
+    },
+    {
+      "path": "../../../contracts/memory"
+    },
+    {
+      "path": "../../../contracts/retrieval"
+    },
+    {
+      "path": "../../../contracts/scopes"
+    },
+    {
+      "path": "../../../contracts/tools"
+    },
+    {
+      "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../../engines/bus/inproc"
+    },
+    {
+      "path": "../../../engines/index/memory"
+    },
+    {
+      "path": "../../../engines/embedding/openai-compat"
+    },
+    {
+      "path": "../ingestion"
+    },
+    {
+      "path": "../retrieval"
+    },
+    {
+      "path": "../search-keyword"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

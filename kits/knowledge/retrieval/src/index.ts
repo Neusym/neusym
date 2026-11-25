@@ -133,6 +133,8 @@ export const retrievalKit: KitDefinition = {
     // and the tenant keeps at most maxCacheEntries results, evicting the oldest.
     const cacheTtlMs = (config.cacheTtlSeconds as number) * 1000;
     const maxCacheEntries = config.maxCacheEntries as number;
+    const fusionStrategy = (config.fusionStrategy as 'rrf' | 'max' | undefined) ?? 'rrf';
+    const rrfK = Math.max(1, (config.rrfK as number | undefined) ?? 60);
     const isExpired = (ctx: RuntimeContext, entry: CacheEntryDoc): boolean => {
       if (cacheTtlMs <= 0) return false;
       const createdMs = Date.parse(entry.createdAt);
@@ -308,7 +310,7 @@ export const retrievalKit: KitDefinition = {
           []
         );
 
-        const byId = new Map<string, RetrievalHit>();
+        const byRetriever = new Map<string, Map<string, RetrievalHit>>();
         for (const item of collected) {
           if (item.tenantId !== ctx.tenantId) continue;
           const meta = item.meta ?? {};
@@ -349,15 +351,78 @@ export const retrievalKit: KitDefinition = {
             ...(allowedScopes !== undefined ? { allowedScopes } : {}),
             ...(item.meta !== undefined ? { metadata: structuredClone(item.meta) } : {}),
           };
-          const prev = byId.get(candidate.id);
+          const retrieverKey =
+            typeof meta.retriever === 'string' && meta.retriever.length > 0 ? meta.retriever : item.source;
+          let group = byRetriever.get(retrieverKey);
+          if (!group) {
+            group = new Map<string, RetrievalHit>();
+            byRetriever.set(retrieverKey, group);
+          }
+          const prev = group.get(candidate.id);
           if (!prev || candidate.score > prev.score) {
-            byId.set(candidate.id, candidate);
+            group.set(candidate.id, candidate);
           }
         }
 
-        const hits = [...byId.values()]
-          .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-          .slice(0, limit);
+        let hits: RetrievalHit[];
+        if (fusionStrategy === 'rrf' && byRetriever.size >= 2) {
+          // Reciprocal Rank Fusion over already scope-filtered visible results (Z11-Z12: hidden
+          // documents never shift visible ranks or RRF scores).
+          const fused = new Map<
+            string,
+            { hit: RetrievalHit; rrfScore: number; rawMaxScore: number; retrievers: Set<string> }
+          >();
+          for (const [retrieverKey, group] of byRetriever.entries()) {
+            const ranked = [...group.values()].sort(
+              (a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+            );
+            for (let idx = 0; idx < ranked.length; idx++) {
+              const hit = ranked[idx]!;
+              const contribution = 1 / (rrfK + idx + 1);
+              const existing = fused.get(hit.id);
+              if (!existing) {
+                fused.set(hit.id, {
+                  hit,
+                  rrfScore: contribution,
+                  rawMaxScore: hit.score,
+                  retrievers: new Set([retrieverKey]),
+                });
+              } else {
+                existing.rrfScore += contribution;
+                existing.retrievers.add(retrieverKey);
+                if (hit.score > existing.rawMaxScore) {
+                  existing.rawMaxScore = hit.score;
+                  existing.hit = hit;
+                }
+              }
+            }
+          }
+          hits = [...fused.values()]
+            .sort((a, b) => b.rrfScore - a.rrfScore || (a.hit.id < b.hit.id ? -1 : a.hit.id > b.hit.id ? 1 : 0))
+            .slice(0, limit)
+            .map((entry): RetrievalHit => ({
+              ...entry.hit,
+              score: Math.round(entry.rrfScore * 1e9) / 1e9,
+              metadata: {
+                ...(entry.hit.metadata ?? {}),
+                fusion: 'rrf',
+                retrievers: [...entry.retrievers].sort(),
+              },
+            }));
+        } else {
+          const byId = new Map<string, RetrievalHit>();
+          for (const group of byRetriever.values()) {
+            for (const candidate of group.values()) {
+              const prev = byId.get(candidate.id);
+              if (!prev || candidate.score > prev.score) {
+                byId.set(candidate.id, candidate);
+              }
+            }
+          }
+          hits = [...byId.values()]
+            .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+            .slice(0, limit);
+        }
 
         await bumpStats(ctx, { misses: 1 });
 

@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { INGESTION_PORT, type IngestionPort } from '@nsym/contract-ingestion';
+import { RETRIEVAL_PORT, type RetrievalPort } from '@nsym/contract-retrieval';
+import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import openAiCompatEmbeddingEngine from '@nsym/engine-embedding-openai-compat';
+import memoryIndexEngine from '@nsym/engine-index-memory';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import ingestionKit from '@nsym/kit-ingestion';
+import retrievalKit from '@nsym/kit-retrieval';
+import searchKeywordKit from '@nsym/kit-search-keyword';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import searchVectorKit from '../src/index.js';
+
+/**
+ * Deterministic semantic toy embedder:
+ * dim 0 = billing / reimbursement / charge / refund / invoice concept
+ * dim 1 = outage / incident / failover / latency concept
+ * dim 2 = onboarding / account / workspace concept
+ * dim 3 = secret / finance / treasury concept
+ */
+function semanticVector(text: string): number[] {
+  const lower = text.toLowerCase();
+  const hasAny = (words: readonly string[]): number =>
+    words.reduce((acc, w) => (lower.includes(w) ? acc + 1 : acc), 0);
+  const billing = hasAny(['reimbursement', 'double-billed', 'invoice', 'reverse', 'duplicate', 'charge', 'refund', 'billing']);
+  const incident = hasAny(['outage', 'failover', 'latency', 'incident', 'degraded', 'mitigation']);
+  const onboarding = hasAny(['onboarding', 'provisioning', 'workspace', 'welcome', 'setup']);
+  const finance = hasAny(['treasury', 'wire', 'ledger', 'finance', 'audit']);
+  return [billing + 0.01, incident + 0.01, onboarding + 0.01, finance + 0.01];
+}
+
+function semanticFetch(): typeof fetch {
+  return async (_url, init) => {
+    const parsed = JSON.parse(String(init?.body)) as { model: string; input: string[] };
+    return new Response(
+      JSON.stringify({
+        model: parsed.model,
+        data: parsed.input.map((text, index) => ({ index, embedding: semanticVector(text) })),
+        usage: { prompt_tokens: parsed.input.length * 5 },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } }
+    );
+  };
+}
+
+function makeScopesPort(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
+  const scopes = new Map<string, ScopeRecord>();
+  return {
+    async grantScope(ctx, scope) {
+      const rec: ScopeRecord = { ...scope, tenantId: ctx.tenantId, revoked: false };
+      scopes.set(`${ctx.tenantId}:${rec.id}`, rec);
+      return rec;
+    },
+    async revokeScope(ctx, scopeId) {
+      this.revoke(ctx.tenantId, scopeId);
+    },
+    revoke(tenantId, scopeId) {
+      const key = `${tenantId}:${scopeId}`;
+      const existing = scopes.get(key);
+      if (existing) scopes.set(key, { ...existing, revoked: true });
+    },
+    async listActorScopes(ctx, actorId) {
+      return [...scopes.values()].filter((s) => s.tenantId === ctx.tenantId && s.actorId === actorId);
+    },
+    async getActorScope(ctx, actorId) {
+      const all = await this.listActorScopes(ctx, actorId);
+      return all.find((s) => !s.revoked) ?? all[0];
+    },
+    async isProducerAllowed() {
+      return true;
+    },
+  };
+}
+
+describe('@nsym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
+  it('retrieves paraphrased documents missed by BM25, fuses hybrid hits with RRF, and enforces Z11-Z12 scopes', async () => {
+    const scopes = makeScopesPort();
+    const engines = new Map<string, EngineDefinition>([
+      ['store', memoryStoreEngine],
+      ['bus', inprocBusEngine],
+      ['index', memoryIndexEngine],
+      ['embedding', openAiCompatEmbeddingEngine],
+    ]);
+
+    const h = await bootKitInIsolation(searchVectorKit, {
+      engineDefinitions: engines,
+      extraKits: [ingestionKit, searchKeywordKit, retrievalKit],
+      stubPorts: { [SCOPES_PORT]: scopes },
+      bindingOverrides: {
+        embedding: {
+          config: {
+            baseUrl: 'https://embeddings.example.test/v1',
+            defaultModel: 'text-embedding-3-small',
+          },
+        },
+      },
+      runtimeOverrides: {
+        embedding: { fetchFn: semanticFetch() },
+      },
+      kitConfig: { minSimilarity: 0.7 },
+    });
+
+    const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+    const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+    const hostCtx = h.kernel.createContext({ tenantId: 't1' });
+
+    // 1. Paraphrased SOP: zero keyword overlap with "reverse duplicate customer charge"
+    const sopRes = await ingestion.ingestSource(hostCtx, {
+      externalId: 'sop:billing-reimbursement',
+      title: 'Billing Reimbursement Workflow',
+      content: 'Use the reimbursement workflow for double-billed invoices after ledger verification.',
+    });
+    // 2. Hybrid doc: matches BOTH keyword ("charge") and semantic billing vector
+    const hybridRes = await ingestion.ingestSource(hostCtx, {
+      externalId: 'sop:charge-reversal',
+      title: 'Customer Charge Reversal Guide',
+      content: 'Reverse a duplicate customer charge using the billing refund procedure.',
+    });
+    // 3. Restricted finance doc (scope:finance) with strong billing+finance signal
+    const secretRes = await ingestion.ingestSource(hostCtx, {
+      externalId: 'sop:treasury-refund-override',
+      title: 'Restricted Treasury Refund Override',
+      content: 'Executive reimbursement override for duplicate customer charge invoices.',
+      allowedScopes: ['scope:finance'],
+    });
+    // 4. Tenant B doc (must remain strictly isolated)
+    const hostCtxB = h.kernel.createContext({ tenantId: 't2' });
+    await ingestion.ingestSource(hostCtxB, {
+      externalId: 'sop:tenant-b-billing',
+      title: 'Tenant B Billing',
+      content: 'Reverse duplicate customer charge in tenant B.',
+    });
+
+    await h.kernel.drainEvents('t1');
+    await h.kernel.drainEvents('t2');
+
+    // Pure paraphrase query: shares NO tokens with sopRes, yet vector search finds it.
+    const aliceCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'alice' });
+    await scopes.grantScope(hostCtx, { id: 'scope:support', tenantId: 't1', actorId: 'alice' });
+
+    const paraphrase = await retrieval.search(aliceCtx, {
+      query: 'how do I reverse a duplicate customer charge',
+      limit: 5,
+    });
+    assert.equal(paraphrase.revoked, false);
+    const ids = paraphrase.hits.map((hit) => hit.sourceId);
+    assert.ok(ids.includes(hybridRes.doc.id), 'hybrid doc must be returned');
+    assert.ok(ids.includes(sopRes.doc.id), 'paraphrased SOP missed by BM25 must be retrieved by search-vector');
+    assert.ok(!ids.includes(secretRes.doc.id), 'Z12: restricted scope:finance doc must not leak to alice');
+
+    // Hybrid doc matched BOTH search-keyword and search-vector -> fused via RRF and ranked #1.
+    assert.equal(paraphrase.hits[0]!.sourceId, hybridRes.doc.id);
+    assert.equal(paraphrase.hits[0]!.metadata?.fusion, 'rrf');
+    assert.deepEqual(paraphrase.hits[0]!.metadata?.retrievers, ['search-keyword', 'search-vector']);
+
+    // Bob with scope:finance CAN see the restricted doc.
+    const bobCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'bob' });
+    await scopes.grantScope(hostCtx, { id: 'scope:finance', tenantId: 't1', actorId: 'bob' });
+    const bobSearch = await retrieval.search(bobCtx, {
+      query: 'how do I reverse a duplicate customer charge',
+      limit: 5,
+    });
+    assert.ok(bobSearch.hits.some((hit) => hit.sourceId === secretRes.doc.id));
+
+    // Deleting a source removes its vector embeddings cleanly via source.changed.
+    await ingestion.deleteSource(hostCtx, sopRes.doc.id);
+    await h.kernel.drainEvents('t1');
+    const afterDelete = await retrieval.search(aliceCtx, {
+      query: 'how do I reverse a duplicate customer charge',
+      limit: 5,
+      bypassCache: true,
+    });
+    assert.ok(!afterDelete.hits.some((hit) => hit.sourceId === sopRes.doc.id));
+
+    // Revoking bob's scope immediately blocks access (Z12 fail-closed).
+    scopes.revoke('t1', 'scope:finance');
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_SCOPE_REVOKED,
+          source: 'test',
+          traceId: 'tr-revoke',
+          payload: { scopeId: 'scope:finance', actorId: 'bob' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const bobRevoked = await retrieval.search(bobCtx, {
+      query: 'how do I reverse a duplicate customer charge',
+      limit: 5,
+    });
+    assert.equal(bobRevoked.revoked, true);
+    assert.deepEqual(bobRevoked.hits, []);
+  });
+});
