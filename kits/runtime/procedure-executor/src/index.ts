@@ -3,6 +3,7 @@ import {
   EXECUTOR_CONTRACT,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  GUARD_COMMIT_CONFLICT,
   HALT_LEASE_LOST,
   POINT_HARNESS_STEP,
   type ExecutorPort,
@@ -201,7 +202,7 @@ export const procedureExecutorKit: KitDefinition = {
           if (haltCode === HALT_LEASE_LOST) {
             throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
           }
-          if (haltCode === HALT_TOKENS_RESERVED) {
+          if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
             const requeues = (task.requeues ?? 0) + 1;
             if (requeues > MAX_TOKEN_REQUEUES) {
               return tasks.transitionTask(ctx, task.id, 'halted', {
