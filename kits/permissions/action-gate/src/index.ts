@@ -308,6 +308,23 @@ export const actionGateKit: KitDefinition = {
         });
         return updated;
       },
+
+      async getStandingSeal(ctx: RuntimeContext, sealId: string): Promise<StandingSealRecord | undefined> {
+        const doc = await handles.storeFor(ctx).get<StandingSealRecord>(SEALS_COLLECTION, sealId);
+        return doc?.data;
+      },
+
+      async listStandingSeals(
+        ctx: RuntimeContext,
+        filter?: { activeOnly?: boolean }
+      ): Promise<readonly StandingSealRecord[]> {
+        const docs = await handles
+          .storeFor(ctx)
+          .query<StandingSealRecord>(SEALS_COLLECTION, { index: 'by_tenant', values: [ctx.tenantId] });
+        return docs
+          .map((d) => d.data)
+          .filter((s) => (filter?.activeOnly ? s.active : true));
+      },
     };
 
     return {
