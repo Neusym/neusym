@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import {
+  findUnsupportedJsonSchema,
   isEffectAllowedAtLevel,
   type ActionEffectKind,
   type ActionProposal,
   type AuthorityLevel,
   type EventContract,
   type ExtensionPointContract,
+  type JsonSchema,
   type PortContract,
   type RuntimeContext,
 } from '@nsym/sdk';
@@ -42,6 +44,221 @@ export function isActionNotStarted(err: unknown): boolean {
   );
 }
 export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
+
+/** Quarantine code when an allowlisted declassifying tool's output violates its bounded `outputSchema` or content bounds. */
+export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAILED' as const;
+
+/** Hard upper bound on `maxLength` for any declassified string field (characters). */
+export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
+/** Hard upper bound on `maxItems` for any declassified array field. */
+export const MAX_DECLASSIFY_ARRAY_ITEMS = 50 as const;
+/** Hard upper bound on object/array nesting depth in a declassified output schema. */
+export const MAX_DECLASSIFY_DEPTH = 4 as const;
+/** Default maximum serialized UTF-8 byte size for a declassified tool output payload. */
+export const DEFAULT_MAX_DECLASSIFY_BYTES = 8_192 as const;
+
+const DECLASSIFY_CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]/;
+
+/**
+ * Declares that a `read`-effect tool transforms untrusted external inputs into strictly bounded,
+ * schema-validated structured data. Declassification never takes effect from the tool definition
+ * alone: the host workspace must explicitly allowlist the tool name in `tool-gateway` config
+ * (`declassificationAllowlist`), and the gateway validates every returned payload against
+ * `outputSchema` at runtime before clearing `untrusted`.
+ */
+export interface ToolDeclassificationPolicy {
+  readonly outputSchema: JsonSchema;
+}
+
+export interface DeclassificationSchemaLimits {
+  readonly maxStringLength?: number;
+  readonly maxArrayItems?: number;
+  readonly maxDepth?: number;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Lists every reason a JSON Schema is unsafe for taint declassification.
+ *
+ * A declassification schema MUST:
+ * - use only keywords enforced by `validateJsonValue` (`findUnsupportedJsonSchema` = empty);
+ * - have a closed object root (`type: 'object'`, `additionalProperties: false`, non-empty `properties`);
+ * - constrain every `string` leaf via `const`, `enum` (bounded single-line strings), or integer `maxLength <= maxStringLength`;
+ * - close every nested `object` (`additionalProperties: false`, non-empty `properties`) within `maxDepth`;
+ * - bound every `array` with `items` and integer `maxItems <= maxArrayItems` within `maxDepth`.
+ */
+export function findUnsafeDeclassificationSchema(
+  schema: unknown,
+  limits: DeclassificationSchemaLimits = {}
+): readonly string[] {
+  const maxStringLength = Math.min(
+    MAX_DECLASSIFY_STRING_LENGTH,
+    Math.max(1, Math.floor(limits.maxStringLength ?? MAX_DECLASSIFY_STRING_LENGTH))
+  );
+  const maxArrayItems = Math.min(
+    MAX_DECLASSIFY_ARRAY_ITEMS,
+    Math.max(0, Math.floor(limits.maxArrayItems ?? MAX_DECLASSIFY_ARRAY_ITEMS))
+  );
+  const maxDepth = Math.min(MAX_DECLASSIFY_DEPTH, Math.max(1, Math.floor(limits.maxDepth ?? MAX_DECLASSIFY_DEPTH)));
+
+  const unsupported = findUnsupportedJsonSchema(schema);
+  if (unsupported.length > 0) return unsupported;
+
+  const issues: string[] = [];
+  if (!isPlainRecord(schema)) {
+    return ['$: declassification outputSchema must be an object.'];
+  }
+  if (schema.type !== 'object') {
+    issues.push('$: declassification outputSchema root must have type "object".');
+  }
+  if (schema.additionalProperties !== false) {
+    issues.push('$: declassification outputSchema root must set additionalProperties: false.');
+  }
+  if (!isPlainRecord(schema.properties) || Object.keys(schema.properties).length === 0) {
+    issues.push('$: declassification outputSchema root must declare non-empty "properties".');
+  }
+
+  const visit = (node: unknown, at: string, depth: number): void => {
+    if (!isPlainRecord(node)) {
+      issues.push(`${at}: schema node must be an object.`);
+      return;
+    }
+    const rawType = node.type;
+    const types =
+      typeof rawType === 'string' ? [rawType] : Array.isArray(rawType) ? rawType : [];
+    if (types.length === 0 || types.some((t) => typeof t !== 'string')) {
+      issues.push(`${at}: declassification schema node must declare an explicit "type".`);
+      return;
+    }
+
+    for (const type of types) {
+      switch (type) {
+        case 'null':
+        case 'boolean':
+        case 'number':
+        case 'integer':
+          break;
+        case 'string': {
+          const hasSafeConst =
+            'const' in node &&
+            typeof node.const === 'string' &&
+            node.const.length <= maxStringLength &&
+            !DECLASSIFY_CONTROL_CHARS_RE.test(node.const);
+          const hasSafeEnum =
+            Array.isArray(node.enum) &&
+            node.enum.length > 0 &&
+            node.enum.every(
+              (v) =>
+                v === null ||
+                (typeof v === 'string' && v.length <= maxStringLength && !DECLASSIFY_CONTROL_CHARS_RE.test(v))
+            );
+          const hasSafeMaxLength =
+            typeof node.maxLength === 'number' &&
+            Number.isInteger(node.maxLength) &&
+            node.maxLength >= 0 &&
+            node.maxLength <= maxStringLength;
+          if (!hasSafeConst && !hasSafeEnum && !hasSafeMaxLength) {
+            issues.push(
+              `${at}: declassified string field must declare enum, const, or integer maxLength <= ${maxStringLength}.`
+            );
+          }
+          break;
+        }
+        case 'object': {
+          if (depth >= maxDepth) {
+            issues.push(`${at}: declassification schema nesting exceeds maxDepth (${maxDepth}).`);
+            break;
+          }
+          if (node.additionalProperties !== false) {
+            issues.push(`${at}: declassified object must set additionalProperties: false.`);
+          }
+          if (!isPlainRecord(node.properties) || Object.keys(node.properties).length === 0) {
+            issues.push(`${at}: declassified object must declare non-empty "properties".`);
+          } else {
+            for (const [k, child] of Object.entries(node.properties)) {
+              visit(child, `${at}.properties.${k}`, depth + 1);
+            }
+          }
+          break;
+        }
+        case 'array': {
+          if (depth >= maxDepth) {
+            issues.push(`${at}: declassification schema nesting exceeds maxDepth (${maxDepth}).`);
+            break;
+          }
+          if (
+            typeof node.maxItems !== 'number' ||
+            !Number.isInteger(node.maxItems) ||
+            node.maxItems < 0 ||
+            node.maxItems > maxArrayItems
+          ) {
+            issues.push(`${at}: declassified array must declare integer maxItems <= ${maxArrayItems}.`);
+          }
+          if (!isPlainRecord(node.items)) {
+            issues.push(`${at}: declassified array must declare an "items" schema.`);
+          } else {
+            visit(node.items, `${at}.items`, depth + 1);
+          }
+          break;
+        }
+        default:
+          issues.push(`${at}: unsupported type "${String(type)}" in declassification schema.`);
+      }
+    }
+  };
+
+  if (isPlainRecord(schema.properties)) {
+    for (const [k, child] of Object.entries(schema.properties)) {
+      visit(child, `$.properties.${k}`, 1);
+    }
+  }
+  return issues;
+}
+
+/**
+ * Checks runtime content constraints on a declassified payload beyond JSON Schema:
+ * - Total serialized UTF-8 size must not exceed `maxBytes`.
+ * - No string value may contain ASCII control characters (including newlines, carriage returns,
+ *   tabs, or NUL bytes) that could smuggle multiline prompt-injection framing.
+ */
+export function findDisallowedDeclassifiedContent(
+  value: unknown,
+  maxBytes: number = DEFAULT_MAX_DECLASSIFY_BYTES
+): readonly string[] {
+  const issues: string[] = [];
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(value) ?? '';
+  } catch {
+    return ['$: declassified payload could not be serialized to JSON.'];
+  }
+  const byteLength = new TextEncoder().encode(serialized).byteLength;
+  if (byteLength > maxBytes) {
+    issues.push(`$: declassified payload size ${byteLength} bytes exceeds limit of ${maxBytes} bytes.`);
+  }
+  const visit = (v: unknown, at: string): void => {
+    if (typeof v === 'string') {
+      if (DECLASSIFY_CONTROL_CHARS_RE.test(v)) {
+        issues.push(`${at}: declassified string must not contain control characters or newlines.`);
+      }
+      return;
+    }
+    if (Array.isArray(v)) {
+      v.forEach((item, idx) => visit(item, `${at}[${idx}]`));
+      return;
+    }
+    if (isPlainRecord(v)) {
+      for (const [k, child] of Object.entries(v)) {
+        visit(child, `${at}.${k}`);
+      }
+    }
+  };
+  visit(value, '$');
+  return issues;
+}
 
 /** The extension points this contract owns. */
 export const TOOLS_POINTS: readonly ExtensionPointContract[] =
@@ -123,6 +340,13 @@ export interface ToolDefinition {
    * safe to run concurrently alongside other `parallelSafe` read tools in a single harness turn.
    */
   readonly parallelSafe?: true;
+  /**
+   * Opt-in structured taint declassification policy for `read`-effect tools that parse or extract
+   * typed, bounded fields from untrusted external sources. Only takes effect when the tool name is
+   * explicitly listed in `tool-gateway`'s `declassificationAllowlist` config and every output passes
+   * strict schema and content checks at runtime.
+   */
+  readonly declassifies?: ToolDeclassificationPolicy;
   execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
   /**
    * Reads, without changing anything, the current state of what a call with `args` would change
@@ -180,6 +404,8 @@ export interface ToolInvocationResult {
   fetchedAtMs?: number;
   /** True when the result carries connector-controlled content that was not declared trusted. */
   untrusted?: boolean;
+  /** True when an allowlisted declassifying tool's output passed bounded schema validation and cleared `untrusted`. */
+  declassified?: boolean;
   /** For `denied` and `require_approval`: the deciding guard stage (`kit:stage`), authority kit or `kernel`. */
   decidedBy?: string;
   /**
@@ -213,6 +439,8 @@ export interface ActionCompletedPayload {
   readonly taskId?: string;
   readonly runId?: string;
   readonly durationMs?: number;
+  /** True when the invocation succeeded via workspace-allowlisted structured taint declassification. */
+  readonly declassified?: boolean;
 }
 
 export interface ToolsPort {
@@ -432,6 +660,80 @@ export function buildToolsContractCases(
           }
           // Not a blanket refusal: a read is within every level's ceiling and runs.
           assert.equal(ran.has('read'), true);
+        }),
+    },
+    {
+      name: 'rejects unsafe declassification policies at registration and fails safe when a declassifying tool is not allowlisted',
+      run: () =>
+        withFixture(async ({ tools, ctx }) => {
+          const safeSchema: JsonSchema = {
+            type: 'object',
+            additionalProperties: false,
+            required: ['code'],
+            properties: {
+              code: { type: 'string', maxLength: 32 },
+            },
+          };
+
+          // Non-read tool cannot declare declassifies
+          assert.throws(() =>
+            tools.registerTool({
+              name: 'bad_declassify_effect',
+              description: 'Non-read declassifier.',
+              effect: 'draft',
+              inputSchema: { type: 'object', properties: {} },
+              declassifies: { outputSchema: safeSchema },
+              execute: () => ({ data: { code: 'OK' } }),
+            })
+          );
+
+          // Unbounded string or open additionalProperties cannot be registered as declassifying
+          assert.throws(() =>
+            tools.registerTool({
+              name: 'bad_declassify_unbounded',
+              description: 'Unbounded string.',
+              effect: 'read',
+              inputSchema: { type: 'object', properties: {} },
+              declassifies: {
+                outputSchema: {
+                  type: 'object',
+                  additionalProperties: false,
+                  properties: { rawBody: { type: 'string' } },
+                },
+              },
+              execute: () => ({ data: { rawBody: 'free text' } }),
+            })
+          );
+
+          assert.throws(() =>
+            tools.registerTool({
+              name: 'bad_declassify_open',
+              description: 'Open object.',
+              effect: 'read',
+              inputSchema: { type: 'object', properties: {} },
+              declassifies: {
+                outputSchema: {
+                  type: 'object',
+                  properties: { code: { type: 'string', maxLength: 16 } },
+                },
+              },
+              execute: () => ({ data: { code: 'OK' } }),
+            })
+          );
+
+          // Valid read declassifier NOT in workspace allowlist fails safe (untrusted: true, even if execute says untrusted: false)
+          tools.registerTool({
+            name: 'unallowlisted_extractor',
+            description: 'Valid schema but not allowlisted.',
+            effect: 'read',
+            inputSchema: { type: 'object', properties: {} },
+            declassifies: { outputSchema: safeSchema },
+            execute: () => ({ data: { code: 'OK' }, untrusted: false }),
+          });
+          const res = await tools.invoke(ctx, { toolName: 'unallowlisted_extractor', args: {} });
+          assert.equal(res.status, 'ok');
+          assert.equal(res.untrusted, true);
+          assert.equal(res.declassified, undefined);
         }),
     },
   ];
