@@ -7,10 +7,14 @@ import {
   APICallError,
   type LanguageModelV4,
   type LanguageModelV4CallOptions,
+  type LanguageModelV4FilePart,
+  type LanguageModelV4FinishReason,
   type LanguageModelV4FunctionTool,
   type LanguageModelV4Message,
   type LanguageModelV4Prompt,
+  type LanguageModelV4StreamPart,
   type LanguageModelV4ToolResultPart,
+  type LanguageModelV4Usage,
 } from '@ai-sdk/provider';
 import {
   buildModelDescriptor,
@@ -32,6 +36,7 @@ import {
   type ModelPricing,
   type ModelRequest,
   type ModelResponse,
+  type ModelStreamChunk,
   type ModelToolCallProposal,
   type ModelUsage,
 } from '@nsym/contract-model';
@@ -136,7 +141,36 @@ export function toV4Prompt(messages: readonly ModelMessage[]): LanguageModelV4Pr
       continue;
     }
     if (m.role === 'user') {
-      prompt.push({ role: 'user', content: [{ type: 'text', text: m.content }] });
+      if (m.parts && m.parts.length > 0) {
+        const contentParts: Array<{ type: 'text'; text: string } | LanguageModelV4FilePart> = [];
+        const hasTextPart = m.parts.some((p) => p.type === 'text');
+        if (!hasTextPart && m.content.length > 0) {
+          contentParts.push({ type: 'text', text: m.content });
+        }
+        for (const part of m.parts) {
+          if (part.type === 'text') {
+            contentParts.push({ type: 'text', text: part.text });
+          } else if (part.type === 'file') {
+            contentParts.push({
+              type: 'file',
+              mediaType: part.mediaType,
+              data: { type: 'data', data: part.data },
+              ...(part.filename !== undefined ? { filename: part.filename } : {}),
+            });
+          } else {
+            throw new ModelError(
+              `Unresolved blob content part (sha256: ${part.sha256}); hydrate via blobs@1 before calling model@1.`,
+              { code: 'MODEL_HTTP_CLIENT_ERROR', retryable: false }
+            );
+          }
+        }
+        prompt.push({
+          role: 'user',
+          content: contentParts.length > 0 ? contentParts : [{ type: 'text', text: m.content }],
+        });
+      } else {
+        prompt.push({ role: 'user', content: [{ type: 'text', text: m.content }] });
+      }
       continue;
     }
     if (m.role === 'assistant') {
@@ -343,10 +377,7 @@ export class AiSdkModel implements ModelEngine {
       abortSignal,
     };
 
-    let result;
-    try {
-      result = await languageModel.doGenerate(callOptions);
-    } catch (err) {
+    const mapProviderError = (err: unknown): never => {
       if (err instanceof ModelError) throw err;
       if (APICallError.isInstance(err)) {
         const status = err.statusCode;
@@ -376,64 +407,229 @@ export class AiSdkModel implements ModelEngine {
           cause: err,
         }
       );
-    }
-
-    const resolvedModelId = result.response?.modelId ?? target.fullId;
-    const pricing = resolveModelPricing(resolvedModelId, { modelPricing: this.options.modelPricing });
-
-    const rawInTotal = result.usage.inputTokens.total;
-    const cacheRead = result.usage.inputTokens.cacheRead;
-    const noCache = result.usage.inputTokens.noCache;
-    const inputTokens =
-      typeof rawInTotal === 'number' && Number.isFinite(rawInTotal) && rawInTotal >= 0
-        ? rawInTotal
-        : Math.max(0, (noCache ?? 0) + (cacheRead ?? 0));
-
-    const rawOutTotal = result.usage.outputTokens.total;
-    const reasoningTokensRaw = result.usage.outputTokens.reasoning;
-    const outputTokens =
-      typeof rawOutTotal === 'number' && Number.isFinite(rawOutTotal) && rawOutTotal >= 0
-        ? rawOutTotal
-        : Math.max(0, (result.usage.outputTokens.text ?? 0) + (reasoningTokensRaw ?? 0));
-
-    const cachedInputTokens =
-      typeof cacheRead === 'number' && Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : undefined;
-    const reasoningTokens =
-      typeof reasoningTokensRaw === 'number' && Number.isFinite(reasoningTokensRaw) && reasoningTokensRaw > 0
-        ? reasoningTokensRaw
-        : undefined;
-
-    const rawCost = (result.usage.raw as { cost?: unknown } | undefined)?.cost;
-    const hasProviderCost = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0;
-    const costUsd = hasProviderCost
-      ? rawCost
-      : estimateTokenCostUsd(inputTokens, outputTokens, pricing, cachedInputTokens ?? 0);
-    const usage: ModelUsage = {
-      inputTokens,
-      outputTokens,
-      costUsd,
-      ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-      ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
-      costSource: hasProviderCost ? 'provider' : pricing.source,
     };
 
-    if (result.finishReason.unified === 'content-filter') {
-      throw new ModelError(`AI SDK response for model "${resolvedModelId}" was blocked by content_filter.`, {
-        code: 'MODEL_CONTENT_FILTERED',
-        retryable: false,
+    const buildFinalResponse = (assembled: {
+      readonly resolvedModelId: string;
+      readonly requestId?: string;
+      readonly usage: LanguageModelV4Usage | undefined;
+      readonly finishReason: LanguageModelV4FinishReason | undefined;
+      readonly textParts: readonly string[];
+      readonly reasoningParts: readonly string[];
+      readonly toolCalls: readonly ModelToolCallProposal[];
+      readonly structuredOutputText?: string;
+    }): ModelResponse => {
+      const pricing = resolveModelPricing(assembled.resolvedModelId, { modelPricing: this.options.modelPricing });
+
+      const rawInTotal = assembled.usage?.inputTokens.total;
+      const cacheRead = assembled.usage?.inputTokens.cacheRead;
+      const noCache = assembled.usage?.inputTokens.noCache;
+      const inputTokens =
+        typeof rawInTotal === 'number' && Number.isFinite(rawInTotal) && rawInTotal >= 0
+          ? rawInTotal
+          : Math.max(0, (noCache ?? 0) + (cacheRead ?? 0));
+
+      const rawOutTotal = assembled.usage?.outputTokens.total;
+      const reasoningTokensRaw = assembled.usage?.outputTokens.reasoning;
+      const outputTokens =
+        typeof rawOutTotal === 'number' && Number.isFinite(rawOutTotal) && rawOutTotal >= 0
+          ? rawOutTotal
+          : Math.max(0, (assembled.usage?.outputTokens.text ?? 0) + (reasoningTokensRaw ?? 0));
+
+      const cachedInputTokens =
+        typeof cacheRead === 'number' && Number.isFinite(cacheRead) && cacheRead > 0 ? cacheRead : undefined;
+      const reasoningTokens =
+        typeof reasoningTokensRaw === 'number' && Number.isFinite(reasoningTokensRaw) && reasoningTokensRaw > 0
+          ? reasoningTokensRaw
+          : undefined;
+
+      const rawCost = (assembled.usage?.raw as { cost?: unknown } | undefined)?.cost;
+      const hasProviderCost = typeof rawCost === 'number' && Number.isFinite(rawCost) && rawCost >= 0;
+      const costUsd = hasProviderCost
+        ? rawCost
+        : estimateTokenCostUsd(inputTokens, outputTokens, pricing, cachedInputTokens ?? 0);
+      const usage: ModelUsage = {
+        inputTokens,
+        outputTokens,
+        costUsd,
+        ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+        ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+        costSource: hasProviderCost ? 'provider' : pricing.source,
+      };
+
+      const unified = assembled.finishReason?.unified ?? 'stop';
+      if (unified === 'content-filter') {
+        throw new ModelError(`AI SDK response for model "${assembled.resolvedModelId}" was blocked by content_filter.`, {
+          code: 'MODEL_CONTENT_FILTERED',
+          retryable: false,
+          provider: target.providerName,
+          modelId: assembled.resolvedModelId,
+          usage,
+        });
+      }
+      if (unified === 'error') {
+        throw new ModelError(`AI SDK response for model "${assembled.resolvedModelId}" terminated with provider error.`, {
+          code: 'MODEL_HTTP_SERVER_ERROR',
+          retryable: true,
+          provider: target.providerName,
+          modelId: assembled.resolvedModelId,
+          usage,
+        });
+      }
+
+      const text = assembled.textParts.length > 0 ? assembled.textParts.join('') : undefined;
+      const reasoning = assembled.reasoningParts.length > 0 ? assembled.reasoningParts.join('\n') : undefined;
+
+      let structured: unknown;
+      const structuredCandidate = assembled.structuredOutputText ?? text;
+      if (request.responseSchema && structuredCandidate !== undefined && structuredCandidate.length > 0) {
+        try {
+          structured = JSON.parse(stripJsonCodeFence(structuredCandidate));
+        } catch {
+          // Leave structured undefined when content is plain text
+        }
+      }
+
+      const finishReason =
+        unified === 'length'
+          ? 'length'
+          : assembled.toolCalls.length > 0 || unified === 'tool-calls'
+            ? 'tool_calls'
+            : 'stop';
+
+      return {
+        modelId: assembled.resolvedModelId,
         provider: target.providerName,
-        modelId: resolvedModelId,
+        ...(typeof assembled.requestId === 'string' && assembled.requestId.length > 0
+          ? { requestId: assembled.requestId }
+          : {}),
+        text,
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        structured,
+        toolCalls: assembled.toolCalls,
         usage,
+        finishReason,
+      };
+    };
+
+    if (request.onStreamChunk !== undefined && typeof languageModel.doStream === 'function') {
+      const emitChunk = (chunk: ModelStreamChunk): void => {
+        try {
+          request.onStreamChunk?.(chunk);
+        } catch {
+          // A failing UI stream listener must not break model execution.
+        }
+      };
+
+      const textParts: string[] = [];
+      const reasoningParts: string[] = [];
+      const toolCalls: ModelToolCallProposal[] = [];
+      const seenToolCallIds = new Set<string>();
+      const streamedToolInputs = new Map<string, { toolName: string; raw: string }>();
+      let resolvedModelId = target.fullId;
+      let requestId: string | undefined;
+      let finishUsage: LanguageModelV4Usage | undefined;
+      let finishReason: LanguageModelV4FinishReason | undefined;
+
+      try {
+        const streamResult = await languageModel.doStream(callOptions);
+        requestId = headerLookup(streamResult.response?.headers, 'x-request-id');
+        const reader = streamResult.stream.getReader();
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            const part: LanguageModelV4StreamPart = value;
+            if (part.type === 'response-metadata') {
+              if (typeof part.modelId === 'string' && part.modelId.length > 0) resolvedModelId = part.modelId;
+              if (typeof part.id === 'string' && part.id.length > 0) requestId = part.id;
+            } else if (part.type === 'text-delta') {
+              if (part.delta.length > 0) {
+                textParts.push(part.delta);
+                emitChunk({ type: 'text_delta', delta: part.delta });
+              }
+            } else if (part.type === 'reasoning-delta') {
+              if (part.delta.length > 0) {
+                reasoningParts.push(part.delta);
+                emitChunk({ type: 'reasoning_delta', delta: part.delta });
+              }
+            } else if (part.type === 'tool-input-start') {
+              streamedToolInputs.set(part.id, { toolName: part.toolName, raw: '' });
+            } else if (part.type === 'tool-input-delta') {
+              const tracked = streamedToolInputs.get(part.id);
+              if (tracked) tracked.raw += part.delta;
+              emitChunk({
+                type: 'tool_call_delta',
+                id: part.id,
+                ...(tracked?.toolName ? { toolName: tracked.toolName } : {}),
+                argumentsDelta: part.delta,
+              });
+            } else if (part.type === 'tool-call') {
+              const index = toolCalls.length;
+              const id = part.toolCallId || fallbackCallId(part.toolName ? 'call' : 'malformed', index);
+              seenToolCallIds.add(id);
+              if (!part.toolName || part.toolName.length === 0) {
+                toolCalls.push({
+                  id,
+                  toolName: '',
+                  args: {},
+                  argsParseError: 'Malformed tool call in model response: missing toolName.',
+                });
+              } else {
+                toolCalls.push({
+                  id,
+                  toolName: part.toolName,
+                  ...parseToolArguments(part.input),
+                });
+              }
+            } else if (part.type === 'finish') {
+              finishUsage = part.usage;
+              finishReason = part.finishReason;
+            } else if (part.type === 'error') {
+              throw part.error;
+            }
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      } catch (err) {
+        throw mapProviderError(err);
+      }
+
+      for (const [id, entry] of streamedToolInputs) {
+        if (seenToolCallIds.has(id)) continue;
+        if (!entry.toolName) {
+          toolCalls.push({
+            id: id || fallbackCallId('malformed', toolCalls.length),
+            toolName: '',
+            args: {},
+            argsParseError: 'Malformed tool call in model response: missing toolName.',
+          });
+        } else {
+          toolCalls.push({
+            id: id || fallbackCallId('call', toolCalls.length),
+            toolName: entry.toolName,
+            ...parseToolArguments(entry.raw),
+          });
+        }
+      }
+
+      return buildFinalResponse({
+        resolvedModelId,
+        ...(requestId !== undefined ? { requestId } : {}),
+        usage: finishUsage,
+        finishReason,
+        textParts,
+        reasoningParts,
+        toolCalls,
       });
     }
-    if (result.finishReason.unified === 'error') {
-      throw new ModelError(`AI SDK response for model "${resolvedModelId}" terminated with provider error.`, {
-        code: 'MODEL_HTTP_SERVER_ERROR',
-        retryable: true,
-        provider: target.providerName,
-        modelId: resolvedModelId,
-        usage,
-      });
+
+    let result;
+    try {
+      result = await languageModel.doGenerate(callOptions);
+    } catch (err) {
+      throw mapProviderError(err);
     }
 
     const textParts: string[] = [];
@@ -464,39 +660,16 @@ export class AiSdkModel implements ModelEngine {
       }
     }
 
-    const text = textParts.length > 0 ? textParts.join('') : undefined;
-    const reasoning = reasoningParts.length > 0 ? reasoningParts.join('\n') : undefined;
-
-    let structured: unknown;
-    const structuredCandidate = result.structuredOutputText ?? text;
-    if (request.responseSchema && structuredCandidate !== undefined && structuredCandidate.length > 0) {
-      try {
-        structured = JSON.parse(stripJsonCodeFence(structuredCandidate));
-      } catch {
-        // Leave structured undefined when content is plain text
-      }
-    }
-
-    const finishReason =
-      result.finishReason.unified === 'length'
-        ? 'length'
-        : toolCalls.length > 0 || result.finishReason.unified === 'tool-calls'
-          ? 'tool_calls'
-          : 'stop';
-
-    const requestId = result.response?.id ?? headerLookup(result.response?.headers, 'x-request-id');
-
-    return {
-      modelId: resolvedModelId,
-      provider: target.providerName,
-      ...(typeof requestId === 'string' && requestId.length > 0 ? { requestId } : {}),
-      text,
-      ...(reasoning !== undefined ? { reasoning } : {}),
-      structured,
+    return buildFinalResponse({
+      resolvedModelId: result.response?.modelId ?? target.fullId,
+      requestId: result.response?.id ?? headerLookup(result.response?.headers, 'x-request-id'),
+      usage: result.usage,
+      finishReason: result.finishReason,
+      textParts,
+      reasoningParts,
       toolCalls,
-      usage,
-      finishReason,
-    };
+      ...(result.structuredOutputText !== undefined ? { structuredOutputText: result.structuredOutputText } : {}),
+    });
   }
 }
 
