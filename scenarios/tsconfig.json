@@ -276,6 +276,12 @@
       "path": "../contracts/releases"
     },
     {
+      "path": "../contracts/rules"
+    },
+    {
+      "path": "../contracts/skills"
+    },
+    {
       "path": "../kits/assurance/release-manager"
     },
     {
@@ -367,6 +373,9 @@
     },
     {
       "path": "../kits/collaboration/blackboard"
+    },
+    {
+      "path": "../kits/runtime/procedure-executor"
     }
   ],
   "include": [
