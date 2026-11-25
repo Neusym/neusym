@@ -96,6 +96,6 @@ External repositories (operations assistants, legal/finance workflows, automatio
 
 - **Architecture & Delivery:** [ARCHITECTURE.md](./ARCHITECTURE.md) · [ROADMAP.md](./ROADMAP.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
 - **Catalog Indexes:** [kits/README.md](./kits/README.md) (`56` kits) · [engines/README.md](./engines/README.md) (`34` engines across `14` ports) · [contracts/README.md](./contracts/README.md) (`51` contracts) · [profiles/README.md](./profiles/README.md)
-- **Core Packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/testkit](./core/testkit/README.md)
+- **Core Packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
 - **Apps & Example:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [examples/demo-product](./examples/demo-product/README.md)
 - **Design Notes:** [engine-tenant-facades.md](./docs/design/engine-tenant-facades.md) · [sandbox-evaluation.md](./docs/design/sandbox-evaluation.md)
