@@ -42,6 +42,9 @@
       "path": "../../contracts/audit"
     },
     {
+      "path": "../../contracts/blackboard"
+    },
+    {
       "path": "../../contracts/budget"
     },
     {

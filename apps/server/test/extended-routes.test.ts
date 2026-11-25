@@ -1,13 +1,17 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { MEMORY_PORT, type MemoryPort } from '@nsym/contract-memory';
 import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const hasProposalsAndReleases =
+  existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
+  existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
 
 async function reqJson(
   baseUrl: string,
@@ -28,7 +32,10 @@ async function reqJson(
 }
 
 describe('@nsym/server extended routes (proposals, releases, evals, diagnostics, memory, budget)', () => {
-  it('exposes closed-policy HTTP routes for diagnostics, evals, proposals, releases, memory, and kill-switch with role checks', async () => {
+  it(
+    'exposes closed-policy HTTP routes for diagnostics, evals, proposals, releases, memory, and kill-switch with role checks',
+    { skip: !hasProposalsAndReleases && 'EE proposals/release-manager kits not present in OSS checkout' },
+    async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ext-'));
     writeFileSync(
       join(dir, 'workspace.json'),
@@ -359,7 +366,16 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     });
     const { url } = await handle.listen();
     try {
-      for (const path of ['/proposals', '/releases', '/evals/suites', '/diagnostics/runs', '/memory/claims']) {
+      for (const path of [
+        '/proposals',
+        '/releases',
+        '/evals/suites',
+        '/diagnostics/runs',
+        '/diagnostics/defect-definitions',
+        '/diagnostics/defects',
+        '/blackboard/leases',
+        '/memory/claims',
+      ]) {
         const res = await reqJson(url, 'GET', path, token);
         assert.equal(res.status, 503, `expected 503 for unplugged ${path}, got ${res.status}`);
         assert.equal(res.body.error, 'PORT_UNAVAILABLE');
@@ -653,6 +669,279 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       assert.equal(runsAll.status, 200);
       const reportAll = await reqJson(url, 'GET', '/diagnostics/reports?by=defect&includeTrials=true', opToken);
       assert.equal(reportAll.status, 200);
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('R1-4: exposes closed-policy HTTP routes for defect definitions, run defect tags, suite configuration/locking, and blackboard leases with RBAC', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-r14-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        name: 'r14-routes-ws',
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-diagnostics@0.1.0',
+          '@nsym/kit-evals@0.1.0',
+          '@nsym/kit-blackboard@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          tasks: { allowedCreateRoles: ['eval'] },
+        },
+      })
+    );
+
+    const booted = await openServerWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: {
+        model: { turns: [{ text: 'First answer.' }] },
+      },
+    });
+    const opToken = 'tok-r14-op';
+    const apprToken = 'tok-r14-appr';
+    const clientToken = 'tok-r14-client';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
+        [apprToken]: { tenantId: 't1', actorId: 'appr-1', roles: ['approver'] },
+        [clientToken]: { tenantId: 't1', actorId: 'cli-1', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // Seed one real run so defect tagging has a recorded run
+      const createdTask = await reqJson(url, 'POST', '/tasks', opToken, { prompt: 'Run once', run: true });
+      assert.equal(createdTask.status, 201);
+      const runId = (createdTask.body.task as { activeRunId: string }).activeRunId;
+      const taskId = (createdTask.body.task as { id: string }).id;
+
+      // 1. Defect definitions: operator-only POST, operator/approver GET, client 403
+      assert.equal((await reqJson(url, 'GET', '/diagnostics/defect-definitions', clientToken)).status, 403);
+      assert.equal(
+        (
+          await reqJson(url, 'POST', '/diagnostics/defect-definitions', clientToken, {
+            id: 'missing_citation',
+            title: 'Missing citation',
+            severity: 'high',
+          })
+        ).status,
+        403
+      );
+      assert.equal(
+        (
+          await reqJson(url, 'POST', '/diagnostics/defect-definitions', apprToken, {
+            id: 'missing_citation',
+            title: 'Missing citation',
+            severity: 'high',
+          })
+        ).status,
+        403
+      );
+
+      const badDef = await reqJson(url, 'POST', '/diagnostics/defect-definitions', opToken, {
+        id: 'missing_citation',
+        title: 'Missing citation',
+        severity: 'extreme',
+      });
+      assert.equal(badDef.status, 400);
+      assert.equal(badDef.body.error, 'INVALID_DEFECT_DEFINITION');
+
+      const regDef = await reqJson(url, 'POST', '/diagnostics/defect-definitions', opToken, {
+        id: 'missing_citation',
+        title: 'Missing citation',
+        severity: 'high',
+        remediationTarget: 'agent_def',
+        description: 'Response omitted required citation.',
+      });
+      assert.equal(regDef.status, 201);
+      assert.equal((regDef.body.definition as { id: string; severity: string }).id, 'missing_citation');
+
+      const listDefs = await reqJson(url, 'GET', '/diagnostics/defect-definitions', apprToken);
+      assert.equal(listDefs.status, 200);
+      assert.equal((listDefs.body.definitions as { id: string }[]).length, 1);
+      assert.equal((listDefs.body.definitions as { id: string }[])[0]?.id, 'missing_citation');
+
+      // 2. Run defects: operator/approver GET & POST, client 403, missing run -> 404, missing def -> 404
+      assert.equal((await reqJson(url, 'GET', '/diagnostics/defects', clientToken)).status, 403);
+      assert.equal(
+        (
+          await reqJson(url, 'POST', '/diagnostics/defects', clientToken, {
+            runId,
+            defectId: 'missing_citation',
+          })
+        ).status,
+        403
+      );
+
+      const missingRun = await reqJson(url, 'POST', '/diagnostics/defects', opToken, {
+        runId: 'no-such-run',
+        defectId: 'missing_citation',
+      });
+      assert.equal(missingRun.status, 404);
+      assert.equal(missingRun.body.error, 'RUN_NOT_FOUND');
+
+      const missingDef = await reqJson(url, 'POST', '/diagnostics/defects', opToken, {
+        runId,
+        defectId: 'unregistered_defect',
+      });
+      assert.equal(missingDef.status, 404);
+      assert.equal(missingDef.body.error, 'DEFECT_NOT_DEFINED');
+
+      const badSource = await reqJson(url, 'POST', '/diagnostics/defects', opToken, {
+        runId,
+        defectId: 'missing_citation',
+        source: 'unknown-src',
+      });
+      assert.equal(badSource.status, 400);
+      assert.equal(badSource.body.error, 'INVALID_DEFECT');
+
+      const tagged = await reqJson(url, 'POST', '/diagnostics/defects', apprToken, {
+        runId,
+        defectId: 'missing_citation',
+        source: 'person',
+        summary: 'No evidence cited in summary.',
+        dedupeKey: 'k-1',
+      });
+      assert.equal(tagged.status, 201);
+      const taggedRec = tagged.body.defect as { id: string; runId: string; defectId: string; source: string };
+      assert.equal(taggedRec.runId, runId);
+      assert.equal(taggedRec.defectId, 'missing_citation');
+      assert.equal(taggedRec.source, 'person');
+
+      const listedDefects = await reqJson(
+        url,
+        'GET',
+        `/diagnostics/defects?runId=${encodeURIComponent(runId)}&defectId=missing_citation&limit=10`,
+        apprToken
+      );
+      assert.equal(listedDefects.status, 200);
+      assert.equal((listedDefects.body.defects as { id: string }[]).length, 1);
+      assert.equal((listedDefects.body.defects as { id: string }[])[0]?.id, taggedRec.id);
+
+      const emptyAfterCursor = await reqJson(
+        url,
+        'GET',
+        `/diagnostics/defects?afterId=${encodeURIComponent(taggedRec.id)}`,
+        opToken
+      );
+      assert.equal(emptyAfterCursor.status, 200);
+      assert.equal((emptyAfterCursor.body.defects as unknown[]).length, 0);
+
+      // 3. Eval suite configuration & locking: operator-only POST, immutable heldOut & locked -> 409
+      assert.equal(
+        (await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', clientToken, { heldOut: true })).status,
+        403
+      );
+      assert.equal(
+        (await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', apprToken, { heldOut: true })).status,
+        403
+      );
+
+      const badSuiteKind = await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', opToken, { kind: 'bogus' });
+      assert.equal(badSuiteKind.status, 400);
+      assert.equal(badSuiteKind.body.error, 'INVALID_EVAL_SUITE');
+
+      const configured = await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', opToken, {
+        kind: 'trial',
+        heldOut: true,
+        description: 'Held-out trial suite',
+      });
+      assert.equal(configured.status, 200);
+      assert.deepEqual(
+        {
+          kind: (configured.body.suite as { kind?: string }).kind,
+          heldOut: (configured.body.suite as { heldOut?: boolean }).heldOut,
+        },
+        { kind: 'trial', heldOut: true }
+      );
+
+      const unHeld = await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', opToken, { heldOut: false });
+      assert.equal(unHeld.status, 409);
+      assert.equal(unHeld.body.error, 'EVAL_SUITE_HELD_OUT_IMMUTABLE');
+
+      const locked = await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', opToken, { locked: true });
+      assert.equal(locked.status, 200);
+      assert.equal((locked.body.suite as { locked?: boolean }).locked, true);
+
+      const unlockAttempt = await reqJson(url, 'POST', '/evals/suites/gate-v1/configure', opToken, { locked: false });
+      assert.equal(unlockAttempt.status, 409);
+      assert.equal(unlockAttempt.body.error, 'EVAL_SUITE_LOCKED');
+
+      const lockedCaseAttempt = await reqJson(url, 'POST', '/evals/suites/gate-v1/trial-cases', opToken, {
+        name: 'Late case',
+        input: { prompt: 'Should fail.' },
+        check: { expect: { status: 'completed' } },
+      });
+      assert.equal(lockedCaseAttempt.status, 409);
+      assert.equal(lockedCaseAttempt.body.error, 'EVAL_SUITE_LOCKED');
+
+      // 4. Blackboard leases: operator-only GET with scope, task, and limit filtering
+      assert.equal((await reqJson(url, 'GET', '/blackboard/leases', clientToken)).status, 403);
+      assert.equal((await reqJson(url, 'GET', '/blackboard/leases', apprToken)).status, 403);
+
+      const blackboard = booted.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const leaseCtxA = booted.kernel.createContext({
+        tenantId: 't1',
+        actorId: 'ops-1',
+        runId,
+        taskId,
+      });
+      const leaseCtxB = booted.kernel.createContext({
+        tenantId: 't1',
+        actorId: 'ops-1',
+        runId: 'run-other',
+        taskId: 'task-other',
+      });
+      const acqA = await blackboard.acquireLease(leaseCtxA, {
+        resourceScope: 'repo:alpha',
+        paths: ['src/billing'],
+        ttlMs: 60_000,
+      });
+      assert.equal(acqA.ok, true);
+      const acqB = await blackboard.acquireLease(leaseCtxB, {
+        resourceScope: 'repo:beta',
+        paths: ['src/ledger'],
+        ttlMs: 60_000,
+      });
+      assert.equal(acqB.ok, true);
+
+      const allLeases = await reqJson(url, 'GET', '/blackboard/leases', opToken);
+      assert.equal(allLeases.status, 200);
+      assert.equal((allLeases.body.leases as unknown[]).length, 2);
+
+      const scopeLeases = await reqJson(url, 'GET', '/blackboard/leases?resourceScope=repo:alpha', opToken);
+      assert.equal(scopeLeases.status, 200);
+      assert.equal((scopeLeases.body.leases as { id: string; resourceScope: string }[]).length, 1);
+      assert.equal((scopeLeases.body.leases as { id: string; resourceScope: string }[])[0]?.resourceScope, 'repo:alpha');
+
+      const taskLeases = await reqJson(
+        url,
+        'GET',
+        `/blackboard/leases?holderTaskId=${encodeURIComponent(taskId)}&limit=1`,
+        opToken
+      );
+      assert.equal(taskLeases.status, 200);
+      assert.equal((taskLeases.body.leases as { holderTaskId?: string }[]).length, 1);
+      assert.equal((taskLeases.body.leases as { holderTaskId?: string }[])[0]?.holderTaskId, taskId);
+
+      const badLimit = await reqJson(url, 'GET', '/blackboard/leases?limit=0', opToken);
+      assert.equal(badLimit.status, 400);
+      assert.equal(badLimit.body.error, 'INVALID_URL');
     } finally {
       await handle.close();
       await booted.close();

@@ -8,17 +8,22 @@ import {
 } from '@nsym/contract-approvals';
 import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import {
+  DEFECT_SEVERITIES,
   DIAGNOSTICS_PORT,
   FEEDBACK_SOURCES,
   REPORT_GROUPINGS,
   RUN_CATEGORIES,
+  RUN_DEFECT_SOURCES,
+  type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
   type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
+  type RunDefectSource,
 } from '@nsym/contract-diagnostics';
 import {
   EVALS_PORT,
@@ -240,6 +245,7 @@ const DEFAULT_MAX_EVENT_STREAM_SECONDS = 900;
 const DEFAULT_EVENT_STREAM_KEEPALIVE_MS = 15_000;
 const DEFAULT_EVENT_STREAM_DRAIN_TIMEOUT_MS = 30_000;
 const EVENT_CURSOR_RE = /^\d{1,15}$/;
+const EVAL_SUITE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
 const VALID_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
 const RESPONSE_TAKEN = Symbol('nsym.server.response-taken');
@@ -469,6 +475,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
     case 'APPROVAL_NOT_FOUND':
+    case 'DEFECT_NOT_DEFINED':
     case 'EVAL_RUN_NOT_FOUND':
     case 'GOAL_NOT_FOUND':
     case 'MEMORY_CLAIM_NOT_FOUND':
@@ -483,7 +490,9 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_EXPIRED':
     case 'CAS_CONFLICT':
     case 'EVAL_GATE_REQUIRED':
+    case 'EVAL_SUITE_HELD_OUT_IMMUTABLE':
     case 'EVAL_SUITE_IS_TRIAL':
+    case 'EVAL_SUITE_LOCKED':
     case 'EVAL_SUITE_NOT_TRIAL':
     case 'OPERATION_ALREADY_TERMINAL':
     case 'PROPOSAL_CLAIM_LOST':
@@ -495,6 +504,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'ROLLBACK_TARGET_INELIGIBLE':
     case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
+    case 'CAPTURE_NOT_ALLOWED':
     case 'EVAL_AGENT_DEF_MISMATCH':
     case 'EVAL_CAPTURE_NOT_ALLOWED':
     case 'EVAL_TRIAL_BUDGET_REQUIRED':
@@ -1828,9 +1838,54 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           typeof body.maxRuns === 'number' && Number.isInteger(body.maxRuns) && body.maxRuns > 0
             ? body.maxRuns
             : undefined;
+        let trialLimits:
+          | { readonly maxCostUsd: number; readonly maxTokens?: number; readonly maxSteps?: number }
+          | undefined;
+        if (body.trialLimits !== undefined) {
+          if (body.trialLimits === null || typeof body.trialLimits !== 'object' || Array.isArray(body.trialLimits)) {
+            throw new HttpError(400, 'INVALID_PROPOSAL', 'trialLimits must be an object.');
+          }
+          const tl = body.trialLimits as Record<string, unknown>;
+          if (typeof tl.maxCostUsd !== 'number' || !Number.isFinite(tl.maxCostUsd) || tl.maxCostUsd <= 0) {
+            throw new HttpError(400, 'INVALID_PROPOSAL', 'trialLimits.maxCostUsd must be a positive finite number.');
+          }
+          if (tl.maxTokens !== undefined && (typeof tl.maxTokens !== 'number' || !Number.isInteger(tl.maxTokens) || tl.maxTokens <= 0)) {
+            throw new HttpError(400, 'INVALID_PROPOSAL', 'trialLimits.maxTokens must be a positive integer.');
+          }
+          if (tl.maxSteps !== undefined && (typeof tl.maxSteps !== 'number' || !Number.isInteger(tl.maxSteps) || tl.maxSteps <= 0)) {
+            throw new HttpError(400, 'INVALID_PROPOSAL', 'trialLimits.maxSteps must be a positive integer.');
+          }
+          trialLimits = {
+            maxCostUsd: tl.maxCostUsd,
+            ...(typeof tl.maxTokens === 'number' ? { maxTokens: tl.maxTokens } : {}),
+            ...(typeof tl.maxSteps === 'number' ? { maxSteps: tl.maxSteps } : {}),
+          };
+        }
+        const trialDeadlineMs =
+          typeof body.trialDeadlineMs === 'number' && Number.isFinite(body.trialDeadlineMs) && body.trialDeadlineMs > 0
+            ? body.trialDeadlineMs
+            : undefined;
+        const targetKind =
+          body.targetKind === 'agent_def' ||
+          body.targetKind === 'skill' ||
+          body.targetKind === 'rule_table' ||
+          body.targetKind === 'model_route'
+            ? body.targetKind
+            : undefined;
+        if (body.targetKind !== undefined && targetKind === undefined) {
+          throw new HttpError(400, 'INVALID_PROPOSAL', 'targetKind must be agent_def, skill, rule_table, or model_route.');
+        }
+        const targetName =
+          typeof body.targetName === 'string' && body.targetName.trim().length > 0
+            ? body.targetName.trim()
+            : undefined;
         const proposal = await proposals.draftProposal(makeContext(principal, req), {
           agentDefName: body.agentDefName.trim(),
+          ...(targetKind !== undefined ? { targetKind } : {}),
+          ...(targetName !== undefined ? { targetName } : {}),
           ...(maxRuns !== undefined ? { maxRuns } : {}),
+          ...(trialLimits !== undefined ? { trialLimits } : {}),
+          ...(trialDeadlineMs !== undefined ? { trialDeadlineMs } : {}),
         });
         await kernel.settleEvents();
         sendJson(res, 201, { proposal });
@@ -1861,6 +1916,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const stateRaw = parsedUrl.searchParams.get('state');
         const validStates: readonly ReleaseState[] = [
           'candidate',
+          'evaluating',
           'active',
           'blocked',
           'superseded',
@@ -1900,11 +1956,41 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const releases = kernel.getPort<ReleasesPort>(RELEASES_PORT);
         if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
-        if (typeof body.agentDefId !== 'string' || body.agentDefId.trim().length === 0) {
-          throw new HttpError(400, 'INVALID_RELEASE', 'agentDefId must be a non-empty string.');
+        let target:
+          | { readonly kind: 'agent_def' | 'skill' | 'rule_table' | 'model_route'; readonly id: string; readonly name?: string }
+          | undefined;
+        if (body.target !== undefined) {
+          if (body.target === null || typeof body.target !== 'object' || Array.isArray(body.target)) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'target must be an object.');
+          }
+          const t = body.target as Record<string, unknown>;
+          if (
+            t.kind !== 'agent_def' &&
+            t.kind !== 'skill' &&
+            t.kind !== 'rule_table' &&
+            t.kind !== 'model_route'
+          ) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'target.kind must be agent_def, skill, rule_table, or model_route.');
+          }
+          if (typeof t.id !== 'string' || t.id.trim().length === 0) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'target.id must be a non-empty string.');
+          }
+          target = {
+            kind: t.kind,
+            id: t.id.trim(),
+            ...(typeof t.name === 'string' && t.name.trim().length > 0 ? { name: t.name.trim() } : {}),
+          };
+        }
+        const agentDefId =
+          typeof body.agentDefId === 'string' && body.agentDefId.trim().length > 0
+            ? body.agentDefId.trim()
+            : undefined;
+        if (target === undefined && agentDefId === undefined) {
+          throw new HttpError(400, 'INVALID_RELEASE', 'agentDefId or target must be provided.');
         }
         const release = await releases.createCandidate(makeContext(principal, req), {
-          agentDefId: body.agentDefId.trim(),
+          ...(agentDefId !== undefined ? { agentDefId } : {}),
+          ...(target !== undefined ? { target } : {}),
           ...(typeof body.name === 'string' && body.name.trim().length > 0 ? { name: body.name.trim() } : {}),
           ...(typeof body.minCompatibleVersion === 'number' && Number.isInteger(body.minCompatibleVersion)
             ? { minCompatibleVersion: body.minCompatibleVersion }
@@ -1937,6 +2023,29 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (typeof body.suite !== 'string' || body.suite.trim().length === 0) {
           throw new HttpError(400, 'INVALID_RELEASE', 'suite must be a non-empty string.');
         }
+        let trialLimits:
+          | { readonly maxCostUsd: number; readonly maxTokens?: number; readonly maxSteps?: number }
+          | undefined;
+        if (body.trialLimits !== undefined) {
+          if (body.trialLimits === null || typeof body.trialLimits !== 'object' || Array.isArray(body.trialLimits)) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'trialLimits must be an object.');
+          }
+          const tl = body.trialLimits as Record<string, unknown>;
+          if (typeof tl.maxCostUsd !== 'number' || !Number.isFinite(tl.maxCostUsd) || tl.maxCostUsd <= 0) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'trialLimits.maxCostUsd must be a positive finite number.');
+          }
+          if (tl.maxTokens !== undefined && (typeof tl.maxTokens !== 'number' || !Number.isInteger(tl.maxTokens) || tl.maxTokens <= 0)) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'trialLimits.maxTokens must be a positive integer.');
+          }
+          if (tl.maxSteps !== undefined && (typeof tl.maxSteps !== 'number' || !Number.isInteger(tl.maxSteps) || tl.maxSteps <= 0)) {
+            throw new HttpError(400, 'INVALID_RELEASE', 'trialLimits.maxSteps must be a positive integer.');
+          }
+          trialLimits = {
+            maxCostUsd: tl.maxCostUsd,
+            ...(typeof tl.maxTokens === 'number' ? { maxTokens: tl.maxTokens } : {}),
+            ...(typeof tl.maxSteps === 'number' ? { maxSteps: tl.maxSteps } : {}),
+          };
+        }
         const release = await releases.evaluateRelease(makeContext(principal, req), {
           releaseId: params.id!,
           suite: body.suite.trim(),
@@ -1948,6 +2057,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             : {}),
           ...(typeof body.maxJudgeCostUsd === 'number' && Number.isFinite(body.maxJudgeCostUsd)
             ? { maxJudgeCostUsd: body.maxJudgeCostUsd }
+            : {}),
+          ...(trialLimits !== undefined ? { trialLimits } : {}),
+          ...(typeof body.pairWith === 'string' && body.pairWith.trim().length > 0
+            ? { pairWith: body.pairWith.trim() }
+            : {}),
+          ...(typeof body.deadlineMs === 'number' && Number.isFinite(body.deadlineMs) && body.deadlineMs > 0
+            ? { deadlineMs: body.deadlineMs }
             : {}),
         });
         await kernel.settleEvents();
@@ -1995,6 +2111,43 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!evals) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
         const suites = await evals.listSuites(makeContext(principal, req));
         sendJson(res, 200, { suites });
+        return;
+      }
+
+      case 'evals.suites.configure': {
+        const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+        if (!evals?.configureSuite) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" does not support configureSuite.`);
+        }
+        const suiteName = params.suite!;
+        if (!EVAL_SUITE_NAME_RE.test(suiteName)) {
+          throw new HttpError(
+            400,
+            'INVALID_EVAL_SUITE',
+            `Suite name "${suiteName}" must be 1-64 letters, digits, ".", "_" or "-".`
+          );
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.kind !== undefined && body.kind !== 'replay' && body.kind !== 'trial') {
+          throw new HttpError(400, 'INVALID_EVAL_SUITE', 'Suite kind must be "replay" or "trial".');
+        }
+        if (body.heldOut !== undefined && typeof body.heldOut !== 'boolean') {
+          throw new HttpError(400, 'INVALID_EVAL_SUITE', 'Suite heldOut must be a boolean.');
+        }
+        if (body.locked !== undefined && typeof body.locked !== 'boolean') {
+          throw new HttpError(400, 'INVALID_EVAL_SUITE', 'Suite locked must be a boolean.');
+        }
+        if (body.description !== undefined && typeof body.description !== 'string') {
+          throw new HttpError(400, 'INVALID_EVAL_SUITE', 'Suite description must be a string.');
+        }
+        const suite = await evals.configureSuite(makeContext(principal, req), suiteName, {
+          ...(body.kind !== undefined ? { kind: body.kind } : {}),
+          ...(typeof body.heldOut === 'boolean' ? { heldOut: body.heldOut } : {}),
+          ...(typeof body.locked === 'boolean' ? { locked: body.locked } : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { suite });
         return;
       }
 
@@ -2088,6 +2241,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             name: body.name,
             input: rawInput as unknown as CreateTrialCaseInput['input'],
             check: rawCheck as unknown as CreateTrialCaseInput['check'],
+            ...(typeof body.sourceRunId === 'string' && body.sourceRunId.trim().length > 0
+              ? { sourceRunId: body.sourceRunId.trim() }
+              : {}),
           }
         );
         await kernel.settleEvents();
@@ -2271,6 +2427,144 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         const session = await diagnostics.getSession(makeContext(principal, req), params.id!);
         if (!session) throw new HttpError(404, 'SESSION_NOT_FOUND', `Session "${params.id}" was not found.`);
         sendJson(res, 200, { session });
+        return;
+      }
+
+      case 'diagnostics.defect_definitions.list': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics?.listDefectDefinitions) {
+          throw new HttpError(
+            503,
+            'PORT_UNAVAILABLE',
+            `Port "${DIAGNOSTICS_PORT}" does not support defect definitions.`
+          );
+        }
+        const definitions = await diagnostics.listDefectDefinitions(makeContext(principal, req));
+        sendJson(res, 200, { definitions });
+        return;
+      }
+
+      case 'diagnostics.defect_definitions.register': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics?.registerDefectDefinition) {
+          throw new HttpError(
+            503,
+            'PORT_UNAVAILABLE',
+            `Port "${DIAGNOSTICS_PORT}" does not support defect definitions.`
+          );
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.id !== 'string' || body.id.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DEFECT_DEFINITION', 'Defect definition id must be a non-empty string.');
+        }
+        if (typeof body.title !== 'string' || body.title.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DEFECT_DEFINITION', 'Defect definition title must be a non-empty string.');
+        }
+        if (typeof body.severity !== 'string' || !DEFECT_SEVERITIES.includes(body.severity as DefectSeverity)) {
+          throw new HttpError(
+            400,
+            'INVALID_DEFECT_DEFINITION',
+            `Defect severity must be one of ${DEFECT_SEVERITIES.join(', ')}.`
+          );
+        }
+        if (body.remediationTarget !== undefined && typeof body.remediationTarget !== 'string') {
+          throw new HttpError(400, 'INVALID_DEFECT_DEFINITION', 'remediationTarget must be a string when provided.');
+        }
+        if (body.description !== undefined && typeof body.description !== 'string') {
+          throw new HttpError(400, 'INVALID_DEFECT_DEFINITION', 'description must be a string when provided.');
+        }
+        const definition = await diagnostics.registerDefectDefinition(makeContext(principal, req), {
+          id: body.id.trim(),
+          title: body.title.trim(),
+          severity: body.severity as DefectSeverity,
+          ...(typeof body.remediationTarget === 'string' ? { remediationTarget: body.remediationTarget } : {}),
+          ...(typeof body.description === 'string' ? { description: body.description } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { definition });
+        return;
+      }
+
+      case 'diagnostics.defects.list': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics?.listRunDefects) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" does not support run defects.`);
+        }
+        const runId = parsedUrl.searchParams.get('runId')?.trim() || undefined;
+        const defectId = parsedUrl.searchParams.get('defectId')?.trim() || undefined;
+        const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 1000);
+        const defects = await diagnostics.listRunDefects(makeContext(principal, req), {
+          ...(runId !== undefined ? { runId } : {}),
+          ...(defectId !== undefined ? { defectId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(afterId !== undefined ? { afterId } : {}),
+        });
+        sendJson(res, 200, { defects });
+        return;
+      }
+
+      case 'diagnostics.defects.tag': {
+        const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
+        if (!diagnostics?.tagRunDefect) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" does not support run defects.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.runId !== 'string' || body.runId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DEFECT', 'runId must be a non-empty string.');
+        }
+        if (typeof body.defectId !== 'string' || body.defectId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DEFECT', 'defectId must be a non-empty string.');
+        }
+        const source = body.source === undefined ? 'person' : body.source;
+        if (typeof source !== 'string' || !RUN_DEFECT_SOURCES.includes(source as RunDefectSource)) {
+          throw new HttpError(
+            400,
+            'INVALID_DEFECT',
+            `Run defect source must be one of ${RUN_DEFECT_SOURCES.join(', ')}.`
+          );
+        }
+        if (body.summary !== undefined && typeof body.summary !== 'string') {
+          throw new HttpError(400, 'INVALID_DEFECT', 'summary must be a string when provided.');
+        }
+        if (body.evidenceArtifactId !== undefined && typeof body.evidenceArtifactId !== 'string') {
+          throw new HttpError(400, 'INVALID_DEFECT', 'evidenceArtifactId must be a string when provided.');
+        }
+        if (body.dedupeKey !== undefined && typeof body.dedupeKey !== 'string') {
+          throw new HttpError(400, 'INVALID_DEFECT', 'dedupeKey must be a string when provided.');
+        }
+        const ctx = makeContext(principal, req);
+        const runId = body.runId.trim();
+        const existingRun = await diagnostics.getRun(ctx, runId);
+        if (!existingRun) {
+          throw new HttpError(404, 'RUN_NOT_FOUND', `Run "${runId}" was not found.`);
+        }
+        const defect = await diagnostics.tagRunDefect(ctx, {
+          runId,
+          defectId: body.defectId.trim(),
+          source: source as RunDefectSource,
+          ...(typeof body.summary === 'string' ? { summary: body.summary } : {}),
+          ...(typeof body.evidenceArtifactId === 'string' ? { evidenceArtifactId: body.evidenceArtifactId } : {}),
+          ...(typeof body.dedupeKey === 'string' ? { dedupeKey: body.dedupeKey } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { defect });
+        return;
+      }
+
+      // blackboard@1
+      case 'blackboard.leases.list': {
+        const blackboard = kernel.getPort<BlackboardPort>(BLACKBOARD_PORT);
+        if (!blackboard) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BLACKBOARD_PORT}" is not loaded.`);
+        const resourceScope = parsedUrl.searchParams.get('resourceScope')?.trim() || undefined;
+        const holderTaskId = parsedUrl.searchParams.get('holderTaskId')?.trim() || undefined;
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 1000);
+        const leases = await blackboard.listLeases(makeContext(principal, req), {
+          ...(resourceScope !== undefined ? { resourceScope } : {}),
+          ...(holderTaskId !== undefined ? { holderTaskId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        sendJson(res, 200, { leases });
         return;
       }
 

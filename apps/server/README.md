@@ -15,6 +15,9 @@ Operator HTTP server entrypoint for Neusym workspaces (implemented in **M4 · Le
 - `GET /operations` · `POST /operations/:opKey/reconcile` — external operation inspection & reconciliation
 - `GET /audit` · `GET /audit/verify[?anchor=<seq>:<hash>]` · `GET /audit/anchor` — hash-chained audit ledger queries, chain verification, and the chain head as an anchor to keep outside the store (verification checks anchors given back)
 - `GET /workers/queues[?role=<role>]...` — operator-only depth (ready, leased, dead jobs) of the caller tenant's task queues: the plain `tasks` queue and each role queue the workspace's `worker-pool` `allowedRoles` and `tasks` `allowedCreateRoles` name, plus each `?role=` (`400 INVALID_WORKER_ROLE` for a malformed one). A task whose role no workspace serves waits on its queue for good; a `ready` count that only grows shows it
+- `GET /diagnostics/defect-definitions` · `POST /diagnostics/defect-definitions` · `GET /diagnostics/defects` · `POST /diagnostics/defects` — defect taxonomy management and run defect tagging (`404 DEFECT_NOT_DEFINED` / `RUN_NOT_FOUND`)
+- `POST /evals/suites/:suite/configure` — operator-only eval suite configuration (`kind`, one-way `heldOut`, one-way `locked`, `description`; `409 EVAL_SUITE_HELD_OUT_IMMUTABLE` / `EVAL_SUITE_LOCKED`)
+- `GET /blackboard/leases` — operator-only inspection of active worker path leases (`?resourceScope=&holderTaskId=&limit=`)
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Nsym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Nsym-Timestamp`), replay-checked (`X-Nsym-Event-Id`) trigger intake receiver
 
 ## M4 routes: error codes

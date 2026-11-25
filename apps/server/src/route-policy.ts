@@ -44,6 +44,7 @@ export interface ServerRoutePolicy {
     | 'releases.promote'
     | 'releases.revoke'
     | 'evals.suites.list'
+    | 'evals.suites.configure'
     | 'evals.cases.list'
     | 'evals.capture'
     | 'evals.suites.run'
@@ -58,6 +59,11 @@ export interface ServerRoutePolicy {
     | 'diagnostics.feedback.create'
     | 'diagnostics.sessions.list'
     | 'diagnostics.sessions.get'
+    | 'diagnostics.defect_definitions.list'
+    | 'diagnostics.defect_definitions.register'
+    | 'diagnostics.defects.list'
+    | 'diagnostics.defects.tag'
+    | 'blackboard.leases.list'
     | 'memory.claims.list'
     | 'memory.claims.get'
     | 'memory.claims.verify'
@@ -421,6 +427,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     port: 'evals@1',
   },
   {
+    id: 'evals.suites.configure',
+    method: 'POST',
+    segments: ['evals', 'suites', ':suite', 'configure'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'evals@1',
+  },
+  {
     id: 'evals.cases.list',
     method: 'GET',
     segments: ['evals', 'suites', ':suite', 'cases'],
@@ -546,6 +561,52 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'read',
     port: 'diagnostics@1',
   },
+  {
+    id: 'diagnostics.defect_definitions.list',
+    method: 'GET',
+    segments: ['diagnostics', 'defect-definitions'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.defect_definitions.register',
+    method: 'POST',
+    segments: ['diagnostics', 'defect-definitions'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.defects.list',
+    method: 'GET',
+    segments: ['diagnostics', 'defects'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'diagnostics@1',
+  },
+  {
+    id: 'diagnostics.defects.tag',
+    method: 'POST',
+    segments: ['diagnostics', 'defects'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'diagnostics@1',
+  },
+  // blackboard@1 (operator-only: inspect active worker path leases)
+  {
+    id: 'blackboard.leases.list',
+    method: 'GET',
+    segments: ['blackboard', 'leases'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'read',
+    port: 'blackboard@1',
+  },
   // memory@1
   {
     id: 'memory.claims.list',
@@ -633,12 +694,16 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'ARTIFACT_TOO_LARGE',
   'AUDIT_CHAIN_INVALID',
   'BUDGET_SCOPE_NOT_FOUND',
+  'CAPTURE_NOT_ALLOWED',
   'CAS_CONFLICT',
+  'DEFECT_NOT_DEFINED',
   'EVAL_AGENT_DEF_MISMATCH',
   'EVAL_CAPTURE_NOT_ALLOWED',
   'EVAL_GATE_REQUIRED',
   'EVAL_RUN_NOT_FOUND',
+  'EVAL_SUITE_HELD_OUT_IMMUTABLE',
   'EVAL_SUITE_IS_TRIAL',
+  'EVAL_SUITE_LOCKED',
   'EVAL_SUITE_NOT_TRIAL',
   'EVAL_TRIAL_BUDGET_REQUIRED',
   'EVAL_TRIAL_EVIDENCE_UNAVAILABLE',
@@ -653,7 +718,10 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_CAPTURE',
   'INVALID_CURSOR',
   'INVALID_DECISION',
+  'INVALID_DEFECT',
+  'INVALID_DEFECT_DEFINITION',
   'INVALID_EVAL_CAPTURE',
+  'INVALID_EVAL_SUITE',
   'INVALID_EVAL_TRIAL',
   'INVALID_FEEDBACK',
   'INVALID_GOAL',

@@ -27,6 +27,7 @@
     "@nsym/contract-artifacts": "^0.1.0",
     "@nsym/contract-operations": "^0.1.0",
     "@nsym/contract-audit": "^0.1.0",
+    "@nsym/contract-blackboard": "^0.1.0",
     "@nsym/contract-budget": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-evals": "^0.1.0",
@@ -48,7 +49,7 @@
   "devDependencies": {
     "@nsym/engine-identity-local-token": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src"
   ]
