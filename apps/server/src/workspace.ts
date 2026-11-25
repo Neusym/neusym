@@ -7,7 +7,7 @@ import {
   type SupplyChainPort,
 } from '@nsym/contract-supply-chain';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import { bootKernel, type Kernel } from '@nsym/kernel';
+import { bootKernel, type DeliveryIssue, type Kernel } from '@nsym/kernel';
 import {
   collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
@@ -64,6 +64,8 @@ export interface OpenServerWorkspaceOptions {
   supplyChainRegistry?: string;
   /** Tenants to seed with declarative `domain.seeds` at boot (defaults to `[defaultTenant]` when seeds exist). */
   seedTenants?: readonly string[];
+  /** Told about every automatic event delivery that failed, threw, or hit the round limit (see the kernel's `onDeliveryIssue`). */
+  onDeliveryIssue?: (issue: DeliveryIssue) => void;
 }
 
 export interface ServerWorkspace {
@@ -161,6 +163,7 @@ export async function openServerWorkspace(
       ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       ...(ws.observe ? { observe: ws.observe } : {}),
       eventDelivery: 'auto',
+      ...(options.onDeliveryIssue ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
     });
   } catch (err) {
     await loaded.stop().catch(() => undefined);

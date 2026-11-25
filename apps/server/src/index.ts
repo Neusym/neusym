@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import { WORKER_ROLE_RE } from '@nsym/contract-tasks';
-import type { Kernel } from '@nsym/kernel';
+import type { DeliveryIssue, Kernel } from '@nsym/kernel';
 import { readConfigFile } from '@nsym/loader';
 import {
   createOperatorServer,
@@ -152,6 +152,26 @@ export function parseSeedTenants(
   return out.length > 0 ? out : undefined;
 }
 
+/** One line naming what an automatic event delivery reported: each failed handler (the first five), a round limit, the retry. */
+export function describeDeliveryIssue(issue: DeliveryIssue): string {
+  const parts: string[] = [];
+  const failures = issue.report?.failures ?? [];
+  for (const f of failures.slice(0, 5)) {
+    parts.push(`${f.consumerId} failed on ${f.eventType} #${f.eventSeq} (attempt ${f.attempts}): ${f.message}`);
+  }
+  if (failures.length > 5) parts.push(`${failures.length - 5} more failures`);
+  if (issue.report?.roundLimitReached) parts.push('stopped at the round limit (handlers keep producing events: likely a loop)');
+  if (issue.error !== undefined) parts.push('delivery threw');
+  const retry = issue.retryInMs !== undefined ? `; retrying in ${issue.retryInMs}ms` : '';
+  return `event delivery for tenant "${issue.tenantId}": ${parts.length > 0 ? parts.join('; ') : 'failed'}${retry}`;
+}
+
+/** Writes a timestamped line to stderr for a failure no client sees, with the error's stack when there is one. */
+function logServerError(what: string, err?: unknown): void {
+  const detail = err === undefined ? '' : `\n${err instanceof Error ? (err.stack ?? err.message) : String(err)}`;
+  console.error(`${new Date().toISOString()} ${what}${detail}`);
+}
+
 /** Registers every configured webhook source's producer token on `intake@1` when loaded. */
 export function registerWebhookProducers(
   kernel: Kernel,
@@ -194,6 +214,7 @@ async function main(): Promise<void> {
   const ws = await openServerWorkspace(resolve(wsDir), {
     fallbackRoot,
     ...(seedTenants !== undefined ? { seedTenants } : {}),
+    onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
   });
 
   const token = process.env.NSYM_OPERATOR_TOKEN?.trim();
@@ -239,11 +260,13 @@ async function main(): Promise<void> {
     ids: ws.ids,
     queueRoles: ws.queueRoles,
     ...(webhooks !== undefined ? { webhooks } : {}),
+    onInternalError: (err, request) => logServerError(`${request.method} ${request.path} failed with 500`, err),
     ...(watch
       ? {
           workerLoop: {
             enabled: true,
             ...(intervalMs !== undefined ? { intervalMs } : {}),
+            onError: (err: unknown) => logServerError('worker tick failed', err),
           },
         }
       : {}),

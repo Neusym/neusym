@@ -91,6 +91,8 @@ With `cli-executor` `billingMode: 'external-proxy'`, the relay reserves and sett
 
 Every response sets strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`). Error bodies are `{ "error": "<CODE>", "message": "…" }` strictly validated against the closed `SERVER_ERROR_CODES` set (`src/route-policy.ts`, enforced by `test/route-policy.test.ts`).
 
+An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `nsym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
+
 | Code | Status | Typical Cause |
 |---|---|---|
 | `INVALID_URL` / `INVALID_CURSOR` | 400 | Malformed path/query limits or invalid SSE cursor (must be 1–15 digits) |

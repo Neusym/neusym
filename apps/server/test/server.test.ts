@@ -15,6 +15,7 @@ import { computePackageDigest } from '@nsym/loader';
 import {
   assertServerAuthConfigured,
   createOperatorServer,
+  describeDeliveryIssue,
   openServerWorkspace,
   parseWebhookConfig,
   registerWebhookProducers,
@@ -1410,5 +1411,79 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       await ws.close();
       rmSync(wsDir, { recursive: true, force: true });
     }
+  });
+
+  it('hands the error behind a 500 to onInternalError, never to the client, and survives a throwing listener', async () => {
+    const wsDir = createTempCommitWorkspace();
+    const ws = await openServerWorkspace(wsDir, {
+      fallbackRoot: repoRoot,
+      runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
+    });
+    const failure = new Error("EIO: i/o error, read '/srv/nsym/state.db'");
+    const broken: Partial<ApprovalsPort> = {
+      listApprovals: async () => {
+        throw failure;
+      },
+    };
+    // The kernel as the server sees it, with approvals@1 failing unexpectedly.
+    const kernel = Object.create(ws.kernel, {
+      getPort: { value: (port: string) => (port === APPROVALS_PORT ? broken : ws.kernel.getPort(port)) },
+    }) as typeof ws.kernel;
+    const seen: { err: unknown; method: string; path: string }[] = [];
+    let throwInListener = false;
+    const srv = createOperatorServer({
+      kernel,
+      tokens: { 'tok-bob': { tenantId: 'tenant-a', actorId: 'bob', roles: ['approver', 'operator', 'client'] } },
+      onInternalError: (err, request) => {
+        seen.push({ err, ...request });
+        if (throwInListener) throw new Error('logger down');
+      },
+    });
+    try {
+      const { url } = await srv.listen(0, '127.0.0.1');
+      const auth = { authorization: 'Bearer tok-bob' };
+      const res = await fetch(`${url}/approvals?status=pending`, { headers: auth });
+      assert.equal(res.status, 500);
+      assert.deepEqual(await res.json(), { error: 'INTERNAL_ERROR', message: 'Internal server error.' });
+      assert.deepEqual(seen, [{ err: failure, method: 'GET', path: '/approvals' }]);
+
+      // Errors the server raises on purpose (here a 401) are the client's answer, not an internal failure.
+      assert.equal((await fetch(`${url}/approvals`)).status, 401);
+      assert.equal(seen.length, 1);
+
+      throwInListener = true;
+      assert.equal((await fetch(`${url}/approvals`, { headers: auth })).status, 500);
+      assert.equal(seen.length, 2);
+    } finally {
+      await srv.close();
+      await ws.close();
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('describes an event delivery issue in one line: failed handlers (the first five), round limit, retry', () => {
+    const failure = (n: number) => ({
+      tenantId: 't1',
+      consumerId: 'kit:audit',
+      eventSeq: n,
+      eventType: 'task.done',
+      message: `boom ${n}`,
+      attempts: 2,
+      deadLettered: false,
+    });
+    assert.equal(
+      describeDeliveryIssue({
+        tenantId: 't1',
+        report: { delivered: 0, failed: 7, failures: [1, 2, 3, 4, 5, 6, 7].map(failure), roundLimitReached: true },
+        retryInMs: 500,
+      }),
+      'event delivery for tenant "t1": ' +
+        [1, 2, 3, 4, 5].map((n) => `kit:audit failed on task.done #${n} (attempt 2): boom ${n}`).join('; ') +
+        '; 2 more failures; stopped at the round limit (handlers keep producing events: likely a loop); retrying in 500ms'
+    );
+    assert.equal(
+      describeDeliveryIssue({ tenantId: '*', error: new Error('LISTEN connection lost') }),
+      'event delivery for tenant "*": delivery threw'
+    );
   });
 });

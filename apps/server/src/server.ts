@@ -178,6 +178,12 @@ export interface OperatorServerOptions {
   readonly identity?: IdentityEngine;
   /** Optional background tick loop driving due timers + queued workers automatically. */
   readonly workerLoop?: ServerWorkerLoopOptions;
+  /**
+   * Told about every unexpected error behind a 5xx response (the client sees only `INTERNAL_ERROR`),
+   * with the request's method and path (no query string). Without it the error is lost. A throwing
+   * listener is ignored.
+   */
+  readonly onInternalError?: (err: unknown, request: { readonly method: string; readonly path: string }) => void;
   /** Registered HMAC-signed webhook sources keyed by `:source` path segment. */
   readonly webhooks?: Readonly<Record<string, WebhookSourceConfig>>;
   readonly clock?: Clock;
@@ -3713,6 +3719,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const server = createServer((req, res) => {
     void handleRequest(req, res).catch((err) => {
       const httpErr = mapDomainError(err);
+      if (!(err instanceof HttpError) && httpErr.status >= 500) {
+        try {
+          options.onInternalError?.(err, { method: req.method ?? '', path: (req.url ?? '').split('?', 1)[0]! });
+        } catch {
+          // A failing listener must not keep the client from its response.
+        }
+      }
       if (!res.headersSent) {
         sendJson(res, httpErr.status, { error: httpErr.code, message: httpErr.message });
       } else {
