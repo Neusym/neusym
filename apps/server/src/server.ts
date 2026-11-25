@@ -310,7 +310,12 @@ function parseOptionalTargetRef(raw: unknown, errorCode: string, label: string):
 }
 const RESPONSE_TAKEN = Symbol('nsym.server.response-taken');
 
+/**
+ * Sent with every response. The CSP lets nothing load or run and nothing frame the page, so an artifact
+ * a browser renders inline stays inert; the HTML snapshot sends its own, allowing inline styles.
+ */
 const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'content-security-policy': "default-src 'none'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY',
   'referrer-policy': 'no-referrer',

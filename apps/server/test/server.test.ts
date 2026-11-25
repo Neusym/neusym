@@ -104,6 +104,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       // 1. Public health endpoint (minimal: never exposes level or loaded kits inventory)
       const health = await fetch(`${url}/health`);
       assert.equal(health.status, 200);
+      assert.equal(health.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
       assert.equal(health.headers.get('x-content-type-options'), 'nosniff');
       assert.equal(health.headers.get('x-frame-options'), 'DENY');
       assert.equal(health.headers.get('cache-control'), 'no-store');
@@ -581,6 +582,11 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       });
       assert.equal(htmlResp.status, 200);
       assert.match(htmlResp.headers.get('content-type') ?? '', /^text\/html/);
+      // The snapshot's own CSP replaces the default one (inline styles only, still no scripts).
+      assert.equal(
+        htmlResp.headers.get('content-security-policy'),
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"
+      );
       const html = await htmlResp.text();
       assert.ok(html.includes('Inspect deployment &lt;safe&gt;'));
 
