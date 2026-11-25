@@ -863,6 +863,7 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
 
 const RELEASE_STATES: readonly ReleaseState[] = [
   'candidate',
+  'evaluating',
   'active',
   'blocked',
   'superseded',
