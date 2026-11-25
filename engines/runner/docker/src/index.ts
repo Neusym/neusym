@@ -673,14 +673,19 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
       return currentBytes + chunk.length;
     };
 
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (onStdout) {
-        try {
-          onStdout(chunk.toString('utf8'));
-        } catch {
-          // caller streaming callback errors must not break capture
-        }
+    // One decoder per stream: a character split across two chunks is passed on whole.
+    const stdoutDecoder = new TextDecoder('utf-8');
+    const streamStdout = (text: string): void => {
+      if (!onStdout || text.length === 0) return;
+      try {
+        onStdout(text);
+      } catch {
+        // caller streaming callback errors must not break capture
       }
+    };
+    const flushStdout = (): void => streamStdout(stdoutDecoder.decode());
+    child.stdout.on('data', (chunk: Buffer) => {
+      streamStdout(stdoutDecoder.decode(chunk, { stream: true }));
       outBytes = pushBounded(outChunks, chunk, outBytes, () => {
         stdoutTruncated = true;
       });
@@ -745,6 +750,7 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
       reject(err);
     });
     child.once('close', (code) => {
+      flushStdout();
       cleanupListeners();
       void containerGone.then(() =>
         resolvePromise({
@@ -879,6 +885,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   );
 
   return {
+    limits: () => ({ maxTimeoutMs }),
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
     exportSessionArchive: sessions.exportSessionArchive,
