@@ -14,7 +14,7 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 | **Minimum Level** | `draft` |
 | **Provides Ports** | — |
 | **Requires Ports** | `runner@1`, `blobs@1` |
-| **Optional Ports** | `secrets@1`, `tools@1` |
+| **Optional Ports** | `artifacts@1`, `secrets@1`, `tools@1` |
 
 ## Configuration (`configSchema`)
 
@@ -27,6 +27,12 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 | `allowedImages` | `string[]` | — | No | — |
 | `allowedWorkspaces` | `string[]` | — | No | — |
 | `defaultWorkspace` | `string` | — | No | *(minLength: 1)* |
+| `enableArchiveVerify` | `boolean` | `false` | No | Registers `sandbox.verify_archive`; when true, boot fails unless `tools@1`, `artifacts@1` and runner sessions are bound. |
+| `allowedVerifyCommands` | `object[]` | — | When `enableArchiveVerify` | Exact invocations `{ command, args?, cwd? }` the verifier may run; the call must match an entry's command, argv and cwd exactly. |
+
+### `sandbox.verify_archive`
+
+Applies a `cli-executor` tree-delta archive (`application/vnd.nsym.tree-delta+json`) to a fresh offline session (`runner.openSession` with `applyArchive`), runs one operator-allowlisted invocation, spills redacted stdout/stderr to `blobs@1`, and returns `untrusted: false` scalar metadata only: `passed`, `exitCode`, `timedOut`, `durationMs`, `archiveArtifactId`, `archiveTaskId`/`archiveRunId` (the producer), base/result digests, the `command`/`args`/`cwd` that ran, and the stdout/stderr blob hashes. Run through `procedure-executor`, that result is saved as a `trusted: true` evidence artifact that `completion-gate` `requiredEvidenceFields` (for example `{ path: 'passed', equals: true }`) can gate on. The archive is applied to the workspace's default session source, so a producer that used custom `baseDir`/exclude settings must use the same workspace defaults. Pair it with `cli-executor` lease enforcement so the producing agent cannot edit the files the verification runs.
 
 ## Workspace Wiring
 

@@ -9,13 +9,22 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/artifacts"
+    },
+    {
       "path": "../../../contracts/blobs"
+    },
+    {
+      "path": "../../../contracts/goals"
     },
     {
       "path": "../../../contracts/runner"
     },
     {
       "path": "../../../contracts/secrets"
+    },
+    {
+      "path": "../../../contracts/tasks"
     },
     {
       "path": "../../../contracts/tools"
@@ -30,10 +39,31 @@
       "path": "../../../engines/bus/inproc"
     },
     {
+      "path": "../../../engines/cli-harness/scripted"
+    },
+    {
       "path": "../../../engines/runner/process"
     },
     {
       "path": "../../../engines/store/memory"
+    },
+    {
+      "path": "../../collaboration/artifacts"
+    },
+    {
+      "path": "../cli-executor"
+    },
+    {
+      "path": "../../tasks/completion-gate"
+    },
+    {
+      "path": "../../tasks/goals"
+    },
+    {
+      "path": "../procedure-executor"
+    },
+    {
+      "path": "../../tasks/tasks"
     },
     {
       "path": "../../tools/tool-gateway"

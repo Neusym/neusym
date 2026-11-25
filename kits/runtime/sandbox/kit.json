@@ -10,6 +10,7 @@
     "blobs@1"
   ],
   "optional": [
+    "artifacts@1",
     "secrets@1",
     "tools@1"
   ],
@@ -65,6 +66,25 @@
       "defaultWorkspace": {
         "type": "string",
         "minLength": 1
+      },
+      "enableArchiveVerify": {
+        "description": "Registers sandbox.verify_archive; when true, boot fails unless tools@1, artifacts@1 and runner sessions are bound.",
+        "type": "boolean",
+        "default": false
+      },
+      "allowedVerifyCommands": {
+        "description": "Exact verification invocations sandbox.verify_archive may run (required non-empty when enableArchiveVerify is true): each { command, args, cwd } allows exactly that argv (no args when omitted) in that working directory. The model picks an entry; it never supplies free arguments.",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["command"],
+          "additionalProperties": false,
+          "properties": {
+            "command": { "type": "string", "minLength": 1 },
+            "args": { "type": "array", "items": { "type": "string" } },
+            "cwd": { "type": "string", "minLength": 1 }
+          }
+        }
       }
     }
   }
