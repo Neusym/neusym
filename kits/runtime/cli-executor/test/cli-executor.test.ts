@@ -839,6 +839,40 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
     }
   });
 
+  it("a failed CLI run keeps the CLI's own (bounded) explanation in the task's halt reason", async () => {
+    const ws = createTempWorkspace();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: {
+            result: { status: 'failed', exitCode: 1, errorCode: 'CLAUDE_ERROR', output: `Not logged in · Please run /login ${'x'.repeat(5_000)}` },
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Run without a login' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'failed');
+      assert.equal(done.haltCode, 'CLAUDE_ERROR');
+      assert.match(String(done.haltReason), /ended with status "failed": Not logged in · Please run \/login/);
+      assert.ok(String(done.haltReason).length < 1_300, `bounded: ${String(done.haltReason).length} chars`);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('takes the session image from kit config only: pins it, and refuses a task that names its own', async () => {
     const ws = createTempWorkspace();
     let harnessCalls = 0;

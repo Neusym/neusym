@@ -113,6 +113,8 @@ const CLI_RUN_SPAN = 'cli.run';
 const ARCHIVE_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
 const RAW_STREAM_CONTENT_TYPE = 'application/x-ndjson';
 const MAX_SPAN_TEXT_CHARS = 500;
+/** Most of a failed CLI's own output kept in the task's halt reason. */
+const MAX_FAILURE_DETAIL_BYTES = 1_000;
 const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 /** A task named its own session image; the image is the kit's `image` config and is pinned in the run manifest. */
 export const CODE_CLI_SESSION_IMAGE_NOT_ALLOWED = 'CLI_SESSION_IMAGE_NOT_ALLOWED' as const;
@@ -1374,9 +1376,15 @@ export const cliExecutorKit: KitDefinition = {
           });
         }
 
+        // What the CLI said about its failure ("Not logged in", a crash, a refused tool), redacted and
+        // bounded: without it the halt reason says nothing a person can act on.
+        const failureDetail =
+          runResult.output !== undefined && runResult.output.trim().length > 0
+            ? `: ${truncateUtf8Bytes(redact(runResult.output.trim()), MAX_FAILURE_DETAIL_BYTES)}`
+            : '';
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: runResult.errorCode ?? CODE_CLI_HARNESS_FAILED,
-          haltReason: `CLI harness adapter "${runResult.adapter}" ended with status "${runResult.status}".${archiveNote}`,
+          haltReason: `CLI harness adapter "${runResult.adapter}" ended with status "${runResult.status}"${failureDetail}.${archiveNote}`,
         });
       } finally {
         // 11. Always release held blackboard lease and close session, ignoring FENCE_STALE and SESSION_NOT_FOUND
