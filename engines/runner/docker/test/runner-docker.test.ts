@@ -5,16 +5,17 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   truncateSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { before, describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
-import { assertSafeDockerNetwork, buildDockerRunArgs, createDockerRunnerEngine } from '../src/index.js';
+import { assertSafeDockerNetwork, buildDockerRunArgs, createDockerRunnerEngine, writeDockerEnvFile } from '../src/index.js';
 import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
@@ -57,7 +58,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
       image: 'node:22-alpine',
       command: 'node',
       args: ['-e', 'console.log(1)'],
-      env: { FOO: 'bar', API_KEY: 'sk-secret-value' },
+      envFile: '/private/env-dir/env',
     });
     assert.ok(args.includes('--rm'));
     assert.ok(args.includes('--cap-drop=ALL'));
@@ -65,10 +66,9 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     assert.ok(args.includes('--read-only'));
     assert.equal(args[args.indexOf('--network') + 1], 'none');
     assert.equal(args[args.indexOf('--runtime') + 1], 'runsc');
-    // Env names only: values travel in the docker CLI's environment, never on its command line.
-    assert.equal(args[args.indexOf('-e') + 1], 'FOO');
-    assert.ok(args.includes('API_KEY'));
-    assert.ok(!args.some((a) => a.includes('bar') || a.includes('sk-secret-value')), 'no env value on the command line');
+    // The env comes in through a private file: no -e, no values on the command line.
+    assert.equal(args[args.indexOf('--env-file') + 1], '/private/env-dir/env');
+    assert.ok(!args.includes('-e') || args.indexOf('-e') > args.indexOf('node:22-alpine'), 'no docker -e flag');
 
     // Reject option injection in image name or invalid env key
     assert.throws(
@@ -82,18 +82,22 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
         }),
       /invalid docker image/i
     );
-    assert.throws(
-      () =>
-        buildDockerRunArgs({
-          workDir: '/tmp/ws',
-          network: 'none',
-          image: 'node:22-alpine',
-          command: 'node',
-          args: [],
-          env: { 'BAD=KEY': '1' },
-        }),
-      /invalid runner environment/i
-    );
+    assert.throws(() => writeDockerEnvFile({ 'BAD=KEY': '1' }), /invalid runner environment/i);
+    assert.throws(() => writeDockerEnvFile({ MULTI: 'a\nb' }), /line break/i);
+  });
+
+  it('writes the env to a private 0600 file in a 0700 folder, and removes it on cleanup', () => {
+    const f = writeDockerEnvFile({ FOO: 'bar', API_KEY: 'sk-secret value=with spaces' });
+    try {
+      assert.ok(f.path);
+      assert.equal(statSync(f.path).mode & 0o777, 0o600);
+      assert.equal(statSync(dirname(f.path)).mode & 0o777, 0o700);
+      assert.equal(readFileSync(f.path, 'utf8'), 'FOO=bar\nAPI_KEY=sk-secret value=with spaces\n');
+    } finally {
+      f.cleanup();
+    }
+    assert.equal(existsSync(f.path), false);
+    assert.equal(writeDockerEnvFile({}).path, undefined, 'no env, no file');
   });
 
   it('materializes workspace, invokes hardened docker command, extracts patches, and rejects path traversal', async () => {
@@ -389,20 +393,22 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     }
   });
 
-  it('passes env values to the docker CLI through its environment, and only the names as arguments', async () => {
+  it('hands a command its env through --env-file only, never argv or the docker CLI environment, and removes the file after', async () => {
     let seenArgs: readonly string[] = [];
-    let seenEnv: Readonly<Record<string, string>> | undefined;
+    let fileDuringRun = '';
+    let envPath = '';
     const runner = createDockerRunnerEngine({
-      execFn: async (args, { env }) => {
+      execFn: async (args) => {
         seenArgs = args;
-        seenEnv = env;
+        envPath = args[args.indexOf('--env-file') + 1]!;
+        fileDuringRun = readFileSync(envPath, 'utf8');
         return ok();
       },
     });
-    await runner.exec({ command: 'node', env: { AGENT_API_KEY: 'sk-live-123' } });
-    assert.equal(seenArgs[seenArgs.indexOf('-e') + 1], 'AGENT_API_KEY');
-    assert.ok(!seenArgs.some((a) => a.includes('sk-live-123')), 'the value is not on the command line');
-    assert.deepEqual(seenEnv, { AGENT_API_KEY: 'sk-live-123' });
+    await runner.exec({ command: 'node', env: { AGENT_API_KEY: 'sk-live-123', HTTPS_PROXY: 'http://proxy:3128' } });
+    assert.ok(!seenArgs.some((a) => a.includes('sk-live-123') || a.includes('proxy:3128')), 'no value on the command line');
+    assert.equal(fileDuringRun, 'AGENT_API_KEY=sk-live-123\nHTTPS_PROXY=http://proxy:3128\n');
+    assert.equal(existsSync(envPath), false, 'the env file is gone once the command ended');
   });
 
   it('review #43: a non-finite output limit falls back to the default instead of disabling it', async () => {

@@ -110,11 +110,6 @@ export type DockerExecFn = (
     workDir: string;
     signal?: AbortSignal;
     onStdout?: (chunk: string) => void;
-    /**
-     * Values of the variables `dockerArgs` names with `-e NAME`: set in the docker CLI's own
-     * environment, never on its command line.
-     */
-    env?: Readonly<Record<string, string>>;
   }
 ) => Promise<DockerSpawnResult>;
 
@@ -245,6 +240,33 @@ export function assertSafeDockerNetwork(network: string): string {
   return network;
 }
 
+/**
+ * Writes a runner env to a private file for `docker run --env-file`: a fresh 0700 folder, a 0600
+ * file, removed by `cleanup()` once the command has ended. Refuses a name that is not a shell
+ * identifier and a value with a line break (an env file cannot carry one).
+ */
+export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undefined): {
+  readonly path: string | undefined;
+  cleanup(): void;
+} {
+  const entries = Object.entries(env ?? {});
+  if (entries.length === 0) return { path: undefined, cleanup: () => {} };
+  const lines: string[] = [];
+  for (const [key, value] of entries) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
+      throw new Error(`Invalid runner environment variable name "${key}".`);
+    }
+    if (/[\r\n\0]/.test(value)) {
+      throw new Error(`Runner environment variable "${key}" has a line break or NUL, which docker --env-file cannot carry.`);
+    }
+    lines.push(`${key}=${value}`);
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'nsym-env-'));
+  const path = join(dir, 'env');
+  writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
+  return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
 export function buildDockerRunArgs(params: {
   workDir: string;
   network: string;
@@ -253,7 +275,8 @@ export function buildDockerRunArgs(params: {
   image: string;
   command: string;
   args: readonly string[];
-  env?: Readonly<Record<string, string>>;
+  /** A file of `NAME=value` lines (see `writeDockerEnvFile`): values never reach docker's argv. */
+  envFile?: string;
   memory?: string;
   cpus?: number;
   pidsLimit?: number;
@@ -340,15 +363,11 @@ export function buildDockerRunArgs(params: {
     out.push('-v', `${mount.hostPath}:${containerTarget}:${mode}`);
   }
 
-  // Names only: `docker run -e NAME` takes the value from the docker CLI's own environment (see
-  // `dockerEnvValues`). A value on the command line would show in the host's process list and in
-  // shell history, and a runner env often carries credentials (an agent's API key).
-  for (const key of Object.keys(params.env ?? {})) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) {
-      throw new Error(`Invalid runner environment variable name "${key}".`);
-    }
-    out.push('-e', key);
-  }
+  // The session env goes in through a private file, not argv (a value there shows in the host's
+  // process list, and a runner env often carries credentials) and not the docker CLI's own
+  // environment (proxy or DOCKER_* variables meant for the session would change how the CLI itself
+  // reaches its daemon).
+  if (params.envFile !== undefined) out.push('--env-file', params.envFile);
   out.push(params.image, params.command, ...params.args);
   return out;
 }
@@ -626,7 +645,7 @@ export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number)
     });
   });
 
-const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout, env }) =>
+const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes, signal, onStdout }) =>
   new Promise((resolvePromise, reject) => {
     if (signal?.aborted) {
       resolvePromise({
@@ -642,7 +661,6 @@ const defaultDockerExec: DockerExecFn = (dockerArgs, { timeoutMs, maxOutputBytes
     const child = spawn('docker', [...dockerArgs], {
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],
-      ...(env !== undefined && Object.keys(env).length > 0 ? { env: { ...process.env, ...env } } : {}),
     });
     const outChunks: Buffer[] = [];
     const errChunks: Buffer[] = [];
@@ -846,6 +864,8 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         const runAs = await runAsUser();
         // The await above is a point where the session can be taken over; never start a stale container.
         assertStillHeld();
+        const envFile = writeDockerEnvFile(request.env);
+        try {
         const dockerArgs = buildDockerRunArgs({
           workDir,
           network,
@@ -854,7 +874,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           image: meta.image,
           command: request.command,
           args: request.args ?? [],
-          env: request.env,
+          ...(envFile.path !== undefined ? { envFile: envFile.path } : {}),
           memory,
           cpus,
           pidsLimit,
@@ -874,12 +894,14 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           workDir,
           ...(request.signal !== undefined ? { signal: request.signal } : {}),
           ...(request.onStdout !== undefined ? { onStdout: request.onStdout } : {}),
-          ...(request.env !== undefined ? { env: request.env } : {}),
         });
         return {
           ...outcome,
           durationMs: Math.max(0, Date.now() - startedMs),
         };
+        } finally {
+          envFile.cleanup();
+        }
       },
     }
   );
@@ -1009,30 +1031,30 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
 
         const containerName = `nsym-run-${process.pid}-${++containerSeq}`;
         const runAs = await runAsUser();
-        const dockerArgs = buildDockerRunArgs({
-          workDir,
-          network,
-          containerName,
-          ...(runtime !== undefined ? { runtime } : {}),
-          image: effectiveImage,
-          command: request.command,
-          args: request.args ?? [],
-          env: request.env,
-          memory,
-          cpus,
-          pidsLimit,
-          tmpfsSize,
-          ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
-          ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
-          ...(runAs !== undefined ? { user: runAs } : {}),
-        });
-
-        const outcome = await execFn(dockerArgs, {
-          timeoutMs,
-          maxOutputBytes,
-          workDir,
-          ...(request.env !== undefined ? { env: request.env } : {}),
-        });
+        const envFile = writeDockerEnvFile(request.env);
+        let outcome: DockerSpawnResult;
+        try {
+          const dockerArgs = buildDockerRunArgs({
+            workDir,
+            network,
+            containerName,
+            ...(runtime !== undefined ? { runtime } : {}),
+            image: effectiveImage,
+            command: request.command,
+            args: request.args ?? [],
+            ...(envFile.path !== undefined ? { envFile: envFile.path } : {}),
+            memory,
+            cpus,
+            pidsLimit,
+            tmpfsSize,
+            ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+            ...(validatedMounts.length > 0 ? { mounts: validatedMounts } : {}),
+            ...(runAs !== undefined ? { user: runAs } : {}),
+          });
+          outcome = await execFn(dockerArgs, { timeoutMs, maxOutputBytes, workDir });
+        } finally {
+          envFile.cleanup();
+        }
         // A timed-out run's workspace is not trusted for patches: the container may have been
         // stopped mid-write, or not at all if its removal failed (review #35).
         const useBasePatchIgnores =
