@@ -1,0 +1,36 @@
+# @nsym/engine-queue-sqlite
+
+Durable leased work queue kept in the local store database: jobs are store documents changed by compare-and-set, so workers and processes sharing the file never both hold one job.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Engine ID** | `queue-sqlite` |
+| **Package** | `@nsym/engine-queue-sqlite@0.1.0` |
+| **Port** | `queue@1` |
+| **Target Profile** | `local` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Network Access** | No (`network: false`) |
+| **Capabilities** | `durable`, `lease`, `fencing` |
+| **Requires Ports** | `store@1` |
+| **Requires Capabilities** | `store@1`: `dialect:sqlite` |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `leaseMs` | `integer` | `60000` | No | *(min: 1)* |
+
+## Profile / Override Binding
+
+```json
+{
+  "queue": {
+    "driver": "@nsym/engine-queue-sqlite",
+    "config": {},
+    "secrets": {}
+  }
+}
+```
