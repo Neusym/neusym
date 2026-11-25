@@ -650,6 +650,12 @@ for (const [, { rel, pkg }] of allPackages) {
   if (rel === 'core/loader' && deps.some((d) => d !== '@nsym/sdk' && d !== '@nsym/kernel')) {
     fail(`core/loader may only depend on @nsym/sdk and @nsym/kernel, got: ${deps.join(', ')}`);
   }
+  if (
+    rel === 'core/operator' &&
+    deps.some((d) => !['@nsym/sdk', '@nsym/kernel', '@nsym/loader'].includes(d) && !d.startsWith('@nsym/contract-'))
+  ) {
+    fail(`core/operator may only depend on @nsym/sdk, @nsym/kernel, @nsym/loader and contracts, got: ${deps.join(', ')}`);
+  }
   if (rel.startsWith('contracts/')) {
     for (const d of deps) {
       if (d !== '@nsym/sdk' && !d.startsWith('@nsym/contract-')) {
@@ -808,6 +814,7 @@ function matchLayerRule(pkgRel) {
   if (pkgRel === 'core/sdk') return boundaryRules.layers['core/sdk'];
   if (pkgRel === 'core/kernel') return boundaryRules.layers['core/kernel'];
   if (pkgRel === 'core/loader') return boundaryRules.layers['core/loader'];
+  if (pkgRel === 'core/operator') return boundaryRules.layers['core/operator'];
   if (pkgRel === 'core/testkit') return boundaryRules.layers['core/testkit'];
   if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
   if (pkgRel.startsWith('engines/')) return boundaryRules.layers['engines/*/*'];
