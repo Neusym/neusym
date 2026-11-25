@@ -143,6 +143,97 @@
               "items": {
                 "type": "object"
               }
+            },
+            "versionedSkillFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "versionedSkills": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "versionedRuleTableFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "versionedRuleTables": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "versionedModelRouteFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "versionedModelRoutes": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "budgetScopeFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "budgetScopes": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "standingSealFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "standingSeals": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "grantFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "grants": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "actorScopeFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "actorScopes": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
             }
           }
         }
