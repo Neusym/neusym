@@ -11,6 +11,7 @@
   "optional": [
     "runner@1",
     "secrets@1",
+    "tasks@1",
     "tools@1"
   ],
   "capabilities": [

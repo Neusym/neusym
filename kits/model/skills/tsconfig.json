@@ -21,6 +21,9 @@
       "path": "../../../contracts/skills"
     },
     {
+      "path": "../../../contracts/tasks"
+    },
+    {
       "path": "../../../contracts/tools"
     },
     {

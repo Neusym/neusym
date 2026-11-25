@@ -12,6 +12,12 @@ import {
   type SkillsPort,
   type SkillVersionRecord,
 } from '@nsym/contract-skills';
+import {
+  CODE_TRIAL_TARGET_NOT_FOUND,
+  TASKS_CONTRACT,
+  TASKS_PORT,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import {
   compareText,
@@ -78,7 +84,7 @@ function isCasConflict(err: unknown): boolean {
 export const skillsKit: KitDefinition = {
   manifest: SKILLS_KIT,
   contracts: {
-    ports: [SKILLS_CONTRACT, RUNNER_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+    ports: [SKILLS_CONTRACT, RUNNER_CONTRACT, SECRETS_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
     points: [...EXECUTOR_POINTS],
   },
   create(handles, config) {
@@ -136,13 +142,15 @@ export const skillsKit: KitDefinition = {
         ...(input.triggers !== undefined ? { triggers: input.triggers } : {}),
         ...(input.script !== undefined ? { script: input.script } : {}),
       };
+      // Coded, so a caller (the operator server) can answer a bad registration as a client error.
       const errors = validateSkillPackage(candidatePkg);
       if (errors.length > 0) {
-        throw new Error(errors.join(' '));
+        throw Object.assign(new Error(errors.join(' ')), { code: 'INVALID_SKILL' });
       }
       if (candidatePkg.script !== undefined && !runner && !allowScriptsWithoutRunner) {
-        throw new Error(
-          'Skill packages with scripts require runner@1 to be bound (or set allowScriptsWithoutRunner: true).'
+        throw Object.assign(
+          new Error('Skill packages with scripts require runner@1 to be bound (or set allowScriptsWithoutRunner: true).'),
+          { code: 'INVALID_SKILL' }
         );
       }
 
@@ -303,6 +311,30 @@ export const skillsKit: KitDefinition = {
             if (overrideId !== undefined) {
               const cand = await getSkill(ctx, overrideId);
               if (cand) {
+                merged.set(cand.name, {
+                  id: cand.name,
+                  workKind: cand.workKind,
+                  title: cand.title,
+                  instructions: cand.instructions,
+                  ...(cand.triggers !== undefined ? { triggers: cand.triggers } : {}),
+                  ...(cand.script !== undefined ? { script: cand.script } : {}),
+                  version: cand.version,
+                });
+              }
+            }
+          } else if (ctx.taskId !== undefined) {
+            const tasks = handles.getPort<TasksPort>(TASKS_PORT);
+            if (tasks) {
+              const task = await tasks.getTask(ctx, ctx.taskId);
+              const trialTarget = task?.evalTrial?.target;
+              if (trialTarget?.kind === 'skill') {
+                const cand = await getSkill(ctx, trialTarget.id);
+                if (!cand) {
+                  throw Object.assign(
+                    new Error(`Trial target skill "${trialTarget.id}" was not found.`),
+                    { code: CODE_TRIAL_TARGET_NOT_FOUND, retryable: false }
+                  );
+                }
                 merged.set(cand.name, {
                   id: cand.name,
                   workKind: cand.workKind,

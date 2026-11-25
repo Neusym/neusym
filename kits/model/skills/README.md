@@ -14,7 +14,7 @@ Versioned operational playbook and isolated script kit (`skills@1`) supporting p
 | **Minimum Level** | `review` |
 | **Provides Ports** | `skills@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `runner@1`, `secrets@1`, `tools@1` |
+| **Optional Ports** | `runner@1`, `secrets@1`, `tasks@1`, `tools@1` |
 
 ## Extension Points
 
@@ -38,6 +38,10 @@ Versioned operational playbook and isolated script kit (`skills@1`) supporting p
 | `allowScriptsWithoutRunner` | `boolean` | `false` | No | — |
 | `packages` | `object[]` | `[]` | No | — |
 | `markdownPackages` | `string[]` | `[]` | No | Portable SKILL.md documents (YAML frontmatter + Markdown playbook body) parsed and validated at boot. |
+
+### Live trial pinning
+
+When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `skill` (set by `evals.startTrialRun`), that exact version is used for the same logical name for that task only, in any workspace sharing the store; active pointers never change. A missing version fails closed with `TRIAL_TARGET_NOT_FOUND` (not retried). Shadow replays keep using their per-trace overrides.
 
 ## Workspace Wiring
 
