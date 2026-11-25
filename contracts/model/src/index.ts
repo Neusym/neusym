@@ -34,6 +34,44 @@ export const MODEL_CONTRACT: PortContract = {
 
 export type ModelRole = 'system' | 'user' | 'assistant' | 'tool';
 
+/**
+ * Structured content part carried by a multimodal `ModelMessage`.
+ * - `text`: inline text segment.
+ * - `blob`: compact content-addressed reference persisted in checkpoints (never raw binary bytes).
+ *   Executors hydrate `blob` parts from `blobs@1` into `file` parts before calling `model@1`.
+ * - `file`: hydrated attachment bytes (`Uint8Array` or base64 string) sent to multimodal engines.
+ */
+export type ModelContentPart =
+  | {
+      readonly type: 'text';
+      readonly text: string;
+    }
+  | {
+      readonly type: 'blob';
+      readonly sha256: string;
+      readonly mediaType: string;
+      readonly filename?: string;
+      readonly sizeBytes?: number;
+    }
+  | {
+      readonly type: 'file';
+      readonly mediaType: string;
+      readonly data: Uint8Array | string;
+      readonly filename?: string;
+    };
+
+/** Incremental token/argument chunk emitted during a streaming `model@1.propose` call. */
+export type ModelStreamChunk =
+  | { readonly type: 'text_delta'; readonly delta: string }
+  | { readonly type: 'reasoning_delta'; readonly delta: string }
+  | {
+      readonly type: 'tool_call_delta';
+      readonly id?: string;
+      readonly index?: number;
+      readonly toolName?: string;
+      readonly argumentsDelta: string;
+    };
+
 export interface ModelMessageToolCall {
   id: string;
   toolName: string;
@@ -43,6 +81,11 @@ export interface ModelMessageToolCall {
 export interface ModelMessage {
   role: ModelRole;
   content: string;
+  /**
+   * Optional multimodal content parts (primarily on `user` messages). When omitted, `content` is
+   * the full text payload. Checkpoints persist `blob` references rather than raw file bytes.
+   */
+  parts?: readonly ModelContentPart[];
   toolCallId?: string;
   name?: string;
   /**
@@ -50,6 +93,18 @@ export interface ModelMessage {
    * model, because a `tool` message is only valid as the answer to a preceding assistant tool call.
    */
   toolCalls?: readonly ModelMessageToolCall[];
+}
+
+/** Returns true if any message carries non-text (`blob` or `file`) multimodal content parts. */
+export function hasMultimodalParts(messages: readonly ModelMessage[]): boolean {
+  return messages.some((m) => m.parts?.some((p) => p.type === 'blob' || p.type === 'file') === true);
+}
+
+/** Extracts the plain text content of a `ModelMessage`, falling back to `msg.content`. */
+export function modelMessageText(msg: ModelMessage): string {
+  if (!msg.parts?.length) return msg.content;
+  const textParts = msg.parts.filter((p): p is Extract<ModelContentPart, { type: 'text' }> => p.type === 'text');
+  return textParts.length > 0 ? textParts.map((p) => p.text).join('') : msg.content;
 }
 
 export interface ModelToolSpec {
@@ -70,6 +125,12 @@ export interface ModelRequest {
   reasoningEffort?: 'low' | 'medium' | 'high';
   /** Caller cancellation signal (runtime-only; never persisted in checkpoints). */
   signal?: AbortSignal;
+  /**
+   * Optional streaming callback invoked with incremental deltas as the provider responds
+   * (runtime-only; never persisted in checkpoints). The returned `ModelResponse` is still assembled
+   * in full for completion and release guards.
+   */
+  onStreamChunk?: (chunk: ModelStreamChunk) => void;
   /** Optional runtime-only caller identity metadata (for example `claimEpoch`, `budgetScopeId`) forwarded to proxies when opted in. */
   callerMetadata?: Readonly<Record<string, string>>;
 }
@@ -135,6 +196,8 @@ export interface ModelCapabilities {
   readonly usesMaxCompletionTokens?: boolean;
   readonly supportsReasoning?: boolean;
   readonly supportsPromptCaching?: boolean;
+  readonly supportsStreaming?: boolean;
+  readonly supportsMultimodal?: boolean;
 }
 
 /** Metadata about a specific model resolved by a `model@1` engine. */

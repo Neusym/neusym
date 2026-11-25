@@ -9,7 +9,9 @@
     "tool-calling",
     "deterministic",
     "multi-provider",
-    "structured-output"
+    "structured-output",
+    "streaming",
+    "multimodal"
   ],
   "members": [
     "id",

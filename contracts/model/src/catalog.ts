@@ -48,6 +48,8 @@ const OPENAI_STANDARD_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: false,
   supportsReasoning: false,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: true,
 });
 
 const OPENAI_REASONING_CAPS: ModelCapabilities = Object.freeze({
@@ -58,6 +60,8 @@ const OPENAI_REASONING_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: true,
   supportsReasoning: true,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: true,
 });
 
 const OPENAI_GPT5_CAPS: ModelCapabilities = Object.freeze({
@@ -68,6 +72,8 @@ const OPENAI_GPT5_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: true,
   supportsReasoning: true,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: true,
 });
 
 const ANTHROPIC_CAPS: ModelCapabilities = Object.freeze({
@@ -78,6 +84,8 @@ const ANTHROPIC_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: false,
   supportsReasoning: true,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: true,
 });
 
 const GOOGLE_CAPS: ModelCapabilities = Object.freeze({
@@ -88,6 +96,8 @@ const GOOGLE_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: false,
   supportsReasoning: true,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: true,
 });
 
 const DEEPSEEK_CHAT_CAPS: ModelCapabilities = Object.freeze({
@@ -98,6 +108,8 @@ const DEEPSEEK_CHAT_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: false,
   supportsReasoning: false,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: false,
 });
 
 const DEEPSEEK_REASONER_CAPS: ModelCapabilities = Object.freeze({
@@ -108,6 +120,8 @@ const DEEPSEEK_REASONER_CAPS: ModelCapabilities = Object.freeze({
   usesMaxCompletionTokens: false,
   supportsReasoning: true,
   supportsPromptCaching: true,
+  supportsStreaming: true,
+  supportsMultimodal: false,
 });
 
 /** Claude models that refuse sampling parameters (`temperature`, `top_p`, `top_k`). */
