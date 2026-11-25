@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import {
   closeSync,
   constants as fsConstants,
@@ -92,6 +92,15 @@ const DEFAULT_TMPFS_SIZE = '64m';
 const CONTAINER_REMOVAL_WAIT_MS = 30_000;
 const SIZE_SPEC_RE = /^[1-9][0-9]*[bBkKmMgG]?$/;
 let containerSeq = 0;
+
+/**
+ * A container name no other runner on the daemon picks. Workers in separate containers sharing one
+ * docker socket often run as the same pid (1), so pid and counter alone collide: the second `docker
+ * run --name` fails, and a timed-out run's `docker rm -f <name>` could hit the other worker's container.
+ */
+export function newContainerName(kind: 'run' | 'ses'): string {
+  return `nsym-${kind}-${process.pid}-${++containerSeq}-${randomBytes(4).toString('hex')}`;
+}
 
 export interface DockerSpawnResult {
   readonly exitCode: number | null;
@@ -860,7 +869,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         );
         const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
         const startedMs = Date.now();
-        const containerName = `nsym-ses-${process.pid}-${++containerSeq}`;
+        const containerName = newContainerName('ses');
         const runAs = await runAsUser();
         // The await above is a point where the session can be taken over; never start a stale container.
         assertStillHeld();
@@ -1029,7 +1038,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           }
         }
 
-        const containerName = `nsym-run-${process.pid}-${++containerSeq}`;
+        const containerName = newContainerName('run');
         const runAs = await runAsUser();
         const envFile = writeDockerEnvFile(request.env);
         let outcome: DockerSpawnResult;

@@ -15,7 +15,13 @@ import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { before, describe, it } from 'node:test';
 import { buildRunnerContractCases } from '@nsym/contract-runner';
-import { assertSafeDockerNetwork, buildDockerRunArgs, createDockerRunnerEngine, writeDockerEnvFile } from '../src/index.js';
+import {
+  assertSafeDockerNetwork,
+  buildDockerRunArgs,
+  createDockerRunnerEngine,
+  newContainerName,
+  writeDockerEnvFile,
+} from '../src/index.js';
 import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolerant.js';
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
@@ -84,6 +90,15 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     );
     assert.throws(() => writeDockerEnvFile({ 'BAD=KEY': '1' }), /invalid runner environment/i);
     assert.throws(() => writeDockerEnvFile({ MULTI: 'a\nb' }), /line break/i);
+  });
+
+  it('names each container uniquely on a shared daemon, not by pid and counter alone', () => {
+    const names = [newContainerName('run'), newContainerName('run'), newContainerName('ses')];
+    for (const name of names) assert.match(name, /^nsym-(run|ses)-\d+-\d+-[0-9a-f]{8}$/);
+    assert.equal(new Set(names).size, 3);
+    // Another worker with the same pid and counter still picks a different name.
+    const [a, b] = [newContainerName('run'), newContainerName('run')].map((n) => n.split('-').at(-1));
+    assert.notEqual(a, b);
   });
 
   it('writes the env to a private 0600 file in a 0700 folder, and removes it on cleanup', () => {
