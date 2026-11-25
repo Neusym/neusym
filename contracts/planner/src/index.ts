@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { GoalKind, GoalsPort } from '@nsym/contract-goals';
-import type { TasksPort } from '@nsym/contract-tasks';
+import type { TaskAcceptanceCriterion, TasksPort } from '@nsym/contract-tasks';
 import type { PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -37,6 +37,51 @@ export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
 export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
 export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
 
+/**
+ * A value inside a step's `procedureInput` that the planner replaces with an output of an earlier
+ * step when it starts this step: `{ "$fromStep": "build", "select": "artifactId", "contentType": "…" }`.
+ * The named step must be one this step depends on (directly or through other steps), so it has
+ * completed by then. `taskId` and `runId` are those of its latest task; `artifactId` is that task's
+ * newest artifact matching `contentType` / `kind` / `key` (the ones given). A reference that names
+ * no dependency is refused when the plan is made (`CODE_INVALID_STEP_REFERENCE`); one that finds
+ * nothing when the step starts fails the step (`CODE_STEP_REFERENCE_UNRESOLVED`).
+ */
+export interface StepOutputRef {
+  readonly $fromStep: string;
+  readonly select: 'taskId' | 'runId' | 'artifactId';
+  readonly contentType?: string;
+  readonly kind?: string;
+  readonly key?: string;
+}
+export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
+export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
+export const CODE_STEP_REFERENCE_UNRESOLVED = 'STEP_REFERENCE_UNRESOLVED' as const;
+export const CODE_INVALID_STEP_RETRY = 'INVALID_STEP_RETRY' as const;
+/** The `kind` of the context item a retried step's next task gets, describing the failure. */
+export const PLAN_RETRY_CONTEXT_KIND = 'plan.retry' as const;
+
+/**
+ * What a step does when its task does not complete (it fails, halts or is blocked): while it has
+ * attempts left, the step and the steps named in `rerun` go back to `pending` instead of the plan
+ * pausing. `rerun` names steps this step depends on (a verification step reruns the build it judged);
+ * their next tasks, and this step's, get the failure as an untrusted `plan.retry` context item.
+ */
+export interface PlanStepRetry {
+  /** Attempts in all, counting the first (2 to 10). */
+  readonly maxAttempts: number;
+  readonly rerun?: readonly string[];
+}
+
+/** The failure a retried step (and the steps it reran) carries into its next attempt. */
+export interface PlanStepFailure {
+  readonly stepId: string;
+  readonly taskId: string;
+  readonly attempt: number;
+  readonly status: string;
+  readonly haltCode?: string;
+  readonly haltReason?: string;
+}
+
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
 export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
 
@@ -63,6 +108,11 @@ export interface PlanStep {
    * fails the same way; revise it.
    */
   readonly failureCode?: string;
+  /** Checks the step's task must pass to complete, besides the goal's (see `TaskAcceptanceCriterion`). */
+  readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
+  readonly retry?: PlanStepRetry;
+  /** The failure that sent this step back to `pending` (its own, or a later step's that reran it). */
+  readonly lastFailure?: PlanStepFailure;
 }
 
 export interface PlanStepInput {
@@ -72,7 +122,10 @@ export interface PlanStepInput {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  /** Plain JSON for the step's task; may hold `StepOutputRef` values, resolved when the step starts. */
   readonly procedureInput?: Readonly<Record<string, unknown>>;
+  readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
+  readonly retry?: PlanStepRetry;
 }
 
 export interface PlanRecord {
