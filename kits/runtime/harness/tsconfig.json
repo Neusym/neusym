@@ -9,6 +9,9 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/blobs"
+    },
+    {
       "path": "../../../contracts/budget"
     },
     {
@@ -31,6 +34,9 @@
     },
     {
       "path": "../../../core/testkit"
+    },
+    {
+      "path": "../../../engines/blobs/memory"
     },
     {
       "path": "../../../engines/store/memory"

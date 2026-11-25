@@ -13,6 +13,7 @@
   },
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-blobs": "^0.1.0",
     "@nsym/contract-budget": "^0.1.0",
     "@nsym/contract-executor": "^0.1.0",
     "@nsym/contract-model": "^0.1.0",
@@ -23,11 +24,12 @@
   },
   "devDependencies": {
     "@nsym/testkit": "^0.1.0",
+    "@nsym/engine-blobs-memory": "^0.1.0",
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/engine-bus-inproc": "^0.1.0",
     "@nsym/engine-model-scripted": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/kit.json",

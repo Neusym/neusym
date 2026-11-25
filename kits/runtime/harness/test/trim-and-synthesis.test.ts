@@ -26,7 +26,9 @@ import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type RuntimeContext } from 
 import { bootKitInIsolation } from '@nsym/testkit';
 import harnessKit, {
   buildSynthesisMessages,
+  compactMessagesForBudget,
   compactToolContent,
+  estimateInputTokens,
   MAX_STEPS_SYNTHESIS_NOTE,
   trimSeenToolMessages,
 } from '../src/index.js';
@@ -415,6 +417,129 @@ describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
       assert.ok(modelCalled);
       const payload = modelCalled.payload as ModelCalledPayload;
       assert.equal(payload.billingDelegated, true);
+    } finally {
+      await harness.stop();
+    }
+  });
+
+  it('compactToolContent preserves structured JSON status and top-level data summary', () => {
+    const raw = JSON.stringify({
+      status: 'ok',
+      untrusted: false,
+      data: {
+        invoiceId: 'inv-42',
+        totalCents: 19900,
+        items: [1, 2, 3, 4],
+        blob: 'X'.repeat(800),
+      },
+    });
+    const compacted = JSON.parse(compactToolContent(raw, 300)) as {
+      _trimmed: boolean;
+      originalChars: number;
+      summary: { status: string; untrusted: boolean; dataSummary: Record<string, unknown> };
+      preview: string;
+    };
+    assert.equal(compacted._trimmed, true);
+    assert.equal(compacted.originalChars, raw.length);
+    assert.equal(compacted.summary.status, 'ok');
+    assert.equal(compacted.summary.untrusted, false);
+    assert.equal(compacted.summary.dataSummary.invoiceId, 'inv-42');
+    assert.equal(compacted.summary.dataSummary.totalCents, 19900);
+    assert.equal(compacted.summary.dataSummary.items, '[array:4]');
+  });
+
+  it('compactMessagesForBudget folds older turns into a user summary without breaking assistant/tool pairs or mutating checkpoints', async () => {
+    const messages: ModelMessage[] = [
+      { role: 'system', content: 'Follow verification policy strictly.' },
+      { role: 'user', content: 'Audit five vendor invoices.' },
+    ];
+    for (let i = 1; i <= 5; i++) {
+      messages.push({
+        role: 'assistant',
+        content: `Checking invoice ${i}`,
+        toolCalls: [{ id: `c${i}`, toolName: 'fetch_doc', args: { id: `inv-${i}` } }],
+      });
+      messages.push({
+        role: 'tool',
+        toolCallId: `c${i}`,
+        name: 'fetch_doc',
+        content: JSON.stringify({ status: 'ok', data: { id: `inv-${i}`, notes: `note-${i}-` + 'W'.repeat(600) } }),
+      });
+    }
+
+    const beforeTokens = estimateInputTokens({ messages });
+    const compacted = compactMessagesForBudget(messages, {
+      maxSeenToolChars: 4000,
+      maxContextTokens: 450,
+      keepRecentTurns: 2,
+    });
+    const afterTokens = estimateInputTokens({ messages: compacted });
+    assert.ok(afterTokens < beforeTokens, `expected compacted tokens (${afterTokens}) < raw (${beforeTokens})`);
+    assert.ok(afterTokens <= 450, `expected compacted tokens (${afterTokens}) <= budget 450`);
+    // System instruction & initial prompt stay intact.
+    assert.equal(compacted[0]!.role, 'system');
+    assert.equal(compacted[1]!.content, 'Audit five vendor invoices.');
+    // Folded summary is inserted as `user` (never `system`) and preserves tool names/statuses.
+    const summaryMsg = compacted.find((m) => m.content.startsWith('[compacted conversation summary:'));
+    assert.ok(summaryMsg);
+    assert.equal(summaryMsg.role, 'user');
+    assert.ok(summaryMsg.content.includes('fetch_doc'));
+    assert.ok(summaryMsg.content.includes('ok'));
+    // Latest fresh tool result (c5) remains intact and paired with its assistant turn.
+    const lastTool = compacted.at(-1)!;
+    assert.equal(lastTool.role, 'tool');
+    assert.equal(lastTool.toolCallId, 'c5');
+    assert.ok(lastTool.content.includes('note-5-'));
+
+    // End-to-end harness run with tight maxContextTokens: outbound prompt compacts while checkpoint stays full.
+    const { engine: recModel, requests } = createRecordingModelEngine((_req, idx) => {
+      if (idx < 4) {
+        return {
+          modelId: 'm1',
+          toolCalls: [{ id: `call-${idx + 1}`, toolName: 'fetch_doc', args: { id: String(idx + 1) } }],
+          usage: { inputTokens: 40, outputTokens: 15, costUsd: 0 },
+          finishReason: 'tool_calls',
+        };
+      }
+      return {
+        modelId: 'm1',
+        text: 'All 4 invoices audited.',
+        toolCalls: [],
+        usage: { inputTokens: 40, outputTokens: 15, costUsd: 0 },
+        finishReason: 'stop',
+      };
+    });
+
+    const stubs = createStubs((n) => ({
+      status: 'ok',
+      data: { id: `doc-${n + 1}`, body: `CHUNK_${n + 1}_` + 'Q'.repeat(700) },
+      untrusted: false,
+    }));
+    const harness = await bootKitInIsolation(harnessKit, {
+      kitConfig: { maxSteps: 6, maxSeenToolChars: 4000, maxContextTokens: 450, keepRecentTurns: 1 },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['model', recModel],
+      ]),
+      stubPorts: stubs.ports,
+    });
+    try {
+      stubs.setExecutor(harness.kernel.requirePort<ExecutorPort>(EXECUTOR_PORT));
+      const ctx: RuntimeContext = harness.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = harness.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Audit 4 docs' });
+      const final = await tasks.runTask(ctx, task.id);
+
+      assert.equal(final.status, 'completed');
+      assert.equal(requests.length, 5);
+      const lastOutbound = requests[4]!.messages;
+      assert.ok(lastOutbound.some((m) => m.content.startsWith('[compacted conversation summary:')));
+      // Checkpoint retains all 4 full unmodified tool results and all 4 observations!
+      const run = [...stubs.runsMap.values()][0]!;
+      assert.equal(run.checkpoint.observations?.length, 4);
+      const savedMessages = (run.checkpoint.executorState as { messages: ModelMessage[] }).messages;
+      assert.ok(savedMessages.find((m) => m.toolCallId === 'call-1')!.content.includes('CHUNK_1_' + 'Q'.repeat(700)));
     } finally {
       await harness.stop();
     }

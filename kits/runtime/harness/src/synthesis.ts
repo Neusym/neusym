@@ -1,5 +1,5 @@
 import type { ModelMessage } from '@nsym/contract-model';
-import { trimSeenToolMessages } from './trim.js';
+import { compactMessagesForBudget, type ContextCompactionOptions } from './trim.js';
 
 /** Instruction appended when `synthesizeOnMaxSteps` triggers a final tools-off synthesis pass. */
 export const MAX_STEPS_SYNTHESIS_NOTE =
@@ -8,16 +8,21 @@ export const MAX_STEPS_SYNTHESIS_NOTE =
 
 /**
  * Builds the outbound message list for the final tools-off synthesis call when `maxSteps` is hit.
- * Compacts previously-seen oversized tool outputs and appends the synthesis instruction as a user
- * turn (never altering system instructions or mutating the checkpoint conversation).
+ * Compacts previously-seen oversized tool outputs (and folds older turns if a token budget is set)
+ * and appends the synthesis instruction as a user turn (never altering system instructions or
+ * mutating the checkpoint conversation).
  */
 export function buildSynthesisMessages(
   messages: readonly ModelMessage[],
-  maxSeenToolChars: number
+  maxSeenToolChars: number,
+  compaction?: Omit<ContextCompactionOptions, 'maxSeenToolChars'>
 ): readonly ModelMessage[] {
-  const trimmed = trimSeenToolMessages(messages, maxSeenToolChars);
+  const compacted = compactMessagesForBudget(messages, {
+    maxSeenToolChars,
+    ...(compaction ?? {}),
+  });
   return [
-    ...trimmed,
+    ...compacted,
     {
       role: 'user',
       content: MAX_STEPS_SYNTHESIS_NOTE,

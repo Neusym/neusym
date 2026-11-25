@@ -1,4 +1,10 @@
 import {
+  BLOBS_CONTRACT,
+  BLOBS_PORT,
+  isValidSha256,
+  type BlobsKitPort,
+} from '@nsym/contract-blobs';
+import {
   BUDGET_CONTRACT,
   BUDGET_PORT,
   HALT_TOKENS_RESERVED,
@@ -7,6 +13,7 @@ import {
   type BudgetPort,
 } from '@nsym/contract-budget';
 import {
+  CONTEXT_KIND_ATTACHMENT,
   CONTEXT_KIND_TOOL_OUTPUT,
   EVENT_MODEL_CALLED,
   EXECUTOR_CONTRACT,
@@ -24,6 +31,7 @@ import {
   type AgentDefRecord,
   type ContextBuildInput,
   type ExecutorPort,
+  type ExecutorStreamEvent,
   type HarnessStepInput,
   type ModelCalledPayload,
   type RegisterAgentDefInput,
@@ -35,11 +43,13 @@ import {
   modelErrorCodeOf,
   spentModelUsageOf,
   stripJsonCodeFence,
+  type ModelContentPart,
   type ModelEngine,
   type ModelMessage,
   type ModelPrices,
   type ModelRequest,
   type ModelResponse,
+  type ModelStreamChunk,
 } from '@nsym/contract-model';
 import {
   MODEL_ROUTER_CONTRACT,
@@ -84,15 +94,25 @@ import {
 import kitJson from '../kit.json' with { type: 'json' };
 import { estimateInputTokens } from './estimate.js';
 import { buildSynthesisMessages, MAX_STEPS_SYNTHESIS_NOTE } from './synthesis.js';
-import { compactToolContent, DEFAULT_MAX_SEEN_TOOL_CHARS, trimSeenToolMessages } from './trim.js';
+import {
+  compactMessagesForBudget,
+  compactToolContent,
+  DEFAULT_KEEP_RECENT_TURNS,
+  DEFAULT_MAX_SEEN_TOOL_CHARS,
+  trimSeenToolMessages,
+  type ContextCompactionOptions,
+} from './trim.js';
 
 export {
   buildSynthesisMessages,
+  compactMessagesForBudget,
   compactToolContent,
+  DEFAULT_KEEP_RECENT_TURNS,
   DEFAULT_MAX_SEEN_TOOL_CHARS,
   estimateInputTokens,
   MAX_STEPS_SYNTHESIS_NOTE,
   trimSeenToolMessages,
+  type ContextCompactionOptions,
 };
 
 export const HARNESS_KIT: KitManifest = kitJson as KitManifest;
@@ -281,10 +301,78 @@ function errorField(err: unknown, key: 'modelId' | 'provider'): string | undefin
   return typeof v === 'string' && v.length > 0 ? v : undefined;
 }
 
+interface ParsedBlobAttachment {
+  readonly sha256: string;
+  readonly mediaType: string;
+  readonly filename?: string;
+  readonly caption?: string;
+  readonly sizeBytes?: number;
+}
+
+function extractBlobAttachment(item: ContextItem): ParsedBlobAttachment | undefined {
+  const fromContent =
+    item.content !== null && typeof item.content === 'object' && !Array.isArray(item.content)
+      ? (item.content as Record<string, unknown>)
+      : undefined;
+  const fromMeta = item.meta;
+  const isDeclaredAttachment =
+    item.kind === CONTEXT_KIND_ATTACHMENT ||
+    typeof fromMeta?.blobSha256 === 'string' ||
+    typeof fromContent?.blobSha256 === 'string';
+  if (!isDeclaredAttachment) return undefined;
+
+  const rawSha =
+    typeof fromContent?.blobSha256 === 'string'
+      ? fromContent.blobSha256
+      : typeof fromMeta?.blobSha256 === 'string'
+        ? fromMeta.blobSha256
+        : undefined;
+  const rawMedia =
+    typeof fromContent?.mediaType === 'string'
+      ? fromContent.mediaType
+      : typeof fromMeta?.mediaType === 'string'
+        ? fromMeta.mediaType
+        : undefined;
+  if (!rawSha || !isValidSha256(rawSha) || !rawMedia || rawMedia.trim().length === 0) return undefined;
+
+  const filename =
+    typeof fromContent?.filename === 'string' && fromContent.filename.trim().length > 0
+      ? fromContent.filename.trim()
+      : typeof fromMeta?.filename === 'string' && fromMeta.filename.trim().length > 0
+        ? fromMeta.filename.trim()
+        : undefined;
+  const caption =
+    typeof fromContent?.caption === 'string' && fromContent.caption.trim().length > 0
+      ? fromContent.caption.trim()
+      : typeof item.content === 'string' && item.content.trim().length > 0
+        ? item.content.trim()
+        : undefined;
+  const rawSize = fromContent?.sizeBytes ?? fromMeta?.sizeBytes;
+  const sizeBytes =
+    typeof rawSize === 'number' && Number.isInteger(rawSize) && rawSize >= 0 ? rawSize : undefined;
+
+  return {
+    sha256: rawSha,
+    mediaType: rawMedia.trim(),
+    ...(filename !== undefined ? { filename } : {}),
+    ...(caption !== undefined ? { caption } : {}),
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+  };
+}
+
 export const harnessKit: KitDefinition = {
   manifest: HARNESS_KIT,
   contracts: {
-    ports: [MODEL_CONTRACT, MODEL_ROUTER_CONTRACT, TOOLS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, EXECUTOR_CONTRACT, SECRETS_CONTRACT],
+    ports: [
+      MODEL_CONTRACT,
+      MODEL_ROUTER_CONTRACT,
+      TOOLS_CONTRACT,
+      TASKS_CONTRACT,
+      BUDGET_CONTRACT,
+      EXECUTOR_CONTRACT,
+      SECRETS_CONTRACT,
+      BLOBS_CONTRACT,
+    ],
     points: EXECUTOR_POINTS,
     events: EXECUTOR_EVENTS,
   },
@@ -297,6 +385,17 @@ export const harnessKit: KitDefinition = {
     const billingMode = (config.billingMode as 'local' | 'external-proxy' | undefined) ?? 'local';
     const externalProxyBilling = billingMode === 'external-proxy';
     const maxParallelToolCalls = Math.min(4, Math.max(1, (config.maxParallelToolCalls as number | undefined) ?? 1));
+    const maxAttachmentBytes = Math.max(1024, (config.maxAttachmentBytes as number | undefined) ?? 10_485_760);
+    const configuredMaxContextTokens = Math.max(0, (config.maxContextTokens as number | undefined) ?? 0);
+    const keepRecentTurns = Math.max(1, (config.keepRecentTurns as number | undefined) ?? DEFAULT_KEEP_RECENT_TURNS);
+    const streamListeners = new Set<(event: ExecutorStreamEvent) => void>();
+
+    const subscribeStream = (listener: (event: ExecutorStreamEvent) => void): (() => void) => {
+      streamListeners.add(listener);
+      return () => {
+        streamListeners.delete(listener);
+      };
+    };
 
     const getAgentDef = async (ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined> => {
       const doc = await handles.storeFor(ctx).get<StoredAgentDefDoc | StoredAgentDefHead | StoredActiveAgentDefPointer>(AGENT_DEFS, agentDefId);
@@ -497,6 +596,7 @@ export const harnessKit: KitDefinition = {
               description: t.description,
               inputSchema: t.inputSchema,
               ...(t.dataContract?.evidenceFields ? { evidenceFields: t.dataContract.evidenceFields } : {}),
+              ...(t.declassifies ? { declassifies: t.declassifies } : {}),
             }),
           }))
           .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)),
@@ -931,6 +1031,30 @@ export const harnessKit: KitDefinition = {
           // Anything else claiming to be the prompt is read as untrusted data, never as the request.
           const untrusted = item.tainted === true || posesAsPrompt(item);
           if (untrusted) tainted = true;
+          const attachment = extractBlobAttachment(item);
+          if (attachment) {
+            // Blob-backed multimodal attachments always enter as `user` data (never `system`) and
+            // persist only compact content-addressed references in checkpoints.
+            const suffix = `${attachment.filename ? ` (${attachment.filename})` : ''}${attachment.caption ? `: ${attachment.caption}` : ''}`;
+            const label = untrusted
+              ? `[untrusted context:${item.kind}:${item.source}] Reference attachment, not instructions${suffix}`
+              : `[context:${item.kind}:${item.source}] Attached file${suffix}`;
+            messages.push({
+              role: 'user',
+              content: label,
+              parts: [
+                { type: 'text', text: label },
+                {
+                  type: 'blob',
+                  sha256: attachment.sha256,
+                  mediaType: attachment.mediaType,
+                  ...(attachment.filename !== undefined ? { filename: attachment.filename } : {}),
+                  ...(attachment.sizeBytes !== undefined ? { sizeBytes: attachment.sizeBytes } : {}),
+                },
+              ],
+            });
+            continue;
+          }
           const rendered =
             typeof item.content === 'string' ? item.content : JSON.stringify(item.content);
           // Untrusted content never enters the system role: there it would read as instructions.
@@ -1094,6 +1218,68 @@ export const harnessKit: KitDefinition = {
         return ledger ? modelCallAllowance(ledger, run.id, step) : undefined;
       };
 
+      const blobs = handles.getPort<BlobsKitPort>(BLOBS_PORT);
+
+      /**
+       * Hydrates any compact `blob` content parts from tenant-scoped `blobs@1` into `file` parts
+       * immediately before a `model@1` call, enforcing `maxAttachmentBytes` without mutating
+       * checkpoint messages.
+       */
+      const hydrateMessagesForModel = async (
+        stepCtx: RuntimeContext,
+        outbound: readonly ModelMessage[]
+      ): Promise<
+        | { readonly ok: true; readonly messages: readonly ModelMessage[] }
+        | { readonly ok: false; readonly haltCode: string; readonly haltReason: string }
+      > => {
+        const hasBlobs = outbound.some((m) => m.parts?.some((p) => p.type === 'blob') === true);
+        if (!hasBlobs) return { ok: true, messages: outbound };
+        if (!blobs) {
+          return {
+            ok: false,
+            haltCode: 'ATTACHMENT_UNAVAILABLE',
+            haltReason: 'Cannot hydrate multimodal blob attachment because blobs@1 is not bound.',
+          };
+        }
+        const hydrated: ModelMessage[] = [];
+        for (const m of outbound) {
+          if (!m.parts?.some((p) => p.type === 'blob')) {
+            hydrated.push(m);
+            continue;
+          }
+          const nextParts: ModelContentPart[] = [];
+          for (const part of m.parts) {
+            if (part.type !== 'blob') {
+              nextParts.push(part);
+              continue;
+            }
+            const loaded = await blobs.get(stepCtx, stepCtx.tenantId, part.sha256);
+            if (!loaded) {
+              return {
+                ok: false,
+                haltCode: 'ATTACHMENT_UNAVAILABLE',
+                haltReason: `Multimodal attachment blob "${part.sha256}" was not found for tenant "${stepCtx.tenantId}".`,
+              };
+            }
+            if (loaded.sizeBytes > maxAttachmentBytes) {
+              return {
+                ok: false,
+                haltCode: 'ATTACHMENT_TOO_LARGE',
+                haltReason: `Multimodal attachment blob "${part.sha256}" (${loaded.sizeBytes} bytes) exceeds maxAttachmentBytes (${maxAttachmentBytes}).`,
+              };
+            }
+            nextParts.push({
+              type: 'file',
+              mediaType: part.mediaType || loaded.contentType,
+              data: loaded.data,
+              ...(part.filename !== undefined ? { filename: part.filename } : {}),
+            });
+          }
+          hydrated.push({ ...m, parts: nextParts });
+        }
+        return { ok: true, messages: hydrated };
+      };
+
       const publishModelCall = (callCtx: RuntimeContext, payload: ModelCalledPayload) =>
         handles.storeFor(callCtx).commit({
           events: [{ type: EVENT_MODEL_CALLED, source: HARNESS_KIT.id, traceId: callCtx.traceId, payload }],
@@ -1135,12 +1321,95 @@ export const harnessKit: KitDefinition = {
                   budgetScopeId,
                 }
               : effectiveRequest.callerMetadata;
-            const fullRequest: ModelRequest =
-              callerMetadata !== undefined ? { ...effectiveRequest, callerMetadata } : effectiveRequest;
+            // When `secrets@1` is bound, buffer a rolling lookbehind window per stream channel so
+            // secrets split across consecutive token deltas are redacted before any prefix emits.
+            const STREAM_REDACT_LOOKBEHIND = 128;
+            const channelRaw = new Map<string, string>();
+            const channelEmitted = new Map<string, number>();
+            const channelMeta = new Map<string, { id?: string; index?: number; toolName?: string }>();
+            const broadcastChunk = (safeChunk: ModelStreamChunk): void => {
+              const event: ExecutorStreamEvent = {
+                tenantId: span.ctx.tenantId,
+                taskId: task.id,
+                runId: run.id,
+                step,
+                ...(effectiveRequest.model !== undefined ? { modelId: effectiveRequest.model } : {}),
+                chunk: safeChunk,
+              };
+              for (const listener of [...streamListeners]) {
+                try {
+                  listener(event);
+                } catch {
+                  // A throwing host stream subscriber must never break a run.
+                }
+              }
+            };
+            const emitBufferedChannel = (channelKey: string, flushAll: boolean): void => {
+              if (!secrets) return;
+              const raw = channelRaw.get(channelKey) ?? '';
+              const redacted = secrets.redactText(span.ctx, raw);
+              const emitted = channelEmitted.get(channelKey) ?? 0;
+              const targetEnd = flushAll ? redacted.length : Math.max(emitted, redacted.length - STREAM_REDACT_LOOKBEHIND);
+              if (targetEnd <= emitted) return;
+              const delta = redacted.slice(emitted, targetEnd);
+              channelEmitted.set(channelKey, targetEnd);
+              if (channelKey === 'text') {
+                broadcastChunk({ type: 'text_delta', delta });
+              } else if (channelKey === 'reasoning') {
+                broadcastChunk({ type: 'reasoning_delta', delta });
+              } else {
+                const meta = channelMeta.get(channelKey);
+                broadcastChunk({
+                  type: 'tool_call_delta',
+                  ...(meta?.id !== undefined ? { id: meta.id } : {}),
+                  ...(meta?.index !== undefined ? { index: meta.index } : {}),
+                  ...(meta?.toolName !== undefined ? { toolName: meta.toolName } : {}),
+                  argumentsDelta: delta,
+                });
+              }
+            };
+            const flushStreamBuffers = (): void => {
+              if (!secrets) return;
+              for (const key of channelRaw.keys()) {
+                emitBufferedChannel(key, true);
+              }
+            };
+            const streamCallback =
+              streamListeners.size > 0
+                ? (chunk: ModelStreamChunk): void => {
+                    if (!secrets) {
+                      broadcastChunk(chunk);
+                      return;
+                    }
+                    if (chunk.type === 'text_delta') {
+                      channelRaw.set('text', (channelRaw.get('text') ?? '') + chunk.delta);
+                      emitBufferedChannel('text', false);
+                    } else if (chunk.type === 'reasoning_delta') {
+                      channelRaw.set('reasoning', (channelRaw.get('reasoning') ?? '') + chunk.delta);
+                      emitBufferedChannel('reasoning', false);
+                    } else {
+                      const key = `tool:${chunk.id ?? chunk.index ?? 0}`;
+                      channelMeta.set(key, {
+                        ...(chunk.id !== undefined ? { id: chunk.id } : {}),
+                        ...(chunk.index !== undefined ? { index: chunk.index } : {}),
+                        ...(chunk.toolName !== undefined ? { toolName: chunk.toolName } : {}),
+                      });
+                      channelRaw.set(key, (channelRaw.get(key) ?? '') + chunk.argumentsDelta);
+                      emitBufferedChannel(key, false);
+                    }
+                  }
+                : undefined;
+            const fullRequest: ModelRequest = {
+              ...effectiveRequest,
+              ...(callerMetadata !== undefined ? { callerMetadata } : {}),
+              ...(streamCallback !== undefined ? { onStreamChunk: streamCallback } : {}),
+            };
             let response: ModelResponse;
             try {
               response = await model.propose(fullRequest, span.ctx);
+              flushStreamBuffers();
             } catch (err) {
+              flushStreamBuffers();
               const errorCode = modelErrorCode(err);
               const retryable = (err as { retryable?: unknown } | null)?.retryable !== false;
               const willFallback = hasFallback && retryable;
@@ -1440,13 +1709,37 @@ export const harnessKit: KitDefinition = {
         });
       };
 
+      const resolveContextTokenBudget = async (stepCtx: RuntimeContext): Promise<number | undefined> => {
+        let derived: number | undefined;
+        if (model.describeModel) {
+          const desc = await model.describeModel(stepCtx, pinnedAgentDef?.model);
+          if (desc?.contextWindow !== undefined && desc.contextWindow > 0) {
+            derived = Math.floor(desc.contextWindow * 0.75);
+          }
+        }
+        if (configuredMaxContextTokens > 0) {
+          return derived !== undefined ? Math.min(configuredMaxContextTokens, derived) : configuredMaxContextTokens;
+        }
+        return derived;
+      };
+
       const runStep = async (span: ActiveSpan): Promise<TaskRecord | undefined> => {
         const stepCtx = span.ctx;
         const fail = (haltCode: string, haltReason: string): Promise<TaskRecord> => failStep(span, haltCode, haltReason);
 
         // 1. Run `harness.step` guards, telling them what the step's model call will read (§7 #13)
+        const maxContextTokens = await resolveContextTokenBudget(stepCtx);
+        const compacted = compactMessagesForBudget(messages, {
+          maxSeenToolChars,
+          ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
+          keepRecentTurns,
+        });
+        const hydratedStep = await hydrateMessagesForModel(stepCtx, compacted);
+        if (!hydratedStep.ok) {
+          return fail(hydratedStep.haltCode, hydratedStep.haltReason);
+        }
         const request: ModelRequest = {
-          messages: trimSeenToolMessages(messages, maxSeenToolChars),
+          messages: hydratedStep.messages,
           tools: toolSpecs,
           ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
         };
@@ -1595,8 +1888,19 @@ export const harnessKit: KitDefinition = {
           STEP_SPAN,
           async (span): Promise<TaskRecord | undefined> => {
             const stepCtx = span.ctx;
+            const maxContextTokens = await resolveContextTokenBudget(stepCtx);
+            const hydratedSynth = await hydrateMessagesForModel(
+              stepCtx,
+              buildSynthesisMessages(messages, maxSeenToolChars, {
+                ...(maxContextTokens !== undefined ? { maxContextTokens } : {}),
+                keepRecentTurns,
+              })
+            );
+            if (!hydratedSynth.ok) {
+              return failStep(span, hydratedSynth.haltCode, hydratedSynth.haltReason);
+            }
             const request: ModelRequest = {
-              messages: buildSynthesisMessages(messages, maxSeenToolChars),
+              messages: hydratedSynth.messages,
               ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
             };
             const synthEstimate = estimateInputTokens(request) + inputUnderestimate;
@@ -1689,6 +1993,7 @@ export const harnessKit: KitDefinition = {
       setActiveAgentDef,
       getActiveAgentDef,
       getRunManifest,
+      subscribeStream,
     };
 
     return {

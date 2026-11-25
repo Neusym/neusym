@@ -1240,8 +1240,9 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
     });
 
     // Demand-driven loader built only the engines the kits need: the 5 review engines plus the queue
-    // worker-pool requires, not runner/index/notifier
-    assert.deepEqual([...loadedEngines.engines.keys()].sort(), ['bus', 'model', 'queue', 'store', 'telemetry', 'vault']);
+    // worker-pool requires and the optional blobs port harness uses for multimodal attachments —
+    // not runner/index/notifier/identity/cli-harness/mcp-transport
+    assert.deepEqual([...loadedEngines.engines.keys()].sort(), ['blobs', 'bus', 'model', 'queue', 'store', 'telemetry', 'vault']);
 
     const kernel = await bootKernel({
       level: wsConfig.level,

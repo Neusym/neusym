@@ -39,6 +39,19 @@ export function estimateInputTokens(request: Pick<ModelRequest, 'messages' | 'to
     tokens += MESSAGE_OVERHEAD_TOKENS + textTokens(m.role) + textTokens(m.content ?? '');
     if (m.name !== undefined) tokens += textTokens(m.name);
     if (m.toolCallId !== undefined) tokens += textTokens(m.toolCallId);
+    for (const part of m.parts ?? []) {
+      if (part.type === 'text') {
+        // Avoid double-counting when a single text part duplicates `m.content`.
+        if (part.text !== m.content) tokens += textTokens(part.text);
+      } else if (part.type === 'blob') {
+        const bytes = typeof part.sizeBytes === 'number' && part.sizeBytes > 0 ? part.sizeBytes : 4096;
+        tokens += Math.max(256, Math.ceil(bytes / 1024) * 64);
+      } else if (part.type === 'file') {
+        const bytes =
+          typeof part.data === 'string' ? Math.ceil((part.data.length * 3) / 4) : part.data.byteLength;
+        tokens += Math.max(256, Math.ceil(bytes / 1024) * 64);
+      }
+    }
     for (const tc of m.toolCalls ?? []) {
       tokens += textTokens(tc.id) + textTokens(tc.toolName) + textTokens(JSON.stringify(tc.args ?? {}));
     }
