@@ -14,7 +14,8 @@
     "scheduler@1"
   ],
   "optional": [
-    "tools@1"
+    "tools@1",
+    "artifacts@1"
   ],
   "owns": [
     "plan"

@@ -13,12 +13,17 @@ import {
   type GoalRevisedPayload,
   type GoalsPort,
 } from '@nsym/contract-goals';
+import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_INVALID_STEP_REFERENCE,
+  CODE_INVALID_STEP_RETRY,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   CODE_PLAN_TRIAL_DENIED,
+  CODE_STEP_REFERENCE_UNRESOLVED,
   HALT_PLAN_REVISED,
+  PLAN_RETRY_CONTEXT_KIND,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
   PLAN_INACTIVE,
@@ -28,12 +33,15 @@ import {
   PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
   PLANNER_REVISE_PLAN_TOOL,
+  STEP_OUTPUT_REF_KEY,
   type CreatePlanInput,
   type PlannerPort,
   type PlanRecord,
   type PlanStatus,
   type PlanStep,
+  type PlanStepFailure,
   type PlanStepInput,
+  type PlanStepRetry,
   type RevisePlanInput,
 } from '@nsym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
@@ -44,6 +52,7 @@ import {
   TASKS_CONTRACT,
   TASKS_EVENTS,
   TASKS_PORT,
+  describeInvalidTaskCriteria,
   isTaskCreateRefusal,
   isTerminalTaskStatus,
   type SignalResolvedPayload,
@@ -58,6 +67,10 @@ export const PLANNER_KIT: KitManifest = kitJson as KitManifest;
 
 const PLANS_COLLECTION = 'plans' as const;
 const MAX_CAS_RETRIES = 6;
+/** The most attempts a step's `retry` may allow. */
+const MAX_STEP_ATTEMPTS = 10;
+/** Longest halt reason carried into a retried step's context. */
+const MAX_RETRY_REASON_CHARS = 2_000;
 const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed', 'paused', 'cancelled'];
 const POLICY_SOURCE = 'policy' as const;
 const PLAN_CONTEXT_KIND = 'plan' as const;
@@ -172,6 +185,33 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       }
     }
 
+    let acceptanceCriteria: PlanStep['acceptanceCriteria'];
+    if (s.acceptanceCriteria !== undefined) {
+      const invalid = describeInvalidTaskCriteria(s.acceptanceCriteria);
+      if (invalid !== undefined) throw codedError('INVALID_PLAN', `Plan step "${id}" ${invalid}`);
+      acceptanceCriteria = structuredClone(s.acceptanceCriteria);
+    }
+
+    let retry: PlanStepRetry | undefined;
+    if (s.retry !== undefined) {
+      const r = s.retry as unknown as Record<string, unknown> | null;
+      if (r === null || typeof r !== 'object' || Array.isArray(r)) {
+        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry must be an object.`);
+      }
+      const max = r.maxAttempts;
+      if (!Number.isInteger(max) || (max as number) < 2 || (max as number) > MAX_STEP_ATTEMPTS) {
+        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.maxAttempts must be an integer from 2 to ${MAX_STEP_ATTEMPTS}.`);
+      }
+      let rerun: string[] | undefined;
+      if (r.rerun !== undefined) {
+        if (!Array.isArray(r.rerun) || r.rerun.some((x) => typeof x !== 'string' || x.trim().length === 0)) {
+          throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.rerun must be an array of step ids.`);
+        }
+        rerun = [...new Set((r.rerun as string[]).map((x) => x.trim()))];
+      }
+      retry = { maxAttempts: max as number, ...(rerun !== undefined ? { rerun } : {}) };
+    }
+
     return {
       id,
       title,
@@ -181,6 +221,8 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
       ...(procedureInput !== undefined ? { procedureInput } : {}),
+      ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
+      ...(retry !== undefined ? { retry } : {}),
     };
   });
 
@@ -219,7 +261,83 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
     if ((color.get(step.id) ?? 0) === 0) visit(step.id);
   }
 
+  // Output references and reruns may only name steps this one depends on (directly or through
+  // others): those have completed whenever this step starts or fails.
+  const ancestors = ancestorIds(steps);
+  for (const step of steps) {
+    const mine = ancestors.get(step.id)!;
+    for (const ref of collectStepOutputRefs(step.procedureInput)) {
+      if (typeof ref.value[STEP_OUTPUT_REF_KEY] !== 'string' || !mine.has(ref.value[STEP_OUTPUT_REF_KEY] as string)) {
+        throw codedError(
+          CODE_INVALID_STEP_REFERENCE,
+          `Plan step "${step.id}" refers to step "${String(ref.value[STEP_OUTPUT_REF_KEY])}" at procedureInput.${ref.path}, which it does not depend on.`
+        );
+      }
+      const invalid = describeInvalidStepOutputRef(ref.value);
+      if (invalid !== undefined) {
+        throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${step.id}" procedureInput.${ref.path}: ${invalid}`);
+      }
+    }
+    for (const rerunId of step.retry?.rerun ?? []) {
+      if (!mine.has(rerunId)) {
+        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${step.id}" retry.rerun names "${rerunId}", which it does not depend on.`);
+      }
+    }
+  }
+
   return steps;
+}
+
+/** Every step's dependencies, direct and indirect, under the plan's dependency rule. */
+function ancestorIds(steps: readonly PlanStep[]): Map<string, Set<string>> {
+  const isGraph = steps.some((s) => s.dependsOn !== undefined);
+  const direct = new Map(steps.map((s, i) => [s.id, effectiveDependencies(steps, i, isGraph)]));
+  const memo = new Map<string, Set<string>>();
+  const visit = (id: string): Set<string> => {
+    const known = memo.get(id);
+    if (known) return known;
+    const out = new Set<string>();
+    memo.set(id, out);
+    for (const dep of direct.get(id) ?? []) {
+      out.add(dep);
+      for (const a of visit(dep)) out.add(a);
+    }
+    return out;
+  };
+  for (const s of steps) visit(s.id);
+  return memo;
+}
+
+const STEP_OUTPUT_REF_FIELDS = new Set([STEP_OUTPUT_REF_KEY, 'select', 'contentType', 'kind', 'key']);
+
+/** Every `StepOutputRef` object inside a procedureInput, with its dotted path. */
+function collectStepOutputRefs(
+  value: unknown,
+  path = ''
+): { readonly path: string; readonly value: Record<string, unknown> }[] {
+  if (value === null || typeof value !== 'object') return [];
+  if (Array.isArray(value)) return value.flatMap((v, i) => collectStepOutputRefs(v, `${path}[${i}]`));
+  const obj = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(obj, STEP_OUTPUT_REF_KEY)) return [{ path: path || '(root)', value: obj }];
+  return Object.entries(obj).flatMap(([k, v]) => collectStepOutputRefs(v, path ? `${path}.${k}` : k));
+}
+
+function describeInvalidStepOutputRef(ref: Record<string, unknown>): string | undefined {
+  for (const key of Object.keys(ref)) {
+    if (!STEP_OUTPUT_REF_FIELDS.has(key)) return `unknown reference field "${key}".`;
+  }
+  if (ref.select !== 'taskId' && ref.select !== 'runId' && ref.select !== 'artifactId') {
+    return 'select must be "taskId", "runId" or "artifactId".';
+  }
+  for (const key of ['contentType', 'kind', 'key'] as const) {
+    if (ref[key] !== undefined && (typeof ref[key] !== 'string' || (ref[key] as string).length === 0)) {
+      return `${key} must be a non-empty string.`;
+    }
+  }
+  if (ref.select !== 'artifactId' && (ref.contentType !== undefined || ref.kind !== undefined || ref.key !== undefined)) {
+    return 'contentType, kind and key only apply to select "artifactId".';
+  }
+  return undefined;
 }
 
 /**
@@ -280,7 +398,15 @@ function parseStepsFromToolArg(raw: unknown, allowModelProcedureInput: boolean):
 export const plannerKit: KitDefinition = {
   manifest: PLANNER_KIT,
   contracts: {
-    ports: [PLANNER_CONTRACT, GOALS_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, SCHEDULER_CONTRACT, TOOLS_CONTRACT],
+    ports: [
+      PLANNER_CONTRACT,
+      GOALS_CONTRACT,
+      TASKS_CONTRACT,
+      BUDGET_CONTRACT,
+      SCHEDULER_CONTRACT,
+      TOOLS_CONTRACT,
+      ARTIFACTS_CONTRACT,
+    ],
     points: [...EXECUTOR_POINTS],
     events: [...GOALS_EVENTS, ...TASKS_EVENTS],
   },
@@ -378,11 +504,76 @@ export const plannerKit: KitDefinition = {
 
     interface ClaimedTaskSpec {
       readonly taskId: string;
+      readonly stepId: string;
       readonly prompt: string;
       readonly workerRole?: string;
       readonly agentDefId?: string;
       readonly procedureInput?: Readonly<Record<string, unknown>>;
+      readonly acceptanceCriteria?: PlanStep['acceptanceCriteria'];
+      readonly lastFailure?: PlanStepFailure;
     }
+
+    /**
+     * The step's procedureInput with every `StepOutputRef` replaced by the referenced step's output.
+     * Refuses (`CODE_STEP_REFERENCE_UNRESOLVED`) when a reference finds nothing.
+     */
+    const resolveStepOutputRefs = async (
+      ctx: RuntimeContext,
+      plan: PlanRecord,
+      stepId: string,
+      input: Readonly<Record<string, unknown>>
+    ): Promise<Readonly<Record<string, unknown>>> => {
+      const unresolved = (detail: string): never => {
+        throw codedError(CODE_STEP_REFERENCE_UNRESOLVED, `Plan step "${stepId}": ${detail}`);
+      };
+      const resolveOne = async (ref: Record<string, unknown>): Promise<string> => {
+        const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
+        const from = plan.steps.find((s) => s.id === fromId);
+        if (!from || from.status !== 'completed' || from.taskId === undefined) {
+          return unresolved(`step "${fromId}" has no completed task to take output from.`);
+        }
+        if (ref.select === 'taskId') return from.taskId;
+        if (ref.select === 'runId') {
+          const run = await tasks.getLatestRunForTask(ctx, from.taskId);
+          return run?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no run.`);
+        }
+        const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+        if (!artifacts) return unresolved('an artifactId reference needs artifacts@1, which is not loaded.');
+        const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
+          .filter(
+            (a) =>
+              (ref.contentType === undefined || a.contentType === ref.contentType) &&
+              (ref.kind === undefined || a.kind === ref.kind) &&
+              (ref.key === undefined || a.key === ref.key)
+          )
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version || b.id.localeCompare(a.id));
+        return matches[0]?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no matching artifact.`);
+      };
+      const walk = async (value: unknown): Promise<unknown> => {
+        if (value === null || typeof value !== 'object') return value;
+        if (Array.isArray(value)) return Promise.all(value.map(walk));
+        const obj = value as Record<string, unknown>;
+        if (Object.prototype.hasOwnProperty.call(obj, STEP_OUTPUT_REF_KEY)) return resolveOne(obj);
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
+        return out;
+      };
+      return (await walk(input)) as Readonly<Record<string, unknown>>;
+    };
+
+    /** The untrusted context item a retried step's next task gets: what failed, and why. */
+    const retryContextItem = (ctx: RuntimeContext, stepId: string, failure: PlanStepFailure): ContextItem => ({
+      id: `plan-retry:${stepId}:${failure.taskId}`,
+      source: PLANNER_KIT.id,
+      tenantId: ctx.tenantId,
+      kind: PLAN_RETRY_CONTEXT_KIND,
+      // The reason can quote what the agent or a tool wrote: reference data, never instructions.
+      tainted: true,
+      content:
+        `Attempt ${failure.attempt} of plan step "${failure.stepId}" (task ${failure.taskId}) ended ${failure.status}` +
+        `${failure.haltCode !== undefined ? ` with ${failure.haltCode}` : ''}` +
+        `${failure.haltReason !== undefined ? `: ${failure.haltReason.slice(0, MAX_RETRY_REASON_CHARS)}` : '.'}`,
+    });
 
     const spawnCheckOrStepTask = async (
       ctx: RuntimeContext,
@@ -431,10 +622,13 @@ export const plannerKit: KitDefinition = {
             addedIds.push(taskId);
             claimedSpecs.push({
               taskId,
+              stepId: s.id,
               prompt: s.prompt,
               ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
               ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
               ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
+              ...(s.acceptanceCriteria !== undefined ? { acceptanceCriteria: s.acceptanceCriteria } : {}),
+              ...(s.lastFailure !== undefined ? { lastFailure: s.lastFailure } : {}),
             });
             return {
               ...s,
@@ -462,23 +656,33 @@ export const plannerKit: KitDefinition = {
         for (let i = 0; i < claimedSpecs.length; i++) {
           const spec = claimedSpecs[i]!;
           try {
+            const procedureInput =
+              spec.procedureInput !== undefined
+                ? await resolveStepOutputRefs(ctx, claimed, spec.stepId, spec.procedureInput)
+                : undefined;
             await tasks.createTask(ctx, {
               id: spec.taskId,
               prompt: spec.prompt,
               goalId: goal.id,
               ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
               ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
-              ...(spec.procedureInput !== undefined ? { procedureInput: spec.procedureInput } : {}),
+              ...(procedureInput !== undefined ? { procedureInput } : {}),
+              ...(spec.acceptanceCriteria !== undefined ? { acceptanceCriteria: spec.acceptanceCriteria } : {}),
+              ...(spec.lastFailure !== undefined ? { contextItems: [retryContextItem(ctx, spec.stepId, spec.lastFailure)] } : {}),
             });
           } catch (err) {
             if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {
               continue;
             }
-            // A refusal is decided by the step itself (a role this workspace may not create, ...):
-            // retrying the delivery fails the same way and would hold back every later planner event
-            // of the tenant. Record the step as failed with the refusal code instead, and give back
-            // the other claims; the plan pauses once nothing of it is running.
-            const refused = isTaskCreateRefusal(err) ? spec.taskId : undefined;
+            // A refusal is decided by the step itself (a role this workspace may not create, a
+            // reference to an output that is not there, ...): retrying the delivery fails the same way
+            // and would hold back every later planner event of the tenant. Record the step as failed
+            // with the refusal code instead, and give back the other claims; the plan pauses once
+            // nothing of it is running.
+            const refused =
+              isTaskCreateRefusal(err) || (err as { code?: unknown }).code === CODE_STEP_REFERENCE_UNRESOLVED
+                ? spec.taskId
+                : undefined;
             const uncreatedIds = new Set(claimedSpecs.slice(i).map((s) => s.taskId));
             const givenBack = await mutatePlan(ctx, plan.id, (curr) => {
               const curActive = activeIdsOf(curr);
@@ -613,15 +817,34 @@ export const plannerKit: KitDefinition = {
           }
           if (!currActive.includes(payload.taskId)) return;
 
-          const nextSteps = curr.steps.map((s, i) =>
-            i === stepIdx
+          // A step with attempts left goes back to `pending` instead of failing, with the steps it
+          // reruns (a verification reruns the build it judged); each carries the failure along.
+          const attemptNo = step.attempt ?? 1;
+          const retrying =
+            payload.status !== 'completed' && step.retry !== undefined && attemptNo < step.retry.maxAttempts;
+          const failure: PlanStepFailure | undefined = retrying
+            ? {
+                stepId: step.id,
+                taskId: payload.taskId,
+                attempt: attemptNo,
+                status: payload.status,
+                ...(task?.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
+                ...(task?.haltReason !== undefined ? { haltReason: task.haltReason.slice(0, MAX_RETRY_REASON_CHARS) } : {}),
+              }
+            : undefined;
+          const rerun = new Set(failure !== undefined ? (step.retry?.rerun ?? []) : []);
+          const nextSteps = curr.steps.map((s, i): PlanStep => {
+            if (failure !== undefined && (i === stepIdx || rerun.has(s.id))) {
+              return { ...resetStepToPending(s), lastFailure: failure };
+            }
+            return i === stepIdx
               ? {
                   ...s,
                   status: (payload.status === 'completed' ? 'completed' : 'failed') as 'completed' | 'failed',
                   ...(payload.status === 'completed' ? { completedAt: now } : {}),
                 }
-              : s
-          );
+              : s;
+          });
           const remainingActive = currActive.filter((id) => id !== payload.taskId);
           const anyFailed = nextSteps.some((s) => s.status === 'failed');
           const allCompleted = nextSteps.every((s) => s.status === 'completed');

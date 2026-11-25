@@ -2,10 +2,14 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_INVALID_STEP_REFERENCE,
+  CODE_INVALID_STEP_RETRY,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
+  PLAN_RETRY_CONTEXT_KIND,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
@@ -21,9 +25,11 @@ import {
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryQueueEngine from '@nsym/engine-queue-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
+import artifactsKit from '@nsym/kit-artifacts';
 import budgetKit from '@nsym/kit-budget';
 import goalsKit from '@nsym/kit-goals';
 import schedulerKit from '@nsym/kit-scheduler';
@@ -476,6 +482,177 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.equal(legacyAfter.steps[0]!.status, 'completed');
       assert.equal(legacyAfter.steps[1]!.status, 'running');
       assert.ok(legacyAfter.activeTaskId);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  const bootWithArtifacts = () =>
+    bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      kitConfig: { maxParallelSteps: 2 },
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['blobs', memoryBlobsEngine]]),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+
+  it('refuses output references and reruns naming a step it does not depend on, and invalid retry or criteria', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const g = await goals.createGoal(ctx, { title: 'Refs', kind: 'finite', requireEvidence: false });
+      const roots = [
+        { id: 'build', title: 'B', prompt: 'build', dependsOn: [] },
+        { id: 'other', title: 'O', prompt: 'other', dependsOn: [] },
+      ];
+      const verify = (extra: Record<string, unknown>) => ({ id: 'verify', title: 'V', prompt: 'verify', dependsOn: ['build'], ...extra });
+      const refuses = (steps: unknown[], code: string) =>
+        assert.rejects(
+          planner.createPlan(ctx, { goalId: g.id, steps: steps as never }),
+          (err: unknown) => (err as { code?: string }).code === code
+        );
+      await refuses([...roots, verify({ procedureInput: { x: { $fromStep: 'other', select: 'taskId' } } })], CODE_INVALID_STEP_REFERENCE);
+      await refuses([...roots, verify({ procedureInput: { x: [{ $fromStep: 'build', select: 'everything' }] } })], CODE_INVALID_STEP_REFERENCE);
+      await refuses([...roots, verify({ procedureInput: { x: { $fromStep: 'build', select: 'taskId', kind: 'evidence' } } })], CODE_INVALID_STEP_REFERENCE);
+      await refuses([...roots, verify({ retry: { maxAttempts: 2, rerun: ['other'] } })], CODE_INVALID_STEP_RETRY);
+      await refuses([...roots, verify({ retry: { maxAttempts: 1 } })], CODE_INVALID_STEP_RETRY);
+      await refuses([...roots, verify({ acceptanceCriteria: [{ id: '', description: 'x' }] })], 'INVALID_PLAN');
+      // A reference to an indirect dependency is fine.
+      const ok = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          ...roots,
+          verify({}),
+          { id: 'report', title: 'R', prompt: 'report', dependsOn: ['verify'], procedureInput: { built: { $fromStep: 'build', select: 'runId' } } },
+        ],
+      });
+      assert.equal(ok.steps.length, 4);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a verification step gets its build's artifact id and its own criteria; a failed verification reruns the build with the failure as context", async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const built: Record<string, string> = {};
+      let verifyRuns = 0;
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'build') {
+          const saved = await artifacts.saveArtifact(runCtx, {
+            key: `patch/${task.id}`,
+            kind: 'evidence',
+            content: `patch from ${task.id}`,
+            contentType: 'text/plain',
+            taskId: task.id,
+          });
+          built[task.id] = saved.artifact.id;
+          return (await tasks.completeTask(runCtx, task.id, { output: 'built' })).task;
+        }
+        verifyRuns++;
+        if (verifyRuns === 1) {
+          return tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'exit 1: 2 tests failed' });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'verified' })).task;
+      });
+
+      const g = await goals.createGoal(ctx, { title: 'Build and verify', kind: 'finite', requireEvidence: false });
+      const criteria = [{ id: 'tests-pass', description: 'tests pass', requiredEvidenceFields: [{ path: 'passed', equals: true }] }];
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'build', title: 'Build', prompt: 'build', dependsOn: [] },
+          {
+            id: 'verify',
+            title: 'Verify',
+            prompt: 'verify',
+            dependsOn: ['build'],
+            procedureInput: {
+              archiveArtifactId: { $fromStep: 'build', select: 'artifactId', contentType: 'text/plain' },
+              meta: { builtBy: { $fromStep: 'build', select: 'taskId' } },
+            },
+            acceptanceCriteria: criteria,
+            retry: { maxAttempts: 2, rerun: ['build'] },
+          },
+        ],
+      });
+      const build1 = `${p.id}-s-build-a1`;
+      await tasks.runTask(ctx, build1);
+      await h.kernel.drainEvents('t1');
+
+      const verify1 = (await tasks.getTask(ctx, `${p.id}-s-verify-a1`))!;
+      assert.deepEqual(verify1.procedureInput, { archiveArtifactId: built[build1], meta: { builtBy: build1 } });
+      assert.deepEqual(verify1.acceptanceCriteria, criteria);
+
+      // The verification fails: the plan does not pause; build and verify go back to pending.
+      await tasks.runTask(ctx, verify1.id);
+      await h.kernel.drainEvents('t1');
+      const afterFail = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(afterFail.status, 'active');
+      assert.deepEqual(afterFail.steps.map((s) => [s.id, s.status, s.attempt]), [
+        ['build', 'running', 2],
+        ['verify', 'pending', 1],
+      ]);
+      assert.equal(afterFail.steps[1]!.lastFailure?.haltCode, 'TESTS_FAILED');
+
+      const build2 = (await tasks.getTask(ctx, `${p.id}-s-build-a2`))!;
+      const retryContext = build2.contextItems.find((c) => c.kind === PLAN_RETRY_CONTEXT_KIND);
+      assert.ok(retryContext, 'the rerun build is told why');
+      assert.equal(retryContext.tainted, true);
+      assert.match(String(retryContext.content), /verify.*TESTS_FAILED: exit 1: 2 tests failed/);
+
+      await tasks.runTask(ctx, build2.id);
+      await h.kernel.drainEvents('t1');
+      const verify2 = (await tasks.getTask(ctx, `${p.id}-s-verify-a2`))!;
+      assert.equal(verify2.procedureInput?.archiveArtifactId, built[build2.id], "the second verification judges the second build's artifact");
+      assert.notEqual(built[build2.id], built[build1]);
+
+      await tasks.runTask(ctx, verify2.id);
+      await h.kernel.drainEvents('t1');
+      assert.equal((await planner.getPlan(ctx, p.id))?.status, 'completed');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a step out of attempts fails and pauses the plan, as before', async () => {
+    const h = await bootWithArtifacts();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) =>
+        task.prompt === 'build'
+          ? (await tasks.completeTask(runCtx, task.id, { output: 'built' })).task
+          : tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'TESTS_FAILED', haltReason: 'still red' })
+      );
+      const g = await goals.createGoal(ctx, { title: 'Always red', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'build', title: 'Build', prompt: 'build', dependsOn: [] },
+          { id: 'verify', title: 'Verify', prompt: 'verify', dependsOn: ['build'], retry: { maxAttempts: 2, rerun: ['build'] } },
+        ],
+      });
+      for (const id of ['build-a1', 'verify-a1', 'build-a2', 'verify-a2']) {
+        await tasks.runTask(ctx, `${p.id}-s-${id}`);
+        await h.kernel.drainEvents('t1');
+      }
+      const final = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(final.status, 'paused');
+      assert.equal(final.haltCode, PLAN_STEP_FAILED);
+      assert.deepEqual(final.steps.map((s) => [s.id, s.status, s.attempt]), [
+        ['build', 'completed', 2],
+        ['verify', 'failed', 2],
+      ]);
     } finally {
       await h.stop();
     }
