@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@nsym/contract-tasks';
-import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS } from '@nsym/contract-executor';
+import { EVENT_AGENT_TOOL_CALLED, EVENT_MODEL_CALLED, EXECUTOR_EVENTS } from '@nsym/contract-executor';
 import { EVENT_ACTION_COMPLETED, TOOLS_EVENTS } from '@nsym/contract-tools';
 import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, INTAKE_EVENTS } from '@nsym/contract-intake';
 import {
@@ -45,7 +45,7 @@ function emitterKit(capture: (h: RuntimeHandles) => void): KitDefinition {
       runs: [],
       contributes: [],
       events: {
-        publishes: [EVENT_TASK_CHANGED, EVENT_MODEL_CALLED, EVENT_ACTION_COMPLETED, EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED],
+        publishes: [EVENT_TASK_CHANGED, EVENT_MODEL_CALLED, EVENT_AGENT_TOOL_CALLED, EVENT_ACTION_COMPLETED, EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED],
         listens: [],
       },
       configSchema: EMPTY_CONFIG_SCHEMA,
@@ -338,6 +338,28 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
     const protoRun = await diagnostics.getRun(base, 'run-proto');
     assert.equal(protoRun?.tools['toString']?.calls, 1);
     assert.equal(protoRun?.tools['toString']?.outcomes['constructor'], 1);
+    await h.stop();
+  });
+
+  it("counts an external agent's own tool calls (agent.tool_called) in the run, under the adapter's name", async () => {
+    const { h, diagnostics, publish } = await bootDiagnostics();
+    const ctx = { ...h.kernel.createContext({ tenantId: 't1' }), traceId: 'tr-cli', taskId: 'task-cli', runId: 'run-cli' };
+    const call = (toolName: string, status: 'ok' | 'error', exitCode: number) => ({
+      type: EVENT_AGENT_TOOL_CALLED,
+      payload: { runId: 'run-cli', taskId: 'task-cli', adapter: 'claude-code', toolName, status, exitCode, step: 0 },
+    });
+    await publish(ctx, [
+      { type: EVENT_MODEL_CALLED, payload: { runId: 'run-cli', taskId: 'task-cli', modelId: 'm', inputTokens: 1, outputTokens: 1, costUsd: 0.01 } },
+      call('Edit', 'ok', 0),
+      call('Edit', 'ok', 0),
+      call('Bash', 'error', 1),
+      { type: EVENT_TASK_CHANGED, payload: { taskId: 'task-cli', runId: 'run-cli', status: 'completed' } },
+    ]);
+    const run = await diagnostics.getRun(h.kernel.createContext({ tenantId: 't1' }), 'run-cli');
+    assert.equal(run?.toolCalls, 3);
+    assert.equal(run?.toolFailures, 1);
+    assert.deepEqual(run?.tools['claude-code:Edit'], { calls: 2, failed: 0, outcomes: {} });
+    assert.deepEqual(run?.tools['claude-code:Bash'], { calls: 1, failed: 1, outcomes: { 'exit 1': 1 } });
     await h.stop();
   });
 

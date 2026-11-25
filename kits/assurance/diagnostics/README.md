@@ -19,7 +19,7 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 ## Events
 
 - **Publishes:** `feedback.recorded`
-- **Listens:** `action.completed`, `guard.refused`, `intake.accepted`, `intake.rejected`, `model.called`, `task.changed`
+- **Listens:** `action.completed`, `agent.tool_called`, `guard.refused`, `intake.accepted`, `intake.rejected`, `model.called`, `task.changed`
 
 ## Owned State & Collections
 

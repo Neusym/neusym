@@ -36,10 +36,12 @@ import {
   type IntakeRejectedPayload,
 } from '@nsym/contract-intake';
 import {
+  EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
   EXECUTOR_EVENTS,
   HALT_LOOP_DETECTED,
   HALT_MAX_STEPS_EXCEEDED,
+  type AgentToolCalledPayload,
   type ModelCalledPayload,
 } from '@nsym/contract-executor';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
@@ -1099,6 +1101,36 @@ export const diagnosticsKit: KitDefinition = {
               if (p.status === 'error') {
                 s.modelErrors++;
               }
+            },
+          });
+        },
+
+        [EVENT_AGENT_TOOL_CALLED]: async (ev, ctx) => {
+          // A tool call inside an external agent (a CLI agent's own Edit or Bash): counted like a
+          // tools@1 call, under the adapter's name, so a run's summary shows what the agent did.
+          const p = (ev.payload ?? {}) as Partial<AgentToolCalledPayload>;
+          if (p.toolName === undefined) return;
+          const toolName = `${p.adapter ?? 'agent'}:${p.toolName}`;
+          const runId = ev.runId ?? p.runId;
+          await apply(ctx, ev, {
+            ...(runId !== undefined ? { runId } : {}),
+            run: (s) => {
+              if (!Object.hasOwn(s.tools, toolName)) {
+                s.tools[toolName] = { calls: 0, failed: 0, outcomes: {} };
+              }
+              const stats = s.tools[toolName]!;
+              stats.calls++;
+              s.toolCalls++;
+              if (p.status !== 'ok') {
+                stats.failed++;
+                s.toolFailures++;
+                increment(stats.outcomes, p.exitCode !== undefined ? `exit ${p.exitCode}` : 'error');
+              }
+            },
+            session: (s) => {
+              s.toolCalls++;
+              if (p.status !== 'ok') s.toolFailures++;
+              if (runId === undefined) s.toolCallsOutsideRuns++;
             },
           });
         },

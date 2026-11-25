@@ -101,6 +101,7 @@
     ],
     "listens": [
       "action.completed",
+      "agent.tool_called",
       "guard.refused",
       "intake.accepted",
       "intake.rejected",
