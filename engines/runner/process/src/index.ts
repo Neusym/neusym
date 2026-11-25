@@ -469,14 +469,19 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
               return currentBytes + chunk.length;
             };
 
-            child.stdout.on('data', (chunk: Buffer) => {
-              if (request.onStdout) {
-                try {
-                  request.onStdout(chunk.toString('utf8'));
-                } catch {
-                  // ignore callback errors
-                }
+            // One decoder per stream: a character split across two chunks is passed on whole.
+            const stdoutDecoder = new TextDecoder('utf-8');
+            const streamStdout = (text: string): void => {
+              if (!request.onStdout || text.length === 0) return;
+              try {
+                request.onStdout(text);
+              } catch {
+                // ignore callback errors
               }
+            };
+            const flushStdout = (): void => streamStdout(stdoutDecoder.decode());
+            child.stdout.on('data', (chunk: Buffer) => {
+              streamStdout(stdoutDecoder.decode(chunk, { stream: true }));
               outBytes = pushBounded(outChunks, chunk, outBytes, () => {
                 stdoutTruncated = true;
               });
@@ -509,6 +514,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
               reject(err);
             });
             child.once('close', (code) => {
+              flushStdout();
               cleanup();
               resolvePromise({
                 exitCode: aborted ? null : code,
@@ -531,6 +537,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
   };
 
   return {
+    limits: () => ({ maxTimeoutMs }),
     openSession: (req) => getSessionManager().openSession(req),
     execInSession: (req) => getSessionManager().execInSession(req),
     exportSessionArchive: (req) => getSessionManager().exportSessionArchive(req),

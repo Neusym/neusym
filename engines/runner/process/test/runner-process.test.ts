@@ -221,6 +221,38 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
   });
 });
 
+describe('@nsym/engine-runner-process (streamed output)', () => {
+  it('passes a character split across two output chunks to onStdout whole', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-utf8-'));
+    const runner = createProcessRunnerEngine({ testOnly: true, allowedMountRoots: [root], sessionRootDir: join(root, 'sessions') });
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(baseDir);
+      const h = await runner.openSession!({ tenantId: 't1', sessionKey: 'utf8', claimEpoch: 1, baseDir });
+      const chunks: string[] = [];
+      // "é" is 0xC3 0xA9: the two bytes leave in separate writes, so they arrive in separate chunks.
+      const res = await runner.execInSession!({
+        tenantId: 't1',
+        sessionId: h.sessionId,
+        claimEpoch: 1,
+        command: process.execPath,
+        args: [
+          '-e',
+          "process.stdout.write(Buffer.from([0x63, 0x61, 0x66, 0xc3])); setTimeout(() => process.stdout.write(Buffer.from([0xa9, 0x0a])), 150)",
+        ],
+        onStdout: (c) => chunks.push(c),
+      });
+      assert.equal(res.exitCode, 0, res.stderr);
+      assert.ok(chunks.length >= 2, `expected the output in several chunks, got ${chunks.length}`);
+      assert.equal(chunks.join(''), 'café\n');
+      assert.ok(!chunks.join('').includes('�'), 'no replacement characters');
+    } finally {
+      await runner.close?.();
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('@nsym/engine-runner-process (session takeover)', () => {
   it('a stale close racing a takeover neither deletes the new holder\'s folder nor breaks its adopt', async () => {
     const root = mkdtempSync(join(tmpdir(), 'nsym-proc-race-'));
