@@ -228,6 +228,16 @@ export interface RunnerEngine extends EngineInstance {
   }): Promise<RunnerSessionArchive>;
   closeSession?(request: { tenantId?: string; sessionId: string; claimEpoch: number }): Promise<void>;
   reapExpiredSessions?(): Promise<{ readonly removed: number }>;
+  /**
+   * The runner's own bounds, so a caller can plan within them instead of finding out from a killed
+   * command: a requested `timeoutMs` above `maxTimeoutMs` is cut to it.
+   */
+  limits?(): RunnerLimits;
+}
+
+export interface RunnerLimits {
+  /** The longest one command may run, whatever timeout it asks for. */
+  readonly maxTimeoutMs: number;
 }
 
 const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
@@ -584,6 +594,19 @@ export function buildRunnerContractCases(
   createFixture: () => Promise<RunnerContractFixture> | RunnerContractFixture
 ): readonly RunnerContractCase[] {
   return [
+    {
+      name: 'limits, when the runner reports them, give a positive whole maxTimeoutMs',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          if (!fixture.runner.limits) return; // optional member
+          const { maxTimeoutMs } = fixture.runner.limits();
+          assert.ok(Number.isInteger(maxTimeoutMs) && maxTimeoutMs > 0, `maxTimeoutMs ${maxTimeoutMs}`);
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
     {
       name: 'executes command in isolated workspace, scrubs host env, and extracts file patches',
       run: async () => {

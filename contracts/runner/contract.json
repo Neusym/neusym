@@ -17,9 +17,12 @@
     "execInSession",
     "exportSessionArchive",
     "closeSession",
-    "reapExpiredSessions"
+    "reapExpiredSessions",
+    "limits"
   ],
-  "readMembers": [],
+  "readMembers": [
+    "limits"
+  ],
   "tenantBinding": {
     "exec": "none",
     "openSession": {
@@ -38,6 +41,7 @@
       "arg": 0,
       "field": "tenantId"
     },
-    "reapExpiredSessions": "platform"
+    "reapExpiredSessions": "platform",
+    "limits": "none"
   }
 }

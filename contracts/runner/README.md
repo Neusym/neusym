@@ -25,3 +25,4 @@ Isolated offline container execution with patch extraction and bounded inline ou
 | `exportSessionArchive` | No | `{"arg":0,"field":"tenantId"}` |
 | `closeSession` | No | `{"arg":0,"field":"tenantId"}` |
 | `reapExpiredSessions` | No | `"platform"` |
+| `limits` | Yes | `"none"` |
