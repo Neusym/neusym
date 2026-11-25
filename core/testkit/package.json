@@ -25,7 +25,7 @@
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/engine-bus-inproc": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src"
   ]

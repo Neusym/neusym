@@ -12,7 +12,7 @@
   },
   "description": "Zero-dependency shared contracts: RuntimeContext, RuntimeHandles, 2-phase guard votes, extension points, manifests, level contracts (Z5-Z8).",
   "dependencies": {},
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src"
   ]
