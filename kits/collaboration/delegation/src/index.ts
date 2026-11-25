@@ -213,6 +213,7 @@ export const delegationKit: KitDefinition = {
         ...(item.agentDefId !== undefined ? { agentDefId: item.agentDefId } : {}),
         ...(item.workerRole !== undefined ? { workerRole: item.workerRole } : {}),
         ...(item.procedureInput !== undefined ? { procedureInput: item.procedureInput } : {}),
+        ...(parentTask.evalTrial !== undefined ? { evalTrial: parentTask.evalTrial } : {}),
       };
     };
 
