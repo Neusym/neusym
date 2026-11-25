@@ -1,0 +1,55 @@
+# @nsym/kit-memory
+
+Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating, Markdown audit export, and `Z14` guard isolation.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `memory` |
+| **Package** | `@nsym/kit-memory@0.1.0` |
+| **Section** | `knowledge` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | `memory@1` |
+| **Requires Ports** | `scopes@1`, `index@1` |
+| **Optional Ports** | — |
+
+## Extension Points
+
+- **Runs:** `memory.admit`
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `context.build` | `collect` | `memory-claims` | `knowledge` | Yes |
+
+## Events
+
+- **Publishes:** `memory.changed`
+- **Listens:** `scope.revoked`, `derived.invalidated`
+
+## Owned State & Collections
+
+- **Owns:** `memory_claim`
+
+| Collection | Indexes |
+|---|---|
+| `memory_claims` | `by_tenant` (`tenantId`), `by_status` (`status`), `by_source` (`sourceId`), `by_kind` (`kind`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `defaultClaimStatus` | `"candidate"` \| `"verified"` | `"candidate"` | No | *(minLength: 1)* |
+| `maxContextClaims` | `integer` | `8` | No | *(min: 0)* |
+| `minRelevanceScore` | `number` | `0` | No | *(min: 0)* |
+| `includeCandidateClaimsInContext` | `boolean` | `true` | No | — |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-memory@0.1.0"
+```
