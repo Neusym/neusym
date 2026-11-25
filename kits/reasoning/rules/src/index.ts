@@ -10,6 +10,18 @@ import {
   type TriggerAdmitInput,
 } from '@nsym/contract-intake';
 import {
+  RULES_CONTRACT,
+  RULES_PORT,
+  type ActivateRuleTableInput,
+  type ActiveRuleTablePointer,
+  type DeclarativeRule,
+  type DeclarativeRuleCondition,
+  type DeclarativeRuleTable,
+  type RegisterRuleTableInput,
+  type RulesPort,
+  type RuleTableVersionRecord,
+} from '@nsym/contract-rules';
+import {
   POINT_TASK_COMPLETE,
   TASKS_POINTS,
   type TaskCompleteInput,
@@ -22,6 +34,8 @@ import {
 import {
   compareText,
   readOwnDottedPath,
+  stableHash,
+  StoreError,
   type GuardVote,
   type KitDefinition,
   type KitManifest,
@@ -29,47 +43,70 @@ import {
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
+export type { DeclarativeRule, DeclarativeRuleCondition, DeclarativeRuleTable };
 export const RULES_KIT: KitManifest = kitJson as KitManifest;
 
-export interface DeclarativeRuleCondition {
-  readonly source?: string;
-  readonly actorId?: string;
-  readonly actorIn?: readonly string[];
-  readonly promptIncludes?: string;
-  readonly promptExcludes?: string;
-  readonly toolName?: string;
-  readonly effect?: string;
-  readonly goalId?: string;
-  /** Supports top-level keys and dotted paths (e.g. `"contract.jurisdiction"`). */
-  readonly argEquals?: Readonly<Record<string, unknown>>;
-  readonly argGt?: Readonly<Record<string, number>>;
-  readonly argGte?: Readonly<Record<string, number>>;
-  readonly argLt?: Readonly<Record<string, number>>;
-  readonly argLte?: Readonly<Record<string, number>>;
-  readonly argIn?: Readonly<Record<string, readonly unknown[]>>;
-  readonly argNotIn?: Readonly<Record<string, readonly unknown[]>>;
-  readonly argMissing?: readonly string[];
-  readonly outputIncludes?: string;
-  readonly outputMissing?: string;
-  readonly minEvidenceIds?: number;
-  readonly all?: readonly DeclarativeRuleCondition[];
-  readonly any?: readonly DeclarativeRuleCondition[];
-  readonly not?: DeclarativeRuleCondition;
+const COLLECTION = 'rule_tables' as const;
+const RULE_TABLE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
+const VALID_RULE_POINTS: ReadonlySet<string> = new Set([POINT_TRIGGER_ADMIT, POINT_ACTION_AUTHORIZE, POINT_TASK_COMPLETE]);
+const VALID_RULE_DECISIONS: ReadonlySet<string> = new Set(['deny', 'require_approval']);
+const MAX_CAS_ATTEMPTS = 5;
+const headDocId = (name: string): string => `__head__:${name}`;
+const activeDocId = (name: string): string => `__active__:${name}`;
+
+interface StoredRuleHead {
+  readonly kind: 'head';
+  readonly latestVersion: number;
 }
 
-export interface DeclarativeRule {
-  readonly id: string;
-  readonly point: string;
-  readonly decision: 'deny' | 'require_approval';
-  readonly code: string;
-  readonly reason: string;
-  readonly when?: DeclarativeRuleCondition;
+interface StoredRuleTableVersion extends RuleTableVersionRecord {
+  readonly kind: 'table';
+  readonly tenantId: string;
 }
 
-export interface DeclarativeRuleTable {
-  readonly id: string;
-  readonly domain: string;
-  readonly rules: readonly DeclarativeRule[];
+interface StoredActiveRulePointer {
+  readonly kind: 'active';
+  readonly tenantId: string;
+  readonly pointerName: string;
+  readonly ruleTableVersionId: string;
+  readonly version: number;
+  readonly releaseId?: string;
+  readonly activatedAt: string;
+  readonly activatedBy?: string;
+}
+
+function toRuleTableRecord(doc: StoredRuleTableVersion): RuleTableVersionRecord {
+  const { kind: _kind, tenantId: _tenantId, ...record } = doc;
+  return record;
+}
+
+function toActiveRulePointer(doc: StoredActiveRulePointer): ActiveRuleTablePointer {
+  return {
+    name: doc.pointerName,
+    ruleTableVersionId: doc.ruleTableVersionId,
+    version: doc.version,
+    ...(doc.releaseId !== undefined ? { releaseId: doc.releaseId } : {}),
+    activatedAt: doc.activatedAt,
+    ...(doc.activatedBy !== undefined ? { activatedBy: doc.activatedBy } : {}),
+  };
+}
+
+function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+function validateRule(rule: DeclarativeRule, path: string): void {
+  if (!rule || typeof rule !== 'object') throw new Error(`${path}: rule must be an object.`);
+  if (typeof rule.id !== 'string' || rule.id.trim().length === 0) throw new Error(`${path}.id: non-empty string required.`);
+  if (!VALID_RULE_POINTS.has(rule.point)) {
+    throw new Error(`${path}.point: "${String(rule.point)}" is not a supported guard point.`);
+  }
+  if (!VALID_RULE_DECISIONS.has(rule.decision)) {
+    throw new Error(`${path}.decision: "${String(rule.decision)}" must be "deny" or "require_approval".`);
+  }
+  if (typeof rule.code !== 'string' || rule.code.trim().length === 0) throw new Error(`${path}.code: non-empty string required.`);
+  if (typeof rule.reason !== 'string' || rule.reason.trim().length === 0) throw new Error(`${path}.reason: non-empty string required.`);
+  validateCondition(rule.when, `${path}.when`);
 }
 
 const VALID_CONDITION_KEYS: ReadonlySet<string> = new Set([
@@ -359,28 +396,205 @@ function matchesCompletionRule(
 export const rulesKit: KitDefinition = {
   manifest: RULES_KIT,
   contracts: {
-    ports: [APPROVALS_CONTRACT],
+    ports: [RULES_CONTRACT, APPROVALS_CONTRACT],
     points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
   },
   create(handles, config) {
-    const tables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
-    for (const table of tables) {
+    const staticTables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
+    for (const table of staticTables) {
       for (const rule of table.rules) {
         validateCondition(rule.when, `rules.${table.id}.${rule.id}.when`);
       }
     }
-    const rulesFor = (point: string): readonly DeclarativeRule[] =>
-      tables.flatMap((t) => t.rules.filter((r) => r.point === point));
 
-    const evaluate = <T>(
+    // Per-trace shadow evaluation overrides (consulted ONLY when ctx.mode === 'shadow').
+    const shadowOverrides = new Map<string, string>();
+    const shadowKey = (ctx: RuntimeContext): string => `${ctx.tenantId}:${ctx.traceId}`;
+
+    const getRuleTable = async (
+      ctx: RuntimeContext,
+      ruleTableVersionId: string
+    ): Promise<RuleTableVersionRecord | undefined> => {
+      if (ruleTableVersionId.startsWith('__')) return undefined;
+      const doc = await handles.storeFor(ctx).get<StoredRuleTableVersion>(COLLECTION, ruleTableVersionId);
+      if (!doc || doc.data.kind !== 'table') return undefined;
+      return toRuleTableRecord(doc.data);
+    };
+
+    const listRuleTables = async (
+      ctx: RuntimeContext,
+      name?: string
+    ): Promise<readonly RuleTableVersionRecord[]> => {
+      const store = handles.storeFor(ctx);
+      const docs =
+        name !== undefined
+          ? await store.query<StoredRuleTableVersion>(COLLECTION, { index: 'by_name', values: [name] })
+          : await store.query<StoredRuleTableVersion>(COLLECTION, { index: 'by_kind', values: ['table'] });
+      return docs
+        .filter((d) => d.data.kind === 'table')
+        .map((d) => toRuleTableRecord(d.data))
+        .sort((a, b) => compareText(a.name, b.name) || a.version - b.version);
+    };
+
+    const registerRuleTable = async (
+      ctx: RuntimeContext,
+      input: RegisterRuleTableInput
+    ): Promise<RuleTableVersionRecord> => {
+      if (typeof input.name !== 'string' || !RULE_TABLE_NAME_RE.test(input.name)) {
+        throw new Error(`Rule table name "${String(input.name)}" must match ${RULE_TABLE_NAME_RE}.`);
+      }
+      if (typeof input.domain !== 'string' || input.domain.trim().length === 0) {
+        throw new Error(`Rule table "${input.name}" requires a non-empty domain.`);
+      }
+      if (!Array.isArray(input.rules)) {
+        throw new Error(`Rule table "${input.name}" rules must be an array.`);
+      }
+      input.rules.forEach((rule, idx) => validateRule(rule, `rules.${input.name}[${idx}]`));
+
+      const clonedRules = structuredClone(input.rules);
+      const domain = input.domain.trim();
+      const specHash = stableHash({ name: input.name, domain, rules: clonedRules });
+
+      const store = handles.storeFor(ctx);
+      const hId = headDocId(input.name);
+      for (let attempt = 1; ; attempt++) {
+        const headDoc = await store.get<StoredRuleHead>(COLLECTION, hId);
+        const version = (headDoc?.data.latestVersion ?? 0) + 1;
+        const id = `${input.name}@v${version}`;
+        const record: RuleTableVersionRecord = {
+          id,
+          name: input.name,
+          domain,
+          version,
+          rules: clonedRules,
+          specHash,
+          createdAt: ctx.nowIso(),
+          ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+        };
+        const nextHead: StoredRuleHead = { kind: 'head', latestVersion: version };
+        const stored: StoredRuleTableVersion = { kind: 'table', tenantId: ctx.tenantId, ...record };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: COLLECTION,
+                id: hId,
+                data: nextHead as unknown as Record<string, unknown>,
+                expectedVersion: headDoc?.version ?? 0,
+              },
+              {
+                kind: 'put',
+                collection: COLLECTION,
+                id,
+                data: stored as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+            ],
+          });
+          return record;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const getActiveRuleTable = async (
+      ctx: RuntimeContext,
+      name: string
+    ): Promise<ActiveRuleTablePointer | undefined> => {
+      const doc = await handles.storeFor(ctx).get<StoredActiveRulePointer>(COLLECTION, activeDocId(name));
+      if (!doc || doc.data.kind !== 'active') return undefined;
+      return toActiveRulePointer(doc.data);
+    };
+
+    const setActiveRuleTable = async (
+      ctx: RuntimeContext,
+      input: ActivateRuleTableInput
+    ): Promise<ActiveRuleTablePointer> => {
+      const table = await getRuleTable(ctx, input.ruleTableVersionId);
+      if (!table) {
+        throw new Error(`Rule table version "${input.ruleTableVersionId}" was not found.`);
+      }
+      const store = handles.storeFor(ctx);
+      const aId = activeDocId(table.name);
+      for (let attempt = 1; ; attempt++) {
+        const existing = await store.get<StoredActiveRulePointer>(COLLECTION, aId);
+        const storedPtr: StoredActiveRulePointer = {
+          kind: 'active',
+          tenantId: ctx.tenantId,
+          pointerName: table.name,
+          ruleTableVersionId: table.id,
+          version: table.version,
+          ...(input.releaseId !== undefined ? { releaseId: input.releaseId } : {}),
+          activatedAt: ctx.nowIso(),
+          ...(ctx.actorId !== undefined ? { activatedBy: ctx.actorId } : {}),
+        };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: COLLECTION,
+                id: aId,
+                data: storedPtr as unknown as Record<string, unknown>,
+                expectedVersion: existing?.version ?? 0,
+              },
+            ],
+          });
+          return toActiveRulePointer(storedPtr);
+        } catch (err) {
+          if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+        }
+      }
+    };
+
+    const listActiveRuleTables = async (ctx: RuntimeContext): Promise<readonly RuleTableVersionRecord[]> => {
+      const store = handles.storeFor(ctx);
+      const pointers = await store.query<StoredActiveRulePointer>(COLLECTION, {
+        index: 'by_kind',
+        values: ['active'],
+      });
+      const active: RuleTableVersionRecord[] = [];
+      for (const ptrDoc of pointers) {
+        if (ptrDoc.data.kind !== 'active') continue;
+        const table = await getRuleTable(ctx, ptrDoc.data.ruleTableVersionId);
+        if (table) active.push(table);
+      }
+      return active.sort((a, b) => compareText(a.name, b.name));
+    };
+
+    const effectiveTablesFor = async (ctx: RuntimeContext): Promise<readonly DeclarativeRuleTable[]> => {
+      const merged = new Map<string, DeclarativeRuleTable>();
+      for (const table of staticTables) {
+        merged.set(table.id, table);
+      }
+      for (const active of await listActiveRuleTables(ctx)) {
+        merged.set(active.name, { id: active.name, domain: active.domain, rules: active.rules });
+      }
+      if ((ctx.mode ?? 'live') === 'shadow') {
+        const overrideId = shadowOverrides.get(shadowKey(ctx));
+        if (overrideId !== undefined) {
+          const cand = await getRuleTable(ctx, overrideId);
+          if (cand) {
+            merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });
+          }
+        }
+      }
+      return [...merged.values()];
+    };
+
+    const evaluate = async <T>(
       point: string,
       ctx: RuntimeContext,
       input: T,
       matcher: (when: DeclarativeRuleCondition | undefined, ctx: RuntimeContext, value: T) => boolean
-    ): GuardVote => {
+    ): Promise<GuardVote> => {
+      const tables = await effectiveTablesFor(ctx);
+      const matchingRules = tables.flatMap((t) => t.rules.filter((r) => r.point === point));
       // Hard deny always takes precedence over require_approval regardless of table order
       let approvalVote: GuardVote | undefined;
-      for (const rule of rulesFor(point)) {
+      for (const rule of matchingRules) {
         if (matcher(rule.when, ctx, input)) {
           if (rule.decision === 'deny') {
             return {
@@ -428,12 +642,30 @@ export const rulesKit: KitDefinition = {
       );
     };
 
+    const port: RulesPort = {
+      registerRuleTable,
+      getRuleTable,
+      listRuleTables,
+      setActiveRuleTable,
+      getActiveRuleTable,
+      listActiveRuleTables,
+      async setShadowRuleTableOverride(ctx, ruleTableVersionId) {
+        const key = shadowKey(ctx);
+        if (ruleTableVersionId === undefined) {
+          shadowOverrides.delete(key);
+        } else {
+          shadowOverrides.set(key, ruleTableVersionId);
+        }
+      },
+    };
+
     return {
+      ports: { [RULES_PORT]: port },
       guards: {
         'admission-rules': ({ ctx }, input: TriggerAdmitInput) =>
           evaluate(POINT_TRIGGER_ADMIT, ctx, input, matchesTriggerRule),
         'action-rules': async ({ ctx }, proposal: ActionAuthorizeInput) => {
-          const vote = evaluate(POINT_ACTION_AUTHORIZE, ctx, proposal, matchesActionRule);
+          const vote = await evaluate(POINT_ACTION_AUTHORIZE, ctx, proposal, matchesActionRule);
           if (vote.decision === 'require_approval' && (await isApprovedCall(ctx, proposal))) {
             return { decision: 'abstain' };
           }

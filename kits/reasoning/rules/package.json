@@ -15,6 +15,7 @@
     "@nsym/sdk": "^0.1.0",
     "@nsym/contract-approvals": "^0.1.0",
     "@nsym/contract-intake": "^0.1.0",
+    "@nsym/contract-rules": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0"
   },
@@ -23,7 +24,7 @@
     "@nsym/engine-store-memory": "^0.1.0",
     "@nsym/testkit": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/kit.json",

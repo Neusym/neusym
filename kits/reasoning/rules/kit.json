@@ -4,10 +4,15 @@
   "needs": {
     "minLevel": "review"
   },
-  "provides": [],
+  "provides": [
+    "rules@1"
+  ],
   "requires": [],
   "optional": [
     "approvals@1"
+  ],
+  "capabilities": [
+    "versioned-rules"
   ],
   "owns": [
     "rule_table"
@@ -26,6 +31,18 @@
           "name": "by_tenant",
           "fields": [
             "tenantId"
+          ]
+        },
+        {
+          "name": "by_name",
+          "fields": [
+            "name"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
           ]
         }
       ]
