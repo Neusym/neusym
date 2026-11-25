@@ -7,13 +7,26 @@ import {
   type ContextBuildInput,
 } from '@nsym/contract-executor';
 import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { ContextItem, KitDefinition, KitManifest } from '@nsym/sdk';
+import {
+  TOOLS_CONTRACT,
+  TOOLS_POINTS,
+  TOOLS_PORT,
+  findDisallowedDeclassifiedContent,
+  findUnsafeDeclassificationSchema,
+  type ActionAuthorizeInput,
+  type ToolInvocationResult,
+  type ToolsPort,
+} from '@nsym/contract-tools';
+import { validateJsonValue, type ContextItem, type KitDefinition, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const INJECTION_GUARD_KIT: KitManifest = kitJson as KitManifest;
 
 const TRUSTED_SOURCES: ReadonlySet<string> = new Set(TRUSTED_CONTEXT_SOURCES);
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
 
 /**
  * Whether `item` is the gateway's own result for the one tool call the executor is filtering.
@@ -30,28 +43,68 @@ function isGatewayResult(input: ContextBuildInput | undefined, item: ContextItem
   );
 }
 
+/**
+ * Independently verifies a gateway tool output claiming `declassified: true`.
+ * If `tools@1` is bound, re-checks that the tool is `effect: 'read'`, declares a safe bounded
+ * `declassifies.outputSchema`, and that `result.data` still satisfies schema and content bounds.
+ */
+function isVerifiedDeclassifiedResult(
+  allowDeclassifiedOutputs: boolean,
+  tools: ToolsPort | undefined,
+  toolName: string,
+  content: unknown
+): boolean {
+  if (!allowDeclassifiedOutputs || !isPlainObject(content)) return false;
+  const result = content as Partial<ToolInvocationResult>;
+  if (result.status !== 'ok' || result.untrusted !== false || result.declassified !== true) return false;
+  if (!isPlainObject(result.data)) return false;
+  if (tools) {
+    const desc = tools.getTool(toolName);
+    if (!desc || desc.effect !== 'read' || !desc.declassifies) return false;
+    if (findUnsafeDeclassificationSchema(desc.declassifies.outputSchema).length > 0) return false;
+    if (validateJsonValue(desc.declassifies.outputSchema, result.data).length > 0) return false;
+    if (findDisallowedDeclassifiedContent(result.data).length > 0) return false;
+  }
+  return true;
+}
+
 export const injectionGuardKit: KitDefinition = {
   manifest: INJECTION_GUARD_KIT,
   contracts: {
-    ports: [TASKS_CONTRACT],
+    ports: [TASKS_CONTRACT, TOOLS_CONTRACT],
     points: [...EXECUTOR_POINTS, ...TOOLS_POINTS],
   },
   create(handles, config) {
     const blockTaintedWrites = config.blockTaintedWrites as boolean;
+    const allowDeclassifiedOutputs = (config.allowDeclassifiedOutputs as boolean | undefined) ?? true;
 
     return {
       filters: {
-        'taint-external-text': (_ctx, input: ContextBuildInput | undefined, items: readonly ContextItem[]) =>
-          items.map((item) => {
+        'taint-external-text': (_ctx, input: ContextBuildInput | undefined, items: readonly ContextItem[]) => {
+          const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
+          return items.map((item) => {
+            const fromGateway = isGatewayResult(input, item);
+            const claimsDeclassified =
+              fromGateway && isPlainObject(item.content) && item.content.declassified === true;
+            if (claimsDeclassified) {
+              const verified = isVerifiedDeclassifiedResult(
+                allowDeclassifiedOutputs,
+                tools,
+                input!.toolResult!.toolName,
+                item.content
+              );
+              return verified ? { ...item, tainted: false } : { ...item, tainted: true };
+            }
             // A tool result carries the gateway's verdict (`tainted` unless the connector declared its
             // payload trusted); marking every tool result would taint a run on its first read and block
             // every later write. Everything else is untrusted unless it comes from a trusted source.
             const isUntrusted =
               item.tainted === true ||
               item.kind === CONTEXT_KIND_EXTERNAL_DOC ||
-              (!isGatewayResult(input, item) && !TRUSTED_SOURCES.has(item.source));
+              (!fromGateway && !TRUSTED_SOURCES.has(item.source));
             return isUntrusted ? { ...item, tainted: true } : item;
-          }),
+          });
+        },
       },
       guards: {
         'taint-write-guard': async ({ ctx }, proposal: ActionAuthorizeInput) => {
