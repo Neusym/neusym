@@ -116,3 +116,23 @@ container can then connect depends on the runtime and the host:
   on the host. Run the relay, the runner and the Docker daemon on the same Linux machine
   instead: a Linux host, or a Linux VM in which all three run. On a Mac the relay test checks only
   the mount arguments and that a container without the mount has no network.
+
+#### Running the Linux relay proof from a Mac
+
+A Docker-in-Docker container gives the round trip what Docker Desktop lacks: the test process,
+the socket and the daemon share one Linux file system. From the repository root, after
+`npm run build` and `docker pull node:22-alpine`:
+
+```sh
+docker run -d --privileged --name nsym-linux-relay -v "$PWD":/work:ro docker:28-dind
+docker exec nsym-linux-relay sh -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
+docker exec nsym-linux-relay apk add --no-cache nodejs
+docker save node:22-alpine | docker exec -i nsym-linux-relay docker load
+docker exec -w /work -e NSYM_FAIL_ON_SKIP=1 nsym-linux-relay node --test \
+  engines/runner/docker/dist/test/runner-docker.test.js engines/runner/docker/dist/test/sessions.test.js
+docker rm -f nsym-linux-relay
+```
+
+The relay test then takes its Linux branch: a `--network none` container sends `ping` through the
+mounted socket and must read `echo:ping` back. `--privileged` is what Docker-in-Docker needs, so
+run this on a development machine only. It proves runc; gVisor needs its own Linux host.
