@@ -5,6 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import {
+  BLACKBOARD_PORT,
+  CODE_RESOURCE_LOCK_CONFLICT,
+  type BlackboardPort,
+} from '@nsym/contract-blackboard';
 import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
@@ -46,11 +51,17 @@ import scriptedCliHarnessEngine, { type ScriptedCliTurn } from '@nsym/engine-cli
 import processRunnerEngine from '@nsym/engine-runner-process';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import artifactsKit from '@nsym/kit-artifacts';
+import blackboardKit from '@nsym/kit-blackboard';
 import budgetKit from '@nsym/kit-budget';
 import tasksKit from '@nsym/kit-tasks';
 import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
 import { createBaseplateHarness } from '@nsym/testkit';
-import cliExecutorKit, { CODE_CLI_SESSION_IMAGE_NOT_ALLOWED } from '../src/index.js';
+import cliExecutorKit, {
+  CODE_CLI_LEASE_INVALID,
+  CODE_CLI_LEASE_REQUIRED,
+  CODE_CLI_LEASE_SCOPE_VIOLATION,
+  CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+} from '../src/index.js';
 
 function createTempWorkspace() {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-exec-test-'));
@@ -1051,6 +1062,249 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
         budgetScopeId: 'scope-coding-1',
         traceId: 'trace-cli-id',
       });
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('acquires, renews, releases, and enforces blackboard@1 path leases (requeuing contenders and failing out-of-scope edits with forensic archive)', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'packages', 'alpha'), { recursive: true });
+    fs.mkdirSync(path.join(ws.baseDir, 'packages', 'beta'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'packages', 'alpha', 'index.js'), 'export const a = 1;\n', 'utf8');
+    fs.writeFileSync(path.join(ws.baseDir, 'packages', 'beta', 'index.js'), 'export const b = 1;\n', 'utf8');
+
+    // Boot-time fail-closed check when requireBlackboardLease is true without blackboard@1 bound.
+    await assert.rejects(
+      () =>
+        createBaseplateHarness({
+          level: 'draft',
+          levelRules: [],
+          engineDefinitions: makeEngines(),
+          bindingOverrides: {
+            runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+          },
+          kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+          kitConfigs: { 'cli-executor': { requireBlackboardLease: true } },
+        }),
+      /blackboard@1/
+    );
+
+    let holdWinner!: () => void;
+    let winnerInside!: () => void;
+    const winnerInsideReady = new Promise<void>((resolve) => {
+      winnerInside = resolve;
+    });
+    const winnerReleaseGate = new Promise<void>((resolve) => {
+      holdWinner = resolve;
+    });
+
+    let runnerRef!: RunnerEngine;
+    const engines = new Map<string, EngineDefinition>([
+      ...makeEngines(),
+      [
+        'runner',
+        wrapRunnerEngine((inner) => {
+          runnerRef = inner;
+          return inner;
+        }),
+      ],
+    ]);
+
+    let mode: 'contend-winner' | 'contend-second' | 'renew' | 'violate' | 'star' | 'lapse' = 'contend-winner';
+    let clockRef!: { advance(ms: number): void };
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: engines,
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { sessionId: string; claimEpoch: number }) => {
+            if (mode === 'contend-winner') {
+              winnerInside();
+              await winnerReleaseGate;
+              await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: ['-e', 'require("fs").writeFileSync("packages/alpha/index.js", "export const a = 2;\\n")'],
+              });
+              return { result: { status: 'ok', output: 'winner-done', exitCode: 0 } };
+            }
+            if (mode === 'contend-second') {
+              await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: ['-e', 'require("fs").writeFileSync("packages/alpha/extra.js", "export const x = 1;\\n")'],
+              });
+              return { result: { status: 'ok', output: 'contender-done', exitCode: 0 } };
+            }
+            if (mode === 'star') {
+              // A legal file name with "*" inside the leased directory is judged, not refused.
+              await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: ['-e', 'require("fs").writeFileSync("packages/alpha/a*.txt", "star\\n")'],
+              });
+              return { result: { status: 'ok', output: 'star-done', exitCode: 0 } };
+            }
+            if (mode === 'lapse') {
+              // The lease TTL (2s) passes with no watchdog tick in between: the run must not complete.
+              clockRef.advance(5_000);
+              return { result: { status: 'ok', output: 'lapse-done', exitCode: 0 } };
+            }
+            if (mode === 'renew') {
+              clockRef.advance(1_600);
+              await new Promise((r) => setTimeout(r, 40));
+              await runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: ['-e', 'require("fs").writeFileSync("packages/alpha/renewed.js", "ok\\n")'],
+              });
+              return { result: { status: 'ok', output: 'renew-done', exitCode: 0 } };
+            }
+            // mode === 'violate': modifies packages/beta/index.js outside leased packages/alpha
+            await runnerRef.execInSession!({
+              tenantId: 't1',
+              sessionId: req.sessionId,
+              claimEpoch: req.claimEpoch,
+              command: process.execPath,
+              args: ['-e', 'require("fs").writeFileSync("packages/beta/index.js", "unauthorized\\n")'],
+            });
+            return { result: { status: 'ok', output: 'violated', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'repo' },
+          requireBlackboardLease: true,
+          enforceLeasePaths: true,
+          watchdogIntervalMs: 15,
+          leaseTtlMs: 2_000,
+        },
+      },
+    });
+    clockRef = h.clock;
+
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      // 0. Task omitting procedureInput.lease fails with CLI_LEASE_REQUIRED when requireBlackboardLease is true.
+      const noLeaseTask = await tasks.createTask(ctx, { prompt: 'Missing lease' });
+      const noLeaseDone = await tasks.runTask(ctx, noLeaseTask.id);
+      assert.equal(noLeaseDone.status, 'failed');
+      assert.equal(noLeaseDone.haltCode, CODE_CLI_LEASE_REQUIRED);
+
+      // 1. Concurrent overlapping runs: winner holds lease, contender requeues with RESOURCE_LOCK_CONFLICT, then succeeds.
+      const winnerTask = await tasks.createTask(ctx, {
+        prompt: 'Edit alpha',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] },
+        },
+      });
+      const contenderTask = await tasks.createTask(ctx, {
+        prompt: 'Edit alpha subfile',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', paths: ['packages/alpha/extra.js'] },
+        },
+      });
+
+      const winnerPromise = tasks.runTask(ctx, winnerTask.id);
+      await winnerInsideReady;
+
+      const contenderRequeued = await tasks.runTask(ctx, contenderTask.id);
+      assert.equal(contenderRequeued.status, 'queued');
+      assert.equal(contenderRequeued.haltCode, CODE_RESOURCE_LOCK_CONFLICT);
+      assert.equal(contenderRequeued.requeues, 1);
+
+      holdWinner();
+      const winnerDone = await winnerPromise;
+      assert.equal(winnerDone.status, 'completed');
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'ws:repo' })).length, 0, 'lease released in finally');
+
+      mode = 'contend-second';
+      const contenderDone = await tasks.runTask(ctx, contenderTask.id);
+      assert.equal(contenderDone.status, 'completed');
+      assert.equal(contenderDone.output, 'contender-done');
+
+      // 2. Watchdog renews held lease across ticks when remaining TTL < ttlMs / 2.
+      mode = 'renew';
+      const renewTask = await tasks.createTask(ctx, {
+        prompt: 'Long edit with renewal',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'], ttlMs: 2_000 },
+        },
+      });
+      const renewDone = await tasks.runTask(ctx, renewTask.id);
+      assert.equal(renewDone.status, 'completed');
+      const renewEvents = await h.kernel.readEvents('t1', { types: ['blackboard.changed'] });
+      assert.ok(
+        renewEvents.some((ev) => (ev.payload as { action?: string }).action === 'renewed'),
+        'expected watchdog to renew blackboard lease'
+      );
+
+      // 3. Out-of-scope file modification fails with CLI_LEASE_SCOPE_VIOLATION while saving forensic archive.
+      mode = 'violate';
+      const violateTask = await tasks.createTask(ctx, {
+        prompt: 'Modify beta outside alpha lease',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] },
+        },
+      });
+      const violateDone = await tasks.runTask(ctx, violateTask.id);
+      assert.equal(violateDone.status, 'failed');
+      assert.equal(violateDone.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
+      const savedArchives = await artifacts.listArtifacts(ctx, { taskId: violateTask.id });
+      assert.equal(savedArchives.length, 1, 'forensic session archive must still be persisted');
+      assert.deepEqual(savedArchives[0]!.metadata?.leaseViolationPaths, ['packages/beta/index.js']);
+      assert.equal((await blackboard.listLeases(ctx, { resourceScope: 'ws:repo' })).length, 0);
+
+      // 4. A "*" inside an archive entry's file name is covered by its leased directory.
+      mode = 'star';
+      const starTask = await tasks.createTask(ctx, {
+        prompt: 'Write a starred file name',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'] } },
+      });
+      const starDone = await tasks.runTask(ctx, starTask.id);
+      assert.equal(starDone.status, 'completed', starDone.haltReason ?? '');
+      assert.equal(starDone.output, 'star-done');
+
+      // 5. A lease that lapsed before the run finished means the run lost exclusive use: it halts.
+      mode = 'lapse';
+      const lapseTask = await tasks.createTask(ctx, {
+        prompt: 'Run past the lease',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'], ttlMs: 2_000 } },
+      });
+      const lapseDone = await tasks.runTask(ctx, lapseTask.id);
+      assert.equal(lapseDone.status, 'halted');
+      assert.equal(lapseDone.haltCode, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // 6. A lease the blackboard refuses (TTL over its maximum) fails the task with CLI_LEASE_INVALID.
+      const longTtlTask = await tasks.createTask(ctx, {
+        prompt: 'Too long a lease',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['packages/alpha'], ttlMs: 7_200_000 } },
+      });
+      const longTtl = await tasks.runTask(ctx, longTtlTask.id);
+      assert.equal(longTtl.status, 'failed');
+      assert.equal(longTtl.haltCode, CODE_CLI_LEASE_INVALID);
+      assert.match(longTtl.haltReason ?? '', /refused the path lease/);
     } finally {
       await h.stop();
       ws.cleanup();

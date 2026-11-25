@@ -19,6 +19,7 @@
     "artifacts@1"
   ],
   "optional": [
+    "blackboard@1",
     "budget@1",
     "secrets@1"
   ],
@@ -140,6 +141,37 @@
         "type": "integer",
         "minimum": 0,
         "default": 10
+      },
+      "requireBlackboardLease": {
+        "description": "When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease.",
+        "type": "boolean",
+        "default": false
+      },
+      "enforceLeasePaths": {
+        "description": "Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths.",
+        "type": "boolean",
+        "default": true
+      },
+      "leaseConflictBehavior": {
+        "description": "Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT.",
+        "type": "string",
+        "enum": [
+          "requeue",
+          "fail"
+        ],
+        "default": "requeue"
+      },
+      "maxLeaseRequeues": {
+        "description": "Consecutive RESOURCE_LOCK_CONFLICT requeues allowed before halting with REQUEUE_LIMIT_EXCEEDED.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 10
+      },
+      "leaseTtlMs": {
+        "description": "Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL).",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 300000
       }
     }
   }

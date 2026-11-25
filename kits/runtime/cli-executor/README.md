@@ -14,7 +14,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `cli-harness@1`, `runner@1`, `tasks@1`, `artifacts@1` |
-| **Optional Ports** | `budget@1`, `secrets@1` |
+| **Optional Ports** | `blackboard@1`, `budget@1`, `secrets@1` |
 | **Required Capabilities** | `runner@1`: `sessions` |
 
 ## Extension Points
@@ -49,6 +49,15 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Consecutive TOKENS_RESERVED step refusals allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking `procedureInput.lease` (`CLI_LEASE_REQUIRED`). |
+| `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported archive is covered by the held lease paths (`CLI_LEASE_SCOPE_VIOLATION`, forensic archive still saved with `leaseViolationPaths`). |
+| `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when `blackboard.acquireLease` returns `RESOURCE_LOCK_CONFLICT`. |
+| `maxLeaseRequeues` | `integer` | `10` | No | Consecutive `RESOURCE_LOCK_CONFLICT` requeues allowed before halting with `REQUEUE_LIMIT_EXCEEDED`. *(min: 0)* |
+| `leaseTtlMs` | `integer` | `300000` | No | Default lease TTL when `procedureInput.lease.ttlMs` is omitted; at least twice `watchdogIntervalMs`. *(min: 1000)* |
+
+### Path leases (`procedureInput.lease`)
+
+A task may carry `procedureInput.lease: { resourceScope, paths, ttlMs? }`. The lease is acquired before the session opens, renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
 
 ## Workspace Wiring
 

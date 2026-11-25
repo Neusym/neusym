@@ -12,6 +12,9 @@
       "path": "../../../contracts/artifacts"
     },
     {
+      "path": "../../../contracts/blackboard"
+    },
+    {
       "path": "../../../contracts/budget"
     },
     {
@@ -49,6 +52,9 @@
     },
     {
       "path": "../../../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../../../kits/collaboration/blackboard"
     },
     {
       "path": "../../../kits/permissions/budget"

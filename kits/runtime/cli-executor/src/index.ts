@@ -1,5 +1,14 @@
 import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
+  BLACKBOARD_CONTRACT,
+  BLACKBOARD_PORT,
+  CODE_INVALID_LEASE_PATH,
+  CODE_RESOURCE_LOCK_CONFLICT,
+  normalizeLeasePath,
+  type BlackboardPort,
+  type PathLease,
+} from '@nsym/contract-blackboard';
+import {
   BUDGET_CONTRACT,
   BUDGET_PORT,
   HALT_KILL_SWITCH_ACTIVE,
@@ -106,6 +115,23 @@ const MAX_SPAN_TEXT_CHARS = 500;
 const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 /** A task named its own session image; the image is the kit's `image` config and is pinned in the run manifest. */
 export const CODE_CLI_SESSION_IMAGE_NOT_ALLOWED = 'CLI_SESSION_IMAGE_NOT_ALLOWED' as const;
+export const CODE_CLI_LEASE_REQUIRED = 'CLI_LEASE_REQUIRED' as const;
+export const CODE_CLI_LEASE_INVALID = 'CLI_LEASE_INVALID' as const;
+export const CODE_CLI_LEASE_SCOPE_VIOLATION = 'CLI_LEASE_SCOPE_VIOLATION' as const;
+
+/**
+ * Whether an archive entry path lies inside one of the leased paths (already normalized by the
+ * blackboard; `''` is the whole scope). Entry paths are runner-validated relative paths whose file
+ * names may legally contain `*` or spaces, so they are compared segment-wise without the lease-path
+ * syntax rules (which would refuse such a name instead of judging it).
+ */
+export function isPathCoveredByLeases(entryPath: string, leasedPaths: readonly string[]): boolean {
+  const norm = entryPath
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.')
+    .join('/');
+  return leasedPaths.some((p) => p === '' || norm === p || norm.startsWith(`${p}/`));
+}
 
 /**
  * Runner and driver refusals a retry would only repeat: the same base, agent, config and limits give
@@ -187,6 +213,7 @@ interface CliExecutorState {
   readonly format: typeof STATE_FORMAT;
   readonly baseDigestSha256?: string;
   readonly tokenRequeues?: { readonly step: number; readonly count: number };
+  readonly leaseRequeues?: { readonly step: number; readonly count: number };
 }
 
 function readState(checkpoint: RunCheckpoint): CliExecutorState | undefined {
@@ -251,8 +278,53 @@ function parseSessionSource(raw: unknown): SessionSourceSpec | undefined {
   };
 }
 
+interface LeaseSpec {
+  readonly resourceScope: string;
+  readonly paths: readonly string[];
+  readonly ttlMs?: number;
+}
+
+function parseLeaseSpec(raw: unknown): { readonly spec?: LeaseSpec; readonly error?: string } {
+  if (raw === undefined) return {};
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { error: 'procedureInput.lease must be an object with resourceScope and paths.' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.resourceScope !== 'string' || obj.resourceScope.trim().length === 0) {
+    return { error: 'procedureInput.lease.resourceScope must be a non-empty string.' };
+  }
+  if (!Array.isArray(obj.paths) || obj.paths.length === 0 || obj.paths.some((p) => typeof p !== 'string')) {
+    return { error: 'procedureInput.lease.paths must be a non-empty array of strings.' };
+  }
+  const normalizedPaths: string[] = [];
+  try {
+    for (const p of obj.paths as readonly string[]) {
+      normalizedPaths.push(normalizeLeasePath(p));
+    }
+  } catch (err) {
+    if (errorCodeOf(err) === CODE_INVALID_LEASE_PATH || err instanceof Error) {
+      return { error: err instanceof Error ? err.message : String(err) };
+    }
+    throw err;
+  }
+  let ttlMs: number | undefined;
+  if (obj.ttlMs !== undefined) {
+    if (typeof obj.ttlMs !== 'number' || !Number.isInteger(obj.ttlMs) || obj.ttlMs < 1_000) {
+      return { error: 'procedureInput.lease.ttlMs must be an integer >= 1000 when provided.' };
+    }
+    ttlMs = obj.ttlMs;
+  }
+  return {
+    spec: {
+      resourceScope: obj.resourceScope.trim(),
+      paths: normalizedPaths,
+      ...(ttlMs !== undefined ? { ttlMs } : {}),
+    },
+  };
+}
+
 interface WatchdogAbortReason {
-  readonly kind: 'kill_switch' | 'budget' | 'lease_lost';
+  readonly kind: 'kill_switch' | 'budget' | 'lease_lost' | 'blackboard_lease';
   readonly code: string;
   readonly reason: string;
 }
@@ -265,6 +337,7 @@ export const cliExecutorKit: KitDefinition = {
       RUNNER_CONTRACT,
       TASKS_CONTRACT,
       ARTIFACTS_CONTRACT,
+      BLACKBOARD_CONTRACT,
       BUDGET_CONTRACT,
       SECRETS_CONTRACT,
       EXECUTOR_CONTRACT,
@@ -284,6 +357,18 @@ export const cliExecutorKit: KitDefinition = {
     const relaySocketPath = config.relaySocketPath as string | undefined;
     const maxRawStreamBytes = (config.maxRawStreamBytes as number | undefined) ?? 1_048_576;
     const maxTokenRequeues = (config.maxTokenRequeues as number | undefined) ?? 10;
+    const requireBlackboardLease = config.requireBlackboardLease === true;
+    const enforceLeasePaths = (config.enforceLeasePaths as boolean | undefined) ?? true;
+    const leaseConflictBehavior = (config.leaseConflictBehavior as 'requeue' | 'fail' | undefined) ?? 'requeue';
+    const maxLeaseRequeues = (config.maxLeaseRequeues as number | undefined) ?? 10;
+    const leaseTtlMs = (config.leaseTtlMs as number | undefined) ?? 300_000;
+    // The watchdog renews a held lease once less than half its TTL is left, so a TTL shorter than two
+    // watchdog intervals could lapse between ticks.
+    if (leaseTtlMs < 2 * watchdogIntervalMs) {
+      throw new Error(
+        `cli-executor leaseTtlMs (${leaseTtlMs}) must be at least twice watchdogIntervalMs (${watchdogIntervalMs}).`
+      );
+    }
 
     const getAgentDef = async (ctx: RuntimeContext, agentDefId: string): Promise<AgentDefRecord | undefined> => {
       const doc = await handles
@@ -538,6 +623,7 @@ export const cliExecutorKit: KitDefinition = {
       const cliHarness = handles.requirePort<KitEnginePort<CliHarnessEngine>>(CLI_HARNESS_PORT);
       const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
       const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
+      const blackboard = handles.getPort<BlackboardPort>(BLACKBOARD_PORT);
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
 
       // 1. State format check
@@ -554,6 +640,28 @@ export const cliExecutorKit: KitDefinition = {
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
           haltReason: `Task "${task.id}" sets procedureInput.session.image; "${CLI_EXECUTOR_KIT.id}" takes the session image from its kit config only.`,
+        });
+      }
+
+      // 1c. Parse and validate optional (or required) blackboard path lease spec.
+      const parsedLease = parseLeaseSpec(task.procedureInput?.lease);
+      if (parsedLease.error !== undefined) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: CODE_CLI_LEASE_INVALID,
+          haltReason: parsedLease.error,
+        });
+      }
+      if (requireBlackboardLease && parsedLease.spec === undefined) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: CODE_CLI_LEASE_REQUIRED,
+          haltReason: `Task "${task.id}" omits procedureInput.lease while cli-executor has requireBlackboardLease enabled.`,
+        });
+      }
+      const leaseSpec = parsedLease.spec;
+      if (leaseSpec?.ttlMs !== undefined && leaseSpec.ttlMs < 2 * watchdogIntervalMs) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: CODE_CLI_LEASE_INVALID,
+          haltReason: `procedureInput.lease.ttlMs (${leaseSpec.ttlMs}) must be at least twice the watchdog interval (${watchdogIntervalMs} ms).`,
         });
       }
 
@@ -607,6 +715,7 @@ export const cliExecutorKit: KitDefinition = {
       const observations: ToolObservation[] = [...(run.checkpoint.observations ?? [])];
       let baseDigestSha256: string | undefined = resumed.baseDigestSha256;
       let tokenRequeues = resumed.tokenRequeues;
+      let leaseRequeues = resumed.leaseRequeues;
 
       let totalInputTokens = run.checkpoint.usage?.inputTokens ?? 0;
       let totalOutputTokens = run.checkpoint.usage?.outputTokens ?? 0;
@@ -641,6 +750,7 @@ export const cliExecutorKit: KitDefinition = {
           format: STATE_FORMAT,
           ...(baseDigestSha256 !== undefined ? { baseDigestSha256 } : {}),
           ...(tokenRequeues !== undefined ? { tokenRequeues } : {}),
+          ...(leaseRequeues !== undefined ? { leaseRequeues } : {}),
         };
         return {
           step: nextStep,
@@ -745,7 +855,7 @@ export const cliExecutorKit: KitDefinition = {
         await tasks.saveCheckpoint(ctx, run.id, snapshot());
       }
 
-      // 5. Open runner session
+      // 5. Open runner session (validate config before acquiring blackboard lease)
       if (!sessionSource) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: CODE_CLI_SESSION_SOURCE_MISSING,
@@ -757,6 +867,73 @@ export const cliExecutorKit: KitDefinition = {
           haltCode: 'RUNNER_SESSIONS_UNSUPPORTED',
           haltReason: 'Bound runner@1 engine does not support persistent sessions.',
         });
+      }
+
+      // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
+      let heldLease: PathLease | undefined;
+      const effectiveLeaseTtlMs = leaseSpec !== undefined ? (leaseSpec.ttlMs ?? leaseTtlMs) : undefined;
+      if (leaseSpec !== undefined || requireBlackboardLease) {
+        if (!blackboard || !leaseSpec) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_CLI_LEASE_REQUIRED,
+            haltReason: !blackboard
+              ? `Task "${task.id}" requires blackboard@1 for path leases, which is not bound.`
+              : `Task "${task.id}" omits procedureInput.lease.`,
+          });
+        }
+        let acq: Awaited<ReturnType<BlackboardPort['acquireLease']>>;
+        try {
+          acq = await blackboard.acquireLease(ctx, {
+            resourceScope: leaseSpec.resourceScope,
+            paths: leaseSpec.paths,
+            ttlMs: effectiveLeaseTtlMs,
+            holderRunId: run.id,
+          });
+        } catch (err) {
+          // A coded refusal (a TTL over the blackboard's maximum, too many leases on the scope, a bad
+          // path) repeats on every retry: fail the task with it instead of throwing into the worker.
+          const code = errorCodeOf(err);
+          if (code === undefined || code === 'FENCE_STALE') throw err;
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_CLI_LEASE_INVALID,
+            haltReason: `The blackboard refused the path lease (${code}): ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+        if (!acq.ok) {
+          const conflictHolders = acq.conflictsWith.map((c) => c.holderRunId).join(', ');
+          const reason = `Path lease conflict on scope "${leaseSpec.resourceScope}" (held by ${conflictHolders || 'another run'}).`;
+          if (leaseConflictBehavior === 'requeue') {
+            const requeues = (leaseRequeues?.step === step ? leaseRequeues.count : 0) + 1;
+            if (requeues > maxLeaseRequeues) {
+              return tasks.transitionTask(ctx, task.id, 'halted', {
+                haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+                haltReason: `Step ${step} conflicted on blackboard lease ${requeues} times in a row (limit ${maxLeaseRequeues}): ${reason}`,
+              });
+            }
+            leaseRequeues = { step, count: requeues };
+            await tasks.saveCheckpoint(ctx, run.id, snapshot());
+            return tasks.transitionTask(ctx, task.id, 'queued', {
+              haltCode: CODE_RESOURCE_LOCK_CONFLICT,
+              haltReason: reason,
+              requeues,
+            });
+          }
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_RESOURCE_LOCK_CONFLICT,
+            haltReason: reason,
+          });
+        }
+        heldLease = acq.lease;
+        if (leaseRequeues !== undefined) {
+          leaseRequeues = undefined;
+          try {
+            await tasks.saveCheckpoint(ctx, run.id, snapshot());
+          } catch (err) {
+            // Not yet inside the try that releases the lease: release it here before giving up.
+            await blackboard.releaseLease(ctx, heldLease.id).catch(() => undefined);
+            throw err;
+          }
+        }
       }
 
       const claimEpoch = run.claimEpoch ?? 1;
@@ -890,6 +1067,22 @@ export const cliExecutorKit: KitDefinition = {
                 code: HALT_LEASE_LOST,
                 reason: `Run "${run.id}" claim epoch ${run.claimEpoch} was superseded during CLI execution.`,
               });
+              return;
+            }
+            if (heldLease !== undefined && blackboard !== undefined && effectiveLeaseTtlMs !== undefined) {
+              const remainingMs = heldLease.expiresAtMs - ctx.nowMs();
+              if (remainingMs < effectiveLeaseTtlMs / 2) {
+                const renewed = await blackboard.renewLease(ctx, heldLease.id, effectiveLeaseTtlMs);
+                if (!renewed) {
+                  triggerAbort({
+                    kind: 'blackboard_lease',
+                    code: CODE_RESOURCE_LOCK_CONFLICT,
+                    reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" expired or was lost during CLI execution.`,
+                  });
+                  return;
+                }
+                heldLease = renewed;
+              }
             }
           } catch {
             // Transient poll failure; next tick re-checks.
@@ -1028,11 +1221,17 @@ export const cliExecutorKit: KitDefinition = {
         //    a run that would otherwise complete fails with the refusal's code, because the archive is
         //    the only record of what the agent changed.
         let archiveRefusal: SessionRefusal | undefined;
+        let leaseViolations: string[] = [];
         try {
           const archive = await runner.exportSessionArchive(ctx, {
             sessionId: session.sessionId,
             claimEpoch,
           });
+          if (heldLease !== undefined && enforceLeasePaths) {
+            leaseViolations = archive.entries
+              .map((entry) => entry.path)
+              .filter((entryPath) => !isPathCoveredByLeases(entryPath, heldLease!.paths));
+          }
           await artifacts.saveArtifact(ctx, {
             key: `session/${run.id}`,
             kind: 'evidence',
@@ -1049,6 +1248,7 @@ export const cliExecutorKit: KitDefinition = {
               adapterVersion: runResult.adapterVersion,
               instructionsSha256,
               streamStatus: runResult.streamStatus,
+              ...(leaseViolations.length > 0 ? { leaseViolationPaths: leaseViolations.slice(0, 20) } : {}),
             },
           });
         } catch (err) {
@@ -1082,11 +1282,30 @@ export const cliExecutorKit: KitDefinition = {
           });
         }
 
+        // 8.5. The run had exclusive use of its leased paths only if it still holds the lease now: it
+        //      may have lapsed between watchdog ticks, during openSession or export, or been taken.
+        if (watchdogAbort === undefined && heldLease !== undefined && blackboard !== undefined) {
+          const stillHeld = await blackboard.renewLease(ctx, heldLease.id, effectiveLeaseTtlMs);
+          if (stillHeld === undefined) {
+            watchdogAbort = {
+              kind: 'blackboard_lease',
+              code: CODE_RESOURCE_LOCK_CONFLICT,
+              reason: `Blackboard lease "${heldLease.id}" on scope "${heldLease.resourceScope}" was no longer held when the run finished.`,
+            };
+          } else {
+            heldLease = stillHeld;
+          }
+        }
+
         // 9. Save observation checkpoint BEFORE completeTask
         const obsId = `cli:${run.id}`;
         const failureCode =
           watchdogAbort?.code ??
-          (runResult.status === 'ok' ? archiveRefusal?.code : (runResult.errorCode ?? runResult.status));
+          (leaseViolations.length > 0
+            ? CODE_CLI_LEASE_SCOPE_VIOLATION
+            : runResult.status === 'ok'
+              ? archiveRefusal?.code
+              : (runResult.errorCode ?? runResult.status));
         const cliObservation: ToolObservation = {
           id: obsId,
           toolName: CLI_OBSERVATION_TOOL,
@@ -1117,6 +1336,15 @@ export const cliExecutorKit: KitDefinition = {
 
         if (runResult.status === 'ok' && archiveRefusal !== undefined) {
           return failForRefusal(archiveRefusal, 'The runner refused to export the session archive');
+        }
+
+        if (leaseViolations.length > 0) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_CLI_LEASE_SCOPE_VIOLATION,
+            haltReason: redact(
+              `Session modified ${leaseViolations.length} path(s) outside leased paths [${heldLease!.paths.join(', ')}]: ${leaseViolations.slice(0, 5).join(', ')}`
+            ),
+          });
         }
 
         if (runResult.status === 'ok') {
@@ -1150,7 +1378,17 @@ export const cliExecutorKit: KitDefinition = {
           haltReason: `CLI harness adapter "${runResult.adapter}" ended with status "${runResult.status}".${archiveNote}`,
         });
       } finally {
-        // 11. Always close session, ignoring FENCE_STALE and SESSION_NOT_FOUND
+        // 11. Always release held blackboard lease and close session, ignoring FENCE_STALE and SESSION_NOT_FOUND
+        // The lease is keyed by run id, so a worker that took this run over holds the same lease id:
+        // release it only while the claim is still ours, never out from under the new holder.
+        // (The run may already have ended, so only the claim epoch decides, not the run's status.)
+        if (heldLease !== undefined && blackboard !== undefined) {
+          const ours = await tasks
+            .getRun(ctx, run.id)
+            .then((live) => run.claimEpoch === undefined || live?.claimEpoch === run.claimEpoch)
+            .catch(() => false);
+          if (ours) await blackboard.releaseLease(ctx, heldLease.id).catch(() => undefined);
+        }
         if (session !== undefined) {
           try {
             await runner.closeSession(ctx, { sessionId: session.sessionId, claimEpoch });
@@ -1176,6 +1414,11 @@ export const cliExecutorKit: KitDefinition = {
 
     return {
       ports: { [EXECUTOR_PORT]: executorPort },
+      start() {
+        if (requireBlackboardLease && !handles.getPort<BlackboardPort>(BLACKBOARD_PORT)) {
+          throw new Error('cli-executor with requireBlackboardLease: true requires blackboard@1 to be bound.');
+        }
+      },
     };
   },
 };
