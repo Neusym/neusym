@@ -39,6 +39,7 @@ const SAFE_SUMMARY_KEYS = [
   'toolName',
   'effect',
   'status',
+  'declassified',
   'grantId',
   'policyVersion',
   'version',
