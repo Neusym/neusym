@@ -103,15 +103,53 @@ export class ScriptedModel implements ModelEngine {
       response = {
         modelId: turn.modelId ?? request.model ?? this.modelId,
         text: turn.text,
+        ...(turn.reasoning !== undefined ? { reasoning: turn.reasoning } : {}),
         structured: turn.structured,
         toolCalls,
         usage: turn.usage ?? { ...this.defaultUsage },
         finishReason: turn.finishReason ?? (toolCalls.length > 0 ? 'tool_calls' : 'stop'),
       };
+      if (request.onStreamChunk !== undefined) {
+        const emit = request.onStreamChunk;
+        if (response.reasoning && response.reasoning.length > 0) {
+          try {
+            emit({ type: 'reasoning_delta', delta: response.reasoning });
+          } catch {
+            // Listener failure must not break execution.
+          }
+        }
+        if (response.text && response.text.length > 0) {
+          const slices =
+            response.text.length >= 2
+              ? [response.text.slice(0, Math.floor(response.text.length / 2)), response.text.slice(Math.floor(response.text.length / 2))]
+              : [response.text];
+          for (const delta of slices) {
+            try {
+              emit({ type: 'text_delta', delta });
+            } catch {
+              // Listener failure must not break execution.
+            }
+          }
+        }
+        for (let i = 0; i < response.toolCalls.length; i++) {
+          const tc = response.toolCalls[i]!;
+          try {
+            emit({
+              type: 'tool_call_delta',
+              index: i,
+              id: tc.id,
+              toolName: tc.toolName,
+              argumentsDelta: JSON.stringify(tc.args),
+            });
+          } catch {
+            // Listener failure must not break execution.
+          }
+        }
+      }
     }
 
-    // AbortSignal is not structured-cloneable; omit it when recording call history.
-    const { signal: _signal, ...cloneableRequest } = request;
+    // AbortSignal and callbacks are not structured-cloneable; omit them when recording call history.
+    const { signal: _signal, onStreamChunk: _onStreamChunk, ...cloneableRequest } = request;
     this.history.push({
       callIndex,
       request: structuredClone(cloneableRequest),

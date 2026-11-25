@@ -5,7 +5,9 @@
   "profile": "test",
   "network": false,
   "capabilities": [
-    "deterministic"
+    "deterministic",
+    "streaming",
+    "multimodal"
   ],
   "requires": [],
   "configSchema": {
