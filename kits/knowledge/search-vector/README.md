@@ -1,0 +1,53 @@
+# @nsym/kit-search-vector
+
+Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenant-scoped embeddings and enforcing `Z12` scope intersection during hybrid `retrieval.search`.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `search-vector` |
+| **Package** | `@nsym/kit-search-vector@0.1.0` |
+| **Section** | `knowledge` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | — |
+| **Requires Ports** | `scopes@1`, `index@1`, `embedding@1` |
+| **Optional Ports** | `tools@1` |
+
+## Extension Points
+
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `retrieval.search` | `collect` | `vector-search` | `retrieve` | No |
+
+## Events
+
+- **Publishes:** —
+- **Listens:** `source.changed`, `derived.invalidated`, `memory.changed`
+
+## Owned State & Collections
+
+- **Owns:** `vector_embedding`
+
+| Collection | Indexes |
+|---|---|
+| `vector_embeddings` | `by_tenant` (`tenantId`), `by_source` (`sourceId`), `by_kind` (`kind`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `minSimilarity` | `number` | `0.15` | No | Minimum cosine similarity threshold in [-1, 1] for returning a vector match. *(min: -1, max: 1)* |
+| `maxScanDocs` | `integer` | `5000` | No | Maximum number of stored embeddings scanned per query within the tenant. *(min: 1)* |
+| `model` | `string` | — | No | Optional embedding model id override forwarded to embedding@1. *(minLength: 1)* |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-search-vector@0.1.0"
+```
