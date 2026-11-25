@@ -19,6 +19,8 @@ export const POINT_CONTEXT_BUILD = 'context.build' as const;
 /** Guards checked before each step of a run; run by the `executor@1` provider. */
 export const POINT_HARNESS_STEP = 'harness.step' as const;
 export const EVENT_MODEL_CALLED = 'model.called' as const;
+/** A tool call inside an external agent an executor ran (not a tools@1 call): see `AgentToolCalledPayload`. */
+export const EVENT_AGENT_TOOL_CALLED = 'agent.tool_called' as const;
 
 /** The extension points this contract owns. */
 export const EXECUTOR_POINTS: readonly ExtensionPointContract[] =
@@ -180,6 +182,24 @@ export interface RunManifestRecord {
   createdAt: string;
   /** Manifest ids the run was later resumed under, when they differ from `manifestId`. */
   resumedUnder?: readonly string[];
+}
+
+/**
+ * One tool call an external agent made inside a run (a CLI agent's own tools). It did not go through
+ * `tools@1`, so no action guard saw it: this is the agent's report, kept for diagnostics only.
+ */
+export interface AgentToolCalledPayload {
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly goalId?: string;
+  readonly scopeId?: string;
+  /** Which agent ran it (the cli-harness adapter). */
+  readonly adapter: string;
+  readonly toolName: string;
+  readonly status: 'ok' | 'error';
+  readonly exitCode?: number;
+  readonly durationMs?: number;
+  readonly step: number;
 }
 
 export interface ModelCalledPayload {
