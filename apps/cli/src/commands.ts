@@ -537,7 +537,10 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
       }
       const drained = (await session.kernel.drainEvents()).failures ?? [];
       pushBounded(deliveryFailures, [...autoDeadLetters, ...drained]);
-      const report = await workers.runPending();
+      // One-shot work keeps every slot busy until the queue runs dry (a task requeued mid-run is
+      // taken again at once, not after the slowest job). Watch mode works batch by batch, so a stop
+      // request is seen between batches even when jobs never run out.
+      const report = await workers.runPending(watch ? undefined : { refill: true });
       totalOutcomes += report.outcomes.length;
       if (report.outcomes.some((o) => o.outcome === 'gave_up')) anyGaveUp = true;
       pushBounded(outcomes, report.outcomes);
