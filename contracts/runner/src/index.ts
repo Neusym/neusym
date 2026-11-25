@@ -141,6 +141,12 @@ export interface RunnerOpenSessionRequest {
   readonly onTakeover?: 'reset' | 'adopt';
   /** With a fresh snapshot: refuse (`SESSION_BASE_CHANGED`) unless the base has this digest. */
   readonly expectedBaseDigestSha256?: string;
+  /**
+   * Optional delta archive validated via `validateSessionArchive`, checked against the freshly
+   * snapshotted tree's `baseDigestSha256` (`CODE_SESSION_BASE_CHANGED` on mismatch), and applied to
+   * the session working tree before any command runs.
+   */
+  readonly applyArchive?: RunnerSessionArchive;
   readonly image?: string;
   readonly mounts?: readonly RunnerMountSpec[];
   /** A host Unix socket, mounted read-only in the guest at `RUNNER_RELAY_SOCKET_TARGET`. */
@@ -997,6 +1003,137 @@ export function buildRunnerSessionContractCases(
           await assert.rejects(
             () => f.runner.exportSessionArchive!({ tenantId: 't1', sessionId: h1.sessionId, claimEpoch: 1 }),
             (err: unknown) => codeOf(err) === CODE_SESSION_NOT_FOUND
+          );
+        }),
+    },
+    {
+      name: 'sessions: openSession with applyArchive materializes delta onto fresh snapshot and rejects base digest drift or unsafe symlinks',
+      run: () =>
+        withFixture(async (f) => {
+          const producer = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-produce-archive',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const editRes = await f.runner.execInSession!({
+            tenantId: 't1',
+            sessionId: producer.sessionId,
+            claimEpoch: 1,
+            command: f.nodeCommand ?? process.execPath,
+            args: [
+              '-e',
+              [
+                "const fs = require('fs');",
+                'fs.writeFileSync("applied.txt", "verified-delta", "utf8");',
+                'fs.unlinkSync("delete-me.txt");',
+              ].join(' '),
+            ],
+          });
+          assert.equal(editRes.exitCode, 0, editRes.stderr);
+          const archive = await f.runner.exportSessionArchive!({
+            tenantId: 't1',
+            sessionId: producer.sessionId,
+            claimEpoch: 1,
+          });
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: producer.sessionId, claimEpoch: 1 });
+
+          // 1. Apply archive onto a fresh session and verify files inside execInSession.
+          const verifier = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'run-verify-archive',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            applyArchive: archive,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const checkRes = await f.runner.execInSession!({
+            tenantId: 't1',
+            sessionId: verifier.sessionId,
+            claimEpoch: 1,
+            command: f.nodeCommand ?? process.execPath,
+            args: [
+              '-e',
+              "const fs=require('fs');console.log(JSON.stringify({text:fs.readFileSync('applied.txt','utf8'),deleted:fs.existsSync('delete-me.txt')}));",
+            ],
+          });
+          assert.equal(checkRes.exitCode, 0, checkRes.stderr);
+          assert.deepEqual(JSON.parse(checkRes.stdout.trim()), {
+            text: 'verified-delta',
+            deleted: false,
+          });
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: verifier.sessionId, claimEpoch: 1 });
+
+          // 2. Forged escaping symlink in applyArchive is rejected with SESSION_UNSAFE_SYMLINK.
+          const escapeTarget = '../../etc/passwd';
+          const forgedArchive: RunnerSessionArchive = {
+            ...archive,
+            entries: [
+              ...archive.entries,
+              {
+                path: 'escape-link',
+                kind: 'symlink',
+                symlinkTarget: escapeTarget,
+                sha256: sha256Hex(escapeTarget),
+              },
+            ],
+          };
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-verify-escape',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchive: forgedArchive,
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_UNSAFE_SYMLINK
+          );
+
+          // 2b. An archive whose claimed result digest does not match what it produces is refused.
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-verify-forged-digest',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchive: { ...archive, resultDigestSha256: sha256Hex('not-the-result') },
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_SOURCE_INVALID
+          );
+
+          // 2c. An archive needs a fresh tree: combined with onTakeover "adopt" it is refused.
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-verify-archive',
+                claimEpoch: 2,
+                baseDir: f.baseDir,
+                onTakeover: 'adopt',
+                applyArchive: archive,
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_SOURCE_INVALID
+          );
+
+          // 3. Mutate base tree -> applyArchive rejects with SESSION_BASE_CHANGED.
+          f.mutateBase();
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'run-verify-drifted',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchive: archive,
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_BASE_CHANGED
           );
         }),
     },
