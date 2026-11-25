@@ -293,11 +293,36 @@ export const tasksKit: KitDefinition = {
             { code: CODE_INVALID_TASK_INPUT }
           );
         }
+        let target: EvalTrialRef['target'] | undefined;
+        if (raw.target !== undefined) {
+          const rt = raw.target;
+          if (
+            rt === null ||
+            typeof rt !== 'object' ||
+            Array.isArray(rt) ||
+            (rt.kind !== 'agent_def' &&
+              rt.kind !== 'skill' &&
+              rt.kind !== 'rule_table' &&
+              rt.kind !== 'model_route') ||
+            typeof rt.id !== 'string' ||
+            rt.id.trim().length === 0 ||
+            rt.id.length > MAX_AGENT_DEF_ID_LENGTH
+          ) {
+            throw Object.assign(
+              new Error(
+                `Task evalTrial.target must carry a valid kind ("agent_def" | "skill" | "rule_table" | "model_route") and non-empty id up to ${MAX_AGENT_DEF_ID_LENGTH} characters.`
+              ),
+              { code: CODE_INVALID_TASK_INPUT }
+            );
+          }
+          target = { kind: rt.kind, id: rt.id.trim() };
+        }
         evalTrial = {
           evalRunId: raw.evalRunId.trim(),
           caseId: raw.caseId.trim(),
           attempt: raw.attempt,
           ...(raw.arm !== undefined ? { arm: raw.arm } : {}),
+          ...(target !== undefined ? { target } : {}),
         };
       }
       return {
