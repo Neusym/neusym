@@ -6,7 +6,9 @@
   "network": true,
   "capabilities": [
     "tool-calling",
-    "structured-output"
+    "structured-output",
+    "streaming",
+    "multimodal"
   ],
   "requires": [],
   "configSchema": {

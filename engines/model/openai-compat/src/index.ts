@@ -18,10 +18,12 @@ import {
   type ModelDescriptor,
   type ModelEngine,
   type ModelErrorCode,
+  type ModelMessage,
   type ModelPrices,
   type ModelPricing,
   type ModelRequest,
   type ModelResponse,
+  type ModelStreamChunk,
   type ModelToolCallProposal,
   type ModelUsage,
   type ResolvedModelPricing,
@@ -214,6 +216,67 @@ interface OpenAiChatResponse {
   };
 }
 
+interface OpenAiChatStreamChunk {
+  id?: string;
+  model?: string;
+  choices?: Array<{
+    finish_reason?: string | null;
+    delta?: {
+      content?: string | null;
+      reasoning?: string | null;
+      reasoning_content?: string | null;
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        function?: {
+          name?: string;
+          arguments?: string;
+        };
+      }>;
+    };
+  }>;
+  usage?: OpenAiChatResponse['usage'];
+  error?: unknown;
+}
+
+function serializeMessageContent(
+  m: ModelMessage,
+  provider: string,
+  modelId: string
+): string | readonly Record<string, unknown>[] {
+  if (m.role !== 'user' || !m.parts || m.parts.length === 0) return m.content;
+  const out: Record<string, unknown>[] = [];
+  const hasText = m.parts.some((p) => p.type === 'text');
+  if (!hasText && m.content.length > 0) {
+    out.push({ type: 'text', text: m.content });
+  }
+  for (const part of m.parts) {
+    if (part.type === 'text') {
+      out.push({ type: 'text', text: part.text });
+    } else if (part.type === 'file') {
+      const base64 = typeof part.data === 'string' ? part.data : Buffer.from(part.data).toString('base64');
+      const dataUri = `data:${part.mediaType};base64,${base64}`;
+      if (part.mediaType.toLowerCase().startsWith('image/')) {
+        out.push({ type: 'image_url', image_url: { url: dataUri } });
+      } else {
+        out.push({
+          type: 'file',
+          file: {
+            ...(part.filename !== undefined ? { filename: part.filename } : {}),
+            file_data: dataUri,
+          },
+        });
+      }
+    } else {
+      throw new ModelError(
+        `Unresolved blob content part (sha256: ${part.sha256}); hydrate via blobs@1 before calling model@1.`,
+        { code: 'MODEL_HTTP_CLIENT_ERROR', retryable: false, provider, modelId }
+      );
+    }
+  }
+  return out.length > 0 ? out : m.content;
+}
+
 function classifyHttpErrorCode(status: number): ModelErrorCode {
   if (status === 429) return 'MODEL_RATE_LIMITED';
   if (status === 408) return 'MODEL_TIMEOUT';
@@ -345,7 +408,7 @@ export class OpenAiCompatModel implements ModelEngine {
       model,
       messages: request.messages.map((m) => ({
         role: m.role,
-        content: m.content,
+        content: serializeMessageContent(m, provider, model),
         ...(m.toolCallId ? { tool_call_id: m.toolCallId } : {}),
         ...(m.name ? { name: m.name } : {}),
         // An assistant turn that called tools must be sent back with its calls; the `tool`
@@ -363,6 +426,11 @@ export class OpenAiCompatModel implements ModelEngine {
           : {}),
       })),
     };
+    const wantsStream = request.onStreamChunk !== undefined;
+    if (wantsStream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
     if (request.tools?.length) {
       body.tools = request.tools.map((t) => ({
         type: 'function',
@@ -457,6 +525,223 @@ export class OpenAiCompatModel implements ModelEngine {
       });
     }
 
+    const emitChunk = (chunk: ModelStreamChunk): void => {
+      if (!request.onStreamChunk) return;
+      try {
+        request.onStreamChunk(chunk);
+      } catch {
+        // A failing UI stream listener must not break model execution.
+      }
+    };
+
+    const contentType = (resp.headers?.get?.('content-type') ?? '').toLowerCase();
+    if (wantsStream && contentType.includes('text/event-stream')) {
+      const textParts: string[] = [];
+      const reasoningParts: string[] = [];
+      const streamedTools = new Map<number, { id: string; name: string; arguments: string }>();
+      let streamModel: string | undefined;
+      let streamId: string | undefined;
+      let streamUsage: OpenAiChatResponse['usage'];
+      let streamFinishReason: string | undefined;
+      let sawChoiceOrUsage = false;
+
+      const processSseLine = (line: string): boolean => {
+        const trimmed = line.trim();
+        if (!trimmed.startsWith('data:')) return false;
+        const payload = trimmed.slice(5).trim();
+        if (payload.length === 0) return false;
+        if (payload === '[DONE]') return true;
+
+        let chunk: OpenAiChatStreamChunk;
+        try {
+          chunk = JSON.parse(payload) as OpenAiChatStreamChunk;
+        } catch (err) {
+          const detail = err instanceof Error ? err.message : String(err);
+          throw new ModelError(`OpenAI-compat stream chunk was not valid JSON: ${detail}`, {
+            code: 'MODEL_INVALID_RESPONSE',
+            statusCode: resp.status,
+            retryable: true,
+            provider,
+            modelId: streamModel ?? model,
+            cause: err,
+          });
+        }
+        if (chunk.error !== undefined && (!chunk.choices || chunk.choices.length === 0)) {
+          const detail =
+            chunk.error && typeof chunk.error === 'object' && typeof (chunk.error as { message?: unknown }).message === 'string'
+              ? (chunk.error as { message: string }).message
+              : typeof chunk.error === 'string'
+                ? chunk.error
+                : 'stream carried an error frame';
+          throw new ModelError(`OpenAI-compat stream reported error: ${detail}`, {
+            code: 'MODEL_HTTP_SERVER_ERROR',
+            statusCode: resp.status,
+            retryable: true,
+            provider,
+            modelId: chunk.model ?? streamModel ?? model,
+          });
+        }
+        if (typeof chunk.model === 'string' && chunk.model.length > 0) streamModel = chunk.model;
+        if (typeof chunk.id === 'string' && chunk.id.length > 0) streamId = chunk.id;
+        if (chunk.usage !== undefined) {
+          streamUsage = chunk.usage;
+          sawChoiceOrUsage = true;
+        }
+        const choice = chunk.choices?.[0];
+        if (!choice) return false;
+        sawChoiceOrUsage = true;
+        if (typeof choice.finish_reason === 'string' && choice.finish_reason.length > 0) {
+          streamFinishReason = choice.finish_reason;
+        }
+        const delta = choice.delta;
+        if (!delta) return false;
+        if (typeof delta.content === 'string' && delta.content.length > 0) {
+          textParts.push(delta.content);
+          emitChunk({ type: 'text_delta', delta: delta.content });
+        }
+        const reasoningDelta = delta.reasoning ?? delta.reasoning_content;
+        if (typeof reasoningDelta === 'string' && reasoningDelta.length > 0) {
+          reasoningParts.push(reasoningDelta);
+          emitChunk({ type: 'reasoning_delta', delta: reasoningDelta });
+        }
+        for (const tc of delta.tool_calls ?? []) {
+          const idx = typeof tc.index === 'number' && Number.isInteger(tc.index) ? tc.index : streamedTools.size;
+          const entry = streamedTools.get(idx) ?? { id: '', name: '', arguments: '' };
+          if (typeof tc.id === 'string' && tc.id.length > 0) entry.id = tc.id;
+          if (typeof tc.function?.name === 'string' && tc.function.name.length > 0) entry.name += tc.function.name;
+          if (typeof tc.function?.arguments === 'string' && tc.function.arguments.length > 0) {
+            entry.arguments += tc.function.arguments;
+            emitChunk({
+              type: 'tool_call_delta',
+              index: idx,
+              ...(entry.id ? { id: entry.id } : {}),
+              ...(entry.name ? { toolName: entry.name } : {}),
+              argumentsDelta: tc.function.arguments,
+            });
+          }
+          streamedTools.set(idx, entry);
+        }
+        return false;
+      };
+
+      if (!resp.body || typeof resp.body.getReader !== 'function') {
+        const fullText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
+        for (const line of fullText.split(/\r?\n/)) {
+          if (processSseLine(line)) break;
+        }
+      } else {
+        const reader = resp.body.getReader();
+        const decoder = new TextDecoder();
+        let totalBytes = 0;
+        let buffer = '';
+        let doneSignal = false;
+        try {
+          while (!doneSignal) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            totalBytes += value.byteLength;
+            if (totalBytes > this.maxResponseBytes) {
+              await reader.cancel().catch(() => undefined);
+              throw new ModelError(`OpenAI-compat response exceeded ${this.maxResponseBytes} byte limit.`, {
+                code: 'MODEL_INVALID_RESPONSE',
+                statusCode: resp.status,
+                retryable: false,
+                provider,
+                modelId: streamModel ?? model,
+              });
+            }
+            buffer += decoder.decode(value, { stream: true });
+            const lines = buffer.split(/\r?\n/);
+            buffer = lines.pop() ?? '';
+            for (const line of lines) {
+              if (processSseLine(line)) {
+                doneSignal = true;
+                break;
+              }
+            }
+          }
+          buffer += decoder.decode();
+          if (!doneSignal && buffer.length > 0) {
+            processSseLine(buffer);
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      }
+
+      if (!sawChoiceOrUsage) {
+        throw new ModelError('OpenAI-compat stream (200) carried no completion frames.', {
+          code: 'MODEL_HTTP_SERVER_ERROR',
+          statusCode: resp.status,
+          retryable: true,
+          provider,
+          modelId: streamModel ?? model,
+        });
+      }
+
+      const resolvedModelId = streamModel ?? model;
+      const resolvedProvider = this.providerFor(resolvedModelId);
+      const pricing = resolveModelPricing(resolvedModelId, this.options);
+      const usage = buildUsage(streamUsage, pricing);
+
+      if (streamFinishReason === 'content_filter') {
+        throw new ModelError(`OpenAI-compat response for model "${resolvedModelId}" was blocked by content_filter.`, {
+          code: 'MODEL_CONTENT_FILTERED',
+          retryable: false,
+          provider: resolvedProvider,
+          modelId: resolvedModelId,
+          usage,
+        });
+      }
+
+      const sortedTools = [...streamedTools.entries()].sort((a, b) => a[0] - b[0]);
+      const toolCalls: ModelToolCallProposal[] = sortedTools.map(([index, tc]) => {
+        if (!tc.name) {
+          return {
+            id: tc.id || fallbackCallId('malformed', index),
+            toolName: '',
+            args: {},
+            argsParseError: 'Malformed tool call in model response: missing function.name.',
+          };
+        }
+        return {
+          id: tc.id || fallbackCallId('call', index),
+          toolName: tc.name,
+          ...parseToolArguments(tc.arguments),
+        };
+      });
+
+      const text = textParts.length > 0 ? textParts.join('') : undefined;
+      const reasoning = reasoningParts.length > 0 ? reasoningParts.join('') : undefined;
+      let structured: unknown;
+      if (request.responseSchema && text) {
+        try {
+          structured = JSON.parse(stripJsonCodeFence(text));
+        } catch {
+          // Leave structured undefined when content is plain text
+        }
+      }
+      const requestId = resp.headers?.get?.('x-request-id') ?? streamId;
+      const finishReason =
+        streamFinishReason === 'length'
+          ? 'length'
+          : toolCalls.length > 0 || streamFinishReason === 'tool_calls'
+            ? 'tool_calls'
+            : 'stop';
+
+      return {
+        modelId: resolvedModelId,
+        provider: resolvedProvider,
+        ...(typeof requestId === 'string' && requestId.length > 0 ? { requestId } : {}),
+        text,
+        ...(reasoning !== undefined ? { reasoning } : {}),
+        structured,
+        toolCalls,
+        usage,
+        finishReason,
+      };
+    }
+
     const rawText = await readBoundedText(resp, this.maxResponseBytes, provider, model);
     let json: OpenAiChatResponse & { error?: unknown };
     try {
@@ -545,6 +830,21 @@ export class OpenAiCompatModel implements ModelEngine {
         : toolCalls.length > 0 || choice.finish_reason === 'tool_calls'
           ? 'tool_calls'
           : 'stop';
+
+    if (wantsStream) {
+      if (reasoning !== undefined) emitChunk({ type: 'reasoning_delta', delta: reasoning });
+      if (text !== undefined && text.length > 0) emitChunk({ type: 'text_delta', delta: text });
+      for (let i = 0; i < toolCalls.length; i++) {
+        const tc = toolCalls[i]!;
+        emitChunk({
+          type: 'tool_call_delta',
+          index: i,
+          id: tc.id,
+          toolName: tc.toolName,
+          argumentsDelta: JSON.stringify(tc.args),
+        });
+      }
+    }
 
     return {
       modelId: resolvedModelId,
