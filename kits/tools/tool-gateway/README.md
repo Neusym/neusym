@@ -1,0 +1,44 @@
+# @nsym/kit-tool-gateway
+
+Mediated tool registration and invocation gateway (`tools@1`) validating schemas, running `action.authorize` guards and `action.execute` intercepts, enforcing freshness `dataContract`s, opening commit approvals, executing allowlisted structured taint declassification, and redacting outputs.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `tool-gateway` |
+| **Package** | `@nsym/kit-tool-gateway@0.1.0` |
+| **Section** | `tools` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | `tools@1` |
+| **Requires Ports** | — |
+| **Optional Ports** | `approvals@1`, `secrets@1` |
+
+## Extension Points
+
+- **Runs:** `action.authorize`, `action.execute`
+
+## Events
+
+- **Publishes:** `action.completed`
+- **Listens:** —
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `enforceDataContractFreshness` | `boolean` | `true` | No | — |
+| `maxClockSkewMs` | `integer` | `2000` | No | How far a connector's fetchedAtMs may lie in the future (clock skew) before the payload is quarantined as FUTURE_FETCH_TIMESTAMP. *(min: 0)* |
+| `declassificationAllowlist` | `string[]` | `[]` | No | Explicitly allowlisted read-effect tool names permitted to declassify untrusted external data via their declared bounded outputSchema. |
+| `maxDeclassifiedStringLength` | `integer` | `256` | No | Upper bound on maxLength for string fields in declassified tool outputs. *(min: 1, max: 256)* |
+| `maxDeclassifiedBytes` | `integer` | `8192` | No | Maximum serialized UTF-8 byte size of a declassified tool output payload. *(min: 64, max: 65536)* |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-tool-gateway@0.1.0"
+```
