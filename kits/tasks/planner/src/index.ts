@@ -595,7 +595,7 @@ export const plannerKit: KitDefinition = {
       const now = ctx.nowIso();
 
       if (plan.goalKind === 'finite') {
-        if (plan.steps.some((s) => s.status === 'failed')) {
+        if (!plan.continueOnStepFailure && plan.steps.some((s) => s.status === 'failed')) {
           return plan;
         }
 
@@ -603,7 +603,7 @@ export const plannerKit: KitDefinition = {
         const claimed = await mutatePlan(ctx, plan.id, (curr) => {
           claimedSpecs = [];
           if (curr.status !== 'active' || curr.stale) return undefined;
-          if (curr.steps.some((s) => s.status === 'failed')) return undefined;
+          if (!curr.continueOnStepFailure && curr.steps.some((s) => s.status === 'failed')) return undefined;
           const active = activeIdsOf(curr);
           const parallelSlots = maxParallelSteps - active.length;
           const budgetSlots = maxSubtasksPerGoal - curr.subtasksCreated;
@@ -851,7 +851,10 @@ export const plannerKit: KitDefinition = {
 
           let nextStatus: PlanStatus = curr.status;
           let haltCode = curr.haltCode;
-          if (anyFailed && remainingActive.length === 0) {
+          // With continueOnStepFailure, steps that do not depend on the failed one may still be ready:
+          // the plan pauses only once nothing runs and nothing else can start.
+          const moreCanRun = curr.continueOnStepFailure === true && readyStepIndices(nextSteps).length > 0;
+          if (anyFailed && remainingActive.length === 0 && !moreCanRun) {
             nextStatus = 'paused';
             haltCode = PLAN_STEP_FAILED;
           } else if (allCompleted && remainingActive.length === 0) {
@@ -935,8 +938,9 @@ export const plannerKit: KitDefinition = {
       if (!goal || goal.status !== 'active') return;
 
       if (transitioned.goalKind === 'finite') {
-        // A failed step stops new dispatch; wait for any remaining running branches to drain.
-        if (transitioned.steps.some((s) => s.status === 'failed')) return;
+        // A failed step stops new dispatch (unless the plan continues on step failure, when only its
+        // dependents stay blocked); wait for any remaining running branches to drain.
+        if (!transitioned.continueOnStepFailure && transitioned.steps.some((s) => s.status === 'failed')) return;
         if (transitioned.subtasksCreated >= maxSubtasksPerGoal) {
           if (activeIdsOf(transitioned).length === 0) {
             await mutatePlan(ctx, transitioned.id, (curr) =>
@@ -1052,6 +1056,7 @@ export const plannerKit: KitDefinition = {
           stale: false,
           status: 'active',
           steps,
+          ...(input.continueOnStepFailure === true && goal.kind === 'finite' ? { continueOnStepFailure: true } : {}),
           ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
           ...(goal.kind === 'continuous' ? { checkPrompt: input.checkPrompt?.trim() || goal.title } : {}),
           checksCompleted: 0,

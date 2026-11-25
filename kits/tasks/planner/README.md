@@ -69,6 +69,9 @@ A finite plan can run a build → verify → retry loop by itself:
   must depend on) go back to `pending` instead of the plan pausing. Their next tasks get the failure as an untrusted
   `plan.retry` context item. Every attempt is a new subtask (`maxSubtasksPerGoal` counts it). Out of attempts, the step
   fails and the plan pauses with `PLAN_STEP_FAILED` as before.
+- **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
+  depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
+  Without it, a failed step stops every new dispatch.
 
 ## Workspace Wiring
 

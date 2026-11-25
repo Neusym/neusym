@@ -622,6 +622,63 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 
+  it('continueOnStepFailure: a failed step blocks only its dependents, independent branches finish; without it they stop', async () => {
+    for (const continueOnStepFailure of [true, false]) {
+      const h = await bootWithArtifacts();
+      try {
+        const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+        const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+        tasks.registerExecutor(async (runCtx, task) =>
+          task.prompt === 'bad'
+            ? tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'STEP_ERR', haltReason: 'boom' })
+            : (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task
+        );
+        const g = await goals.createGoal(ctx, { title: 'Two modules', kind: 'finite', requireEvidence: false });
+        const p = await planner.createPlan(ctx, {
+          goalId: g.id,
+          ...(continueOnStepFailure ? { continueOnStepFailure } : {}),
+          steps: [
+            { id: 'a', title: 'A', prompt: 'bad', dependsOn: [] },
+            { id: 'a2', title: 'A2', prompt: 'after a', dependsOn: ['a'] },
+            { id: 'b', title: 'B', prompt: 'b', dependsOn: [] },
+            { id: 'b2', title: 'B2', prompt: 'after b', dependsOn: ['b'] },
+          ],
+        });
+        const run = async (id: string) => {
+          await tasks.runTask(ctx, `${p.id}-s-${id}-a1`);
+          await h.kernel.drainEvents('t1');
+        };
+        await run('a');
+        await run('b');
+        let plan = (await planner.getPlan(ctx, p.id))!;
+        if (continueOnStepFailure) {
+          assert.equal(plan.status, 'active', 'b2 can still run');
+          await run('b2');
+          plan = (await planner.getPlan(ctx, p.id))!;
+          assert.deepEqual(plan.steps.map((s) => [s.id, s.status]), [
+            ['a', 'failed'],
+            ['a2', 'pending'],
+            ['b', 'completed'],
+            ['b2', 'completed'],
+          ]);
+        } else {
+          assert.deepEqual(plan.steps.map((s) => [s.id, s.status]), [
+            ['a', 'failed'],
+            ['a2', 'pending'],
+            ['b', 'completed'],
+            ['b2', 'pending'],
+          ]);
+        }
+        assert.equal(plan.status, 'paused');
+        assert.equal(plan.haltCode, PLAN_STEP_FAILED);
+      } finally {
+        await h.stop();
+      }
+    }
+  });
+
   it('a step out of attempts fails and pauses the plan, as before', async () => {
     const h = await bootWithArtifacts();
     try {
