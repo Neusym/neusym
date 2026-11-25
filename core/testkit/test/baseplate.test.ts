@@ -5,7 +5,7 @@ import { TASKS_POINTS } from '@nsym/contract-tasks';
 import { TOOLS_POINTS } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import { CompositionError, createSystemStoreView } from '@nsym/kernel';
+import { CompositionError, createSystemStoreView, Kernel } from '@nsym/kernel';
 import { instantiateEnginesFromProfile } from '@nsym/loader';
 import {
   EMPTY_CONFIG_SCHEMA,
@@ -18,6 +18,7 @@ import {
   type GuardVote,
   type KitDefinition,
   type KitManifest,
+  type ProfileManifest,
   type RuntimeContext,
   type RuntimeHandles,
   type StoredEvent,
@@ -984,5 +985,70 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     assert.equal('setRecoveryMode' in view, false);
     await harness.stop();
     await assert.rejects(harness.kernel.boot(), { code: 'KERNEL_STOPPED' });
+  });
+
+  it('a boot that fails part-way stops the kits it started, the failing one included, newest first', async () => {
+    const lifecycle: string[] = [];
+    const lifecycleKit = (id: string, failStart = false): KitDefinition => ({
+      manifest: testManifest({ id }),
+      create: () => ({
+        start() {
+          lifecycle.push(`start:${id}`);
+          if (failStart) throw new Error(`${id} could not start`);
+        },
+        stop() {
+          lifecycle.push(`stop:${id}`);
+        },
+      }),
+    });
+    await assert.rejects(
+      bootTestUnit([lifecycleKit('first'), lifecycleKit('second'), lifecycleKit('broken', true), lifecycleKit('never')]),
+      /broken could not start/
+    );
+    assert.deepEqual(lifecycle, [
+      'start:first',
+      'start:second',
+      'start:broken',
+      'stop:broken',
+      'stop:second',
+      'stop:first',
+    ]);
+  });
+
+  it('a kernel whose boot failed never boots again, and stop() leaves its rolled-back kits alone', async () => {
+    const clock = new FakeClock();
+    const ids = new SeqIdGenerator();
+    const profile: ProfileManifest = { id: 'test', version: '0.1.0', description: 'test', bindings: {} };
+    const loaded = await instantiateEnginesFromProfile({ profile, definitions: baseEngineDefinitions(), clock, ids });
+    let stops = 0;
+    const kernel = new Kernel({
+      level: 'review',
+      profile,
+      kits: [
+        {
+          manifest: testManifest({ id: 'broken' }),
+          create: () => ({
+            start() {
+              throw new Error('no start');
+            },
+            stop() {
+              stops++;
+            },
+          }),
+        },
+      ],
+      engines: loaded.engines,
+      engineOrder: loaded.orderedPorts,
+      clock,
+      ids,
+      contracts: { points: EXTRA_POINTS, events: EXTRA_EVENTS },
+      levelRules: [],
+    });
+    await assert.rejects(kernel.boot(), /no start/);
+    assert.equal(stops, 1);
+    await assert.rejects(kernel.boot(), { code: 'KERNEL_BOOT_FAILED' });
+    // The engines are still open, and still the host's: stop() closes them without stopping the kit again.
+    await kernel.stop();
+    assert.equal(stops, 1);
   });
 });
