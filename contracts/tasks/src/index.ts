@@ -53,6 +53,8 @@ export const CODE_WORKER_ROLE_NOT_CREATABLE = 'WORKER_ROLE_NOT_CREATABLE' as con
 export const CODE_INVALID_PROCEDURE_INPUT = 'INVALID_PROCEDURE_INPUT' as const;
 /** Refused by `runTask` when a trial-marked task reaches a workspace whose level is above `draft`. */
 export const CODE_EVAL_TRIAL_LEVEL_DENIED = 'EVAL_TRIAL_LEVEL_DENIED' as const;
+/** Refused when a live trial task pins a target version id that does not exist in the store. */
+export const CODE_TRIAL_TARGET_NOT_FOUND = 'TRIAL_TARGET_NOT_FOUND' as const;
 /**
  * `createTask` refused the rest of its input: an `outputSchema` it cannot enforce, a context item
  * posing as the prompt, or a malformed `agentDefId`.
@@ -192,6 +194,13 @@ export interface RunCheckpoint {
   executorState?: Readonly<Record<string, unknown>>;
 }
 
+export type EvalTrialTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+
+export interface EvalTrialTargetRef {
+  readonly kind: EvalTrialTargetKind;
+  readonly id: string;
+}
+
 /**
  * Trial marker set at creation on tasks started by `evals@1` live sandbox trials (inherited by
  * child tasks). Excludes the run from default diagnostics/proposals views and prevents workspaces
@@ -202,6 +211,8 @@ export interface EvalTrialRef {
   readonly caseId: string;
   readonly attempt: number;
   readonly arm?: 'candidate' | 'baseline';
+  /** Candidate or baseline non-agent version pinned exclusively for this trial task (immutable once set). */
+  readonly target?: EvalTrialTargetRef;
 }
 
 export interface TaskRecord {
