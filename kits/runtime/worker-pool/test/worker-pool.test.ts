@@ -672,6 +672,69 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await h.stop();
   });
 
+  it('refill: a slot that frees up takes the next ready job at once, not after the slowest job of the batch', async () => {
+    const { h, tasks, workers } = await boot([], { concurrency: 2, retryAfterMs: 0, maxRetryAfterMs: 0 });
+    const order: string[] = [];
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    // If refill did not run the quick task again while the slow one still runs, nothing would
+    // release the slow task: the safety timer ends the wait and the order below shows it.
+    const safety = setTimeout(() => releaseSlow(), 5_000);
+    let quickRuns = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      if (t.prompt === 'slow') {
+        await slowGate;
+        order.push('slow done');
+        return (await tasks.completeTask(runCtx, t.id, { output: 'slow' })).task;
+      }
+      quickRuns++;
+      if (quickRuns === 1) {
+        order.push('quick requeued');
+        return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'GUARD_COMMIT_CONFLICT', haltReason: 'race', requeues: 1 });
+      }
+      order.push('quick done');
+      const done = (await tasks.completeTask(runCtx, t.id, { output: 'quick' })).task;
+      releaseSlow();
+      return done;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    const slow = await tasks.createTask(ctx, { prompt: 'slow' });
+    const quick = await tasks.createTask(ctx, { prompt: 'quick' });
+    await h.kernel.drainEvents('t1');
+
+    const report = await workers.runPending({ refill: true });
+    clearTimeout(safety);
+    assert.deepEqual(order, ['quick requeued', 'quick done', 'slow done'], 'the requeued task ran again while the slow one still ran');
+    assert.equal(report.leased, 3, 'slow, quick, and quick again: every job taken counts');
+    assert.deepEqual(report.outcomes.map((o) => o.outcome).sort(), ['completed', 'completed', 'queued']);
+    assert.equal((await tasks.getTask(ctx, slow.id))?.status, 'completed');
+    assert.equal((await tasks.getTask(ctx, quick.id))?.status, 'completed');
+    await h.stop();
+  });
+
+  it('without refill, one call runs one batch: a task requeued mid-batch waits for the next call', async () => {
+    const { h, tasks, workers } = await boot([], { concurrency: 2, retryAfterMs: 0, maxRetryAfterMs: 0 });
+    let quickRuns = 0;
+    tasks.registerExecutor(async (runCtx, t) => {
+      if (t.prompt === 'quick' && ++quickRuns === 1) {
+        return tasks.transitionTask(runCtx, t.id, 'queued', { haltCode: 'GUARD_COMMIT_CONFLICT', haltReason: 'race', requeues: 1 });
+      }
+      return (await tasks.completeTask(runCtx, t.id, { output: t.prompt })).task;
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+    await tasks.createTask(ctx, { prompt: 'slow' });
+    const quick = await tasks.createTask(ctx, { prompt: 'quick' });
+    await h.kernel.drainEvents('t1');
+    const first = await workers.runPending();
+    assert.equal(first.leased, 2);
+    assert.equal((await tasks.getTask(ctx, quick.id))?.status, 'queued');
+    const second = await workers.runPending();
+    assert.deepEqual(second.outcomes.map((o) => o.outcome), ['completed']);
+    await h.stop();
+  });
+
   it('a failure answering the job does not fail a task whose run ended well (waiting)', async () => {
     let failNextComplete = false;
     const queueEngine = hookedQueue({
