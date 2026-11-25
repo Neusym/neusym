@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const SCAN_ROOTS = ['core', 'contracts', 'engines', 'kits', 'apps', 'profiles', 'schemas', 'scenarios'];
-const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'kits', 'apps', 'profiles', 'schemas'];
+const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'engines', 'kits', 'apps', 'profiles', 'schemas'];
 
 // Product-specific vocabulary that must never leak into the domain-agnostic platform.
 const FORBIDDEN = /\b(factory|maker|prover|warden|keeper|scout|mapper|sales|connector-git|bay\s+[ab])\b/i;
@@ -12,7 +12,7 @@ const FORBIDDEN = /\b(factory|maker|prover|warden|keeper|scout|mapper|sales|conn
 // Coding-vertical vocabulary that must not leak into platform source or manifests (tests may use
 // concrete domain examples from coding, law, finance, operations, etc.).
 const VERTICAL_CODING_FORBIDDEN =
-  /(?:\b(?:coder|pull_request|github|gitlab|claude-code|codex|aider|pytest|vitest|cargo|dockerfile)\b|\brepo:)/i;
+  /(?:\b(?:coder|pull_request|github|gitlab|claude-code|codex|aider|antigravity|opencode|pytest|vitest|cargo|dockerfile)\b|\brepo:)/i;
 
 function walk(dir, { skipTests = false } = {}) {
   const out = [];
@@ -56,5 +56,5 @@ if (hits.length > 0) {
 }
 
 console.log(
-  `PASS domain-free check (${SCAN_ROOTS.length} platform roots clean, ${VERTICAL_FREE_ROOTS.length} core/kit/contract/app roots free of coding-vertical terms).`
+  `PASS domain-free check (${SCAN_ROOTS.length} platform roots clean, ${VERTICAL_FREE_ROOTS.length} core/kit/contract/engine/app roots free of coding-vertical terms).`
 );
