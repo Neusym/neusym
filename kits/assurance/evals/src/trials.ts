@@ -362,6 +362,10 @@ export function finalizeTrialRun(
   const allBaseDur = state.paired ? meanDurationMs(allBaselineAttempts) : undefined;
   const durationDeltaMs =
     allCandDur !== undefined && allBaseDur !== undefined ? round(allCandDur - allBaseDur) : undefined;
+  const durationRatio =
+    allCandDur !== undefined && allBaseDur !== undefined && allBaseDur > 0
+      ? round(allCandDur / allBaseDur)
+      : undefined;
   const baselinePassRate =
     state.paired && allBaselineAttempts.length > 0
       ? round(allBaselineAttempts.filter((a) => a.passed).length / allBaselineAttempts.length)
@@ -388,6 +392,7 @@ export function finalizeTrialRun(
     budgetBound,
     ...(doc.baselineAgentDefId !== undefined ? { baselineAgentDefId: doc.baselineAgentDefId } : {}),
     ...(durationDeltaMs !== undefined ? { durationDeltaMs } : {}),
+    ...(durationRatio !== undefined ? { durationRatio } : {}),
     ...(baselinePassRate !== undefined ? { baselinePassRate } : {}),
     ...(baselinePassAllRate !== undefined ? { baselinePassAllRate } : {}),
     cases: results,
@@ -397,6 +402,7 @@ export function finalizeTrialRun(
     regressed,
     ...(doc.heldOut !== undefined ? { heldOut: doc.heldOut } : {}),
     ...(doc.agentDefId !== undefined ? { agentDefId: doc.agentDefId } : {}),
+    ...(doc.target !== undefined ? { target: doc.target } : {}),
     ...(manifestIds.length > 0 ? { manifestIds } : {}),
     deterministicPassRate,
     ...(scoredPassRate !== undefined ? { scoredPassRate } : {}),
@@ -426,12 +432,15 @@ export function finalizeTrialRun(
     trial: true,
     ...(doc.heldOut ? { heldOut: true } : {}),
     ...(doc.agentDefId !== undefined ? { agentDefId: doc.agentDefId } : {}),
+    ...(doc.target !== undefined ? { target: doc.target } : {}),
     ...(manifestIds.length > 0 ? { manifestIds } : {}),
     ...(scoredPassRate !== undefined ? { deterministicPassRate, scoredPassRate } : {}),
     ...(costSummary !== undefined && (hasCostMetrics || costRegressed)
       ? { costSummary, ...(costRegressed !== undefined ? { costRegressed } : {}) }
       : {}),
     ...(unscoredAttempts > 0 ? { unscoredAttempts } : {}),
+    ...(durationDeltaMs !== undefined ? { durationDeltaMs } : {}),
+    ...(durationRatio !== undefined ? { durationRatio } : {}),
   };
 
   return { report, payload };

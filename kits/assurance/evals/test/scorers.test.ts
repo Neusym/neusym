@@ -12,6 +12,8 @@ import {
   type SessionSummary,
 } from '@nsym/contract-diagnostics';
 import {
+  CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE,
+  CODE_EVAL_SUITE_LOCKED,
   EVALS_PORT,
   EVENT_EVAL_COMPLETED,
   type EvalCompletedPayload,
@@ -742,5 +744,107 @@ describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session
     assert.equal(sig2.recordedFeedbackIds.length, 0);
 
     await h.stop();
+  });
+
+  it('R1-2: enforces hostMembers on configureSuite/createTrialCase, one-way heldOut, and immutable suite locking', async () => {
+    const world = createStubTasksAndDiagnostics();
+    let kitEvalsFacade: EvalsPort | undefined;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'probe-evals-consumer',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [EVALS_PORT],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create(handles) {
+        kitEvalsFacade = handles.requirePort<EvalsPort>(EVALS_PORT);
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(evalsKit, {
+      engineDefinitions: engines(),
+      extraKits: [world.stubKit, probeKit],
+      stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
+    });
+    try {
+      // Kits cannot access host-only suite mutation members; hosts retain full access.
+      assert.ok(kitEvalsFacade !== undefined);
+      assert.equal(kitEvalsFacade.configureSuite, undefined, 'configureSuite must be stripped from kit facades');
+      assert.equal(kitEvalsFacade.createTrialCase, undefined, 'createTrialCase must be stripped from kit facades');
+
+      const evals = h.kernel.requirePort<EvalsPort>(EVALS_PORT);
+      assert.equal(typeof evals.configureSuite, 'function');
+      assert.equal(typeof evals.createTrialCase, 'function');
+
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'operator-1' });
+      const runOnce = async (text: string) => {
+        world.enqueueTurn({ text, costUsd: 0.001 });
+        const t = await world.tasksPort.createTask(ctx, { prompt: 'q' });
+        return (await world.tasksPort.runTask(ctx, t.id)).activeRunId!;
+      };
+
+      // One-way heldOut: cannot flip heldOut from true back to false.
+      const heldReplay = await evals.configureSuite!(ctx, 'held-replay', { heldOut: true, description: 'v1 gate' });
+      assert.equal(heldReplay.heldOut, true);
+      await assert.rejects(
+        () => evals.configureSuite!(ctx, 'held-replay', { heldOut: false }),
+        { code: CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE }
+      );
+
+      // Capture one case, then lock the replay suite; further captures, unlocks, and edits are refused.
+      await evals.captureCase(ctx, { suite: 'held-replay', runId: await runOnce('baseline-1'), heldOut: true });
+      const lockedReplay = await evals.configureSuite!(ctx, 'held-replay', { locked: true });
+      assert.equal(lockedReplay.locked, true);
+      // Idempotent lock call succeeds.
+      assert.equal((await evals.configureSuite!(ctx, 'held-replay', { locked: true })).locked, true);
+
+      await assert.rejects(
+        () => evals.configureSuite!(ctx, 'held-replay', { locked: false }),
+        { code: CODE_EVAL_SUITE_LOCKED }
+      );
+      await assert.rejects(
+        () => evals.configureSuite!(ctx, 'held-replay', { description: 'tampered' }),
+        { code: CODE_EVAL_SUITE_LOCKED }
+      );
+      const secondRunId = await runOnce('baseline-2');
+      await assert.rejects(
+        () => evals.captureCase(ctx, { suite: 'held-replay', runId: secondRunId, heldOut: true }),
+        { code: CODE_EVAL_SUITE_LOCKED }
+      );
+
+      // Trial suite: heldOut + sourceRunId + immutable locking.
+      await evals.configureSuite!(ctx, 'held-trials', { kind: 'trial', heldOut: true });
+      const tc = await evals.createTrialCase!(ctx, 'held-trials', {
+        name: 'Curated regression',
+        input: { prompt: 'Check edge case' },
+        check: { expect: { status: 'completed' } },
+        sourceRunId: 'run-prod-curated-1',
+      });
+      assert.equal(tc.sourceRunId, 'run-prod-curated-1');
+      await evals.configureSuite!(ctx, 'held-trials', { locked: true });
+      await assert.rejects(
+        () =>
+          evals.createTrialCase!(ctx, 'held-trials', {
+            name: 'Injected easy case',
+            input: { prompt: 'Say ok' },
+            check: { expect: { status: 'completed' } },
+          }),
+        { code: CODE_EVAL_SUITE_LOCKED }
+      );
+      await assert.rejects(
+        () => evals.configureSuite!(ctx, 'held-trials', { heldOut: false }),
+        { code: CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE }
+      );
+    } finally {
+      await h.stop();
+    }
   });
 });

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import type { FeedbackSource } from '@nsym/contract-diagnostics';
-import type { ReleaseGateVerdict, ReleaseState } from '@nsym/contract-releases';
+import type { ReleaseGateVerdict, ReleaseState, ReleaseTargetKind } from '@nsym/contract-releases';
 import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -30,6 +30,8 @@ export const CODE_PROPOSAL_CAPTURE_NOT_ALLOWED = 'PROPOSAL_CAPTURE_NOT_ALLOWED' 
 export const CODE_PROPOSAL_MODE_NOT_LIVE = 'PROPOSAL_MODE_NOT_LIVE' as const;
 /** The bound `executor@1` provider does not keep versioned agent definitions. */
 export const CODE_PROPOSAL_EXECUTOR_UNSUPPORTED = 'PROPOSAL_EXECUTOR_UNSUPPORTED' as const;
+/** The port owning the requested proposal target (`skills@1`, `rules@1`, `model-router@1`) is not bound or lacks versioning. */
+export const CODE_PROPOSAL_TARGET_UNSUPPORTED = 'PROPOSAL_TARGET_UNSUPPORTED' as const;
 /** The current instructions alone exceed what a draft may be, or no correction fits the input bound. */
 export const CODE_PROPOSAL_INPUT_TOO_LARGE = 'PROPOSAL_INPUT_TOO_LARGE' as const;
 /** The model's draft did not match the draft schema. */
@@ -55,17 +57,26 @@ export const CODE_PROPOSAL_RELEASE_REVOKED = 'PROPOSAL_RELEASE_REVOKED' as const
 /**
  * `requested`: open, waiting for a drafter (opened by the `feedback.recorded` trigger, or put back
  * after a transient failure with its progress kept). `drafting`: a `draftProposal` call holds it.
- * `evaluated`: a new definition version is registered (inactive) and its release candidate has a
- * held-out verdict; waiting for a person. `adopted`: an operator promoted its release through
- * `releases@1`. `rejected`: a person rejected it (its candidate is revoked) or its release was
- * revoked. `superseded`: the definition's active version changed first. `failed`: drafting could not
- * produce an acceptable draft (see `code`).
+ * `evaluating`: a new definition version and release candidate exist, and an asynchronous trial
+ * evaluation is in flight. `evaluated`: the candidate has a held-out verdict; waiting for a person.
+ * `adopted`: an operator promoted its release through `releases@1`. `rejected`: a person rejected
+ * it (its candidate is revoked) or its release was revoked. `superseded`: the definition's active
+ * version changed first. `failed`: drafting could not produce an acceptable draft (see `code`).
  */
-export type ProposalState = 'requested' | 'drafting' | 'evaluated' | 'adopted' | 'rejected' | 'superseded' | 'failed';
+export type ProposalState =
+  | 'requested'
+  | 'drafting'
+  | 'evaluating'
+  | 'evaluated'
+  | 'adopted'
+  | 'rejected'
+  | 'superseded'
+  | 'failed';
 
 export const PROPOSAL_STATES: readonly ProposalState[] = [
   'requested',
   'drafting',
+  'evaluating',
   'evaluated',
   'adopted',
   'rejected',
@@ -74,7 +85,7 @@ export const PROPOSAL_STATES: readonly ProposalState[] = [
 ];
 
 /** States in which a proposal is open. A definition has at most one open proposal at a time. */
-export const OPEN_PROPOSAL_STATES: readonly ProposalState[] = ['requested', 'drafting', 'evaluated'];
+export const OPEN_PROPOSAL_STATES: readonly ProposalState[] = ['requested', 'drafting', 'evaluating', 'evaluated'];
 
 export function isOpenProposalState(state: ProposalState): boolean {
   return OPEN_PROPOSAL_STATES.includes(state);
@@ -132,11 +143,19 @@ export interface ProposalUsage {
 
 export interface ProposalRecord {
   readonly id: string;
-  /** The agent definition name the proposal improves (also its release name). */
+  /** The agent definition name whose runs this proposal learns from (and release name for `agent_def` proposals). */
   readonly agentDefName: string;
-  /** The active definition version the proposal was drafted against. */
+  /** The active agent definition version whose runs were inspected. */
   readonly baseAgentDefId: string;
   readonly baseVersion: number;
+  /** Target artifact kind being revised (defaults to `'agent_def'` when omitted). */
+  readonly targetKind?: ReleaseTargetKind;
+  /** Logical target name (`skill`, `rule_table`, `model_route`, or `agentDefName`). */
+  readonly targetName?: string;
+  /** Active version id of the target artifact before this proposal (for non-`agent_def` targets). */
+  readonly baseTargetId?: string;
+  /** Registered inactive candidate version id of the target artifact (for non-`agent_def` targets). */
+  readonly candidateTargetId?: string;
   readonly state: ProposalState;
   readonly trigger: ProposalTrigger;
   /** True when any untrusted content reached the drafting model call (see `ProposalSource.untrusted`). */
@@ -171,6 +190,9 @@ export interface ProposalChangedPayload {
   readonly proposalId: string;
   readonly agentDefName: string;
   readonly baseAgentDefId: string;
+  readonly targetKind?: ReleaseTargetKind;
+  readonly targetName?: string;
+  readonly candidateTargetId?: string;
   readonly state: ProposalState;
   readonly trigger: ProposalTrigger;
   readonly tainted: boolean;
@@ -184,12 +206,26 @@ export interface ProposalChangedPayload {
 
 export interface DraftProposalInput {
   readonly agentDefName: string;
+  /** Optional target artifact kind (`'agent_def'` default, or `'skill'`, `'rule_table'`, `'model_route'`). */
+  readonly targetKind?: ReleaseTargetKind;
+  /** Target artifact logical name (defaults to `agentDefName`). */
+  readonly targetName?: string;
   /** Most corrections to learn from (most recent first); capped by the provider's configuration. */
   readonly maxRuns?: number;
+  /** Optional budget limits overriding kit config when the held-out suite is a `trial` suite. */
+  readonly trialLimits?: {
+    readonly maxCostUsd: number;
+    readonly maxTokens?: number;
+    readonly maxSteps?: number;
+  };
+  /** Optional deadline in ms overriding kit config when the held-out suite is a `trial` suite. */
+  readonly trialDeadlineMs?: number;
 }
 
 export interface ListProposalsFilter {
   readonly agentDefName?: string;
+  readonly targetKind?: ReleaseTargetKind;
+  readonly targetName?: string;
   readonly state?: ProposalState;
 }
 

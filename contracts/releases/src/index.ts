@@ -27,7 +27,37 @@ export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 /** Error code thrown when `rollback` names a release that was never active (a candidate or a blocked release). */
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
 
-export type ReleaseState = 'candidate' | 'active' | 'blocked' | 'superseded' | 'rolled_back' | 'revoked';
+export type ReleaseState = 'candidate' | 'evaluating' | 'active' | 'blocked' | 'superseded' | 'rolled_back' | 'revoked';
+
+export const RELEASE_STATES: readonly ReleaseState[] = [
+  'candidate',
+  'evaluating',
+  'active',
+  'blocked',
+  'superseded',
+  'rolled_back',
+  'revoked',
+];
+
+export type ReleaseTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+
+export const RELEASE_TARGET_KINDS: readonly ReleaseTargetKind[] = [
+  'agent_def',
+  'skill',
+  'rule_table',
+  'model_route',
+];
+
+export interface ReleaseTargetRef {
+  readonly kind: ReleaseTargetKind;
+  readonly id: string;
+  readonly name?: string;
+}
+
+/** Resolves the typed target reference of a release record, defaulting legacy records to `agent_def`. */
+export function releaseTargetOf(record: Pick<ReleaseRecord, 'agentDefId' | 'target'>): ReleaseTargetRef {
+  return record.target ?? { kind: 'agent_def', id: record.agentDefId };
+}
 
 export interface ReleaseGateCriteria {
   readonly suite?: string;
@@ -38,6 +68,8 @@ export interface ReleaseGateCriteria {
   readonly maxRegressed?: number;
   readonly maxCostRatio?: number;
   readonly maxTokenRatio?: number;
+  readonly maxDurationRatio?: number;
+  readonly requirePairedBaseline?: boolean;
   readonly blockOnCostRegression?: boolean;
 }
 
@@ -85,6 +117,8 @@ export function tightenGateCriteria(
     maxRegressed: lower(floor?.maxRegressed, adjust?.maxRegressed),
     maxCostRatio: lower(floor?.maxCostRatio, adjust?.maxCostRatio),
     maxTokenRatio: lower(floor?.maxTokenRatio, adjust?.maxTokenRatio),
+    maxDurationRatio: lower(floor?.maxDurationRatio, adjust?.maxDurationRatio),
+    requirePairedBaseline: either(floor?.requirePairedBaseline, adjust?.requirePairedBaseline),
     blockOnCostRegression: either(floor?.blockOnCostRegression, adjust?.blockOnCostRegression),
   };
   return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined)) as ReleaseGateCriteria;
@@ -94,6 +128,7 @@ export interface ReleaseGateVerdict {
   readonly evalRunId: string;
   readonly suite: string;
   readonly heldOut: boolean;
+  readonly trial?: boolean;
   readonly passed: boolean;
   readonly reasons: readonly string[];
   readonly costWarnings: readonly string[];
@@ -107,6 +142,12 @@ export interface ReleaseGateVerdict {
   readonly unscoredAttempts?: number;
   readonly costRegressed: boolean;
   readonly costSummary?: EvalCostComparison;
+  /** Candidate minus baseline mean duration in ms for paired trial evaluations. */
+  readonly durationDeltaMs?: number;
+  /** Candidate / baseline mean duration ratio for paired trial evaluations (when baseline > 0). */
+  readonly durationRatio?: number;
+  /** Baseline agent definition id used in paired trial evaluation. */
+  readonly pairedBaselineAgentDefId?: string;
   readonly evaluatedAt: string;
 }
 
@@ -114,7 +155,10 @@ export interface ReleaseRecord {
   readonly id: string;
   readonly name: string;
   readonly version: number;
+  /** Target version id (agentDefId for `agent_def` releases; mirrors `target.id` for other target kinds). */
   readonly agentDefId: string;
+  /** Explicit multi-target reference (`skill`, `rule_table`, `model_route`, or `agent_def`). */
+  readonly target?: ReleaseTargetRef;
   readonly state: ReleaseState;
   readonly minCompatibleVersion: number;
   readonly description?: string;
@@ -127,6 +171,8 @@ export interface ReleaseRecord {
    * unblock it.
    */
   readonly gateCriteria?: ReleaseGateCriteria;
+  /** Present while `state === 'evaluating'` for an in-flight asynchronous trial eval run. */
+  readonly pendingEvalRunId?: string;
   readonly previousReleaseId?: string;
   readonly revokeReason?: string;
   readonly createdAt: string;
@@ -141,13 +187,17 @@ export interface ReleaseChangedPayload {
   readonly name: string;
   readonly version: number;
   readonly agentDefId: string;
+  readonly target?: ReleaseTargetRef;
   readonly state: ReleaseState;
   readonly previousReleaseId?: string;
 }
 
 export interface CreateReleaseInput {
   readonly name?: string;
-  readonly agentDefId: string;
+  /** Versioned agent definition id (required when `target` is omitted). */
+  readonly agentDefId?: string;
+  /** Optional multi-target version reference (`agent_def`, `skill`, `rule_table`, or `model_route`). */
+  readonly target?: ReleaseTargetRef;
   readonly minCompatibleVersion?: number;
   readonly description?: string;
 }
@@ -158,6 +208,16 @@ export interface EvaluateReleaseInput {
   readonly repeats?: number;
   readonly criteria?: ReleaseGateCriteria;
   readonly maxJudgeCostUsd?: number;
+  /** Mandatory budget scope limits when evaluating against a `trial`-kind suite. */
+  readonly trialLimits?: {
+    readonly maxCostUsd: number;
+    readonly maxTokens?: number;
+    readonly maxSteps?: number;
+  };
+  /** Optional baseline agent definition id for paired trial evaluation (defaults to active release when cost/duration checks are active). */
+  readonly pairWith?: string;
+  /** Optional deadline in ms for asynchronous trial evaluations. */
+  readonly deadlineMs?: number;
 }
 
 export interface PromoteReleaseInput {
@@ -189,6 +249,7 @@ export interface RevokeReleaseInput {
 export interface ListReleasesOptions {
   readonly name?: string;
   readonly state?: ReleaseState;
+  readonly targetKind?: ReleaseTargetKind;
 }
 
 export interface ReleasesPort {
@@ -454,6 +515,8 @@ export function buildReleasesContractCases(
           minPassAllRate: 0.8,
           maxRegressed: 0,
           maxCostRatio: 1.5,
+          maxDurationRatio: 1.5,
+          requirePairedBaseline: true,
           blockOnCostRegression: true,
         };
         assert.deepEqual(
@@ -465,9 +528,11 @@ export function buildReleasesContractCases(
             maxRegressed: 3,
             maxCostRatio: 1.2,
             maxTokenRatio: Number.NaN,
+            maxDurationRatio: 1.25,
+            requirePairedBaseline: false,
             blockOnCostRegression: false,
           }),
-          { ...floor, minPassAllRate: 0.95, maxCostRatio: 1.2 }
+          { ...floor, minPassAllRate: 0.95, maxCostRatio: 1.2, maxDurationRatio: 1.25 }
         );
         assert.deepEqual(tightenGateCriteria(undefined, { suite: 's', minScoredPassRate: 0.7 }), {
           suite: 's',

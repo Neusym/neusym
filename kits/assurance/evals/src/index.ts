@@ -9,7 +9,9 @@ import {
   type FeedbackRecordedPayload,
 } from '@nsym/contract-diagnostics';
 import {
+  CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE,
   CODE_EVAL_SUITE_IS_TRIAL,
+  CODE_EVAL_SUITE_LOCKED,
   CODE_EVAL_SUITE_NOT_TRIAL,
   CODE_EVAL_TRIAL_BUDGET_REQUIRED,
   CODE_EVAL_TRIAL_CANCELLED,
@@ -55,12 +57,15 @@ import {
   type ContextBuildInput,
 } from '@nsym/contract-executor';
 import { MODEL_CONTRACT, MODEL_PORT, type ModelEngine } from '@nsym/contract-model';
+import { MODEL_ROUTER_CONTRACT, MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
+import { RULES_CONTRACT, RULES_PORT, type RulesPort } from '@nsym/contract-rules';
 import {
   SCHEDULER_CONTRACT,
   SCHEDULER_PORT,
   TIMER_SIGNAL_KIND,
   type SchedulerPort,
 } from '@nsym/contract-scheduler';
+import { SKILLS_CONTRACT, SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   EVENT_SIGNAL_RESOLVED,
@@ -169,6 +174,7 @@ interface StoredSuite {
   cases: number;
   baselinePassed: number;
   heldOut?: boolean;
+  locked?: boolean;
   description?: string;
   lastRun?: EvalSuiteSummary['lastRun'];
   createdAt: string;
@@ -341,6 +347,9 @@ export const evalsKit: KitDefinition = {
       BUDGET_CONTRACT,
       ARTIFACTS_CONTRACT,
       SCHEDULER_CONTRACT,
+      SKILLS_CONTRACT,
+      RULES_CONTRACT,
+      MODEL_ROUTER_CONTRACT,
     ],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
     events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS, ...TASKS_EVENTS],
@@ -526,6 +535,12 @@ export const evalsKit: KitDefinition = {
           throw codedError(
             CODE_EVAL_SUITE_IS_TRIAL,
             `Suite "${input.suite}" is a trial suite and cannot accept captured replay cases.`
+          );
+        }
+        if (suiteDoc?.data.locked === true) {
+          throw codedError(
+            CODE_EVAL_SUITE_LOCKED,
+            `Suite "${input.suite}" is locked and cannot accept new cases.`
           );
         }
         if (suiteDoc && input.heldOut !== undefined && Boolean(suiteDoc.data.heldOut) !== input.heldOut) {
@@ -749,6 +764,7 @@ export const evalsKit: KitDefinition = {
       cases: data.cases,
       baselinePassed: data.baselinePassed,
       ...(data.heldOut !== undefined ? { heldOut: data.heldOut } : {}),
+      ...(data.locked === true ? { locked: true } : {}),
       ...(data.description !== undefined ? { description: data.description } : {}),
       ...(data.lastRun !== undefined ? { lastRun: data.lastRun } : {}),
     });
@@ -1065,6 +1081,10 @@ export const evalsKit: KitDefinition = {
             );
           }
         }
+        if (input.sourceRunId !== undefined && (typeof input.sourceRunId !== 'string' || input.sourceRunId.trim().length === 0)) {
+          throw new Error('Trial case sourceRunId must be a non-empty string when provided.');
+        }
+        const sourceRunId = input.sourceRunId?.trim();
         await handles.getPort<SecretsPort>(SECRETS_PORT)?.warmTenant?.(ctx);
         const redactedInput: TrialCase['input'] = {
           prompt: redactValue(ctx, input.input.prompt),
@@ -1092,6 +1112,12 @@ export const evalsKit: KitDefinition = {
               `Suite "${suite}" is a replay suite and cannot hold trial cases.`
             );
           }
+          if (suiteDoc?.data.locked === true) {
+            throw codedError(
+              CODE_EVAL_SUITE_LOCKED,
+              `Suite "${suite}" is locked and cannot accept new trial cases.`
+            );
+          }
           const current: StoredSuite = suiteDoc?.data ?? {
             kind: SUITE_KIND,
             suiteKind: 'trial',
@@ -1109,6 +1135,7 @@ export const evalsKit: KitDefinition = {
             name: redactedName,
             input: redactedInput,
             check: redactedCheck,
+            ...(sourceRunId !== undefined ? { sourceRunId } : {}),
             createdAt: ctx.nowIso(),
             ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
           };
@@ -1164,6 +1191,32 @@ export const evalsKit: KitDefinition = {
             baselinePassed: 0,
             createdAt: ctx.nowIso(),
           };
+          // One-way heldOut: a held-out gating suite can never be flipped back to non-held-out.
+          if (current.heldOut === true && input.heldOut === false) {
+            throw codedError(
+              CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE,
+              `Suite "${suite}" is held-out and cannot be unmarked as non-held-out.`
+            );
+          }
+          // One-way locked: a locked suite cannot be unlocked or modified.
+          if (current.locked === true) {
+            if (input.locked === false) {
+              throw codedError(
+                CODE_EVAL_SUITE_LOCKED,
+                `Suite "${suite}" is locked and cannot be unlocked; create a new versioned suite to refresh benchmarks.`
+              );
+            }
+            const nextDesc = input.description !== undefined ? redactValue(ctx, input.description) : undefined;
+            if (
+              (input.heldOut !== undefined && input.heldOut !== (current.heldOut === true)) ||
+              (nextDesc !== undefined && nextDesc !== current.description)
+            ) {
+              throw codedError(
+                CODE_EVAL_SUITE_LOCKED,
+                `Suite "${suite}" is locked and cannot be modified.`
+              );
+            }
+          }
           // review #89: a held-out suite holds only cases chosen for it; one that already has cases
           // (auto-captured from production feedback, say) cannot become held-out.
           if (input.heldOut === true && current.heldOut !== true && current.cases > 0) {
@@ -1177,6 +1230,7 @@ export const evalsKit: KitDefinition = {
           const next: StoredSuite = {
             ...current,
             ...(input.heldOut !== undefined ? { heldOut: input.heldOut } : {}),
+            ...(input.locked === true || current.locked === true ? { locked: true } : {}),
             ...(input.description !== undefined ? { description: redactValue(ctx, input.description) } : {}),
           };
           try {
@@ -1327,7 +1381,13 @@ export const evalsKit: KitDefinition = {
         const startedAt = ctx.nowIso();
         // Shadow mode: the replay intercept answers tool calls from the recording, and every event
         // the replay commits says it was a shadow run (diagnostics leaves those out of live reports).
-        const shadow: RuntimeContext = { ...ctx, mode: 'shadow' };
+        // When evaluating a non-agent candidate (`skill`, `rule_table`, `model_route`), scope a
+        // dedicated shadow traceId so the candidate overrides ONLY this shadow evaluation.
+        const target = options.target;
+        const hasShadowTarget = target !== undefined && target.kind !== 'agent_def';
+        const shadow: RuntimeContext = hasShadowTarget
+          ? { ...ctx, mode: 'shadow', traceId: `${ctx.traceId}:eval:${evalRunId}` }
+          : { ...ctx, mode: 'shadow' };
 
         const store = handles.storeFor(ctx);
         const suiteDocInitial = await store.get<StoredSuite>(SUITES, suite);
@@ -1341,37 +1401,53 @@ export const evalsKit: KitDefinition = {
           judgeSkippedCooldown: 0,
         };
 
+        const setShadowTarget = async (id: string | undefined): Promise<void> => {
+          if (!hasShadowTarget) return;
+          if (target.kind === 'skill') {
+            await handles.getPort<SkillsPort>(SKILLS_PORT)?.setShadowSkillOverride?.(shadow, id);
+          } else if (target.kind === 'rule_table') {
+            await handles.getPort<RulesPort>(RULES_PORT)?.setShadowRuleTableOverride?.(shadow, id);
+          } else if (target.kind === 'model_route') {
+            await handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT)?.setShadowRouteOverride?.(shadow, id);
+          }
+        };
+
         const results: EvalCaseResult[] = [];
-        for (const evalCase of cases) {
-          const attempts: EvalAttempt[] = [];
-          for (let i = 0; i < repeats; i++) attempts.push(await replay(shadow, evalCase, evalRunId, runState));
-          const passed = attempts.filter((a) => a.passed).length;
-          const passedAll = passed === attempts.length;
-          const detPassed = attempts.filter((a) => a.deterministicPassed !== false).length;
-          const scoredAttempts = attempts.filter((a) => a.scorerResult !== undefined && a.scorerResult.unscored !== true);
-          const costComparison = compareEvalCosts(
-            attempts.map(() => evalCase.baseline),
-            attempts.map((a) => a.outcome),
-            ratioThreshold
-          );
-          results.push({
-            caseId: evalCase.id,
-            name: evalCase.name,
-            baselinePassed: evalCase.baselinePassed,
-            attempts,
-            passRate: round(passed / attempts.length),
-            passedAll,
-            verdict: verdictOf(evalCase.baselinePassed, passedAll),
-            deterministicPassRate: round(detPassed / attempts.length),
-            ...(scoredAttempts.length > 0
-              ? {
-                  scoredPassRate: round(
-                    scoredAttempts.filter((a) => a.scorerResult!.passed).length / scoredAttempts.length
-                  ),
-                }
-              : {}),
-            costComparison,
-          });
+        await setShadowTarget(hasShadowTarget ? target.id : undefined);
+        try {
+          for (const evalCase of cases) {
+            const attempts: EvalAttempt[] = [];
+            for (let i = 0; i < repeats; i++) attempts.push(await replay(shadow, evalCase, evalRunId, runState));
+            const passed = attempts.filter((a) => a.passed).length;
+            const passedAll = passed === attempts.length;
+            const detPassed = attempts.filter((a) => a.deterministicPassed !== false).length;
+            const scoredAttempts = attempts.filter((a) => a.scorerResult !== undefined && a.scorerResult.unscored !== true);
+            const costComparison = compareEvalCosts(
+              attempts.map(() => evalCase.baseline),
+              attempts.map((a) => a.outcome),
+              ratioThreshold
+            );
+            results.push({
+              caseId: evalCase.id,
+              name: evalCase.name,
+              baselinePassed: evalCase.baselinePassed,
+              attempts,
+              passRate: round(passed / attempts.length),
+              passedAll,
+              verdict: verdictOf(evalCase.baselinePassed, passedAll),
+              deterministicPassRate: round(detPassed / attempts.length),
+              ...(scoredAttempts.length > 0
+                ? {
+                    scoredPassRate: round(
+                      scoredAttempts.filter((a) => a.scorerResult!.passed).length / scoredAttempts.length
+                    ),
+                  }
+                : {}),
+              costComparison,
+            });
+          }
+        } finally {
+          await setShadowTarget(undefined);
         }
 
         const allAttempts = results.flatMap((r) => r.attempts);
@@ -1432,6 +1508,7 @@ export const evalsKit: KitDefinition = {
           regressed: results.filter((r) => r.verdict === 'regressed').length,
           heldOut,
           ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(options.target !== undefined ? { target: options.target } : {}),
           ...(manifestIds.length > 0 ? { manifestIds } : {}),
           deterministicPassRate,
           ...(scoredPassRate !== undefined ? { scoredPassRate } : {}),
@@ -1457,6 +1534,7 @@ export const evalsKit: KitDefinition = {
           fixed: report.fixed,
           ...(heldOut ? { heldOut: true } : {}),
           ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(options.target !== undefined ? { target: options.target } : {}),
           ...(manifestIds.length > 0 ? { manifestIds } : {}),
           ...(scoredPassRate !== undefined ? { deterministicPassRate, scoredPassRate } : {}),
           ...((hasCostMetrics || costRegressed) ? { costSummary, costRegressed } : {}),
@@ -1645,6 +1723,7 @@ export const evalsKit: KitDefinition = {
           regressed: 0,
           ...(suiteDoc.data.heldOut === true ? { heldOut: true } : {}),
           ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
+          ...(options.target !== undefined ? { target: options.target } : {}),
           _trial: {
             cases,
             slots,

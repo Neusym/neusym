@@ -16,7 +16,10 @@
     "model@1",
     "budget@1",
     "artifacts@1",
-    "scheduler@1"
+    "scheduler@1",
+    "skills@1",
+    "rules@1",
+    "model-router@1"
   ],
   "owns": [
     "eval_suite",
