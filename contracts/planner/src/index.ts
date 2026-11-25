@@ -129,6 +129,8 @@ export interface PlanStepInput {
 }
 
 export interface PlanRecord {
+  /** See `CreatePlanInput.continueOnStepFailure`; kept across revisions. */
+  readonly continueOnStepFailure?: boolean;
   readonly id: string;
   readonly tenantId: string;
   readonly goalId: string;
@@ -173,6 +175,12 @@ export interface CreatePlanInput {
   readonly checkPrompt?: string;
   /** Default true: kicks off ready step(s) (finite) or check 1 (continuous) immediately on active goals. */
   readonly startImmediately?: boolean;
+  /**
+   * Finite plans, default false: a failed step stops every new dispatch and the plan pauses once
+   * nothing runs. When true, a failed step blocks only the steps that depend on it; independent
+   * branches keep running, and the plan pauses (`PLAN_STEP_FAILED`) once nothing else can run.
+   */
+  readonly continueOnStepFailure?: boolean;
 }
 
 /**
