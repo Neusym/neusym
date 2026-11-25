@@ -22,9 +22,13 @@ import {
   type RuleTableVersionRecord,
 } from '@nsym/contract-rules';
 import {
+  CODE_TRIAL_TARGET_NOT_FOUND,
   POINT_TASK_COMPLETE,
+  TASKS_CONTRACT,
   TASKS_POINTS,
+  TASKS_PORT,
   type TaskCompleteInput,
+  type TasksPort,
 } from '@nsym/contract-tasks';
 import {
   POINT_ACTION_AUTHORIZE,
@@ -396,7 +400,7 @@ function matchesCompletionRule(
 export const rulesKit: KitDefinition = {
   manifest: RULES_KIT,
   contracts: {
-    ports: [RULES_CONTRACT, APPROVALS_CONTRACT],
+    ports: [RULES_CONTRACT, APPROVALS_CONTRACT, TASKS_CONTRACT],
     points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
   },
   create(handles, config) {
@@ -440,16 +444,21 @@ export const rulesKit: KitDefinition = {
       ctx: RuntimeContext,
       input: RegisterRuleTableInput
     ): Promise<RuleTableVersionRecord> => {
-      if (typeof input.name !== 'string' || !RULE_TABLE_NAME_RE.test(input.name)) {
-        throw new Error(`Rule table name "${String(input.name)}" must match ${RULE_TABLE_NAME_RE}.`);
+      // Coded, so a caller (the operator server) can answer a bad table as a client error.
+      try {
+        if (typeof input.name !== 'string' || !RULE_TABLE_NAME_RE.test(input.name)) {
+          throw new Error(`Rule table name "${String(input.name)}" must match ${RULE_TABLE_NAME_RE}.`);
+        }
+        if (typeof input.domain !== 'string' || input.domain.trim().length === 0) {
+          throw new Error(`Rule table "${input.name}" requires a non-empty domain.`);
+        }
+        if (!Array.isArray(input.rules)) {
+          throw new Error(`Rule table "${input.name}" rules must be an array.`);
+        }
+        input.rules.forEach((rule, idx) => validateRule(rule, `rules.${input.name}[${idx}]`));
+      } catch (err) {
+        throw Object.assign(err instanceof Error ? err : new Error(String(err)), { code: 'INVALID_RULE_TABLE' });
       }
-      if (typeof input.domain !== 'string' || input.domain.trim().length === 0) {
-        throw new Error(`Rule table "${input.name}" requires a non-empty domain.`);
-      }
-      if (!Array.isArray(input.rules)) {
-        throw new Error(`Rule table "${input.name}" rules must be an array.`);
-      }
-      input.rules.forEach((rule, idx) => validateRule(rule, `rules.${input.name}[${idx}]`));
 
       const clonedRules = structuredClone(input.rules);
       const domain = input.domain.trim();
@@ -564,7 +573,10 @@ export const rulesKit: KitDefinition = {
       return active.sort((a, b) => compareText(a.name, b.name));
     };
 
-    const effectiveTablesFor = async (ctx: RuntimeContext): Promise<readonly DeclarativeRuleTable[]> => {
+    const effectiveTablesFor = async (
+      ctx: RuntimeContext,
+      fallbackTaskId?: string
+    ): Promise<readonly DeclarativeRuleTable[]> => {
       const merged = new Map<string, DeclarativeRuleTable>();
       for (const table of staticTables) {
         merged.set(table.id, table);
@@ -580,6 +592,26 @@ export const rulesKit: KitDefinition = {
             merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });
           }
         }
+      } else {
+        // task.complete names the task being completed; it may differ from the calling task.
+        const taskId = fallbackTaskId ?? ctx.taskId;
+        if (taskId !== undefined) {
+          const tasks = handles.getPort<TasksPort>(TASKS_PORT);
+          if (tasks) {
+            const task = await tasks.getTask(ctx, taskId);
+            const trialTarget = task?.evalTrial?.target;
+            if (trialTarget?.kind === 'rule_table') {
+              const cand = await getRuleTable(ctx, trialTarget.id);
+              if (!cand) {
+                throw Object.assign(
+                  new Error(`Trial target rule_table "${trialTarget.id}" was not found.`),
+                  { code: CODE_TRIAL_TARGET_NOT_FOUND }
+                );
+              }
+              merged.set(cand.name, { id: cand.name, domain: cand.domain, rules: cand.rules });
+            }
+          }
+        }
       }
       return [...merged.values()];
     };
@@ -588,9 +620,22 @@ export const rulesKit: KitDefinition = {
       point: string,
       ctx: RuntimeContext,
       input: T,
-      matcher: (when: DeclarativeRuleCondition | undefined, ctx: RuntimeContext, value: T) => boolean
+      matcher: (when: DeclarativeRuleCondition | undefined, ctx: RuntimeContext, value: T) => boolean,
+      fallbackTaskId?: string
     ): Promise<GuardVote> => {
-      const tables = await effectiveTablesFor(ctx);
+      let tables: readonly DeclarativeRuleTable[];
+      try {
+        tables = await effectiveTablesFor(ctx, fallbackTaskId);
+      } catch (err) {
+        if (err && typeof err === 'object' && (err as { code?: unknown }).code === CODE_TRIAL_TARGET_NOT_FOUND) {
+          return {
+            decision: 'deny',
+            code: CODE_TRIAL_TARGET_NOT_FOUND,
+            reason: err instanceof Error ? err.message : String(err),
+          };
+        }
+        throw err;
+      }
       const matchingRules = tables.flatMap((t) => t.rules.filter((r) => r.point === point));
       // Hard deny always takes precedence over require_approval regardless of table order
       let approvalVote: GuardVote | undefined;
@@ -672,7 +717,7 @@ export const rulesKit: KitDefinition = {
           return vote;
         },
         'completion-rules': ({ ctx }, input: TaskCompleteInput) =>
-          evaluate(POINT_TASK_COMPLETE, ctx, input, matchesCompletionRule),
+          evaluate(POINT_TASK_COMPLETE, ctx, input, matchesCompletionRule, input.taskId),
       },
     };
   },

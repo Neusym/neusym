@@ -9,7 +9,8 @@
   ],
   "requires": [],
   "optional": [
-    "approvals@1"
+    "approvals@1",
+    "tasks@1"
   ],
   "capabilities": [
     "versioned-rules"

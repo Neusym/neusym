@@ -14,7 +14,7 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | **Minimum Level** | `review` |
 | **Provides Ports** | `rules@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `approvals@1` |
+| **Optional Ports** | `approvals@1`, `tasks@1` |
 
 ## Extension Points
 
@@ -38,6 +38,10 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `tables` | `object[]` | `[]` | No | — |
+
+### Live trial pinning
+
+When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `rule_table` (set by `evals.startTrialRun`), that exact version is used for the same logical name for that task only, in any workspace sharing the store; active pointers never change. A missing version fails closed with `TRIAL_TARGET_NOT_FOUND` (not retried). Shadow replays keep using their per-trace overrides.
 
 ## Workspace Wiring
 
