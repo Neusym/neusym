@@ -1,6 +1,16 @@
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+import {
+  CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
+  GRANTS_PORT,
+  type GrantsPort,
+} from '@nsym/contract-grants';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
 import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
+import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
+import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
+import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import type { Kernel } from '@nsym/kernel';
 import type { ResolvedDomainSeeds } from '@nsym/loader';
 import { stableJson, type RuntimeContext } from '@nsym/sdk';
@@ -10,13 +20,30 @@ export interface AppliedDomainSeeds {
   readonly agentDefsActivated: number;
   readonly defectDefinitionsRegistered: number;
   readonly policyRulesAdded: number;
+  readonly versionedSkillsRegistered: number;
+  readonly versionedSkillsActivated: number;
+  readonly versionedRuleTablesRegistered: number;
+  readonly versionedRuleTablesActivated: number;
+  readonly versionedModelRoutesRegistered: number;
+  readonly versionedModelRoutesActivated: number;
+  readonly budgetScopesCreated: number;
+  readonly standingSealsIssued: number;
+  readonly grantsIssued: number;
+  readonly actorScopesGranted: number;
 }
 
 export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
   return (
     seeds.agentDefs.length > 0 ||
     seeds.defectDefinitions.length > 0 ||
-    seeds.policyRules.length > 0
+    seeds.policyRules.length > 0 ||
+    seeds.versionedSkills.length > 0 ||
+    seeds.versionedRuleTables.length > 0 ||
+    seeds.versionedModelRoutes.length > 0 ||
+    seeds.budgetScopes.length > 0 ||
+    seeds.standingSeals.length > 0 ||
+    seeds.grants.length > 0 ||
+    seeds.actorScopes.length > 0
   );
 }
 
@@ -33,19 +60,49 @@ export function assertSeedPortsAvailable(
     throw new Error(`Declarative domain.seeds.agentDefs requires port "${EXECUTOR_PORT}", which has no provider.`);
   }
   if (seeds.defectDefinitions.length > 0 && !hasPort(DIAGNOSTICS_PORT)) {
-    throw new Error(`Declarative domain.seeds.defectDefinitions requires port "${DIAGNOSTICS_PORT}", which has no provider.`);
+    throw new Error(
+      `Declarative domain.seeds.defectDefinitions requires port "${DIAGNOSTICS_PORT}", which has no provider.`
+    );
   }
   if (seeds.policyRules.length > 0 && !hasPort(POLICY_PORT)) {
     throw new Error(`Declarative domain.seeds.policyRules requires port "${POLICY_PORT}", which has no provider.`);
+  }
+  if (seeds.versionedSkills.length > 0 && !hasPort(SKILLS_PORT)) {
+    throw new Error(`Declarative domain.seeds.versionedSkills requires port "${SKILLS_PORT}", which has no provider.`);
+  }
+  if (seeds.versionedRuleTables.length > 0 && !hasPort(RULES_PORT)) {
+    throw new Error(
+      `Declarative domain.seeds.versionedRuleTables requires port "${RULES_PORT}", which has no provider.`
+    );
+  }
+  if (seeds.versionedModelRoutes.length > 0 && !hasPort(MODEL_ROUTER_PORT)) {
+    throw new Error(
+      `Declarative domain.seeds.versionedModelRoutes requires port "${MODEL_ROUTER_PORT}", which has no provider.`
+    );
+  }
+  if (seeds.budgetScopes.length > 0 && !hasPort(BUDGET_PORT)) {
+    throw new Error(`Declarative domain.seeds.budgetScopes requires port "${BUDGET_PORT}", which has no provider.`);
+  }
+  if ((seeds.standingSeals.length > 0 || seeds.grants.length > 0) && !hasPort(GRANTS_PORT)) {
+    throw new Error(
+      `Declarative domain.seeds.standingSeals/grants requires port "${GRANTS_PORT}", which has no provider.`
+    );
+  }
+  if (seeds.actorScopes.length > 0 && !hasPort(SCOPES_PORT)) {
+    throw new Error(`Declarative domain.seeds.actorScopes requires port "${SCOPES_PORT}", which has no provider.`);
   }
 }
 
 /**
  * Applies declarative domain bootstrap seeds idempotently for `ctx.tenantId`:
- * - Agent definitions are registered only when no existing version matches the same spec, and
- *   activated only when no active pointer exists yet for that name (never overriding a promoted release).
+ * - Agent definitions, versioned skills, versioned rule tables, and versioned model routes are
+ *   registered only when no existing version matches the same spec, and activated only when no
+ *   active pointer exists yet for that name (never overriding a promoted release).
  * - Defect definitions are registered only when absent.
  * - Policy rules are added only when no active rule with the same id or tuple exists.
+ * - Budget scopes are created only when absent (never resetting spent usage on restart).
+ * - Standing seals (never covering `commit`) and grants are issued only when their id is absent.
+ * - Actor scopes are granted only when their id does not exist (never un-revoking a revoked scope).
  */
 export async function applyDomainSeeds(
   kernel: Kernel,
@@ -56,10 +113,25 @@ export async function applyDomainSeeds(
   let agentDefsActivated = 0;
   let defectDefinitionsRegistered = 0;
   let policyRulesAdded = 0;
+  let versionedSkillsRegistered = 0;
+  let versionedSkillsActivated = 0;
+  let versionedRuleTablesRegistered = 0;
+  let versionedRuleTablesActivated = 0;
+  let versionedModelRoutesRegistered = 0;
+  let versionedModelRoutesActivated = 0;
+  let budgetScopesCreated = 0;
+  let standingSealsIssued = 0;
+  let grantsIssued = 0;
+  let actorScopesGranted = 0;
 
   if (seeds.agentDefs.length > 0) {
     const executor = kernel.getPort<ExecutorPort>(EXECUTOR_PORT);
-    if (!executor?.registerAgentDef || !executor.listAgentDefs || !executor.getActiveAgentDef || !executor.setActiveAgentDef) {
+    if (
+      !executor?.registerAgentDef ||
+      !executor.listAgentDefs ||
+      !executor.getActiveAgentDef ||
+      !executor.setActiveAgentDef
+    ) {
       throw new Error(
         `Declarative domain.seeds.agentDefs requires an "${EXECUTOR_PORT}" provider supporting agent definitions.`
       );
@@ -151,10 +223,230 @@ export async function applyDomainSeeds(
     }
   }
 
+  if (seeds.versionedSkills.length > 0) {
+    const skills = kernel.getPort<SkillsPort>(SKILLS_PORT);
+    if (!skills) {
+      throw new Error(`Declarative domain.seeds.versionedSkills requires a "${SKILLS_PORT}" provider.`);
+    }
+    for (const seed of seeds.versionedSkills) {
+      const existing = await skills.listSkills(ctx, seed.name);
+      // Compare in the form the skills kit stores (trimmed text, de-duplicated non-empty triggers, no
+      // empty list), so an unchanged seed never registers a new version on restart.
+      const triggers =
+        seed.triggers !== undefined ? [...new Set(seed.triggers.map((t) => t.trim()).filter(Boolean))] : [];
+      let match = existing.find(
+        (s) =>
+          s.workKind === seed.workKind.trim() &&
+          s.title === seed.title.trim() &&
+          s.instructions === seed.instructions &&
+          stableJson(s.triggers ?? []) === stableJson(triggers) &&
+          stableJson(s.script ?? null) === stableJson(seed.script ?? null)
+      );
+      if (!match) {
+        match = await skills.registerSkill(ctx, {
+          name: seed.name,
+          workKind: seed.workKind,
+          title: seed.title,
+          instructions: seed.instructions,
+          ...(seed.triggers !== undefined ? { triggers: seed.triggers } : {}),
+          ...(seed.script !== undefined ? { script: seed.script } : {}),
+        });
+        versionedSkillsRegistered++;
+      }
+      if (seed.activate !== false) {
+        const active = await skills.getActiveSkill(ctx, seed.name);
+        if (!active) {
+          await skills.setActiveSkill(ctx, { skillVersionId: match.id });
+          versionedSkillsActivated++;
+        }
+      }
+    }
+  }
+
+  if (seeds.versionedRuleTables.length > 0) {
+    const rules = kernel.getPort<RulesPort>(RULES_PORT);
+    if (!rules) {
+      throw new Error(`Declarative domain.seeds.versionedRuleTables requires a "${RULES_PORT}" provider.`);
+    }
+    for (const seed of seeds.versionedRuleTables) {
+      const existing = await rules.listRuleTables(ctx, seed.name);
+      let match = existing.find(
+        (t) => t.domain === seed.domain.trim() && stableJson(t.rules) === stableJson(seed.rules)
+      );
+      if (!match) {
+        match = await rules.registerRuleTable(ctx, {
+          name: seed.name,
+          domain: seed.domain,
+          rules: seed.rules as unknown as readonly DeclarativeRule[],
+        });
+        versionedRuleTablesRegistered++;
+      }
+      if (seed.activate !== false) {
+        const active = await rules.getActiveRuleTable(ctx, seed.name);
+        if (!active) {
+          await rules.setActiveRuleTable(ctx, { ruleTableVersionId: match.id });
+          versionedRuleTablesActivated++;
+        }
+      }
+    }
+  }
+
+  if (seeds.versionedModelRoutes.length > 0) {
+    const router = kernel.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
+    if (
+      !router?.registerRouteVersion ||
+      !router.listRouteVersions ||
+      !router.getActiveRouteVersion ||
+      !router.setActiveRouteVersion
+    ) {
+      throw new Error(
+        `Declarative domain.seeds.versionedModelRoutes requires a "${MODEL_ROUTER_PORT}" provider supporting versioned routes.`
+      );
+    }
+    for (const seed of seeds.versionedModelRoutes) {
+      const existing = await router.listRouteVersions(ctx, seed.name);
+      // The router stores candidates trimmed and de-duplicated in order; compare in that form.
+      const candidates = [...new Set(seed.candidates.map((c) => c.trim()).filter(Boolean))];
+      let match = existing.find(
+        (v) =>
+          stableJson(v.rule.candidates) === stableJson(candidates) &&
+          v.rule.maxInputUsdPerMillion === seed.maxInputUsdPerMillion &&
+          v.rule.maxOutputUsdPerMillion === seed.maxOutputUsdPerMillion &&
+          v.rule.requireTools === seed.requireTools &&
+          v.rule.requireJsonSchema === seed.requireJsonSchema
+      );
+      if (!match) {
+        match = await router.registerRouteVersion(ctx, {
+          name: seed.name,
+          candidates: seed.candidates,
+          ...(seed.maxInputUsdPerMillion !== undefined ? { maxInputUsdPerMillion: seed.maxInputUsdPerMillion } : {}),
+          ...(seed.maxOutputUsdPerMillion !== undefined ? { maxOutputUsdPerMillion: seed.maxOutputUsdPerMillion } : {}),
+          ...(seed.requireTools !== undefined ? { requireTools: seed.requireTools } : {}),
+          ...(seed.requireJsonSchema !== undefined ? { requireJsonSchema: seed.requireJsonSchema } : {}),
+        });
+        versionedModelRoutesRegistered++;
+      }
+      if (seed.activate !== false) {
+        const active = await router.getActiveRouteVersion(ctx, seed.name);
+        if (!active) {
+          await router.setActiveRouteVersion(ctx, { routeVersionId: match.id });
+          versionedModelRoutesActivated++;
+        }
+      }
+    }
+  }
+
+  if (seeds.budgetScopes.length > 0) {
+    const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+    if (!budget) {
+      throw new Error(`Declarative domain.seeds.budgetScopes requires a "${BUDGET_PORT}" provider.`);
+    }
+    for (const seed of seeds.budgetScopes) {
+      const existing = await budget.getScopeBudget(ctx, seed.scopeId);
+      if (existing !== undefined) continue;
+      await budget.setScopeBudget(ctx, seed.scopeId, {
+        ...(seed.maxSteps !== undefined ? { maxSteps: seed.maxSteps } : {}),
+        ...(seed.maxActions !== undefined ? { maxActions: seed.maxActions } : {}),
+        ...(seed.maxCostUsd !== undefined ? { maxCostUsd: seed.maxCostUsd } : {}),
+        ...(seed.maxTokens !== undefined ? { maxTokens: seed.maxTokens } : {}),
+      });
+      budgetScopesCreated++;
+    }
+  }
+
+  if (seeds.standingSeals.length > 0 || seeds.grants.length > 0) {
+    const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+    if (!grants) {
+      throw new Error(`Declarative domain.seeds.standingSeals/grants requires a "${GRANTS_PORT}" provider.`);
+    }
+
+    if (seeds.standingSeals.length > 0) {
+      const listedIds =
+        !grants.getStandingSeal && grants.listStandingSeals
+          ? new Set((await grants.listStandingSeals(ctx)).map((s) => s.id))
+          : undefined;
+      for (const seed of seeds.standingSeals) {
+        if ((seed.effects as readonly string[] | undefined)?.includes('commit')) {
+          throw Object.assign(
+            new Error(`Standing seal "${seed.id}" cannot cover "commit".`),
+            { code: CODE_STANDING_SEAL_COMMIT_FORBIDDEN }
+          );
+        }
+        const existingSeal = grants.getStandingSeal
+          ? await grants.getStandingSeal(ctx, seed.id)
+          : listedIds?.has(seed.id)
+            ? { id: seed.id }
+            : undefined;
+        if (existingSeal !== undefined) continue;
+        await grants.issueStandingSeal(ctx, {
+          id: seed.id,
+          workKind: seed.workKind,
+          ...(seed.policyVersion !== undefined ? { policyVersion: seed.policyVersion } : {}),
+          tools: seed.tools,
+          ...(seed.effects !== undefined ? { effects: seed.effects } : {}),
+        });
+        listedIds?.add(seed.id);
+        standingSealsIssued++;
+      }
+    }
+
+    for (const seed of seeds.grants) {
+      // Defense in depth for seeds not read through the loader: commit grants come only from approvals.
+      if ((seed.effects as readonly string[] | undefined)?.includes('commit')) {
+        throw new Error(`Grant seed "${seed.id}" cannot cover "commit"; commit grants are issued only by approvals.`);
+      }
+      const existing = await grants.getGrant(ctx, seed.id);
+      if (existing !== undefined) continue;
+      await grants.issueGrant(ctx, {
+        id: seed.id,
+        ...(seed.policyVersion !== undefined ? { policyVersion: seed.policyVersion } : {}),
+        ...(seed.actorId !== undefined ? { actorId: seed.actorId } : {}),
+        ...(seed.goalId !== undefined ? { goalId: seed.goalId } : {}),
+        ...(seed.goalRevision !== undefined ? { goalRevision: seed.goalRevision } : {}),
+        ...(seed.paramsHash !== undefined ? { paramsHash: seed.paramsHash } : {}),
+        ...(seed.opKey !== undefined ? { opKey: seed.opKey } : {}),
+        ...(seed.taskId !== undefined ? { taskId: seed.taskId } : {}),
+        tools: seed.tools,
+        ...(seed.effects !== undefined ? { effects: seed.effects } : {}),
+        ...(seed.maxUses !== undefined ? { maxUses: seed.maxUses } : {}),
+        ...(seed.expiresAtMs !== undefined ? { expiresAtMs: seed.expiresAtMs } : {}),
+      });
+      grantsIssued++;
+    }
+  }
+
+  if (seeds.actorScopes.length > 0) {
+    const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
+    if (!scopes) {
+      throw new Error(`Declarative domain.seeds.actorScopes requires a "${SCOPES_PORT}" provider.`);
+    }
+    for (const seed of seeds.actorScopes) {
+      const actorScopes = await scopes.listActorScopes(ctx, seed.actorId);
+      if (actorScopes.some((s) => s.id === seed.id)) continue;
+      await scopes.grantScope(ctx, {
+        id: seed.id,
+        tenantId: ctx.tenantId,
+        actorId: seed.actorId,
+        ...(seed.allowedProducers !== undefined ? { allowedProducers: seed.allowedProducers } : {}),
+      });
+      actorScopesGranted++;
+    }
+  }
+
   return {
     agentDefsRegistered,
     agentDefsActivated,
     defectDefinitionsRegistered,
     policyRulesAdded,
+    versionedSkillsRegistered,
+    versionedSkillsActivated,
+    versionedRuleTablesRegistered,
+    versionedRuleTablesActivated,
+    versionedModelRoutesRegistered,
+    versionedModelRoutesActivated,
+    budgetScopesCreated,
+    standingSealsIssued,
+    grantsIssued,
+    actorScopesGranted,
   };
 }
