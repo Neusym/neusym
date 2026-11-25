@@ -5,6 +5,10 @@
   "hasContractSuite": true,
   "description": "Eval cases captured from recorded runs, replayed in shadow mode against recorded tool results, scored against expectations with pass^k, and compared with each case's recorded baseline.",
   "capabilities": [],
+  "hostMembers": [
+    "configureSuite",
+    "createTrialCase"
+  ],
   "events": [
     {
       "type": "eval.completed",

@@ -15,6 +15,8 @@ export const EVALS_PORT = 'evals@1' as const;
 
 export const CODE_EVAL_SUITE_IS_TRIAL = 'EVAL_SUITE_IS_TRIAL' as const;
 export const CODE_EVAL_SUITE_NOT_TRIAL = 'EVAL_SUITE_NOT_TRIAL' as const;
+export const CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE = 'EVAL_SUITE_HELD_OUT_IMMUTABLE' as const;
+export const CODE_EVAL_SUITE_LOCKED = 'EVAL_SUITE_LOCKED' as const;
 export const CODE_EVAL_TRIAL_BUDGET_REQUIRED = 'EVAL_TRIAL_BUDGET_REQUIRED' as const;
 export const CODE_EVAL_TRIAL_NOT_CAPTURABLE = 'EVAL_TRIAL_NOT_CAPTURABLE' as const;
 export const CODE_EVAL_TRIAL_NOT_STARTED = 'EVAL_TRIAL_NOT_STARTED' as const;
@@ -26,11 +28,18 @@ export const CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE = 'EVAL_TRIAL_EVIDENCE_UNAVAIL
 export type EvalSuiteKind = 'replay' | 'trial';
 export type EvalRunState = 'running' | 'completed' | 'cancelled';
 export type TrialArm = 'candidate' | 'baseline';
+export type EvalTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+
+export interface EvalTargetRef {
+  readonly kind: EvalTargetKind;
+  readonly id: string;
+}
 
 export const EVALS_CONTRACT: PortContract = {
   port: EVALS_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -53,6 +62,8 @@ export interface EvalCompletedPayload {
   readonly fixed: number;
   readonly heldOut?: boolean;
   readonly agentDefId?: string;
+  /** Non-agent target evaluated by this run (e.g. a candidate `skill`, `rule_table`, or `model_route` version). */
+  readonly target?: EvalTargetRef;
   readonly manifestIds?: readonly string[];
   readonly deterministicPassRate?: number;
   readonly scoredPassRate?: number;
@@ -60,8 +71,12 @@ export interface EvalCompletedPayload {
   readonly costRegressed?: boolean;
   /** Attempts whose answer got no judge verdict (see `EvalRunReport.unscoredAttempts`); absent when 0. */
   readonly unscoredAttempts?: number;
-  /** True for asynchronous live sandbox trial runs (skipped by replay release gates). */
+  /** True for asynchronous live sandbox trial runs. */
   readonly trial?: boolean;
+  /** Candidate minus baseline mean duration in ms for paired trial runs. */
+  readonly durationDeltaMs?: number;
+  /** Candidate / baseline mean duration ratio for paired trial runs (when baseline > 0). */
+  readonly durationRatio?: number;
 }
 
 export type EvalScorerKind = 'exact' | 'token-overlap' | 'rule' | 'model-judge';
@@ -120,6 +135,8 @@ export interface EvalCostPreview {
 export interface ConfigureSuiteInput {
   readonly kind?: EvalSuiteKind;
   readonly heldOut?: boolean;
+  /** Freezes a suite once true: no new cases can be added and the suite cannot be unlocked or modified. */
+  readonly locked?: boolean;
   readonly description?: string;
 }
 
@@ -144,6 +161,8 @@ export interface TrialCase {
   readonly name: string;
   readonly input: TrialCaseInput;
   readonly check: TrialCheck;
+  /** Optional production run id this trial case was curated from (excluded from proposal drafting). */
+  readonly sourceRunId?: string;
   readonly createdAt: string;
   readonly createdBy?: string;
 }
@@ -152,6 +171,8 @@ export interface CreateTrialCaseInput {
   readonly name: string;
   readonly input: TrialCaseInput;
   readonly check: TrialCheck;
+  /** Optional production run id this trial case was curated from (excluded from proposal drafting). */
+  readonly sourceRunId?: string;
 }
 
 export interface StartTrialRunOptions {
@@ -159,6 +180,8 @@ export interface StartTrialRunOptions {
   readonly repeats?: number;
   /** Candidate agent definition id pinned on trial tasks. */
   readonly agentDefId?: string;
+  /** Optional non-agent target evaluated by this trial run (`skill`, `rule_table`, or `model_route`). */
+  readonly target?: EvalTargetRef;
   /** Optional baseline agent definition id run interleaved case-by-case under the same budget cap. */
   readonly pairWith?: string;
   /** Mandatory budget scope limits for `eval:<evalRunId>` (`maxCostUsd` is required). */
@@ -366,6 +389,8 @@ export interface EvalRunReport {
   baselineAgentDefId?: string;
   /** Candidate minus baseline mean duration in ms across paired trial runs. */
   durationDeltaMs?: number;
+  /** Candidate / baseline mean duration ratio across paired trial runs (when baseline > 0). */
+  durationRatio?: number;
   baselinePassRate?: number;
   baselinePassAllRate?: number;
   cases: EvalCaseResult[];
@@ -377,6 +402,8 @@ export interface EvalRunReport {
   regressed: number;
   heldOut?: boolean;
   agentDefId?: string;
+  /** Non-agent target evaluated by this run (`skill`, `rule_table`, or `model_route`). */
+  target?: EvalTargetRef;
   manifestIds?: readonly string[];
   deterministicPassRate?: number;
   scoredPassRate?: number;
@@ -400,6 +427,7 @@ export interface EvalSuiteSummary {
   cases: number;
   baselinePassed: number;
   heldOut?: boolean;
+  locked?: boolean;
   description?: string;
   lastRun?: { id: string; passRate: number; passAllRate: number; regressed: number; fixed: number; finishedAt: string };
 }
@@ -409,6 +437,8 @@ export interface RunSuiteOptions {
   repeats?: number;
   /** Pin replayed tasks to a specific registered agent definition version (e.g. candidate rollout). */
   agentDefId?: string;
+  /** Evaluate a candidate `skill`, `rule_table`, or `model_route` version under shadow override. */
+  target?: EvalTargetRef;
   /** Ratio threshold for surfacing a more expensive candidate setup (defaults to kit config). */
   costIncreaseThresholdRatio?: number;
   /** Optional total USD cap across model-judge calls during this suite run. */
