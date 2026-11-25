@@ -1,6 +1,62 @@
-# `@nsym/kit-cli-executor`
+# @nsym/kit-cli-executor
 
-Executor kit providing `executor@1` for running command-line agents inside persistent `runner@1` sessions via a bound `cli-harness@1` driver.
+Executor kit providing `executor@1` for running external command-line agents inside persistent `runner@1` sessions via a bound `cli-harness@1` driver with watchdog enforcement and tree-delta evidence capture.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `cli-executor` |
+| **Package** | `@nsym/kit-cli-executor@0.1.0` |
+| **Section** | `runtime` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `draft` |
+| **Provides Ports** | `executor@1` |
+| **Requires Ports** | `cli-harness@1`, `runner@1`, `tasks@1`, `artifacts@1` |
+| **Optional Ports** | `budget@1`, `secrets@1` |
+| **Required Capabilities** | `runner@1`: `sessions` |
+
+## Extension Points
+
+- **Runs:** `context.build`, `harness.step`
+
+## Events
+
+- **Publishes:** `model.called`
+- **Listens:** —
+
+## Owned State & Collections
+
+- **Owns:** `agent_def`, `run_manifest`
+
+| Collection | Indexes |
+|---|---|
+| `agent_defs` | `by_name` (`name`), `by_kind` (`kind`) |
+| `run_manifests` | `by_run` (`runId`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `adapter` | `string` | `"default"` | No | Adapter name passed to the bound cli-harness@1 driver. *(minLength: 1)* |
+| `image` | `string` | — | No | Container image pinned for sessions opened by this executor (defaults to runner default when omitted). *(minLength: 1)* |
+| `timeoutMs` | `integer` | `900000` | No | Maximum duration in milliseconds for one CLI agent run. *(min: 1)* |
+| `watchdogIntervalMs` | `integer` | `5000` | No | How often in milliseconds a running CLI agent is checked against kill switch, budget limits, and run claim epoch. *(min: 10)* |
+| `sessionTtlMs` | `integer` | `3600000` | No | Session time-to-live in milliseconds passed to runner.openSession. *(min: 1000)* |
+| `defaultSession` | `object` | — | No | Fallback session source when a task does not specify procedureInput.session. |
+| `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether usage observations charge the local budget kit ('local') or delegate billing to an external proxy ('external-proxy'). |
+| `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
+| `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
+| `maxTokenRequeues` | `integer` | `10` | No | Consecutive TOKENS_RESERVED step refusals allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+
+## Workspace Wiring
+
+```yaml
+level: draft
+kits:
+  - "@nsym/kit-cli-executor@0.1.0"
+```
 
 ## Crash and Takeover Semantics (v1)
 
