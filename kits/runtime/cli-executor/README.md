@@ -23,7 +23,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 
 ## Events
 
-- **Publishes:** `model.called`
+- **Publishes:** `agent.tool_called`, `model.called`
 - **Listens:** —
 
 ## Owned State & Collections

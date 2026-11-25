@@ -30,6 +30,7 @@ import {
   type CliHarnessRunResult,
 } from '@nsym/contract-cli-harness';
 import {
+  EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
   EXECUTOR_CONTRACT,
   EXECUTOR_EVENTS,
@@ -40,6 +41,7 @@ import {
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
   type ActivateAgentDefInput,
+  type AgentToolCalledPayload,
   type ActiveAgentDefPointer,
   type AgentDefRecord,
   type ContextBuildInput,
@@ -624,6 +626,15 @@ export const cliExecutorKit: KitDefinition = {
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
       const runner = handles.requirePort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
       const cliHarness = handles.requirePort<KitEnginePort<CliHarnessEngine>>(CLI_HARNESS_PORT);
+      // A runner cuts every command at its own maxTimeoutMs: plan the run within it, and say so,
+      // instead of letting a longer configured timeoutMs end in an unexplained kill.
+      const runnerMaxTimeoutMs = (await runner.limits?.(ctx))?.maxTimeoutMs;
+      const runTimeoutMs =
+        runnerMaxTimeoutMs !== undefined && runnerMaxTimeoutMs < timeoutMs ? runnerMaxTimeoutMs : timeoutMs;
+      const cappedNote =
+        runTimeoutMs < timeoutMs
+          ? ` (the runner caps a command at ${runTimeoutMs}ms; cli-executor timeoutMs is ${timeoutMs}ms: raise the runner's maxTimeoutMs to allow longer runs)`
+          : '';
       const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
       const budget = handles.getPort<BudgetPort>(BUDGET_PORT);
       const blackboard = handles.getPort<BlackboardPort>(BLACKBOARD_PORT);
@@ -1107,6 +1118,22 @@ export const cliExecutorKit: KitDefinition = {
                   : {}),
               });
             });
+            // Diagnostics counts tool calls from events: the agent's own tools never pass tools@1.
+            const toolPayload: AgentToolCalledPayload = {
+              taskId: task.id,
+              runId: run.id,
+              ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+              ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+              adapter,
+              toolName: ev.toolName,
+              status: ev.exitCode === undefined || ev.exitCode === 0 ? 'ok' : 'error',
+              ...(ev.exitCode !== undefined ? { exitCode: ev.exitCode } : {}),
+              ...(ev.durationMs !== undefined ? { durationMs: ev.durationMs } : {}),
+              step,
+            };
+            await handles.storeFor(ctx).commit({
+              events: [{ type: EVENT_AGENT_TOOL_CALLED, source: CLI_EXECUTOR_KIT.id, traceId: ctx.traceId, payload: toolPayload }],
+            });
             return;
           }
           if (ev.kind === 'error') {
@@ -1182,7 +1209,7 @@ export const cliExecutorKit: KitDefinition = {
                 instructions,
                 instructionsSha256,
                 ...(pinnedAgentDef?.model !== undefined ? { model: pinnedAgentDef.model } : {}),
-                timeoutMs,
+                timeoutMs: runTimeoutMs,
                 ...(maxRawStreamBytes > 0 ? { maxOutputBytes: maxRawStreamBytes } : {}),
                 signal: abortController.signal,
                 onEvent: handleEvent,
@@ -1372,7 +1399,7 @@ export const cliExecutorKit: KitDefinition = {
         if (runResult.status === 'timed_out') {
           return tasks.transitionTask(ctx, task.id, 'failed', {
             haltCode: CODE_CLI_HARNESS_TIMEOUT,
-            haltReason: `CLI harness adapter "${runResult.adapter}" timed out after ${timeoutMs}ms.${archiveNote}`,
+            haltReason: `CLI harness adapter "${runResult.adapter}" timed out after ${runTimeoutMs}ms${cappedNote}.${archiveNote}`,
           });
         }
 

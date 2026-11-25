@@ -839,6 +839,84 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
     }
   });
 
+  it("publishes agent.tool_called for each of the CLI agent's own tool calls, so diagnostics can count them", async () => {
+    const ws = createTempWorkspace();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: {
+            events: [
+              { kind: 'tool_call', seq: 1, toolName: 'Edit', exitCode: 0, durationMs: 12 },
+              { kind: 'tool_call', seq: 2, toolName: 'Bash', exitCode: 1, durationMs: 40 },
+            ],
+            result: { status: 'ok', output: 'done', exitCode: 0 },
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, { prompt: 'Edit then test' });
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+      const calls = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'agent.tool_called');
+      assert.deepEqual(
+        calls.map((e) => {
+          const p = e.payload as { toolName: string; status: string; exitCode?: number; adapter: string; taskId?: string };
+          return [p.adapter, p.toolName, p.status, p.exitCode, p.taskId];
+        }),
+        [
+          ['default', 'Edit', 'ok', 0, task.id],
+          ['default', 'Bash', 'error', 1, task.id],
+        ]
+      );
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it("plans a run within the runner's maxTimeoutMs and names the cap when the run hits it", async () => {
+    const ws = createTempWorkspace();
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: {
+          config: { testOnly: true, maxTimeoutMs: 1_000, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } },
+        },
+      },
+      runtimeOverrides: {
+        'cli-harness': { defaultRun: { delayMs: 3_000, result: { status: 'ok', output: 'too late', exitCode: 0 } } },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      // timeoutMs stays at its 900000 default: the runner's 1000 ms cap is what applies.
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const started = Date.now();
+      const done = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'slow' })).id);
+      assert.ok(Date.now() - started < 2_900, 'the run ended at the cap, not at the configured 15 minutes');
+      assert.equal(done.status, 'failed');
+      assert.match(String(done.haltReason), /timed out after 1000ms \(the runner caps a command at 1000ms; cli-executor timeoutMs is 900000ms/);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it("a failed CLI run keeps the CLI's own (bounded) explanation in the task's halt reason", async () => {
     const ws = createTempWorkspace();
     const h = await createBaseplateHarness({

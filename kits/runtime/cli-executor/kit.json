@@ -64,6 +64,7 @@
   "contributes": [],
   "events": {
     "publishes": [
+      "agent.tool_called",
       "model.called"
     ],
     "listens": []
