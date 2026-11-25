@@ -1,0 +1,70 @@
+# @nsym/kit-evals
+
+Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls, Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `evals` |
+| **Package** | `@nsym/kit-evals@0.1.0` |
+| **Section** | `assurance` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | `evals@1` |
+| **Requires Ports** | `tasks@1` |
+| **Optional Ports** | `secrets@1`, `diagnostics@1`, `model@1`, `budget@1`, `artifacts@1`, `scheduler@1`, `skills@1`, `rules@1`, `model-router@1` |
+
+## Extension Points
+
+- **Runs:** `context.build`
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `action.execute` | `intercept` | `record-calls` | `gate` | Yes |
+| `action.execute` | `intercept` | `replay-recorded` | `gate` | Yes |
+
+## Events
+
+- **Publishes:** `eval.completed`
+- **Listens:** `feedback.recorded`, `task.changed`, `signal.resolved`
+- **Delivery Policy:** `onFailure: "dead-letter"`
+
+## Owned State & Collections
+
+- **Owns:** `eval_suite`, `eval_case`, `eval_trial_case`, `eval_run`, `eval_binding`, `eval_recording`
+
+| Collection | Indexes |
+|---|---|
+| `eval_suites` | `by_kind` (`kind`) |
+| `eval_cases` | `by_suite` (`suite`) |
+| `eval_trial_cases` | `by_suite` (`suite`) |
+| `eval_runs` | `by_suite` (`suite`) |
+| `eval_bindings` | `by_eval_run` (`evalRunId`) |
+| `eval_recordings` | `by_kind` (`kind`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `autoCaptureSuite` | `string` | `""` | No | — |
+| `maxRepeats` | `integer` | `10` | No | *(min: 1)* |
+| `liveReadsOnMiss` | `boolean` | `false` | No | — |
+| `recordLiveCalls` | `boolean` | `true` | No | Record what each live tool execution returned (redacted), so the run can be captured as a case. Only for runs whose capture is content. |
+| `recordingRetentionDays` | `integer` | `30` | No | Default age in days past which pruneRecordings deletes a live run's tool recording (captured cases keep their own copy). *(min: 0)* |
+| `judgeCooldownMs` | `integer` | `0` | No | Minimum interval per case between repeated model-judge evaluations. *(min: 0)* |
+| `maxJudgeCallsPerRun` | `integer` | `100` | No | Maximum number of model-judge calls permitted in a single eval suite run. *(min: 0)* |
+| `judgeEstimatedCostPerCallUsd` | `number` | `0.002` | No | Estimated USD cost per model-judge invocation for previewSuiteCost. *(min: 0)* |
+| `costRegressionRatio` | `number` | `1.2` | No | Default candidate/baseline cost or token ratio above which cost increases are flagged. *(min: 1)* |
+| `autoCaptureScorerFeedback` | `boolean` | `false` | No | When false (default), implicit scorer feedback does not feed autoCaptureSuite unless a person or enabled policy backs it. |
+| `trialRole` | `string` | `"eval"` | No | Worker role assigned to live sandbox trial tasks started by startTrialRun (routed to a draft-level evaluation workspace). *(pattern: `^[a-z0-9][a-z0-9._-]{0,63}$`)* |
+| `trialDeadlineMs` | `integer` | `3600000` | No | Default deadline in milliseconds for asynchronous trial runs started by startTrialRun. *(min: 1000)* |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-evals@0.1.0"
+```
