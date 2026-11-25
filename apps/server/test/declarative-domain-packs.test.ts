@@ -3,10 +3,18 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@nsym/contract-executor';
+import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
 import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
+import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
+import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
+import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
+import { computeWorkspaceDigestLock } from '@nsym/loader';
 import {
   createOperatorServer,
   loadWebhookConfigFile,
@@ -192,6 +200,16 @@ Review agreements for material risk.
           agentDefsActivated: 0,
           defectDefinitionsRegistered: 0,
           policyRulesAdded: 0,
+          versionedSkillsRegistered: 0,
+          versionedSkillsActivated: 0,
+          versionedRuleTablesRegistered: 0,
+          versionedRuleTablesActivated: 0,
+          versionedModelRoutesRegistered: 0,
+          versionedModelRoutesActivated: 0,
+          budgetScopesCreated: 0,
+          standingSealsIssued: 0,
+          grantsIssued: 0,
+          actorScopesGranted: 0,
         });
 
         // Provisioning a brand-new tenant on demand applies all seeds once
@@ -201,6 +219,16 @@ Review agreements for material risk.
           agentDefsActivated: 1,
           defectDefinitionsRegistered: 1,
           policyRulesAdded: hasPolicyEngine ? 1 : 0,
+          versionedSkillsRegistered: 0,
+          versionedSkillsActivated: 0,
+          versionedRuleTablesRegistered: 0,
+          versionedRuleTablesActivated: 0,
+          versionedModelRoutesRegistered: 0,
+          versionedModelRoutesActivated: 0,
+          budgetScopesCreated: 0,
+          standingSealsIssued: 0,
+          grantsIssued: 0,
+          actorScopesGranted: 0,
         });
       } finally {
         await serverWs.close();
@@ -315,6 +343,246 @@ kitConfigs:
       } finally {
         await srv.close();
         await ws.close();
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('seeds versioned skills/rules/routes, budget scopes, standing seals, grants, and actor scopes idempotently and refuses commit seals', async () => {
+    const hasModelRouter = existsSync(join(repoRoot, 'kits/model/model-router/src'));
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-f61-seeds-'));
+    try {
+      // 1. Standing seal with commit effect fails closed during loader validation.
+      const badWsDir = join(tmp, 'bad-seal-ws');
+      mkdirSync(badWsDir, { recursive: true });
+      writeFileSync(
+        join(badWsDir, 'workspace.yaml'),
+        `level: execute
+profile: test
+kits:
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-action-gate@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+grants:
+  systemStore:
+    - tenancy
+domain:
+  seeds:
+    standingSeals:
+      - id: seal-bad
+        workKind: ops
+        tools: [ops.commit]
+        effects: [commit]
+`,
+        'utf8'
+      );
+      await assert.rejects(
+        () => openServerWorkspace(badWsDir, { fallbackRoot: repoRoot, seedTenants: ['t1'] }),
+        /STANDING_SEAL_COMMIT_FORBIDDEN|cannot cover "commit"/
+      );
+
+      // 1b. A configured commit grant would be a standing commit authorization: refused the same way.
+      writeFileSync(
+        join(badWsDir, 'workspace.yaml'),
+        `level: execute
+profile: test
+kits:
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-action-gate@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+grants:
+  systemStore:
+    - tenancy
+domain:
+  seeds:
+    grants:
+      - id: grant-commit
+        tools: ['*']
+        effects: [commit]
+`,
+        'utf8'
+      );
+      await assert.rejects(
+        () => openServerWorkspace(badWsDir, { fallbackRoot: repoRoot, seedTenants: ['t1'] }),
+        /grant "grant-commit" cannot cover "commit"/
+      );
+
+      // 2. Full idempotent F6.1 seed workspace with external seed files pinned by computeWorkspaceDigestLock.
+      const wsDir = join(tmp, 'seeded-ws');
+      mkdirSync(join(wsDir, 'seeds'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'seeds', 'playbook.md'),
+        `---
+name: triage-playbook
+workKind: triage
+title: Triage Playbook v1
+triggers:
+  - triage
+  - " triage "
+---
+Check severity before routing.
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'seeds', 'rules.yaml'),
+        `versionedRuleTables:
+  - name: triage-controls
+    domain: ops
+    rules:
+      - id: r-esc
+        point: action.authorize
+        decision: require_approval
+        code: TRIAGE_ESC
+        reason: Escalate priority 1 items.
+        when:
+          toolName: ops.escalate
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'seeds', 'budgets.yaml'),
+        `budgetScopes:
+  - scopeId: scope-ops
+    maxCostUsd: 25
+    maxTokens: 50000
+    maxSteps: 20
+`,
+        'utf8'
+      );
+
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: execute
+profile: test
+kits:
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-secrets@0.1.0"
+  - "@nsym/kit-injection-guard@0.1.0"
+  - "@nsym/kit-budget@0.1.0"
+  - "@nsym/kit-tasks@0.1.0"
+  - "@nsym/kit-intake@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@nsym/kit-harness@0.1.0"
+  - "@nsym/kit-skills@0.1.0"
+  - "@nsym/kit-rules@0.1.0"
+${hasModelRouter ? '  - "@nsym/kit-model-router@0.1.0"\n' : ''}  - "@nsym/kit-action-gate@0.1.0"
+  - "@nsym/kit-operation-journal@0.1.0"
+  - "@nsym/kit-audit-ledger@0.1.0"
+  - "@nsym/kit-goals@0.1.0"
+  - "@nsym/kit-artifacts@0.1.0"
+  - "@nsym/kit-validators@0.1.0"
+  - "@nsym/kit-completion-gate@0.1.0"
+grants:
+  systemStore:
+    - tenancy
+domain:
+  seeds:
+    versionedSkillFiles:
+      - ./seeds/playbook.md
+    versionedRuleTableFiles:
+      - ./seeds/rules.yaml
+    budgetScopeFiles:
+      - ./seeds/budgets.yaml
+${
+  hasModelRouter
+    ? `    versionedModelRoutes:
+      - name: default
+        candidates:
+          - openai/gpt-4o-mini
+          - openai/gpt-4o-mini
+`
+    : ''
+}    standingSeals:
+      - id: seal-ops-exec
+        workKind: triage-ops
+        tools:
+          - ops.update
+        effects:
+          - execute
+    grants:
+      - id: grant-ops-1
+        tools:
+          - ops.notify
+        effects:
+          - execute
+        maxUses: 10
+    actorScopes:
+      - id: scope-hook-1
+        actorId: hook-actor
+        allowedProducers:
+          - ops-webhook
+`,
+        'utf8'
+      );
+
+      const lock = computeWorkspaceDigestLock({
+        workspaceDir: wsDir,
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        fallbackDirs: [repoRoot],
+      });
+      assert.ok(lock.domainFiles?.['seeds/playbook.md'], 'nsym lock must pin versionedSkillFiles');
+      assert.ok(lock.domainFiles?.['seeds/rules.yaml'], 'nsym lock must pin versionedRuleTableFiles');
+      assert.ok(lock.domainFiles?.['seeds/budgets.yaml'], 'nsym lock must pin budgetScopeFiles');
+
+      const booted = await openServerWorkspace(wsDir, {
+        fallbackRoot: repoRoot,
+        seedTenants: ['tenant-seed'],
+      });
+      try {
+        const ctx = booted.kernel.createContext({ tenantId: 'tenant-seed', actorId: 'admin-1' });
+        const skills = booted.kernel.requirePort<SkillsPort>(SKILLS_PORT);
+        const rules = booted.kernel.requirePort<RulesPort>(RULES_PORT);
+        const budget = booted.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+        const grants = booted.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+        const scopes = booted.kernel.requirePort<ScopesPort>(SCOPES_PORT);
+
+        assert.equal((await skills.getActiveSkill(ctx, 'triage-playbook'))?.version, 1);
+        assert.equal((await rules.getActiveRuleTable(ctx, 'triage-controls'))?.version, 1);
+        assert.equal((await budget.getScopeBudget(ctx, 'scope-ops'))?.limits.maxCostUsd, 25);
+        assert.equal((await grants.getStandingSeal!(ctx, 'seal-ops-exec'))?.active, true);
+        assert.equal((await grants.getGrant(ctx, 'grant-ops-1'))?.status, 'active');
+        assert.equal((await scopes.listActorScopes(ctx, 'hook-actor'))[0]?.revoked, false);
+
+        if (hasModelRouter) {
+          const router = booted.kernel.requirePort<ModelRouterPort>(MODEL_ROUTER_PORT);
+          assert.equal((await router.getActiveRouteVersion!(ctx, 'default'))?.version, 1);
+        }
+
+        // Mutate live state: promote skill@v2, spend budget, revoke standing seal & actor scope.
+        const v2 = await skills.registerSkill(ctx, {
+          name: 'triage-playbook',
+          workKind: 'triage',
+          title: 'Triage Playbook v2',
+          instructions: 'Updated instructions v2.',
+        });
+        await skills.setActiveSkill(ctx, { skillVersionId: v2.id, releaseId: 'rel-v2' });
+        await budget.recordModelUsage(ctx, 'scope-ops', { inputTokens: 100, outputTokens: 50, costUsd: 0.5 }, 'u-1');
+        await grants.revokeStandingSeal(ctx, 'seal-ops-exec');
+        await scopes.revokeScope(ctx, 'scope-hook-1');
+
+        // Re-applying seeds must NOT overwrite promoted v2, reset budget usage, or un-revoke seal/scope!
+        const reapplied = await booted.applyDomainSeeds('tenant-seed');
+        // Unchanged seeds (whose duplicate triggers/candidates the kits normalize) never add a version.
+        assert.equal(reapplied.versionedSkillsRegistered, 0);
+        assert.equal(reapplied.versionedSkillsActivated, 0);
+        assert.equal(reapplied.versionedRuleTablesRegistered, 0);
+        assert.equal(reapplied.versionedRuleTablesActivated, 0);
+        assert.equal(reapplied.versionedModelRoutesRegistered, 0);
+        assert.equal(reapplied.versionedModelRoutesActivated, 0);
+        assert.equal((await skills.listSkills(ctx, 'triage-playbook')).length, 2, 'v1 seed + v2 promoted, nothing more');
+        assert.equal(reapplied.budgetScopesCreated, 0);
+        assert.equal(reapplied.standingSealsIssued, 0);
+        assert.equal(reapplied.grantsIssued, 0);
+        assert.equal(reapplied.actorScopesGranted, 0);
+
+        assert.equal((await skills.getActiveSkill(ctx, 'triage-playbook'))?.skillVersionId, v2.id);
+        assert.equal((await budget.getScopeBudget(ctx, 'scope-ops'))?.usedTokens, 150);
+        assert.equal((await grants.getStandingSeal!(ctx, 'seal-ops-exec'))?.active, false);
+        assert.equal((await scopes.listActorScopes(ctx, 'hook-actor'))[0]?.revoked, true);
+      } finally {
+        await booted.close();
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

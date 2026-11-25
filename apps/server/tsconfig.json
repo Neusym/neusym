@@ -48,6 +48,9 @@
       "path": "../../contracts/budget"
     },
     {
+      "path": "../../contracts/delegation"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {
@@ -60,10 +63,19 @@
       "path": "../../contracts/goals"
     },
     {
+      "path": "../../contracts/grants"
+    },
+    {
       "path": "../../contracts/identity"
     },
     {
       "path": "../../contracts/memory"
+    },
+    {
+      "path": "../../contracts/model-router"
+    },
+    {
+      "path": "../../contracts/planner"
     },
     {
       "path": "../../contracts/policy"
@@ -75,10 +87,19 @@
       "path": "../../contracts/releases"
     },
     {
+      "path": "../../contracts/rules"
+    },
+    {
       "path": "../../contracts/scheduler"
     },
     {
+      "path": "../../contracts/scopes"
+    },
+    {
       "path": "../../contracts/secrets"
+    },
+    {
+      "path": "../../contracts/skills"
     },
     {
       "path": "../../contracts/supply-chain"
