@@ -16,7 +16,7 @@
     },
     "./engine.json": "./engine.json"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/engine.json",
