@@ -31,7 +31,7 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 |---|---|
 | `nsym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
 | `nsym lock <dir> [--write]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--write` saves `<dir>/nsym.lock.json`. |
-| `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. Interrupted runs resume via `--resume`. |
+| `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json\|@file>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. `--procedure-input` passes the task's procedure input (inline JSON, or `@path` to a JSON/YAML file). Interrupted runs resume via `--resume`. |
 | `nsym work <dir> [--watch] [--interval ms] [--json]` | Fires due timers (`timers@1`) and processes queued tasks across all tenants until quiet (or continuously with `--watch`). |
 | `nsym status <dir> [--role r]... [--json]` | Reports queue depths (`ready`, `leased`, `dead`) for the default `tasks` queue, configured `allowedRoles` / `allowedCreateRoles`, and any `--role`. |
 | `nsym waiting <dir> [--json]` | Lists everything waiting on a person: pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and failed event deliveries, with copy-paste commands to settle each. |
@@ -64,7 +64,12 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym eval run <dir> <suite> [--repeats k] [--session id] [--json]` | Replays a suite in shadow mode (`pass rate`, `pass^k`, fixed/regressed cases, cost comparison). |
 | `nsym eval list <dir> [suite] [--json]` | Lists suites with their latest run, or cases within one suite. |
 | `nsym eval prune <dir> [--days n] [--json]` | Deletes old live tool recordings while preserving captured suite cases. |
-| `nsym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects), or rejects versioned proposals. |
+| `nsym eval configure <dir> <suite> [--kind replay\|trial] [--held-out] [--lock] [--description t] [--json]` | Sets a suite's kind and its one-way `heldOut` / `locked` flags. |
+| `nsym eval trial-add <dir> --suite s (--file case.json\|yaml \| --name n --prompt p (--expect-status s \| --expect-includes t \| --expect-excludes t)...) [--json]` | Adds a live trial case (at least one expectation is required). |
+| `nsym eval trial-start <dir> <suite> --max-cost usd [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id \| --pair-with-target-kind k --pair-with-target-id id] [--json]` | Starts a metered live trial run, pinning a candidate agent definition or skill/rule-table/model-route version on the trial tasks. |
+| `nsym eval trial-status\|trial-cancel <dir> <evalRunId> [--json]` | Reads or cancels a trial run. |
+| `nsym defects define\|tag\|list <dir> ...` | Manages the defect taxonomy and tags runs with defects. |
+| `nsym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind`, `--target-name`, `--trial-max-cost` for skills, rule tables and model routes), or rejects versioned proposals. |
 | `nsym releases list\|get\|evaluate\|promote\|rollback\|revoke <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases. |
 | `nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] \| --get <id>) [--as actorId] [--json]` | Runs dry-run candidate trajectory simulations without live writes, approvals, or live budget consumption. |
 
@@ -73,6 +78,10 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 |---|---|
 | `nsym memory claims\|verify\|invalidate\|export <dir> ...` | Queries `fact`/`episode`/`preference` claims, verifies or invalidates candidates (`Z14`), or exports the audit Markdown mirror. |
 | `nsym kill-switch status\|on\|off <dir> [--as actorId] [--reason text] [--json]` | Inspects or toggles the tenant emergency kill switch. |
+| `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
+| `nsym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
+| `nsym blackboard leases <dir> [--scope s] [--task id] [--limit n]` | Lists active path leases. |
+| `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file` takes steps with `procedureInput`). |
 | `nsym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
 **Global Options (all commands except `plan` and `lock`):**

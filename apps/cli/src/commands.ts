@@ -1,20 +1,44 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  DEFECT_SEVERITIES,
   DIAGNOSTICS_PORT,
   FEEDBACK_SOURCES,
   REPORT_GROUPINGS,
   RUN_CATEGORIES,
+  RUN_DEFECT_SOURCES,
+  type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
   type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
+  type RunDefectSource,
 } from '@nsym/contract-diagnostics';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
 import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { EVALS_PORT, type EvalExpectation, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
+import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@nsym/contract-budget';
+import {
+  EVALS_PORT,
+  type CreateTrialCaseInput,
+  type EvalExpectation,
+  type EvalTargetRef,
+  type EvalsPort,
+  type PruneRecordingsResult,
+} from '@nsym/contract-evals';
+import {
+  GOALS_PORT,
+  type CreateGoalInput,
+  type GoalKind,
+  type GoalStatus,
+  type GoalsPort,
+} from '@nsym/contract-goals';
+import {
+  GRANTS_PORT,
+  type GrantStatus,
+  type GrantsPort,
+} from '@nsym/contract-grants';
 import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
 import {
   MEMORY_PORT,
@@ -24,6 +48,12 @@ import {
   type MemoryPort,
 } from '@nsym/contract-memory';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
+import {
+  PLANNER_PORT,
+  type CreatePlanInput,
+  type PlanStatus,
+  type PlannerPort,
+} from '@nsym/contract-planner';
 import {
   PROPOSALS_PORT,
   PROPOSAL_STATES,
@@ -35,6 +65,7 @@ import {
   RELEASES_PORT,
   type ReleaseRecord,
   type ReleaseState,
+  type ReleaseTargetKind,
   type ReleasesPort,
 } from '@nsym/contract-releases';
 import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
@@ -43,7 +74,8 @@ import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
-import type { BusDeliveryFailure, PruneEventsResult, RuntimeContext } from '@nsym/sdk';
+import { readConfigFile } from '@nsym/loader';
+import type { ActionEffectKind, BusDeliveryFailure, PruneEventsResult, RuntimeContext } from '@nsym/sdk';
 import {
   renderCases,
   renderDeliveryFailures,
@@ -83,6 +115,10 @@ const SWITCHES = new Set([
   'redeliver',
   'watch',
   'held-out',
+  'lock',
+  'definitions',
+  'seals',
+  'no-evidence',
   'allow-cost-increase',
   'bootstrap',
 ]);
@@ -103,14 +139,37 @@ async function fireDueTimers(session: WorkspaceSession): Promise<FireReport | un
 
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
-  run: { values: ['session', 'resume', 'agent-def', 'role', 'goal'], switches: ['full', 'json'] },
+  run: { values: ['session', 'resume', 'agent-def', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
   runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
-  report: { values: ['by'], switches: ['shadow', 'json'] },
+  report: { values: ['by', 'release'], switches: ['shadow', 'json'] },
   feedback: { values: ['task', 'comment', 'correction', 'label', 'source'], switches: ['json'] },
   'eval:capture': {
     values: ['suite', 'run', 'task', 'name', 'expect-includes', 'expect-excludes', 'expect-status', 'max-steps'],
     switches: ['held-out', 'json'],
   },
+  'eval:configure': { values: ['kind', 'description'], switches: ['held-out', 'lock', 'json'] },
+  'eval:trial-add': {
+    values: ['suite', 'file', 'name', 'prompt', 'expect-status', 'expect-includes', 'expect-excludes', 'source-run'],
+    switches: ['json'],
+  },
+  'eval:trial-start': {
+    values: [
+      'max-cost',
+      'max-tokens',
+      'max-steps',
+      'repeats',
+      'deadline-ms',
+      'agent-def',
+      'target-kind',
+      'target-id',
+      'pair-with',
+      'pair-with-target-kind',
+      'pair-with-target-id',
+    ],
+    switches: ['json'],
+  },
+  'eval:trial-status': { values: [], switches: ['json'] },
+  'eval:trial-cancel': { values: [], switches: ['json'] },
   'eval:run': { values: ['repeats', 'session', 'agent-def'], switches: ['json'] },
   'eval:list': { values: [], switches: ['json'] },
   'eval:prune': { values: ['days'], switches: ['json'] },
@@ -126,9 +185,12 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
   'audit:anchor': { values: [], switches: ['json'] },
   'audit:verify': { values: ['anchor'], switches: ['json'] },
-  'proposals:list': { values: ['agent-def', 'state'], switches: ['json'] },
+  'proposals:list': { values: ['agent-def', 'target-kind', 'target-name', 'state'], switches: ['json'] },
   'proposals:get': { values: [], switches: ['json'] },
-  'proposals:draft': { values: ['max-runs', 'as'], switches: ['json'] },
+  'proposals:draft': {
+    values: ['max-runs', 'as', 'target-kind', 'target-name', 'trial-max-cost'],
+    switches: ['json'],
+  },
   'proposals:reject': { values: ['as', 'reason'], switches: ['json'] },
   'releases:list': { values: ['name', 'state'], switches: ['json'] },
   'releases:get': { values: [], switches: ['json'] },
@@ -136,6 +198,61 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'releases:promote': { values: ['as', 'eval-run'], switches: ['allow-cost-increase', 'bootstrap', 'json'] },
   'releases:rollback': { values: ['as', 'name', 'to', 'reason'], switches: ['json'] },
   'releases:revoke': { values: ['as', 'reason'], switches: ['json'] },
+  'defects:define': {
+    values: ['title', 'severity', 'remediation-target', 'description', 'as'],
+    switches: ['json'],
+  },
+  'defects:tag': {
+    values: ['source', 'summary', 'evidence', 'dedupe-key', 'as'],
+    switches: ['json'],
+  },
+  'defects:list': {
+    values: ['run', 'defect', 'limit'],
+    switches: ['definitions', 'json'],
+  },
+  'grants:list': { values: ['goal', 'status'], switches: ['seals', 'json'] },
+  'grants:issue': {
+    values: [
+      'tool',
+      'effect',
+      'id',
+      'actor',
+      'goal',
+      'goal-revision',
+      'task',
+      'op-key',
+      'params-hash',
+      'max-uses',
+      'policy-version',
+      'as',
+    ],
+    switches: ['json'],
+  },
+  'grants:revoke': { values: ['as', 'reason'], switches: ['json'] },
+  'grants:seal': {
+    values: ['work-kind', 'tool', 'effect', 'id', 'policy-version', 'as'],
+    switches: ['json'],
+  },
+  'grants:unseal': { values: ['as'], switches: ['json'] },
+  'budget:status': { values: ['scope'], switches: ['json'] },
+  'budget:set': {
+    values: ['scope', 'max-cost', 'max-tokens', 'max-steps', 'max-actions', 'as'],
+    switches: ['json'],
+  },
+  'blackboard:leases': { values: ['scope', 'task', 'limit'], switches: ['json'] },
+  'goals:create': {
+    values: ['title', 'id', 'kind', 'description', 'file', 'as'],
+    switches: ['no-evidence', 'json'],
+  },
+  'goals:list': { values: ['status', 'limit'], switches: ['json'] },
+  'goals:get': { values: [], switches: ['json'] },
+  'plans:create': {
+    values: ['file', 'goal', 'check-interval-ms', 'check-prompt', 'as'],
+    switches: ['json'],
+  },
+  'plans:list': { values: ['status', 'goal'], switches: ['json'] },
+  'plans:get': { values: [], switches: ['json'] },
+  'plans:status': { values: ['as'], switches: ['json'] },
   'memory:claims': { values: ['query', 'kind', 'status', 'source', 'limit', 'as'], switches: ['json'] },
   'memory:verify': { values: ['as'], switches: ['json'] },
   'memory:invalidate': { values: ['as', 'reason'], switches: ['json'] },
@@ -220,11 +337,34 @@ function json(value: unknown): CommandResult {
  * Creates the task: through intake when the workspace has it (admission guards run), else directly.
  * Takes the run's context, so admission and run share one trace.
  */
+function parseProcedureInputArg(raw: string | undefined): Readonly<Record<string, unknown>> | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  const parsed: unknown = trimmed.startsWith('@')
+    ? readConfigFile(resolve(trimmed.slice(1)))
+    : (() => {
+        try {
+          return JSON.parse(trimmed);
+        } catch {
+          throw new Error('--procedure-input must be a valid JSON object or @<path.json|yaml>.');
+        }
+      })();
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('--procedure-input must evaluate to a plain object.');
+  }
+  return parsed as Readonly<Record<string, unknown>>;
+}
+
 async function createTask(
   session: WorkspaceSession,
   ctx: RuntimeContext,
   prompt: string,
-  opts: { readonly goalId?: string; readonly workerRole?: string; readonly agentDefId?: string } = {}
+  opts: {
+    readonly goalId?: string;
+    readonly workerRole?: string;
+    readonly agentDefId?: string;
+    readonly procedureInput?: Readonly<Record<string, unknown>>;
+  } = {}
 ): Promise<TaskRecord> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const intake = session.port<IntakePort>(INTAKE_PORT);
@@ -232,6 +372,7 @@ async function createTask(
     ...(opts.goalId !== undefined ? { goalId: opts.goalId } : {}),
     ...(opts.workerRole !== undefined ? { workerRole: opts.workerRole } : {}),
     ...(opts.agentDefId !== undefined ? { agentDefId: opts.agentDefId } : {}),
+    ...(opts.procedureInput !== undefined ? { procedureInput: opts.procedureInput } : {}),
   };
   if (!intake) return tasks.createTask(ctx, { prompt, ...routing });
   let token = session.cliProducerToken;
@@ -255,7 +396,7 @@ async function createTask(
   return task;
 }
 
-/** `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--full] [--json]` */
+/** `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
 async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const resume = one(args, 'resume');
@@ -273,6 +414,10 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
   if (goalId !== undefined && goalId.trim().length === 0) {
     throw new Error('--goal must be a non-empty string.');
   }
+  const procedureInput = parseProcedureInputArg(one(args, 'procedure-input'));
+  if (resume !== undefined && procedureInput !== undefined) {
+    throw new Error('--procedure-input cannot be combined with --resume.');
+  }
 
   // A new task starts a session (or joins `--session`); a resumed task stays in the session it started in.
   const sessionId = one(args, 'session') ?? (resume === undefined ? session.newSessionId() : undefined);
@@ -283,6 +428,7 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
           ...(goalId !== undefined ? { goalId: goalId.trim() } : {}),
           ...(workerRole !== undefined ? { workerRole } : {}),
           ...(agentDefId !== undefined ? { agentDefId: agentDefId.trim() } : {}),
+          ...(procedureInput !== undefined ? { procedureInput } : {}),
         })
       : undefined;
   const taskId = resume ?? created!.id;
@@ -640,16 +786,173 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
       ? { exitCode, stdout: JSON.stringify({ ...result, deliveryFailures }, null, 2) }
       : { exitCode, stdout: [renderEvalReport(result), ...renderDeliveryFailures(deliveryFailures)].join('\n') };
   }
+  if (sub === 'configure') {
+    if (!evals.configureSuite) throw new Error(`This workspace's ${EVALS_PORT} provider does not support configureSuite.`);
+    const [suite, ...extra] = args.positionals;
+    if (suite === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]');
+    }
+    const kind = one(args, 'kind');
+    if (kind !== undefined && kind !== 'replay' && kind !== 'trial') {
+      throw new Error('--kind must be "replay" or "trial".');
+    }
+    const description = one(args, 'description');
+    const configured = await evals.configureSuite(ctx, suite, {
+      ...(kind !== undefined ? { kind } : {}),
+      ...(args.switches.has('held-out') ? { heldOut: true } : {}),
+      ...(args.switches.has('lock') ? { locked: true } : {}),
+      ...(description !== undefined ? { description } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(configured);
+    return {
+      exitCode: 0,
+      stdout: `suite ${configured.suite}: kind=${configured.kind} · heldOut=${configured.heldOut} · locked=${configured.locked}`,
+    };
+  }
+  if (sub === 'trial-add') {
+    if (!evals.createTrialCase) throw new Error(`This workspace's ${EVALS_PORT} provider does not support trial suites.`);
+    const suite = one(args, 'suite');
+    if (!suite) {
+      throw new Error(
+        'Usage: nsym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> --expect-status s|--expect-includes t|--expect-excludes t) [--json]'
+      );
+    }
+    const file = one(args, 'file');
+    let caseInput: CreateTrialCaseInput;
+    if (file !== undefined) {
+      const loaded = readConfigFile<Record<string, unknown>>(resolve(file));
+      if (!loaded || typeof loaded !== 'object' || Array.isArray(loaded)) {
+        throw new Error('--file must contain a trial case object.');
+      }
+      caseInput = loaded as unknown as CreateTrialCaseInput;
+    } else {
+      const name = one(args, 'name')?.trim();
+      const prompt = one(args, 'prompt');
+      if (!name || prompt === undefined) {
+        throw new Error('Pass --file <case.json|yaml> or both --name <name> and --prompt <text>.');
+      }
+      const status = one(args, 'expect-status');
+      const sourceRunId = one(args, 'source-run')?.trim();
+      const expect: EvalExpectation = {
+        ...(status !== undefined ? { status } : {}),
+        ...(all(args, 'expect-includes').length > 0 ? { outputIncludes: all(args, 'expect-includes') } : {}),
+        ...(all(args, 'expect-excludes').length > 0 ? { outputExcludes: all(args, 'expect-excludes') } : {}),
+      };
+      // A case with no expectation would check nothing; trial tasks run under the evals kit's trialRole.
+      if (Object.keys(expect).length === 0) {
+        throw new Error('Pass at least one of --expect-status, --expect-includes or --expect-excludes (or use --file).');
+      }
+      caseInput = {
+        name,
+        input: { prompt },
+        check: { expect },
+        ...(sourceRunId ? { sourceRunId } : {}),
+      };
+    }
+    const created = await evals.createTrialCase(ctx, suite, caseInput);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(created);
+    return { exitCode: 0, stdout: `trial case ${created.id} (#${created.seq} in ${suite}) "${created.name}"` };
+  }
+  if (sub === 'trial-start') {
+    if (!evals.startTrialRun) throw new Error(`This workspace's ${EVALS_PORT} provider does not support startTrialRun.`);
+    const [suite, ...extra] = args.positionals;
+    const costRaw = one(args, 'max-cost');
+    if (suite === undefined || extra.length > 0 || costRaw === undefined) {
+      throw new Error(
+        'Usage: nsym eval trial-start <dir> <suite> --max-cost <usd> [--max-tokens n] [--max-steps n] [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id | --pair-with-target-kind k --pair-with-target-id id] [--json]'
+      );
+    }
+    const maxCostUsd = Number(costRaw);
+    if (!Number.isFinite(maxCostUsd) || maxCostUsd <= 0) {
+      throw new Error(`--max-cost must be a positive number, got "${costRaw}".`);
+    }
+    const maxTokens = positiveInt(args, 'max-tokens');
+    const maxSteps = positiveInt(args, 'max-steps');
+    const repeats = positiveInt(args, 'repeats');
+    const deadlineMs = positiveInt(args, 'deadline-ms');
+    const agentDefId = one(args, 'agent-def')?.trim();
+    const pairWith = one(args, 'pair-with')?.trim();
+    const parseCliTarget = (kindFlag: string, idFlag: string): EvalTargetRef | undefined => {
+      const k = one(args, kindFlag);
+      const id = one(args, idFlag)?.trim();
+      if (k === undefined && id === undefined) return undefined;
+      if (k !== 'agent_def' && k !== 'skill' && k !== 'rule_table' && k !== 'model_route') {
+        throw new Error(`--${kindFlag} must be agent_def, skill, rule_table, or model_route.`);
+      }
+      if (!id) throw new Error(`--${idFlag} is required when --${kindFlag} is set.`);
+      return { kind: k, id };
+    };
+    const target = parseCliTarget('target-kind', 'target-id');
+    const pairWithTarget = parseCliTarget('pair-with-target-kind', 'pair-with-target-id');
+    const report = await evals.startTrialRun(ctx, suite, {
+      limits: {
+        maxCostUsd,
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(maxSteps !== undefined ? { maxSteps } : {}),
+      },
+      ...(repeats !== undefined ? { repeats } : {}),
+      ...(deadlineMs !== undefined ? { deadlineMs } : {}),
+      ...(agentDefId ? { agentDefId } : {}),
+      ...(target !== undefined ? { target } : {}),
+      ...(pairWith ? { pairWith } : {}),
+      ...(pairWithTarget !== undefined ? { pairWithTarget } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(report);
+    return {
+      exitCode: 0,
+      stdout: `trial run ${report.id} (${report.state ?? 'running'}) in suite ${suite} · cases=${report.cases.length}`,
+    };
+  }
+  if (sub === 'trial-status') {
+    const [evalRunId, ...extra] = args.positionals;
+    if (evalRunId === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym eval trial-status <dir> <evalRunId> [--json]');
+    }
+    const report = await evals.getReport(ctx, evalRunId);
+    if (!report) return { exitCode: 1, stdout: `No eval run "${evalRunId}".` };
+    if (args.switches.has('json')) return json(report);
+    return { exitCode: 0, stdout: renderEvalReport(report) };
+  }
+  if (sub === 'trial-cancel') {
+    if (!evals.cancelTrialRun) throw new Error(`This workspace's ${EVALS_PORT} provider does not support cancelTrialRun.`);
+    const [evalRunId, ...extra] = args.positionals;
+    if (evalRunId === undefined || extra.length > 0) {
+      throw new Error('Usage: nsym eval trial-cancel <dir> <evalRunId> [--json]');
+    }
+    const report = await evals.cancelTrialRun(ctx, evalRunId);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(report);
+    return { exitCode: 0, stdout: `trial run ${report.id}: ${report.state ?? 'cancelled'}` };
+  }
   if (sub === 'list') {
     const suite = args.positionals[0];
     if (suite !== undefined) {
+      const suites = await evals.listSuites(ctx);
+      const found = suites.find((s) => s.suite === suite);
+      if (found?.kind === 'trial' && evals.listTrialCases) {
+        const trialCases = await evals.listTrialCases(ctx, suite);
+        return args.switches.has('json')
+          ? json(trialCases)
+          : {
+              exitCode: 0,
+              stdout:
+                trialCases.length === 0
+                  ? `No trial cases in ${suite}.`
+                  : trialCases.map((c) => `${c.id}  #${c.seq}  ${c.name}`).join('\n'),
+            };
+      }
       const cases = await evals.listCases(ctx, suite);
       return args.switches.has('json') ? json(cases) : { exitCode: 0, stdout: renderCases(cases) };
     }
     const suites = await evals.listSuites(ctx);
     return args.switches.has('json') ? json(suites) : { exitCode: 0, stdout: renderSuites(suites) };
   }
-  throw new Error('Usage: nsym eval capture|run|list|prune <dir> ...');
+  throw new Error(
+    'Usage: nsym eval capture|configure|trial-add|trial-start|trial-status|trial-cancel|run|list|prune <dir> ...'
+  );
 }
 
 /**
@@ -900,12 +1203,25 @@ async function proposalsCommand(
   const proposals = requirePort<ProposalsPort>(session, PROPOSALS_PORT);
   if (sub === 'list') {
     const agentDefName = one(args, 'agent-def');
+    const targetKind = one(args, 'target-kind');
+    if (
+      targetKind !== undefined &&
+      targetKind !== 'agent_def' &&
+      targetKind !== 'skill' &&
+      targetKind !== 'rule_table' &&
+      targetKind !== 'model_route'
+    ) {
+      throw new Error('--target-kind must be agent_def, skill, rule_table, or model_route.');
+    }
+    const targetName = one(args, 'target-name');
     const state = one(args, 'state');
     if (state !== undefined && !PROPOSAL_STATES.includes(state as ProposalState)) {
       throw new Error(`--state must be one of ${PROPOSAL_STATES.join(', ')}, got "${state}".`);
     }
     const list = await proposals.listProposals(session.newContext(), {
       ...(agentDefName !== undefined ? { agentDefName } : {}),
+      ...(targetKind !== undefined ? { targetKind: targetKind as ReleaseTargetKind } : {}),
+      ...(targetName !== undefined ? { targetName } : {}),
       ...(state !== undefined ? { state: state as ProposalState } : {}),
     });
     if (args.switches.has('json')) return json(list);
@@ -936,14 +1252,38 @@ async function proposalsCommand(
   if (sub === 'draft') {
     const [agentDefName, ...extra] = args.positionals;
     if (agentDefName === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym proposals draft <dir> <agentDefName> [--max-runs n] [--as actorId] [--json]');
+      throw new Error(
+        'Usage: nsym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route] [--target-name name] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]'
+      );
     }
     const maxRuns = positiveInt(args, 'max-runs');
+    const targetKind = one(args, 'target-kind');
+    if (
+      targetKind !== undefined &&
+      targetKind !== 'agent_def' &&
+      targetKind !== 'skill' &&
+      targetKind !== 'rule_table' &&
+      targetKind !== 'model_route'
+    ) {
+      throw new Error('--target-kind must be agent_def, skill, rule_table, or model_route.');
+    }
+    const targetName = one(args, 'target-name')?.trim();
+    const trialCostRaw = one(args, 'trial-max-cost');
+    let trialMaxCost: number | undefined;
+    if (trialCostRaw !== undefined) {
+      trialMaxCost = Number(trialCostRaw);
+      if (!Number.isFinite(trialMaxCost) || trialMaxCost <= 0) {
+        throw new Error(`--trial-max-cost must be a positive number, got "${trialCostRaw}".`);
+      }
+    }
     const actorId = one(args, 'as')?.trim();
     const ctx = session.newContext(actorId ? { actorId } : {});
     const proposal = await proposals.draftProposal(ctx, {
       agentDefName,
+      ...(targetKind !== undefined ? { targetKind: targetKind as ReleaseTargetKind } : {}),
+      ...(targetName ? { targetName } : {}),
       ...(maxRuns !== undefined ? { maxRuns } : {}),
+      ...(trialMaxCost !== undefined ? { trialLimits: { maxCostUsd: trialMaxCost } } : {}),
     });
     const deliveryFailures = (await session.flushEvents()).failures ?? [];
     if (args.switches.has('json')) return json({ proposal, deliveryFailures });
@@ -1391,12 +1731,488 @@ async function retentionCommand(
   return { exitCode: 0, stdout: lines.join('\n') };
 }
 
+const VALID_CLI_EFFECTS: ReadonlySet<ActionEffectKind> = new Set(['read', 'draft', 'execute', 'commit']);
+const VALID_CLI_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
+const VALID_CLI_PLAN_STATUSES: ReadonlySet<PlanStatus> = new Set(['active', 'paused', 'completed', 'cancelled']);
+
+/** `nsym defects define|tag|list <dir> ...` */
+async function defectsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  if (sub === 'define') {
+    if (!diagnostics.registerDefectDefinition) {
+      throw new Error(`This workspace's ${DIAGNOSTICS_PORT} provider does not support defect definitions.`);
+    }
+    const [id, ...extra] = args.positionals;
+    const title = one(args, 'title')?.trim();
+    const severity = one(args, 'severity');
+    if (!id || extra.length > 0 || !title || !severity || !DEFECT_SEVERITIES.includes(severity as DefectSeverity)) {
+      throw new Error(
+        `Usage: nsym defects define <dir> <defectId> --title <text> --severity ${DEFECT_SEVERITIES.join('|')} [--remediation-target t] [--description text] [--as actorId] [--json]`
+      );
+    }
+    const remediationTarget = one(args, 'remediation-target')?.trim();
+    const description = one(args, 'description');
+    const definition = await diagnostics.registerDefectDefinition(ctx, {
+      id,
+      title,
+      severity: severity as DefectSeverity,
+      ...(remediationTarget ? { remediationTarget } : {}),
+      ...(description !== undefined ? { description } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(definition);
+    return { exitCode: 0, stdout: `defect ${definition.id} [${definition.severity}] "${definition.title}"` };
+  }
+  if (sub === 'tag') {
+    if (!diagnostics.tagRunDefect) {
+      throw new Error(`This workspace's ${DIAGNOSTICS_PORT} provider does not support run defects.`);
+    }
+    const [runId, defectId, ...extra] = args.positionals;
+    if (!runId || !defectId || extra.length > 0) {
+      throw new Error(
+        'Usage: nsym defects tag <dir> <runId> <defectId> [--source validator|verifier|tool|person] [--summary text] [--evidence id] [--dedupe-key k] [--as actorId] [--json]'
+      );
+    }
+    const source = one(args, 'source') ?? 'person';
+    if (!RUN_DEFECT_SOURCES.includes(source as RunDefectSource)) {
+      throw new Error(`--source must be one of ${RUN_DEFECT_SOURCES.join(', ')}.`);
+    }
+    const summary = one(args, 'summary');
+    const evidenceArtifactId = one(args, 'evidence')?.trim();
+    const dedupeKey = one(args, 'dedupe-key')?.trim();
+    const record = await diagnostics.tagRunDefect(ctx, {
+      runId,
+      defectId,
+      source: source as RunDefectSource,
+      ...(summary !== undefined ? { summary } : {}),
+      ...(evidenceArtifactId ? { evidenceArtifactId } : {}),
+      ...(dedupeKey ? { dedupeKey } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(record);
+    return { exitCode: 0, stdout: `defect tag ${record.id}: run=${record.runId} defect=${record.defectId} (${record.source})` };
+  }
+  if (sub === 'list') {
+    if (args.switches.has('definitions')) {
+      if (!diagnostics.listDefectDefinitions) {
+        throw new Error(`This workspace's ${DIAGNOSTICS_PORT} provider does not support defect definitions.`);
+      }
+      const defs = await diagnostics.listDefectDefinitions(ctx);
+      if (args.switches.has('json')) return json(defs);
+      return {
+        exitCode: 0,
+        stdout: defs.length === 0 ? 'No defect definitions.' : defs.map((d) => `${d.id}  [${d.severity}]  ${d.title}`).join('\n'),
+      };
+    }
+    if (!diagnostics.listRunDefects) {
+      throw new Error(`This workspace's ${DIAGNOSTICS_PORT} provider does not support run defects.`);
+    }
+    const runId = one(args, 'run')?.trim();
+    const defectId = one(args, 'defect')?.trim();
+    const limit = positiveInt(args, 'limit');
+    const list = await diagnostics.listRunDefects(ctx, {
+      ...(runId ? { runId } : {}),
+      ...(defectId ? { defectId } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout:
+        list.length === 0
+          ? 'No run defects recorded.'
+          : list.map((r) => `${r.id}  run=${r.runId}  defect=${r.defectId}  source=${r.source}`).join('\n'),
+    };
+  }
+  throw new Error('Usage: nsym defects define|tag|list <dir> ...');
+}
+
+/** `nsym grants list|issue|revoke|seal|unseal <dir> ...` */
+async function grantsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const grants = requirePort<GrantsPort>(session, GRANTS_PORT);
+  if (sub === 'list') {
+    const goalId = one(args, 'goal')?.trim();
+    const status = one(args, 'status');
+    if (status !== undefined && status !== 'active' && status !== 'revoked') {
+      throw new Error('--status must be "active" or "revoked".');
+    }
+    const ctx = session.newContext();
+    const list = await grants.listGrants(ctx, {
+      ...(goalId ? { goalId } : {}),
+      ...(status !== undefined ? { status: status as GrantStatus } : {}),
+    });
+    const standingSeals = args.switches.has('seals') && grants.listStandingSeals ? await grants.listStandingSeals(ctx) : undefined;
+    if (args.switches.has('json')) {
+      return json(standingSeals !== undefined ? { grants: list, standingSeals } : list);
+    }
+    const lines = list.map((g) => `${g.id}  [${g.status}]  tools=${g.tools.join(',')}  effects=${g.effects.join(',')}`);
+    if (standingSeals) {
+      for (const s of standingSeals) {
+        lines.push(`seal:${s.id}  [${s.active ? 'active' : 'revoked'}]  workKind=${s.workKind}  tools=${s.tools.join(',')}`);
+      }
+    }
+    return { exitCode: 0, stdout: lines.length === 0 ? 'No grants recorded.' : lines.join('\n') };
+  }
+  if (sub === 'issue') {
+    const tools = all(args, 'tool').map((t) => t.trim()).filter(Boolean);
+    if (tools.length === 0) {
+      throw new Error('Usage: nsym grants issue <dir> --tool <name>... [--effect read|draft|execute|commit]... [--as actorId] [--json]');
+    }
+    const effectsRaw = all(args, 'effect');
+    for (const e of effectsRaw) {
+      if (!VALID_CLI_EFFECTS.has(e as ActionEffectKind)) {
+        throw new Error(`--effect must be read, draft, execute, or commit, got "${e}".`);
+      }
+    }
+    const actor = one(args, 'as')?.trim();
+    const ctx = session.newContext(actor ? { actorId: actor } : {});
+    const id = one(args, 'id')?.trim();
+    const targetActorId = one(args, 'actor')?.trim();
+    const goalId = one(args, 'goal')?.trim();
+    const goalRevision = positiveInt(args, 'goal-revision');
+    const taskId = one(args, 'task')?.trim();
+    const opKey = one(args, 'op-key')?.trim();
+    const paramsHash = one(args, 'params-hash')?.trim();
+    const maxUses = positiveInt(args, 'max-uses');
+    const policyVersion = one(args, 'policy-version')?.trim();
+    const grant = await grants.issueGrant(ctx, {
+      ...(id ? { id } : {}),
+      ...(policyVersion ? { policyVersion } : {}),
+      ...(targetActorId ? { actorId: targetActorId } : {}),
+      ...(goalId ? { goalId } : {}),
+      ...(goalRevision !== undefined ? { goalRevision } : {}),
+      ...(taskId ? { taskId } : {}),
+      ...(opKey ? { opKey } : {}),
+      ...(paramsHash ? { paramsHash } : {}),
+      tools,
+      ...(effectsRaw.length > 0 ? { effects: effectsRaw as ActionEffectKind[] } : {}),
+      ...(maxUses !== undefined ? { maxUses } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(grant);
+    return { exitCode: 0, stdout: `grant ${grant.id}: active · tools=${grant.tools.join(',')} · effects=${grant.effects.join(',')}` };
+  }
+  if (sub === 'revoke') {
+    const usage = 'Usage: nsym grants revoke <dir> <grantId> --as <actorId> [--reason text] [--json]';
+    const [grantId, ...extra] = args.positionals;
+    if (!grantId || extra.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const reason = one(args, 'reason');
+    const grant = await grants.revokeGrant(ctx, grantId, reason);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(grant);
+    return { exitCode: 0, stdout: `grant ${grant.id}: ${grant.status}` };
+  }
+  if (sub === 'seal') {
+    const workKind = one(args, 'work-kind')?.trim();
+    const tools = all(args, 'tool').map((t) => t.trim()).filter(Boolean);
+    if (!workKind || tools.length === 0) {
+      throw new Error('Usage: nsym grants seal <dir> --work-kind <label> --tool <name>... [--effect read|draft|execute]... [--id id] [--as actorId] [--json]');
+    }
+    const effectsRaw = all(args, 'effect');
+    for (const e of effectsRaw) {
+      if (!VALID_CLI_EFFECTS.has(e as ActionEffectKind)) {
+        throw new Error(`--effect must be read, draft, or execute, got "${e}".`);
+      }
+    }
+    const actor = one(args, 'as')?.trim();
+    const ctx = session.newContext(actor ? { actorId: actor } : {});
+    const id = one(args, 'id')?.trim();
+    const policyVersion = one(args, 'policy-version')?.trim();
+    const seal = await grants.issueStandingSeal(ctx, {
+      ...(id ? { id } : {}),
+      workKind,
+      ...(policyVersion ? { policyVersion } : {}),
+      tools,
+      ...(effectsRaw.length > 0 ? { effects: effectsRaw as ActionEffectKind[] } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(seal);
+    return { exitCode: 0, stdout: `standing seal ${seal.id}: active · workKind=${seal.workKind} · tools=${seal.tools.join(',')}` };
+  }
+  if (sub === 'unseal') {
+    const usage = 'Usage: nsym grants unseal <dir> <sealId> --as <actorId> [--json]';
+    const [sealId, ...extra] = args.positionals;
+    if (!sealId || extra.length > 0) throw new Error(usage);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const seal = await grants.revokeStandingSeal(ctx, sealId);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(seal);
+    return { exitCode: 0, stdout: `standing seal ${seal.id}: revoked` };
+  }
+  throw new Error('Usage: nsym grants list|issue|revoke|seal|unseal <dir> ...');
+}
+
+/** `nsym budget status|set <dir> ...` */
+async function budgetCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const budget = requirePort<BudgetPort>(session, BUDGET_PORT);
+  const scopeId = one(args, 'scope')?.trim() || args.positionals[0]?.trim();
+  if (sub === 'status') {
+    if (!scopeId) throw new Error('Usage: nsym budget status <dir> --scope <scopeId> [--json]');
+    const ledger = await budget.getScopeBudget(session.newContext(), scopeId);
+    if (!ledger) return { exitCode: 1, stdout: `No budget scope "${scopeId}".` };
+    if (args.switches.has('json')) return json(ledger);
+    return {
+      exitCode: 0,
+      stdout: `budget ${ledger.scopeId}: usedSteps=${ledger.usedSteps} usedActions=${ledger.usedActions} usedTokens=${ledger.usedTokens} usedCostUsd=${ledger.usedCostUsd.toFixed(4)}`,
+    };
+  }
+  if (sub === 'set') {
+    if (!scopeId) {
+      throw new Error(
+        'Usage: nsym budget set <dir> --scope <scopeId> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--as actorId] [--json]'
+      );
+    }
+    const limits: BudgetLimits = {};
+    const costRaw = one(args, 'max-cost');
+    if (costRaw !== undefined) {
+      const n = Number(costRaw);
+      if (!Number.isFinite(n) || n < 0) throw new Error(`--max-cost must be a non-negative number, got "${costRaw}".`);
+      limits.maxCostUsd = n;
+    }
+    for (const [flag, key] of [
+      ['max-tokens', 'maxTokens'],
+      ['max-steps', 'maxSteps'],
+      ['max-actions', 'maxActions'],
+    ] as const) {
+      const raw = one(args, flag);
+      if (raw !== undefined) {
+        const n = Number(raw);
+        if (!Number.isInteger(n) || n < 0) throw new Error(`--${flag} must be a non-negative integer, got "${raw}".`);
+        limits[key] = n;
+      }
+    }
+    // setScopeBudget replaces every limit: with none given the scope would become unlimited.
+    if (Object.keys(limits).length === 0) {
+      throw new Error('nsym budget set needs at least one of --max-cost, --max-tokens, --max-steps or --max-actions.');
+    }
+    const actor = one(args, 'as')?.trim();
+    const ctx = session.newContext(actor ? { actorId: actor } : {});
+    const ledger = await budget.setScopeBudget(ctx, scopeId, limits);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(ledger);
+    return { exitCode: 0, stdout: `budget ${ledger.scopeId}: limits=${JSON.stringify(ledger.limits)}` };
+  }
+  throw new Error('Usage: nsym budget status|set <dir> ...');
+}
+
+/** `nsym blackboard leases <dir> [--scope s] [--task id] [--limit n] [--json]` */
+async function blackboardCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  if (sub !== 'leases') {
+    throw new Error('Usage: nsym blackboard leases <dir> [--scope s] [--task id] [--limit n] [--json]');
+  }
+  const blackboard = requirePort<BlackboardPort>(session, BLACKBOARD_PORT);
+  const resourceScope = one(args, 'scope')?.trim();
+  const holderTaskId = one(args, 'task')?.trim();
+  const limit = positiveInt(args, 'limit');
+  const leases = await blackboard.listLeases(session.newContext(), {
+    ...(resourceScope ? { resourceScope } : {}),
+    ...(holderTaskId ? { holderTaskId } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  });
+  if (args.switches.has('json')) return json(leases);
+  return {
+    exitCode: 0,
+    stdout:
+      leases.length === 0
+        ? 'No active blackboard leases.'
+        : leases
+            .map((l) => `${l.id}  scope=${l.resourceScope}  run=${l.holderRunId}  paths=${l.paths.join(',') || '*'}`)
+            .join('\n'),
+  };
+}
+
+/** `nsym goals create|list|get <dir> ...` */
+async function goalsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const goals = requirePort<GoalsPort>(session, GOALS_PORT);
+  const actor = one(args, 'as')?.trim();
+  const ctx = session.newContext(actor ? { actorId: actor } : {});
+  if (sub === 'create') {
+    const file = one(args, 'file');
+    let input: CreateGoalInput;
+    if (file !== undefined) {
+      const parsed = readConfigFile<Record<string, unknown>>(resolve(file));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('--file must contain a goal object.');
+      }
+      input = parsed as unknown as CreateGoalInput;
+    } else {
+      const title = (one(args, 'title') ?? args.positionals.join(' ')).trim();
+      if (!title) {
+        throw new Error('Usage: nsym goals create <dir> --title <text> [--kind finite|continuous] [--no-evidence] [--json]');
+      }
+      const kind = one(args, 'kind');
+      if (kind !== undefined && kind !== 'finite' && kind !== 'continuous') {
+        throw new Error('--kind must be "finite" or "continuous".');
+      }
+      const id = one(args, 'id')?.trim();
+      const description = one(args, 'description');
+      input = {
+        ...(id ? { id } : {}),
+        title,
+        ...(kind !== undefined ? { kind: kind as GoalKind } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(args.switches.has('no-evidence') ? { requireEvidence: false } : {}),
+      };
+    }
+    const goal = await goals.createGoal(ctx, input);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(goal);
+    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] "${goal.title}"` };
+  }
+  if (sub === 'list') {
+    const status = one(args, 'status');
+    if (status !== undefined && !VALID_CLI_GOAL_STATUSES.has(status as GoalStatus)) {
+      throw new Error(`--status must be one of ${[...VALID_CLI_GOAL_STATUSES].join(', ')}.`);
+    }
+    const limit = positiveInt(args, 'limit');
+    const list = await goals.listGoals(ctx, {
+      ...(status !== undefined ? { status: status as GoalStatus } : {}),
+      ...(limit !== undefined ? { limit } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout: list.length === 0 ? 'No goals recorded.' : list.map((g) => `${g.id}  [${g.status}/${g.kind}]  ${g.title}`).join('\n'),
+    };
+  }
+  if (sub === 'get') {
+    const [goalId, ...extra] = args.positionals;
+    if (!goalId || extra.length > 0) throw new Error('Usage: nsym goals get <dir> <goalId> [--json]');
+    const goal = await goals.getGoal(ctx, goalId);
+    if (!goal) return { exitCode: 1, stdout: `No goal "${goalId}".` };
+    if (args.switches.has('json')) return json(goal);
+    return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] rev=${goal.revision} "${goal.title}"` };
+  }
+  throw new Error('Usage: nsym goals create|list|get <dir> ...');
+}
+
+/** `nsym plans create|list|get|status <dir> ...` */
+async function plansCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const planner = requirePort<PlannerPort>(session, PLANNER_PORT);
+  const actor = one(args, 'as')?.trim();
+  const ctx = session.newContext(actor ? { actorId: actor } : {});
+  if (sub === 'create') {
+    const file = one(args, 'file');
+    let input: CreatePlanInput;
+    if (file !== undefined) {
+      const parsed = readConfigFile<Record<string, unknown>>(resolve(file));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new Error('--file must contain a plan object.');
+      }
+      const goalOverride = one(args, 'goal')?.trim();
+      input = {
+        ...(parsed as unknown as CreatePlanInput),
+        ...(goalOverride ? { goalId: goalOverride } : {}),
+      };
+    } else {
+      const goalId = one(args, 'goal')?.trim();
+      if (!goalId) {
+        throw new Error('Usage: nsym plans create <dir> (--file <plan.json|yaml> | --goal <goalId> [--check-interval-ms n]) [--json]');
+      }
+      // Subtask and parallelism limits are planner kit config (maxSubtasksPerGoal, maxParallelSteps),
+      // and a plan's id is derived from its goal, so neither is a per-plan flag.
+      const checkIntervalMs = positiveInt(args, 'check-interval-ms');
+      const checkPrompt = one(args, 'check-prompt');
+      input = {
+        goalId,
+        ...(checkIntervalMs !== undefined ? { checkIntervalMs } : {}),
+        ...(checkPrompt !== undefined ? { checkPrompt } : {}),
+      };
+    }
+    const plan = await planner.createPlan(ctx, input);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(plan);
+    return { exitCode: 0, stdout: `plan ${plan.id} [${plan.status}] goal=${plan.goalId} steps=${plan.steps.length}` };
+  }
+  if (sub === 'list') {
+    const status = one(args, 'status');
+    if (status !== undefined && !VALID_CLI_PLAN_STATUSES.has(status as PlanStatus)) {
+      throw new Error(`--status must be one of ${[...VALID_CLI_PLAN_STATUSES].join(', ')}.`);
+    }
+    const goalId = one(args, 'goal')?.trim();
+    const list = await planner.listPlans(ctx, {
+      ...(status !== undefined ? { status: status as PlanStatus } : {}),
+    });
+    const filtered = goalId ? list.filter((p) => p.goalId === goalId) : list;
+    if (args.switches.has('json')) return json(filtered);
+    return {
+      exitCode: 0,
+      stdout:
+        filtered.length === 0
+          ? 'No plans recorded.'
+          : filtered.map((p) => `${p.id}  [${p.status}]  goal=${p.goalId}  steps=${p.steps.length}`).join('\n'),
+    };
+  }
+  if (sub === 'get') {
+    const [planId, ...extra] = args.positionals;
+    if (!planId || extra.length > 0) throw new Error('Usage: nsym plans get <dir> <planId> [--json]');
+    const plan = await planner.getPlan(ctx, planId);
+    if (!plan) return { exitCode: 1, stdout: `No plan "${planId}".` };
+    if (args.switches.has('json')) return json(plan);
+    return {
+      exitCode: 0,
+      stdout: [
+        `plan ${plan.id} [${plan.status}] goal=${plan.goalId} subtasks=${plan.subtasksCreated}`,
+        ...plan.steps.map((s) => `  ${s.id} [${s.status}] ${s.title}${s.taskId ? ` task=${s.taskId}` : ''}`),
+      ].join('\n'),
+    };
+  }
+  if (sub === 'status') {
+    const [planId, nextStatus, ...extra] = args.positionals;
+    if (
+      !planId ||
+      (nextStatus !== 'active' && nextStatus !== 'paused' && nextStatus !== 'cancelled') ||
+      extra.length > 0
+    ) {
+      throw new Error('Usage: nsym plans status <dir> <planId> <active|paused|cancelled> [--as actorId] [--json]');
+    }
+    const plan = await planner.setPlanStatus(ctx, planId, nextStatus);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(plan);
+    return { exitCode: 0, stdout: `plan ${plan.id}: ${plan.status}` };
+  }
+  throw new Error('Usage: nsym plans create|list|get|status <dir> ...');
+}
+
 /** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
   'audit',
   'proposals',
   'releases',
+  'defects',
+  'grants',
+  'budget',
+  'blackboard',
+  'goals',
+  'plans',
   'memory',
   'kill-switch',
   'retention',
@@ -1419,6 +2235,12 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'audit',
   'proposals',
   'releases',
+  'defects',
+  'grants',
+  'budget',
+  'blackboard',
+  'goals',
+  'plans',
   'memory',
   'kill-switch',
   'retention',
@@ -1471,6 +2293,18 @@ export async function executeCommand(
       return proposalsCommand(session, sub, args);
     case 'releases':
       return releasesCommand(session, sub, args);
+    case 'defects':
+      return defectsCommand(session, sub, args);
+    case 'grants':
+      return grantsCommand(session, sub, args);
+    case 'budget':
+      return budgetCommand(session, sub, args);
+    case 'blackboard':
+      return blackboardCommand(session, sub, args);
+    case 'goals':
+      return goalsCommand(session, sub, args);
+    case 'plans':
+      return plansCommand(session, sub, args);
     case 'memory':
       return memoryCommand(session, sub, args);
     case 'kill-switch':

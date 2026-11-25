@@ -560,4 +560,392 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('F6.3: supports run --procedure-input, defects, grants, budget, blackboard, goals, plans, and eval trial subcommands', async () => {
+    const dir = createWorkspace({
+      level: 'execute',
+      profile: 'test',
+      kits: [
+        '@nsym/kit-tenancy@0.1.0',
+        '@nsym/kit-secrets@0.1.0',
+        '@nsym/kit-injection-guard@0.1.0',
+        '@nsym/kit-budget@0.1.0',
+        '@nsym/kit-tasks@0.1.0',
+        '@nsym/kit-intake@0.1.0',
+        '@nsym/kit-goals@0.1.0',
+        '@nsym/kit-artifacts@0.1.0',
+        '@nsym/kit-validators@0.1.0',
+        '@nsym/kit-completion-gate@0.1.0',
+        '@nsym/kit-scheduler@0.1.0',
+        '@nsym/kit-planner@0.1.0',
+        '@nsym/kit-blackboard@0.1.0',
+        '@nsym/kit-tool-gateway@0.1.0',
+        '@nsym/kit-harness@0.1.0',
+        '@nsym/kit-skills@0.1.0',
+        '@nsym/kit-diagnostics@0.1.0',
+        '@nsym/kit-evals@0.1.0',
+        '@nsym/kit-action-gate@0.1.0',
+        '@nsym/kit-operation-journal@0.1.0',
+        '@nsym/kit-audit-ledger@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
+      kitConfigs: {
+        tasks: { allowedCreateRoles: ['default', 'eval-worker'] },
+        evals: { trialRole: 'eval-worker' },
+      },
+    });
+
+    const procFile = join(dir, 'proc-input.yaml');
+    writeFileSync(procFile, 'shardId: s-42\npaths:\n  - src/core\n', 'utf8');
+
+    const planFile = join(dir, 'plan.yaml');
+    writeFileSync(
+      planFile,
+      `steps:
+  - id: step-1
+    title: Prepare shard
+    prompt: Run shard prep
+    procedureInput:
+      shardId: s-99
+`,
+      'utf8'
+    );
+
+    const session = await openWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: {
+        model: {
+          turns: [{ text: 'Handled inline procedure input.' }, { text: 'Handled YAML file procedure input.' }],
+        },
+      },
+    });
+
+    try {
+      // 1. nsym run --procedure-input (inline JSON & @path.yaml)
+      const inlineRun = JSON.parse(
+        (
+          await executeCommand(session, 'run', [
+            'Execute with inline input',
+            '--procedure-input',
+            '{"batch":7}',
+            '--json',
+          ])
+        ).stdout
+      ) as { task: { id: string; procedureInput?: Record<string, unknown> }; runId: string };
+      assert.deepEqual(inlineRun.task.procedureInput, { batch: 7 });
+
+      const fileRun = JSON.parse(
+        (
+          await executeCommand(session, 'run', [
+            'Execute with file input',
+            '--procedure-input',
+            `@${procFile}`,
+            '--json',
+          ])
+        ).stdout
+      ) as { task: { procedureInput?: Record<string, unknown> } };
+      assert.deepEqual(fileRun.task.procedureInput, { shardId: 's-42', paths: ['src/core'] });
+
+      // 2. nsym defects define | tag | list
+      const defRes = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'defects',
+            ['missing-check', '--title', 'Missing boundary check', '--severity', 'high', '--json'],
+            'define'
+          )
+        ).stdout
+      ) as { id: string };
+      assert.equal(defRes.id, 'missing-check');
+
+      const tagRes = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'defects',
+            [inlineRun.runId, 'missing-check', '--source', 'verifier', '--summary', 'Skipped check', '--json'],
+            'tag'
+          )
+        ).stdout
+      ) as { defectId: string };
+      assert.equal(tagRes.defectId, 'missing-check');
+
+      const listedDefs = JSON.parse(
+        (await executeCommand(session, 'defects', ['--definitions', '--json'], 'list')).stdout
+      ) as { id: string }[];
+      assert.deepEqual(listedDefs.map((d) => d.id), ['missing-check']);
+
+      const listedTags = JSON.parse(
+        (await executeCommand(session, 'defects', ['--run', inlineRun.runId, '--json'], 'list')).stdout
+      ) as { defectId: string }[];
+      assert.equal(listedTags.length, 1);
+
+      // 3. nsym grants issue | seal | list | revoke | unseal
+      const issuedGrant = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'grants',
+            ['--id', 'g-cli-1', '--tool', 'ops.write', '--effect', 'execute', '--json'],
+            'issue'
+          )
+        ).stdout
+      ) as { id: string; status: string };
+      assert.equal(issuedGrant.id, 'g-cli-1');
+      assert.equal(issuedGrant.status, 'active');
+
+      const issuedSeal = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'grants',
+            ['--id', 's-cli-1', '--work-kind', 'sync', '--tool', 'ops.sync', '--effect', 'execute', '--json'],
+            'seal'
+          )
+        ).stdout
+      ) as { id: string; active: boolean };
+      assert.equal(issuedSeal.active, true);
+
+      const grantsAndSeals = JSON.parse(
+        (await executeCommand(session, 'grants', ['--seals', '--json'], 'list')).stdout
+      ) as { grants: unknown[]; standingSeals: unknown[] };
+      assert.equal(grantsAndSeals.grants.length, 1);
+      assert.equal(grantsAndSeals.standingSeals.length, 1);
+
+      await executeCommand(session, 'grants', ['g-cli-1', '--as', 'ops-1'], 'revoke');
+      await executeCommand(session, 'grants', ['s-cli-1', '--as', 'ops-1'], 'unseal');
+
+      // 4. nsym budget set | status
+      const setLedger = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'budget',
+            ['--scope', 'scope-cli-1', '--max-cost', '12.5', '--max-tokens', '5000', '--max-steps', '10', '--json'],
+            'set'
+          )
+        ).stdout
+      ) as { limits: { maxCostUsd: number; maxTokens: number } };
+      assert.equal(setLedger.limits.maxCostUsd, 12.5);
+      // With no limit flag the scope would become unlimited: refused.
+      await assert.rejects(
+        () => executeCommand(session, 'budget', ['--scope', 'scope-cli-1'], 'set'),
+        /at least one of --max-cost/
+      );
+
+      const statusLedger = JSON.parse(
+        (await executeCommand(session, 'budget', ['--scope', 'scope-cli-1', '--json'], 'status')).stdout
+      ) as { scopeId: string };
+      assert.equal(statusLedger.scopeId, 'scope-cli-1');
+
+      // 5. nsym blackboard leases
+      const bbLeases = JSON.parse(
+        (await executeCommand(session, 'blackboard', ['--scope', 'ws:main', '--json'], 'leases')).stdout
+      ) as unknown[];
+      assert.equal(bbLeases.length, 0);
+
+      // 6. nsym goals create | list | get & nsym plans create | list | get | status
+      const createdGoal = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'goals',
+            ['--title', 'Ship CLI Plan', '--kind', 'finite', '--no-evidence', '--json'],
+            'create'
+          )
+        ).stdout
+      ) as { id: string };
+      assert.equal(
+        (JSON.parse((await executeCommand(session, 'goals', ['--json'], 'list')).stdout) as unknown[]).length,
+        1
+      );
+      assert.equal(
+        (JSON.parse((await executeCommand(session, 'goals', [createdGoal.id, '--json'], 'get')).stdout) as { id: string })
+          .id,
+        createdGoal.id
+      );
+
+      const createdPlan = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'plans',
+            ['--file', planFile, '--goal', createdGoal.id, '--json'],
+            'create'
+          )
+        ).stdout
+      ) as { id: string; steps: { procedureInput?: Record<string, unknown> }[] };
+      assert.deepEqual(createdPlan.steps[0]?.procedureInput, { shardId: 's-99' });
+      assert.equal(
+        (JSON.parse((await executeCommand(session, 'plans', ['--goal', createdGoal.id, '--json'], 'list')).stdout) as unknown[])
+          .length,
+        1
+      );
+      assert.equal(
+        (JSON.parse((await executeCommand(session, 'plans', [createdPlan.id, '--json'], 'get')).stdout) as { id: string })
+          .id,
+        createdPlan.id
+      );
+      const pausedPlan = JSON.parse(
+        (await executeCommand(session, 'plans', [createdPlan.id, 'paused', '--json'], 'status')).stdout
+      ) as { status: string };
+      assert.equal(pausedPlan.status, 'paused');
+
+      // 7. nsym eval configure | trial-add | trial-start | trial-status | trial-cancel
+      const skillsPort = session.kernel.requirePort<{
+        registerSkill: (
+          ctx: ReturnType<typeof session.newContext>,
+          input: { name: string; workKind: string; title: string; instructions: string }
+        ) => Promise<{ id: string }>;
+      }>('skills@1');
+      const skillV1 = await skillsPort.registerSkill(session.newContext(), {
+        name: 'eval-skill',
+        workKind: 'ops',
+        title: 'Eval Skill',
+        instructions: 'Follow eval steps.',
+      });
+
+      const cfgSuite = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'eval',
+            ['cli-trials', '--kind', 'trial', '--held-out', '--json'],
+            'configure'
+          )
+        ).stdout
+      ) as { kind: string; heldOut: boolean; locked: boolean };
+      assert.equal(cfgSuite.kind, 'trial');
+      assert.equal(cfgSuite.heldOut, true);
+      assert.notEqual(cfgSuite.locked, true);
+
+      const addedCase = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'eval',
+            [
+              '--suite',
+              'cli-trials',
+              '--name',
+              'Basic trial case',
+              '--prompt',
+              'Verify system state',
+              '--expect-status',
+              'completed',
+              '--json',
+            ],
+            'trial-add'
+          )
+        ).stdout
+      ) as { id: string };
+      assert.ok(addedCase.id);
+      // A case with no expectation would check nothing: refused.
+      await assert.rejects(
+        () =>
+          executeCommand(
+            session,
+            'eval',
+            ['--suite', 'cli-trials', '--name', 'Unchecked', '--prompt', 'Do something'],
+            'trial-add'
+          ),
+        /at least one of --expect-status/
+      );
+
+      const lockedSuite = JSON.parse(
+        (await executeCommand(session, 'eval', ['cli-trials', '--lock', '--json'], 'configure')).stdout
+      ) as { locked: boolean };
+      assert.equal(lockedSuite.locked, true);
+    } finally {
+      await session.close();
+    }
+
+    // Start trial run from a draft-level workspace (since live trials enforce level <= draft)
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'draft',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-skills@0.1.0',
+          '@nsym/kit-diagnostics@0.1.0',
+          '@nsym/kit-evals@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          tasks: { allowedCreateRoles: ['default', 'eval-worker'] },
+          evals: { trialRole: 'eval-worker' },
+        },
+      })
+    );
+    const draftSession = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+    try {
+      const skillsPort = draftSession.kernel.requirePort<{
+        registerSkill: (
+          ctx: ReturnType<typeof draftSession.newContext>,
+          input: { name: string; workKind: string; title: string; instructions: string }
+        ) => Promise<{ id: string }>;
+      }>('skills@1');
+      const candSkill = await skillsPort.registerSkill(draftSession.newContext(), {
+        name: 'eval-skill',
+        workKind: 'ops',
+        title: 'Eval Skill',
+        instructions: 'Follow eval steps.',
+      });
+      await executeCommand(draftSession, 'eval', ['cli-trials-draft', '--kind', 'trial', '--held-out'], 'configure');
+      await executeCommand(
+        draftSession,
+        'eval',
+        ['--suite', 'cli-trials-draft', '--name', 'Draft case', '--prompt', 'Run check', '--expect-status', 'completed'],
+        'trial-add'
+      );
+
+      const started = JSON.parse(
+        (
+          await executeCommand(
+            draftSession,
+            'eval',
+            [
+              'cli-trials-draft',
+              '--max-cost',
+              '1.5',
+              '--target-kind',
+              'skill',
+              '--target-id',
+              candSkill.id,
+              '--json',
+            ],
+            'trial-start'
+          )
+        ).stdout
+      ) as { id: string; state: string };
+      assert.equal(started.state, 'running');
+
+      const status = JSON.parse(
+        (await executeCommand(draftSession, 'eval', [started.id, '--json'], 'trial-status')).stdout
+      ) as { id: string; state: string };
+      assert.equal(status.state, 'running');
+
+      const cancelled = JSON.parse(
+        (await executeCommand(draftSession, 'eval', [started.id, '--json'], 'trial-cancel')).stdout
+      ) as { state: string };
+      assert.equal(cancelled.state, 'cancelled');
+    } finally {
+      await draftSession.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
