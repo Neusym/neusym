@@ -5,6 +5,9 @@
   "hasContractSuite": true,
   "description": "The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).",
   "capabilities": [],
+  "hostMembers": [
+    "subscribeStream"
+  ],
   "points": [
     {
       "point": "context.build",

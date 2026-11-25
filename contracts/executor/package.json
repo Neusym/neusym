@@ -14,9 +14,10 @@
   "description": "The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).",
   "dependencies": {
     "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-model": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/contract.json",

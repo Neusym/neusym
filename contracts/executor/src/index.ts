@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { ModelStreamChunk } from '@nsym/contract-model';
 import type { RunCheckpoint, RunRecord, TaskRecord } from '@nsym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -9,6 +10,7 @@ export const EXECUTOR_CONTRACT: PortContract = {
   port: EXECUTOR_PORT,
   kind: 'kit',
   capabilities: contractJson.capabilities,
+  hostMembers: contractJson.hostMembers,
   description: contractJson.description,
 };
 
@@ -32,8 +34,32 @@ export const EXECUTOR_EVENTS: readonly EventContract[] = contractJson.events as 
 export const CONTEXT_KIND_TOOL_OUTPUT = 'tool_output' as const;
 /** `ContextItem.kind` of a document from outside the platform: always untrusted. */
 export const CONTEXT_KIND_EXTERNAL_DOC = 'external_doc' as const;
+/** `ContextItem.kind` of a content-addressed binary/document attachment hydrated via `blobs@1`. */
+export const CONTEXT_KIND_ATTACHMENT = 'attachment' as const;
 /** Context sources whose content may be read as instructions. Every other source is untrusted. */
 export const TRUSTED_CONTEXT_SOURCES: readonly string[] = ['system', 'user', 'policy'];
+
+/** Reference to a blob-backed multimodal attachment on a `ContextItem`. */
+export interface BlobAttachmentRef {
+  readonly blobSha256: string;
+  readonly mediaType: string;
+  readonly filename?: string;
+  readonly caption?: string;
+  readonly sizeBytes?: number;
+}
+
+/**
+ * Ephemeral token-streaming event emitted by an executor to host subscribers while a model step is
+ * generating. Final answers still pass through `tasks@1.completeTask` (`output.release` guards).
+ */
+export interface ExecutorStreamEvent {
+  readonly tenantId: string;
+  readonly taskId: string;
+  readonly runId: string;
+  readonly step: number;
+  readonly modelId?: string;
+  readonly chunk: ModelStreamChunk;
+}
 
 /** The `source` of the context item that carries a tool's result. */
 export function toolContextSource(toolName: string): string {
@@ -224,6 +250,12 @@ export interface ExecutorPort {
   setActiveAgentDef?(ctx: RuntimeContext, input: ActivateAgentDefInput): Promise<ActiveAgentDefPointer>;
   getActiveAgentDef?(ctx: RuntimeContext, name?: string): Promise<ActiveAgentDefPointer | undefined>;
   getRunManifest?(ctx: RuntimeContext, runId: string): Promise<RunManifestRecord | undefined>;
+  /**
+   * @hostSetup Host-only live token stream subscription for active runs. Returns an unsubscribe
+   * function. Emitted chunks are secret-redacted when `secrets@1` is bound and never bypass
+   * `output.release`.
+   */
+  subscribeStream?(listener: (event: ExecutorStreamEvent) => void): () => void;
 }
 
 export interface ExecutorContractFixture {
