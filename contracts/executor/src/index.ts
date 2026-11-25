@@ -228,6 +228,13 @@ export const HALT_LOOP_DETECTED = 'LOOP_DETECTED' as const;
 export const HALT_MAX_STEPS_EXCEEDED = 'MAX_STEPS_EXCEEDED' as const;
 /** Another worker took over the run's claim or its queue lease expired; stop without halting the task. */
 export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
+/**
+ * The code of a guard refusal the kernel returns when a guard point's Phase 2 commit keeps losing
+ * compare-and-set races, as when parallel runs of one goal all update that goal's budget ledger in
+ * their `harness.step` guards. It is transient: an executor requeues the run (as for budget's
+ * `TOKENS_RESERVED`) instead of halting it, and the worker pool backs the retry off with jitter.
+ */
+export const GUARD_COMMIT_CONFLICT = 'GUARD_COMMIT_CONFLICT' as const;
 
 /**
  * Runs or resumes one run of a task and returns the task as it stands afterwards. `tasks@1` calls it
@@ -239,8 +246,8 @@ export const HALT_LEASE_LOST = 'LEASE_LOST' as const;
  *
  * Before each model call it runs the `harness.step` guards. A refusal halts the task with the guard's
  * code; `HALT_LEASE_LOST` instead leaves the task as it is and rejects with that code, so the worker
- * that lost the run lets it go (a transient refusal such as `TOKENS_RESERVED` requeues it, as
- * `tasks@1` describes). Every model call, answered or failed, is recorded as one `model.called` event.
+ * that lost the run lets it go (a transient refusal, `TOKENS_RESERVED` or `GUARD_COMMIT_CONFLICT`,
+ * requeues it, as `tasks@1` describes). Every model call, answered or failed, is recorded as one `model.called` event.
  */
 export interface ExecutorPort {
   executeTask(ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord>;
@@ -403,6 +410,19 @@ export function buildExecutorContractCases(
           const after = await fixture.getTask(task.id);
           assert.equal(after?.status, task.status);
           assert.equal(after?.haltCode, undefined);
+          assert.equal(fixture.modelCallCount(), 0);
+        }),
+    },
+    {
+      name: 'a GUARD_COMMIT_CONFLICT refusal is transient: the task is requeued, not halted, before any model call',
+      run: () =>
+        withFixture(async (fixture) => {
+          fixture.refuseSteps(GUARD_COMMIT_CONFLICT);
+          const { task, run } = await fixture.prepare();
+          const result = await fixture.executor.executeTask(fixture.ctx, task, run);
+          assert.equal(result.status, 'queued');
+          assert.equal(result.haltCode, GUARD_COMMIT_CONFLICT);
+          assert.equal((await fixture.getTask(task.id))?.status, 'queued');
           assert.equal(fixture.modelCallCount(), 0);
         }),
     },
