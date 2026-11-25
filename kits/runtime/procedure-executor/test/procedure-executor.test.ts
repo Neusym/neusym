@@ -6,6 +6,7 @@ import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import {
   buildExecutorContractCases,
   EXECUTOR_PORT,
+  GUARD_COMMIT_CONFLICT,
   POINT_HARNESS_STEP,
   type ExecutorPort,
 } from '@nsym/contract-executor';
@@ -312,6 +313,81 @@ describe('@nsym/kit-procedure-executor (executor@1 contract suite + model-free e
       assert.ok(art);
       assert.equal(art.kind, 'evidence');
       assert.equal(art.trusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a tool call refused by GUARD_COMMIT_CONFLICT is retried, then requeued with its checkpoint put back; the tool runs once', async () => {
+    let conflicts = 0;
+    const conflictKit: KitDefinition = {
+      manifest: {
+        id: 'test-conflicting-authorize',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [{ point: 'action.authorize', kind: 'guard', stage: 'conflict', phase: 'budget' }],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create: () => ({
+        guards: {
+          conflict: () =>
+            conflicts-- > 0
+              ? { decision: 'deny', code: GUARD_COMMIT_CONFLICT, reason: 'lost a compare-and-set race' }
+              : { decision: 'allow' },
+        },
+      }),
+    };
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      engineDefinitions: makeNoModelEngines(),
+      kits: [...makeFullCommitKits('draft'), conflictKit],
+      grants: { systemStore: ['tenancy'] },
+      kitConfigs: { 'procedure-executor': { defaultTool: 'tool.once' } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      let runs = 0;
+      h.kernel.requirePort<ToolsPort>(TOOLS_PORT).registerTool({
+        name: 'tool.once',
+        description: 'Counts its runs',
+        effect: 'draft',
+        inputSchema: { type: 'object', properties: {} },
+        async execute() {
+          runs++;
+          return { data: { passed: true }, untrusted: false };
+        },
+      });
+
+      // Two losses: retried in place, completes.
+      conflicts = 2;
+      const quick = await tasks.runTask(ctx, (await tasks.createTask(ctx, { prompt: 'p' })).id);
+      assert.equal(quick.status, 'completed');
+      assert.equal(runs, 1);
+
+      // Losing every try: requeued (not halted), the tool never ran, the checkpoint is as before.
+      conflicts = 1_000;
+      const task = await tasks.createTask(ctx, { prompt: 'p2' });
+      const requeued = await tasks.runTask(ctx, task.id);
+      assert.equal(requeued.status, 'queued');
+      assert.equal(requeued.haltCode, GUARD_COMMIT_CONFLICT);
+      assert.equal(requeued.requeues, 1);
+      assert.equal(runs, 1, 'a refused call never ran the tool');
+      const run = (await tasks.getLatestRunForTask(ctx, task.id))!;
+      assert.equal(run.checkpoint.executorState, undefined, 'no "invoked" state is left behind');
+
+      // Once the race clears, the requeued task runs its tool once and completes.
+      conflicts = 0;
+      const done = await tasks.runTask(ctx, task.id);
+      assert.equal(done.status, 'completed');
+      assert.equal(runs, 2);
     } finally {
       await h.stop();
     }

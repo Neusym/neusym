@@ -27,13 +27,24 @@ import {
   type ToolObservation,
 } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { stableJson, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { stableHash, stableJson, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const PROCEDURE_EXECUTOR_KIT: KitManifest = kitJson as KitManifest;
 
 const STATE_FORMAT = 'procedure/1';
 const MAX_TOKEN_REQUEUES = 10;
+/** Tries of a tool call refused by GUARD_COMMIT_CONFLICT before the task is requeued instead. */
+const MAX_GUARD_CONFLICT_RETRIES = 4;
+
+/**
+ * Pause before retry `n` of a call that lost a guard commit race: growing, with jitter from the task
+ * id (not a random source: kits stay deterministic) so sibling runs do not collide again in step.
+ */
+function guardConflictPauseMs(taskId: string, n: number): number {
+  const jitter = parseInt(stableHash([taskId, n]).slice(0, 8), 16) / 0xffffffff;
+  return Math.round(10 * 2 ** n * (0.5 + jitter));
+}
 const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED';
 const HALT_REQUEUE_LIMIT_EXCEEDED = 'REQUEUE_LIMIT_EXCEEDED';
 
@@ -336,15 +347,44 @@ export const procedureExecutorKit: KitDefinition = {
         executorState: invokedState as unknown as Readonly<Record<string, unknown>>,
       });
 
-      const result = await tools.invoke(ctx, {
-        toolName,
-        args,
-        ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
-        ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
-        tainted: false,
-        callId,
-        opKey,
-      });
+      const invokeTool = () =>
+        tools.invoke(ctx, {
+          toolName,
+          args,
+          ...(task.goalId !== undefined ? { goalId: task.goalId } : {}),
+          ...(task.scopeId !== undefined ? { scopeId: task.scopeId } : {}),
+          tainted: false,
+          callId,
+          opKey,
+        });
+      let result = await invokeTool();
+      // A guard commit that kept losing compare-and-set races to sibling runs (the action budget of a
+      // goal several runs share) refused the call before the tool ran: try it again after a short
+      // pause; if it keeps losing, put the checkpoint back as it was and requeue the task like any
+      // transient refusal. The tool never runs twice: a refused call did not run.
+      for (
+        let retry = 1;
+        retry <= MAX_GUARD_CONFLICT_RETRIES && result.status === 'denied' && result.code === GUARD_COMMIT_CONFLICT;
+        retry++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, guardConflictPauseMs(task.id, retry)));
+        result = await invokeTool();
+      }
+      if (result.status === 'denied' && result.code === GUARD_COMMIT_CONFLICT) {
+        await tasks.saveCheckpoint(ctx, run.id, run.checkpoint);
+        const requeues = (task.requeues ?? 0) + 1;
+        if (requeues > MAX_TOKEN_REQUEUES) {
+          return tasks.transitionTask(ctx, task.id, 'halted', {
+            haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+            haltReason: `Tool "${toolName}" was refused ${requeues} times in a row (limit ${MAX_TOKEN_REQUEUES}): ${result.reason ?? GUARD_COMMIT_CONFLICT}`,
+          });
+        }
+        return tasks.transitionTask(ctx, task.id, 'queued', {
+          haltCode: GUARD_COMMIT_CONFLICT,
+          ...(result.reason !== undefined ? { haltReason: result.reason } : {}),
+          requeues,
+        });
+      }
 
       // 5. Handle tool invocation result.
       if ((result.status === 'ok' || result.status === 'require_approval') && result.wait !== undefined) {
