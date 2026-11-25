@@ -31,6 +31,8 @@ export const CODE_INVALID_PLAN_CYCLE = 'INVALID_PLAN_CYCLE' as const;
 export const CODE_INVALID_PLAN_DEPENDENCY = 'INVALID_PLAN_DEPENDENCY' as const;
 /** Refused when a live sandbox evaluation trial task tries to create, revise, or change a production goal plan. */
 export const CODE_PLAN_TRIAL_DENIED = 'PLAN_TRIAL_DENIED' as const;
+/** Refused when a model tool call supplies `procedureInput` on a plan step without `allowModelProcedureInput: true`. */
+export const CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN = 'PLAN_PROCEDURE_INPUT_FORBIDDEN' as const;
 export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
 export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
 export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
@@ -47,6 +49,7 @@ export interface PlanStep {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  readonly procedureInput?: Readonly<Record<string, unknown>>;
   /**
    * The attempt number of this step's latest task (its id ends `-a<attempt>`). A revision that keeps
    * a step id carries the number on, so a revised step never reuses an earlier task's id.
@@ -69,6 +72,7 @@ export interface PlanStepInput {
   readonly dependsOn?: readonly string[];
   readonly workerRole?: string;
   readonly agentDefId?: string;
+  readonly procedureInput?: Readonly<Record<string, unknown>>;
 }
 
 export interface PlanRecord {
@@ -416,6 +420,66 @@ export function buildPlannerContractCases(
           assert.equal(refreshed.stale, false);
           assert.equal(refreshed.goalRevision, 2);
           assert.equal(refreshed.checkIntervalMs, 15_000);
+        }),
+    },
+    {
+      name: 'forwards step procedureInput across multi-step DAGs and rejects invalid or oversized procedureInput atomically',
+      run: () =>
+        withFixture(async ({ planner, goals, tasks, ctx, drainEvents }) => {
+          const goal = await goals.createGoal(ctx, {
+            title: 'Two-stage pipeline',
+            kind: 'finite',
+            requireEvidence: false,
+          });
+          tasks.registerExecutor(async (runCtx, task) => {
+            return (await tasks.completeTask(runCtx, task.id, { output: `ok:${task.id}` })).task;
+          });
+
+          // Oversized (> 64 KiB) procedureInput is rejected before writing any plan.
+          await assert.rejects(
+            () =>
+              planner.createPlan(ctx, {
+                goalId: goal.id,
+                steps: [
+                  {
+                    id: 'big',
+                    title: 'Oversized step',
+                    prompt: 'Run big',
+                    procedureInput: { blob: 'x'.repeat(70_000) },
+                  },
+                ],
+              }),
+            (err: unknown) => (err as { code?: unknown })?.code === 'INVALID_PROCEDURE_INPUT'
+          );
+          assert.equal(await planner.getPlanForGoal(ctx, goal.id), undefined);
+
+          const plan = await planner.createPlan(ctx, {
+            goalId: goal.id,
+            steps: [
+              {
+                id: 'build',
+                title: 'Build delta',
+                prompt: 'Create delta',
+                procedureInput: { session: { workspace: 'main' } },
+              },
+              {
+                id: 'ship',
+                title: 'Ship release',
+                prompt: 'Apply release',
+                dependsOn: ['build'],
+                procedureInput: { releaseTag: 'v1' },
+              },
+            ],
+          });
+          const firstTask = (await tasks.getTask(ctx, plan.activeTaskId!))!;
+          assert.deepEqual(firstTask.procedureInput, { session: { workspace: 'main' } });
+
+          await tasks.runTask(ctx, firstTask.id);
+          await drainEvents(ctx.tenantId);
+
+          const mid = (await planner.getPlan(ctx, plan.id))!;
+          const secondTask = (await tasks.getTask(ctx, mid.activeTaskId!))!;
+          assert.deepEqual(secondTask.procedureInput, { releaseTag: 'v1' });
         }),
     },
   ];
