@@ -317,6 +317,12 @@
       "path": "./contracts/index"
     },
     {
+      "path": "./contracts/embedding"
+    },
+    {
+      "path": "./engines/embedding/openai-compat"
+    },
+    {
       "path": "./engines/index/memory"
     },
     {
@@ -354,6 +360,9 @@
     },
     {
       "path": "./kits/knowledge/search-keyword"
+    },
+    {
+      "path": "./kits/knowledge/search-vector"
     },
     {
       "path": "./kits/knowledge/memory"
