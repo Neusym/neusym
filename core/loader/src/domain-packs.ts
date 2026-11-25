@@ -31,10 +31,85 @@ export interface DomainPolicyRuleSeed {
   readonly effect: 'allow' | 'deny';
 }
 
+export interface DomainVersionedSkillSeed {
+  readonly name: string;
+  readonly workKind: string;
+  readonly title: string;
+  readonly instructions: string;
+  readonly triggers?: readonly string[];
+  readonly script?: {
+    readonly command: string;
+    readonly args?: readonly string[];
+    readonly files?: Readonly<Record<string, string>>;
+  };
+  readonly activate?: boolean;
+}
+
+export interface DomainVersionedRuleTableSeed {
+  readonly name: string;
+  readonly domain: string;
+  readonly rules: readonly Record<string, unknown>[];
+  readonly activate?: boolean;
+}
+
+export interface DomainVersionedModelRouteSeed {
+  readonly name: string;
+  readonly candidates: readonly string[];
+  readonly maxInputUsdPerMillion?: number;
+  readonly maxOutputUsdPerMillion?: number;
+  readonly requireTools?: boolean;
+  readonly requireJsonSchema?: boolean;
+  readonly activate?: boolean;
+}
+
+export interface DomainBudgetScopeSeed {
+  readonly scopeId: string;
+  readonly maxSteps?: number;
+  readonly maxActions?: number;
+  readonly maxCostUsd?: number;
+  readonly maxTokens?: number;
+}
+
+export interface DomainStandingSealSeed {
+  readonly id: string;
+  readonly workKind: string;
+  readonly policyVersion?: string;
+  readonly tools: readonly string[];
+  readonly effects?: readonly ('read' | 'draft' | 'execute')[];
+}
+
+export interface DomainGrantSeed {
+  readonly id: string;
+  readonly policyVersion?: string;
+  readonly actorId?: string;
+  readonly goalId?: string;
+  readonly goalRevision?: number;
+  readonly paramsHash?: string;
+  readonly opKey?: string;
+  readonly taskId?: string;
+  readonly tools: readonly string[];
+  readonly effects?: readonly ('read' | 'draft' | 'execute' | 'commit')[];
+  readonly maxUses?: number;
+  readonly expiresAtMs?: number;
+}
+
+export interface DomainActorScopeSeed {
+  readonly id: string;
+  readonly actorId: string;
+  readonly allowedProducers?: readonly string[];
+}
+
 export interface ResolvedDomainSeeds {
   readonly agentDefs: readonly DomainAgentDefSeed[];
   readonly defectDefinitions: readonly DomainDefectDefinitionSeed[];
   readonly policyRules: readonly DomainPolicyRuleSeed[];
+  readonly versionedSkills: readonly DomainVersionedSkillSeed[];
+  readonly versionedRuleTables: readonly DomainVersionedRuleTableSeed[];
+  readonly versionedModelRoutes: readonly DomainVersionedModelRouteSeed[];
+  readonly budgetScopes: readonly DomainBudgetScopeSeed[];
+  readonly standingSeals: readonly DomainStandingSealSeed[];
+  readonly grants: readonly DomainGrantSeed[];
+  readonly actorScopes: readonly DomainActorScopeSeed[];
 }
 
 export interface ResolvedDomainBundle {
@@ -58,6 +133,23 @@ export interface ResolvedWorkspaceDomain {
 
 const VALID_DEFECT_SEVERITIES: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
 const VALID_POLICY_EFFECTS: ReadonlySet<string> = new Set(['allow', 'deny']);
+const VALID_GRANT_EFFECTS: ReadonlySet<string> = new Set(['read', 'draft', 'execute', 'commit']);
+const VALID_SEAL_EFFECTS: ReadonlySet<string> = new Set(['read', 'draft', 'execute']);
+
+function emptyResolvedDomainSeeds(): ResolvedDomainSeeds {
+  return {
+    agentDefs: [],
+    defectDefinitions: [],
+    policyRules: [],
+    versionedSkills: [],
+    versionedRuleTables: [],
+    versionedModelRoutes: [],
+    budgetScopes: [],
+    standingSeals: [],
+    grants: [],
+    actorScopes: [],
+  };
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -108,7 +200,7 @@ export function resolveSafeDomainAssetPath(baseDir: string, relPath: string, lab
 
 function asObjectList(
   raw: unknown,
-  wrapperKey: string,
+  wrapperKey: string | readonly string[],
   label: string
 ): readonly Record<string, unknown>[] {
   if (Array.isArray(raw)) {
@@ -118,12 +210,15 @@ function asObjectList(
     return raw;
   }
   if (isPlainObject(raw)) {
-    if (Array.isArray(raw[wrapperKey])) {
-      const inner = raw[wrapperKey] as unknown[];
-      if (!inner.every(isPlainObject)) {
-        throw new Error(`${label}.${wrapperKey}: expected an array of objects.`);
+    const keys = typeof wrapperKey === 'string' ? [wrapperKey] : wrapperKey;
+    for (const k of keys) {
+      if (Array.isArray(raw[k])) {
+        const inner = raw[k] as unknown[];
+        if (!inner.every(isPlainObject)) {
+          throw new Error(`${label}.${k}: expected an array of objects.`);
+        }
+        return inner;
       }
-      return inner;
     }
     return [raw];
   }
@@ -228,6 +323,262 @@ function validatePolicySeed(raw: Record<string, unknown>, label: string): Domain
   };
 }
 
+function validateVersionedSkillSeed(raw: Record<string, unknown>, label: string): DomainVersionedSkillSeed {
+  const nameRaw = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : raw.id;
+  if (typeof nameRaw !== 'string' || nameRaw.trim().length === 0) {
+    throw new Error(`${label}: versionedSkill requires non-empty string "name".`);
+  }
+  const name = nameRaw.trim();
+  if (typeof raw.workKind !== 'string' || raw.workKind.trim().length === 0) {
+    throw new Error(`${label}: versionedSkill "${name}" requires non-empty string "workKind".`);
+  }
+  if (typeof raw.title !== 'string' || raw.title.trim().length === 0) {
+    throw new Error(`${label}: versionedSkill "${name}" requires non-empty string "title".`);
+  }
+  if (typeof raw.instructions !== 'string' || raw.instructions.trim().length === 0) {
+    throw new Error(`${label}: versionedSkill "${name}" requires non-empty string "instructions".`);
+  }
+  let triggers: string[] | undefined;
+  if (raw.triggers !== undefined) {
+    if (!Array.isArray(raw.triggers) || raw.triggers.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+      throw new Error(`${label}: versionedSkill "${name}" triggers must be an array of non-empty strings.`);
+    }
+    triggers = raw.triggers.map((t) => (t as string).trim());
+  }
+  let script: DomainVersionedSkillSeed['script'];
+  if (raw.script !== undefined) {
+    if (!isPlainObject(raw.script) || typeof raw.script.command !== 'string' || raw.script.command.trim().length === 0) {
+      throw new Error(`${label}: versionedSkill "${name}" script must be an object with non-empty "command".`);
+    }
+    let args: string[] | undefined;
+    if (raw.script.args !== undefined) {
+      if (!Array.isArray(raw.script.args) || raw.script.args.some((a) => typeof a !== 'string')) {
+        throw new Error(`${label}: versionedSkill "${name}" script.args must be an array of strings.`);
+      }
+      args = [...(raw.script.args as string[])];
+    }
+    let files: Record<string, string> | undefined;
+    if (raw.script.files !== undefined) {
+      if (!isPlainObject(raw.script.files) || Object.values(raw.script.files).some((v) => typeof v !== 'string')) {
+        throw new Error(`${label}: versionedSkill "${name}" script.files must map paths to strings.`);
+      }
+      files = { ...(raw.script.files as Record<string, string>) };
+    }
+    script = {
+      command: raw.script.command.trim(),
+      ...(args !== undefined ? { args } : {}),
+      ...(files !== undefined ? { files } : {}),
+    };
+  }
+  if (raw.activate !== undefined && typeof raw.activate !== 'boolean') {
+    throw new Error(`${label}: versionedSkill "${name}" activate must be a boolean.`);
+  }
+  return {
+    name,
+    workKind: raw.workKind.trim(),
+    title: raw.title.trim(),
+    instructions: raw.instructions.trim(),
+    ...(triggers !== undefined ? { triggers } : {}),
+    ...(script !== undefined ? { script } : {}),
+    ...(raw.activate !== undefined ? { activate: raw.activate as boolean } : {}),
+  };
+}
+
+function validateVersionedRuleTableSeed(raw: Record<string, unknown>, label: string): DomainVersionedRuleTableSeed {
+  const nameRaw = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : raw.id;
+  if (typeof nameRaw !== 'string' || nameRaw.trim().length === 0) {
+    throw new Error(`${label}: versionedRuleTable requires non-empty string "name".`);
+  }
+  const name = nameRaw.trim();
+  if (typeof raw.domain !== 'string' || raw.domain.trim().length === 0) {
+    throw new Error(`${label}: versionedRuleTable "${name}" requires non-empty string "domain".`);
+  }
+  if (!Array.isArray(raw.rules) || !raw.rules.every(isPlainObject)) {
+    throw new Error(`${label}: versionedRuleTable "${name}" requires an array of rule objects in "rules".`);
+  }
+  if (raw.activate !== undefined && typeof raw.activate !== 'boolean') {
+    throw new Error(`${label}: versionedRuleTable "${name}" activate must be a boolean.`);
+  }
+  return {
+    name,
+    domain: raw.domain.trim(),
+    rules: structuredClone(raw.rules),
+    ...(raw.activate !== undefined ? { activate: raw.activate as boolean } : {}),
+  };
+}
+
+function validateVersionedModelRouteSeed(raw: Record<string, unknown>, label: string): DomainVersionedModelRouteSeed {
+  const nameRaw = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : raw.id;
+  if (typeof nameRaw !== 'string' || nameRaw.trim().length === 0) {
+    throw new Error(`${label}: versionedModelRoute requires non-empty string "name".`);
+  }
+  const name = nameRaw.trim();
+  if (!Array.isArray(raw.candidates) || raw.candidates.length === 0 || raw.candidates.some((c) => typeof c !== 'string' || c.trim().length === 0)) {
+    throw new Error(`${label}: versionedModelRoute "${name}" requires non-empty string[] "candidates".`);
+  }
+  for (const key of ['maxInputUsdPerMillion', 'maxOutputUsdPerMillion'] as const) {
+    if (raw[key] !== undefined && (typeof raw[key] !== 'number' || !Number.isFinite(raw[key]) || (raw[key] as number) <= 0)) {
+      throw new Error(`${label}: versionedModelRoute "${name}" ${key} must be a positive finite number.`);
+    }
+  }
+  for (const key of ['requireTools', 'requireJsonSchema', 'activate'] as const) {
+    if (raw[key] !== undefined && typeof raw[key] !== 'boolean') {
+      throw new Error(`${label}: versionedModelRoute "${name}" ${key} must be a boolean.`);
+    }
+  }
+  return {
+    name,
+    candidates: (raw.candidates as string[]).map((c) => c.trim()),
+    ...(raw.maxInputUsdPerMillion !== undefined ? { maxInputUsdPerMillion: raw.maxInputUsdPerMillion as number } : {}),
+    ...(raw.maxOutputUsdPerMillion !== undefined ? { maxOutputUsdPerMillion: raw.maxOutputUsdPerMillion as number } : {}),
+    ...(raw.requireTools !== undefined ? { requireTools: raw.requireTools as boolean } : {}),
+    ...(raw.requireJsonSchema !== undefined ? { requireJsonSchema: raw.requireJsonSchema as boolean } : {}),
+    ...(raw.activate !== undefined ? { activate: raw.activate as boolean } : {}),
+  };
+}
+
+function validateBudgetScopeSeed(raw: Record<string, unknown>, label: string): DomainBudgetScopeSeed {
+  if (typeof raw.scopeId !== 'string' || raw.scopeId.trim().length === 0) {
+    throw new Error(`${label}: budgetScope requires non-empty string "scopeId".`);
+  }
+  const scopeId = raw.scopeId.trim();
+  const source = isPlainObject(raw.limits) ? raw.limits : raw;
+  for (const key of ['maxSteps', 'maxActions', 'maxTokens'] as const) {
+    if (source[key] !== undefined && (typeof source[key] !== 'number' || !Number.isInteger(source[key]) || (source[key] as number) < 0)) {
+      throw new Error(`${label}: budgetScope "${scopeId}" ${key} must be a non-negative integer.`);
+    }
+  }
+  if (source.maxCostUsd !== undefined && (typeof source.maxCostUsd !== 'number' || !Number.isFinite(source.maxCostUsd) || source.maxCostUsd < 0)) {
+    throw new Error(`${label}: budgetScope "${scopeId}" maxCostUsd must be a non-negative finite number.`);
+  }
+  return {
+    scopeId,
+    ...(source.maxSteps !== undefined ? { maxSteps: source.maxSteps as number } : {}),
+    ...(source.maxActions !== undefined ? { maxActions: source.maxActions as number } : {}),
+    ...(source.maxCostUsd !== undefined ? { maxCostUsd: source.maxCostUsd as number } : {}),
+    ...(source.maxTokens !== undefined ? { maxTokens: source.maxTokens as number } : {}),
+  };
+}
+
+function validateStandingSealSeed(raw: Record<string, unknown>, label: string): DomainStandingSealSeed {
+  if (typeof raw.id !== 'string' || raw.id.trim().length === 0) {
+    throw new Error(`${label}: standingSeal requires an explicit non-empty string "id" for idempotency.`);
+  }
+  const id = raw.id.trim();
+  if (typeof raw.workKind !== 'string' || raw.workKind.trim().length === 0) {
+    throw new Error(`${label}: standingSeal "${id}" requires non-empty string "workKind".`);
+  }
+  if (!Array.isArray(raw.tools) || raw.tools.length === 0 || raw.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+    throw new Error(`${label}: standingSeal "${id}" requires non-empty string[] "tools".`);
+  }
+  if (raw.policyVersion !== undefined && (typeof raw.policyVersion !== 'string' || raw.policyVersion.trim().length === 0)) {
+    throw new Error(`${label}: standingSeal "${id}" policyVersion must be a non-empty string.`);
+  }
+  let effects: ('read' | 'draft' | 'execute')[] | undefined;
+  if (raw.effects !== undefined) {
+    if (!Array.isArray(raw.effects) || raw.effects.length === 0) {
+      throw new Error(`${label}: standingSeal "${id}" effects must be a non-empty array when provided.`);
+    }
+    for (const eff of raw.effects) {
+      if (eff === 'commit') {
+        throw Object.assign(
+          new Error(`${label}: standingSeal "${id}" cannot cover "commit" (STANDING_SEAL_COMMIT_FORBIDDEN).`),
+          { code: 'STANDING_SEAL_COMMIT_FORBIDDEN' }
+        );
+      }
+      if (typeof eff !== 'string' || !VALID_SEAL_EFFECTS.has(eff)) {
+        throw new Error(`${label}: standingSeal "${id}" effect "${String(eff)}" must be read, draft, or execute.`);
+      }
+    }
+    effects = [...new Set(raw.effects as ('read' | 'draft' | 'execute')[])];
+  }
+  return {
+    id,
+    workKind: raw.workKind.trim(),
+    ...(typeof raw.policyVersion === 'string' ? { policyVersion: raw.policyVersion.trim() } : {}),
+    tools: (raw.tools as string[]).map((t) => t.trim()),
+    ...(effects !== undefined ? { effects } : {}),
+  };
+}
+
+function validateGrantSeed(raw: Record<string, unknown>, label: string): DomainGrantSeed {
+  if (typeof raw.id !== 'string' || raw.id.trim().length === 0) {
+    throw new Error(`${label}: grant seed requires an explicit non-empty string "id" for idempotency.`);
+  }
+  const id = raw.id.trim();
+  if (!Array.isArray(raw.tools) || raw.tools.length === 0 || raw.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+    throw new Error(`${label}: grant "${id}" requires non-empty string[] "tools".`);
+  }
+  for (const strKey of ['policyVersion', 'actorId', 'goalId', 'paramsHash', 'opKey', 'taskId'] as const) {
+    if (raw[strKey] !== undefined && (typeof raw[strKey] !== 'string' || (raw[strKey] as string).trim().length === 0)) {
+      throw new Error(`${label}: grant "${id}" ${strKey} must be a non-empty string when provided.`);
+    }
+  }
+  for (const intKey of ['goalRevision', 'maxUses'] as const) {
+    if (raw[intKey] !== undefined && (typeof raw[intKey] !== 'number' || !Number.isInteger(raw[intKey]) || (raw[intKey] as number) < 1)) {
+      throw new Error(`${label}: grant "${id}" ${intKey} must be a positive integer when provided.`);
+    }
+  }
+  if (raw.expiresAtMs !== undefined && (typeof raw.expiresAtMs !== 'number' || !Number.isFinite(raw.expiresAtMs))) {
+    throw new Error(`${label}: grant "${id}" expiresAtMs must be a finite number when provided.`);
+  }
+  let effects: ('read' | 'draft' | 'execute' | 'commit')[] | undefined;
+  if (raw.effects !== undefined) {
+    if (!Array.isArray(raw.effects) || raw.effects.length === 0) {
+      throw new Error(`${label}: grant "${id}" effects must be a non-empty array when provided.`);
+    }
+    for (const eff of raw.effects) {
+      if (typeof eff !== 'string' || !VALID_GRANT_EFFECTS.has(eff)) {
+        throw new Error(`${label}: grant "${id}" effect "${String(eff)}" must be read, draft, execute, or commit.`);
+      }
+    }
+    effects = [...new Set(raw.effects as ('read' | 'draft' | 'execute' | 'commit')[])];
+    // Commit authority comes only from a person's approval, which issues a single-use grant; a
+    // configured commit grant would be a standing commit authorization that bypasses it.
+    if (effects.includes('commit')) {
+      throw new Error(
+        `${label}: grant "${id}" cannot cover "commit"; commit grants are issued only by approvals.`
+      );
+    }
+  }
+  return {
+    id,
+    ...(typeof raw.policyVersion === 'string' ? { policyVersion: raw.policyVersion.trim() } : {}),
+    ...(typeof raw.actorId === 'string' ? { actorId: raw.actorId.trim() } : {}),
+    ...(typeof raw.goalId === 'string' ? { goalId: raw.goalId.trim() } : {}),
+    ...(raw.goalRevision !== undefined ? { goalRevision: raw.goalRevision as number } : {}),
+    ...(typeof raw.paramsHash === 'string' ? { paramsHash: raw.paramsHash.trim() } : {}),
+    ...(typeof raw.opKey === 'string' ? { opKey: raw.opKey.trim() } : {}),
+    ...(typeof raw.taskId === 'string' ? { taskId: raw.taskId.trim() } : {}),
+    tools: (raw.tools as string[]).map((t) => t.trim()),
+    ...(effects !== undefined ? { effects } : {}),
+    ...(raw.maxUses !== undefined ? { maxUses: raw.maxUses as number } : {}),
+    ...(raw.expiresAtMs !== undefined ? { expiresAtMs: raw.expiresAtMs as number } : {}),
+  };
+}
+
+function validateActorScopeSeed(raw: Record<string, unknown>, label: string): DomainActorScopeSeed {
+  if (typeof raw.id !== 'string' || raw.id.trim().length === 0) {
+    throw new Error(`${label}: actorScope seed requires an explicit non-empty string "id" for idempotency.`);
+  }
+  const id = raw.id.trim();
+  if (typeof raw.actorId !== 'string' || raw.actorId.trim().length === 0) {
+    throw new Error(`${label}: actorScope "${id}" requires non-empty string "actorId".`);
+  }
+  let allowedProducers: string[] | undefined;
+  if (raw.allowedProducers !== undefined) {
+    if (!Array.isArray(raw.allowedProducers) || raw.allowedProducers.some((p) => typeof p !== 'string' || p.trim().length === 0)) {
+      throw new Error(`${label}: actorScope "${id}" allowedProducers must be an array of non-empty strings.`);
+    }
+    allowedProducers = (raw.allowedProducers as string[]).map((p) => p.trim());
+  }
+  return {
+    id,
+    actorId: raw.actorId.trim(),
+    ...(allowedProducers !== undefined ? { allowedProducers } : {}),
+  };
+}
+
 /**
  * Resolves a single `DomainConfigManifest` (from a pack or workspace) relative to `baseDir`,
  * loading and validating all referenced YAML, JSON, and Markdown files into pure JSON data.
@@ -243,7 +594,7 @@ export function resolveDomainConfig(
       skillPackages: [],
       skillMarkdownPackages: [],
       triggers: [],
-      seeds: { agentDefs: [], defectDefinitions: [], policyRules: [] },
+      seeds: emptyResolvedDomainSeeds(),
       files: [],
     };
   }
@@ -259,6 +610,13 @@ export function resolveDomainConfig(
   const agentDefs: DomainAgentDefSeed[] = [];
   const defectDefinitions: DomainDefectDefinitionSeed[] = [];
   const policyRules: DomainPolicyRuleSeed[] = [];
+  const versionedSkills: DomainVersionedSkillSeed[] = [];
+  const versionedRuleTables: DomainVersionedRuleTableSeed[] = [];
+  const versionedModelRoutes: DomainVersionedModelRouteSeed[] = [];
+  const budgetScopes: DomainBudgetScopeSeed[] = [];
+  const standingSeals: DomainStandingSealSeed[] = [];
+  const grants: DomainGrantSeed[] = [];
+  const actorScopes: DomainActorScopeSeed[] = [];
 
   const absorbOntology = (raw: unknown, label: string): void => {
     hasOntology = true;
@@ -371,6 +729,111 @@ export function resolveDomainConfig(
       if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.policyRules: expected objects.`);
       policyRules.push(validatePolicySeed(item, `${sourceLabel}.domain.seeds.policyRules`));
     }
+
+    for (const rel of seeds.versionedSkillFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.versionedSkillFiles`);
+      files.push(full);
+      if (extname(full).toLowerCase() === '.md') {
+        const doc = parseMarkdownFrontmatter(readFileSync(full, 'utf8'), `${sourceLabel}:${rel}`);
+        versionedSkills.push(
+          validateVersionedSkillSeed({ ...doc.frontmatter, instructions: doc.body }, `${sourceLabel}:${rel}`)
+        );
+      } else {
+        for (const item of asObjectList(
+          readConfigFile(full),
+          ['versionedSkills', 'skills', 'packages'],
+          `${sourceLabel}:${rel}`
+        )) {
+          versionedSkills.push(validateVersionedSkillSeed(item, `${sourceLabel}:${rel}`));
+        }
+      }
+    }
+    for (const item of seeds.versionedSkills ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.versionedSkills: expected objects.`);
+      versionedSkills.push(validateVersionedSkillSeed(item, `${sourceLabel}.domain.seeds.versionedSkills`));
+    }
+
+    for (const rel of seeds.versionedRuleTableFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.versionedRuleTableFiles`);
+      files.push(full);
+      for (const item of asObjectList(
+        readConfigFile(full),
+        ['versionedRuleTables', 'ruleTables', 'tables'],
+        `${sourceLabel}:${rel}`
+      )) {
+        versionedRuleTables.push(validateVersionedRuleTableSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.versionedRuleTables ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.versionedRuleTables: expected objects.`);
+      versionedRuleTables.push(validateVersionedRuleTableSeed(item, `${sourceLabel}.domain.seeds.versionedRuleTables`));
+    }
+
+    for (const rel of seeds.versionedModelRouteFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.versionedModelRouteFiles`);
+      files.push(full);
+      for (const item of asObjectList(
+        readConfigFile(full),
+        ['versionedModelRoutes', 'modelRoutes', 'routes'],
+        `${sourceLabel}:${rel}`
+      )) {
+        versionedModelRoutes.push(validateVersionedModelRouteSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.versionedModelRoutes ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.versionedModelRoutes: expected objects.`);
+      versionedModelRoutes.push(
+        validateVersionedModelRouteSeed(item, `${sourceLabel}.domain.seeds.versionedModelRoutes`)
+      );
+    }
+
+    for (const rel of seeds.budgetScopeFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.budgetScopeFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), ['budgetScopes', 'scopes'], `${sourceLabel}:${rel}`)) {
+        budgetScopes.push(validateBudgetScopeSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.budgetScopes ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.budgetScopes: expected objects.`);
+      budgetScopes.push(validateBudgetScopeSeed(item, `${sourceLabel}.domain.seeds.budgetScopes`));
+    }
+
+    for (const rel of seeds.standingSealFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.standingSealFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), ['standingSeals', 'seals'], `${sourceLabel}:${rel}`)) {
+        standingSeals.push(validateStandingSealSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.standingSeals ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.standingSeals: expected objects.`);
+      standingSeals.push(validateStandingSealSeed(item, `${sourceLabel}.domain.seeds.standingSeals`));
+    }
+
+    for (const rel of seeds.grantFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.grantFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), 'grants', `${sourceLabel}:${rel}`)) {
+        grants.push(validateGrantSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.grants ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.grants: expected objects.`);
+      grants.push(validateGrantSeed(item, `${sourceLabel}.domain.seeds.grants`));
+    }
+
+    for (const rel of seeds.actorScopeFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.actorScopeFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), ['actorScopes', 'scopes'], `${sourceLabel}:${rel}`)) {
+        actorScopes.push(validateActorScopeSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.actorScopes ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.actorScopes: expected objects.`);
+      actorScopes.push(validateActorScopeSeed(item, `${sourceLabel}.domain.seeds.actorScopes`));
+    }
   }
 
   return {
@@ -386,7 +849,18 @@ export function resolveDomainConfig(
     skillPackages,
     skillMarkdownPackages,
     triggers,
-    seeds: { agentDefs, defectDefinitions, policyRules },
+    seeds: {
+      agentDefs,
+      defectDefinitions,
+      policyRules,
+      versionedSkills,
+      versionedRuleTables,
+      versionedModelRoutes,
+      budgetScopes,
+      standingSeals,
+      grants,
+      actorScopes,
+    },
     files,
   };
 }
@@ -429,7 +903,7 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   if (bundles.length === 0) {
     return {
       kitConfigs: mergedConfigs,
-      seeds: { agentDefs: [], defectDefinitions: [], policyRules: [] },
+      seeds: emptyResolvedDomainSeeds(),
       files: [],
     };
   }
@@ -456,6 +930,20 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   const seenDefectIds = new Set<string>();
   const policyRules: DomainPolicyRuleSeed[] = [];
   const seenPolicyIds = new Set<string>();
+  const versionedSkills: DomainVersionedSkillSeed[] = [];
+  const seenVersionedSkillNames = new Set<string>();
+  const versionedRuleTables: DomainVersionedRuleTableSeed[] = [];
+  const seenVersionedRuleTableNames = new Set<string>();
+  const versionedModelRoutes: DomainVersionedModelRouteSeed[] = [];
+  const seenVersionedModelRouteNames = new Set<string>();
+  const budgetScopes: DomainBudgetScopeSeed[] = [];
+  const seenBudgetScopeIds = new Set<string>();
+  const standingSeals: DomainStandingSealSeed[] = [];
+  const seenStandingSealIds = new Set<string>();
+  const grants: DomainGrantSeed[] = [];
+  const seenGrantIds = new Set<string>();
+  const actorScopes: DomainActorScopeSeed[] = [];
+  const seenActorScopeIds = new Set<string>();
 
   for (const { label, bundle } of bundles) {
     allFiles.push(...bundle.files);
@@ -536,6 +1024,62 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       }
       policyRules.push(rule);
     }
+
+    for (const skill of bundle.seeds.versionedSkills) {
+      if (seenVersionedSkillNames.has(skill.name)) {
+        throw new Error(`Duplicate seeded versionedSkill name "${skill.name}" declared in ${label}.`);
+      }
+      seenVersionedSkillNames.add(skill.name);
+      versionedSkills.push(skill);
+    }
+
+    for (const table of bundle.seeds.versionedRuleTables) {
+      if (seenVersionedRuleTableNames.has(table.name)) {
+        throw new Error(`Duplicate seeded versionedRuleTable name "${table.name}" declared in ${label}.`);
+      }
+      seenVersionedRuleTableNames.add(table.name);
+      versionedRuleTables.push(table);
+    }
+
+    for (const route of bundle.seeds.versionedModelRoutes) {
+      if (seenVersionedModelRouteNames.has(route.name)) {
+        throw new Error(`Duplicate seeded versionedModelRoute name "${route.name}" declared in ${label}.`);
+      }
+      seenVersionedModelRouteNames.add(route.name);
+      versionedModelRoutes.push(route);
+    }
+
+    for (const bs of bundle.seeds.budgetScopes) {
+      if (seenBudgetScopeIds.has(bs.scopeId)) {
+        throw new Error(`Duplicate seeded budgetScope scopeId "${bs.scopeId}" declared in ${label}.`);
+      }
+      seenBudgetScopeIds.add(bs.scopeId);
+      budgetScopes.push(bs);
+    }
+
+    for (const seal of bundle.seeds.standingSeals) {
+      if (seenStandingSealIds.has(seal.id)) {
+        throw new Error(`Duplicate seeded standingSeal id "${seal.id}" declared in ${label}.`);
+      }
+      seenStandingSealIds.add(seal.id);
+      standingSeals.push(seal);
+    }
+
+    for (const grant of bundle.seeds.grants) {
+      if (seenGrantIds.has(grant.id)) {
+        throw new Error(`Duplicate seeded grant id "${grant.id}" declared in ${label}.`);
+      }
+      seenGrantIds.add(grant.id);
+      grants.push(grant);
+    }
+
+    for (const scope of bundle.seeds.actorScopes) {
+      if (seenActorScopeIds.has(scope.id)) {
+        throw new Error(`Duplicate seeded actorScope id "${scope.id}" declared in ${label}.`);
+      }
+      seenActorScopeIds.add(scope.id);
+      actorScopes.push(scope);
+    }
   }
 
   const requireKit = (kitId: string, section: string): void => {
@@ -597,7 +1141,18 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
 
   return {
     kitConfigs: mergedConfigs,
-    seeds: { agentDefs, defectDefinitions, policyRules },
+    seeds: {
+      agentDefs,
+      defectDefinitions,
+      policyRules,
+      versionedSkills,
+      versionedRuleTables,
+      versionedModelRoutes,
+      budgetScopes,
+      standingSeals,
+      grants,
+      actorScopes,
+    },
     files: [...new Set(allFiles)],
   };
 }
