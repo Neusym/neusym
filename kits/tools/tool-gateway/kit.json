@@ -38,6 +38,29 @@
         "minimum": 0,
         "default": 2000,
         "description": "How far a connector's fetchedAtMs may lie in the future (clock skew) before the payload is quarantined as FUTURE_FETCH_TIMESTAMP."
+      },
+      "declassificationAllowlist": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": [],
+        "description": "Explicitly allowlisted read-effect tool names permitted to declassify untrusted external data via their declared bounded outputSchema."
+      },
+      "maxDeclassifiedStringLength": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 256,
+        "default": 256,
+        "description": "Upper bound on maxLength for string fields in declassified tool outputs."
+      },
+      "maxDeclassifiedBytes": {
+        "type": "integer",
+        "minimum": 64,
+        "maximum": 65536,
+        "default": 8192,
+        "description": "Maximum serialized UTF-8 byte size of a declassified tool output payload."
       }
     }
   }

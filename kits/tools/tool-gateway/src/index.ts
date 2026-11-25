@@ -7,6 +7,7 @@ import {
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   ACTION_OUTCOME_NOT_STARTED,
+  CODE_DECLASSIFICATION_SCHEMA_FAILED,
   EVENT_ACTION_COMPLETED,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
@@ -14,6 +15,8 @@ import {
   TOOLS_EVENTS,
   TOOLS_POINTS,
   TOOLS_PORT,
+  findDisallowedDeclassifiedContent,
+  findUnsafeDeclassificationSchema,
   type ActionCompletedPayload,
   type ActionExecuteOutput,
   type ToolDefinition,
@@ -127,6 +130,18 @@ function assertValidToolDefinition(tool: ToolDefinition): void {
       throw new Error(`Tool "${tool.name}" may only set parallelSafe on read-effect tools.`);
     }
   }
+  if (tool.declassifies !== undefined) {
+    if (tool.effect !== 'read') {
+      throw new Error(`Tool "${tool.name}" may only declare declassifies on read-effect tools.`);
+    }
+    if (!isPlainObject(tool.declassifies) || !isPlainObject(tool.declassifies.outputSchema)) {
+      throw new Error(`Tool "${tool.name}" declassifies must declare an "outputSchema" object.`);
+    }
+    const unsafe = findUnsafeDeclassificationSchema(tool.declassifies.outputSchema);
+    if (unsafe.length > 0) {
+      throw new Error(`Tool "${tool.name}" declassifies.outputSchema is unsafe: ${unsafe.join(' ')}`);
+    }
+  }
   if (typeof tool.execute !== 'function') {
     throw new Error(`Tool "${tool.name}" must implement execute().`);
   }
@@ -161,6 +176,7 @@ function describeTool(tool: ToolDefinition): ToolDescriptor {
     ...(tool.credentialTarget ? { credentialTarget: tool.credentialTarget } : {}),
     ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
     ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
+    ...(tool.declassifies ? { declassifies: structuredClone(tool.declassifies) } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
   };
   return deepFreeze(descriptor);
@@ -176,6 +192,11 @@ export const toolGatewayKit: KitDefinition = {
   create(handles, config) {
     const enforceFreshness = config.enforceDataContractFreshness as boolean;
     const maxClockSkewMs = config.maxClockSkewMs as number;
+    const declassificationAllowlist = new Set<string>(
+      (config.declassificationAllowlist as readonly string[] | undefined) ?? []
+    );
+    const maxDeclassifiedStringLength = (config.maxDeclassifiedStringLength as number | undefined) ?? 256;
+    const maxDeclassifiedBytes = (config.maxDeclassifiedBytes as number | undefined) ?? 8192;
     const registry = new Map<string, RegisteredTool>();
 
     const toolsPort: ToolsPort = {
@@ -222,6 +243,7 @@ export const toolGatewayKit: KitDefinition = {
               ...(effect !== undefined ? { effect } : {}),
               ...(result.code !== undefined ? { code: result.code } : {}),
               ...(result.decidedBy !== undefined ? { decidedBy: result.decidedBy } : {}),
+              ...(result.declassified === true ? { declassified: true } : {}),
             });
             // A pending approval is a pause, not a failure; every other refusal marks the span failed.
             if (result.status !== 'ok' && result.status !== 'require_approval') {
@@ -239,6 +261,7 @@ export const toolGatewayKit: KitDefinition = {
               ...(span.ctx.taskId !== undefined ? { taskId: span.ctx.taskId } : {}),
               ...(span.ctx.runId !== undefined ? { runId: span.ctx.runId } : {}),
               durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
+              ...(result.declassified === true ? { declassified: true } : {}),
             };
             try {
               await handles.storeFor(span.ctx).commit({
@@ -576,6 +599,56 @@ export const toolGatewayKit: KitDefinition = {
             (ctx.mode ?? 'live') === 'live' && rawResult.wait !== undefined
               ? { kind: rawResult.wait.kind, ref: rawResult.wait.ref }
               : undefined;
+          // 6. Enforce structured taint declassification if declared on this read tool.
+          if (tool.declassifies !== undefined) {
+            if (wait !== undefined) {
+              // Waiting stubs carry no final extracted payload and cannot be declassified.
+              return {
+                status: 'ok',
+                data: safeData,
+                ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+                wait,
+                untrusted: true,
+              };
+            }
+            if (declassificationAllowlist.has(tool.name)) {
+              const policyIssues = findUnsafeDeclassificationSchema(tool.declassifies.outputSchema, {
+                maxStringLength: maxDeclassifiedStringLength,
+              });
+              const valueErrors =
+                policyIssues.length > 0
+                  ? policyIssues
+                  : [
+                      ...validateJsonValue(tool.declassifies.outputSchema, safeData),
+                      ...findDisallowedDeclassifiedContent(safeData, maxDeclassifiedBytes),
+                    ];
+              if (valueErrors.length > 0) {
+                return {
+                  status: 'quarantined',
+                  code: CODE_DECLASSIFICATION_SCHEMA_FAILED,
+                  reason: `Tool "${tool.name}" declassification output failed validation: ${valueErrors.join(' ')}`,
+                  untrusted: true,
+                };
+              }
+              return {
+                status: 'ok',
+                data: safeData,
+                ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+                untrusted: false,
+                declassified: true,
+              };
+            }
+            // A tool declaring `declassifies` processes untrusted external data: unless the
+            // workspace explicitly allowlists it, its output fails safe as untrusted even if the
+            // connector claimed `untrusted: false`.
+            return {
+              status: 'ok',
+              data: safeData,
+              ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+              untrusted: true,
+            };
+          }
+
           return {
             status: 'ok',
             data: safeData,
