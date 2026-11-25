@@ -1,0 +1,23 @@
+# @nsym/contract-mcp-transport
+
+Invokes remote MCP servers to inspect tool schemas and execute pinned remote tools.
+
+## Contract Overview
+
+| Field | Value |
+|---|---|
+| **Package** | `@nsym/contract-mcp-transport@0.1.0` |
+| **Port** | `mcp-transport@1` |
+| **Kind** | `engine` |
+| **Slot Kind** | `service-port` |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Composition Rules** | — |
+| **Capabilities** | `stdio`, `http`, `test-only` |
+| **Contract Suite** | Yes (`build*ContractCases`) |
+
+## Engine Port Members & Tenant Binding
+
+| Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
+|---|---|---|
+| `listTools` | Yes | `{"arg":0,"field":"tenantId"}` |
+| `callTool` | No | `{"arg":0,"field":"tenantId"}` |
