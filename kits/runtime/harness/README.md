@@ -40,7 +40,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 |---|---|---|---|---|
 | `maxSteps` | `integer` | `20` | No | *(min: 1)* |
 | `loopRepeatThreshold` | `integer` | `3` | No | *(min: 1)* |
-| `maxTokenRequeues` | `integer` | `10` | No | Times in a row a run's step may be requeued because other runs hold the tokens or cost its model call needs (TOKENS_RESERVED) before the task is halted (REQUEUE_LIMIT_EXCEEDED). *(min: 0)* |
+| `maxTokenRequeues` | `integer` | `10` | No | Times in a row a run's step may be requeued on a transient refusal (other runs hold the tokens or cost its model call needs, TOKENS_RESERVED, or a guard commit kept losing races with them, GUARD_COMMIT_CONFLICT) before the task is halted (REQUEUE_LIMIT_EXCEEDED). *(min: 0)* |
 | `maxSeenToolChars` | `integer` | `4000` | No | Compacts previously-seen tool messages longer than this many characters in outbound model prompts (0 disables trimming; full results remain in checkpoints). *(min: 0)* |
 | `synthesizeOnMaxSteps` | `boolean` | `false` | No | When true, reaching maxSteps runs one final tools-off synthesis call (still subject to step guards and completion gates) instead of immediately halting. |
 | `billingMode` | `"local"` \| `"external-proxy"` | `"local"` | No | Controls whether this harness charges model calls to the local budget kit ('local') or delegates per-call reservations and settlement to an external proxy ('external-proxy'). |

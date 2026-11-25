@@ -6,6 +6,7 @@ import {
   EVENT_MODEL_CALLED,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  GUARD_COMMIT_CONFLICT,
   POINT_CONTEXT_BUILD,
   POINT_HARNESS_STEP,
   type ExecutorPort,
@@ -184,8 +185,8 @@ async function bootHarness(
   return { h, ctx, model: h.kernel.requirePort<ScriptedModel>('model@1') };
 }
 
-/** A `harness.step` guard that answers TOKENS_RESERVED whenever `deny(step)` says so. */
-function reserveGuardKit(deny: (step: number) => boolean): KitDefinition {
+/** A `harness.step` guard that answers `code` (TOKENS_RESERVED by default) whenever `deny(step)` says so. */
+function reserveGuardKit(deny: (step: number) => boolean, code = 'TOKENS_RESERVED'): KitDefinition {
   return {
     manifest: {
       id: 'reserve-guard',
@@ -205,7 +206,7 @@ function reserveGuardKit(deny: (step: number) => boolean): KitDefinition {
       guards: {
         'reserve-check': (_g: unknown, input: { step?: number }) =>
           deny(input?.step ?? 0)
-            ? { decision: 'deny', code: 'TOKENS_RESERVED', reason: 'Sibling run holds tokens.' }
+            ? { decision: 'deny', code, reason: 'Sibling run holds tokens.' }
             : { decision: 'allow' },
       },
     }),
@@ -969,6 +970,20 @@ describe('@nsym/kit-harness (standalone)', () => {
     const signalMsgs = lastMessages.filter((m) => m.content.includes('[signal:approval:apr-1]'));
     assert.equal(signalMsgs.length, 1);
     assert.match(signalMsgs[0]!.content, /approved/);
+    await h.stop();
+  });
+  it('requeues on GUARD_COMMIT_CONFLICT (a guard commit that lost races to sibling runs) instead of halting', async () => {
+    const stubs = createStubs();
+    let denials = 1;
+    const guard = reserveGuardKit(() => denials-- > 0, GUARD_COMMIT_CONFLICT);
+    const { h, ctx } = await bootHarness(stubs, [{ text: 'done' }], { extraKits: [guard] });
+    const task = await stubs.tasksPort.createTask(ctx, { prompt: 'p' });
+    const first = await stubs.tasksPort.runTask(ctx, task.id);
+    assert.equal(first.status, 'queued');
+    assert.equal(first.haltCode, GUARD_COMMIT_CONFLICT);
+    assert.equal(first.requeues, 1);
+    const done = await stubs.resumeTask(ctx, task.id);
+    assert.equal(done.status, 'completed');
     await h.stop();
   });
   it('counts TOKENS_RESERVED requeues in its checkpoint, starts over once a step goes ahead, and halts past maxTokenRequeues', async () => {

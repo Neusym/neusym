@@ -20,6 +20,7 @@ import {
   EXECUTOR_EVENTS,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
+  GUARD_COMMIT_CONFLICT,
   HALT_LEASE_LOST,
   HALT_LOOP_DETECTED,
   HALT_MAX_STEPS_EXCEEDED,
@@ -927,7 +928,7 @@ export const harnessKit: KitDefinition = {
                 let result = entry.value;
                 // A guard commit CAS conflict from concurrent budget updates denied the call before
                 // execution: retry it alone sequentially so nothing ever runs twice.
-                if (result.status === 'denied' && result.code === 'GUARD_COMMIT_CONFLICT') {
+                if (result.status === 'denied' && result.code === GUARD_COMMIT_CONFLICT) {
                   result = await invokeOne(batch[k]!);
                 }
                 if (isWaitResult(result)) {
@@ -939,7 +940,7 @@ export const harnessKit: KitDefinition = {
                     if (
                       sib.status === 'fulfilled' &&
                       !isWaitResult(sib.value) &&
-                      !(sib.value.status === 'denied' && sib.value.code === 'GUARD_COMMIT_CONFLICT')
+                      !(sib.value.status === 'denied' && sib.value.code === GUARD_COMMIT_CONFLICT)
                     ) {
                       savedAfter[String(i + m)] = sib.value;
                     }
@@ -1679,10 +1680,11 @@ export const harnessKit: KitDefinition = {
           span.setError(HALT_LEASE_LOST);
           throw Object.assign(new Error(stepGuard.reason ?? 'Run lease lost.'), { code: HALT_LEASE_LOST });
         }
-        // Transient token-reservation contention from a concurrent sibling run: requeue with the
-        // current checkpoint intact instead of permanently halting the task, counting the requeues
-        // in the checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
-        if (haltCode === HALT_TOKENS_RESERVED) {
+        // Transient contention from concurrent sibling runs (tokens they reserved, or a guard commit
+        // that kept losing compare-and-set races on a shared ledger): requeue with the current
+        // checkpoint intact instead of permanently halting the task, counting the requeues in the
+        // checkpoint (the worker backs off longer each time) up to `maxTokenRequeues`.
+        if (haltCode === HALT_TOKENS_RESERVED || haltCode === GUARD_COMMIT_CONFLICT) {
           const requeues = (tokenRequeues?.step === step ? tokenRequeues.count : 0) + 1;
           if (requeues > maxTokenRequeues) {
             span.setAttributes({ outcome: 'halted' });
