@@ -3,7 +3,7 @@ import { realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
-import { assertSeedPortsAvailable } from './seeds.js';
+import { assertSeedPortsAvailable } from '@nsym/operator';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
 import { planWorkspace } from '@nsym/kernel';
@@ -363,7 +363,7 @@ export async function runCli(
 }
 
 export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
-export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from './seeds.js';
+export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from '@nsym/operator';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';

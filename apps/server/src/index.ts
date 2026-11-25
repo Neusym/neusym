@@ -15,10 +15,17 @@ import {
 import { openServerWorkspace } from './workspace.js';
 
 export * from './workspace.js';
-export * from './seeds.js';
 export * from './server.js';
 export * from './route-policy.js';
-export * from './waiting.js';
+// Kept in @nsym/operator, shared with the CLI; re-exported where they were before.
+export {
+  applyDomainSeeds,
+  assertSeedPortsAvailable,
+  collectWaitingSnapshot,
+  hasDomainSeeds,
+  type AppliedDomainSeeds,
+  type WaitingSnapshot,
+} from '@nsym/operator';
 
 const LOCAL_TOKEN_DRIVER = '@nsym/engine-identity-local-token';
 

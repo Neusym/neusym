@@ -1,0 +1,11 @@
+# @nsym/operator
+
+Operator services that both hosts, `@nsym/cli` and `@nsym/server`, run over a booted kernel. Each one lives here once, so the two hosts cannot drift apart. Before this package, retention pruning in the CLI had stopped pruning the activity feed that the server's route pruned.
+
+| Module | What it does |
+|---|---|
+| `seeds.ts` | Applies a workspace's declarative `domain.seeds` (agent definitions, policy rules, versioned skills, rule tables and model routes, budget scopes, standing seals, grants, actor scopes) idempotently to a tenant, and checks at plan time that their ports are loaded. |
+| `retention.ts` | `pruneRetention`: prunes a tenant's tasks (and their activity feed), feedback, eval recordings and events older than a cutoff. Explicitly named targets must all be supported before anything is pruned. |
+| `waiting.ts` | `collectWaitingSnapshot`: a tenant's pending approvals, unresolved operations and failed event deliveries. |
+
+The package does no I/O of its own. It reads files and the network only through the kernel's ports. Each host parses its own input (flags or a JSON body) and renders its own output.

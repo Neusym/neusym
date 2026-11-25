@@ -25,7 +25,7 @@ import {
   type ResolvedDomainSeeds,
   type VerifyPackageFn,
 } from '@nsym/loader';
-import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from './seeds.js';
+import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from '@nsym/operator';
 import {
   type Clock,
   type IdGenerator,

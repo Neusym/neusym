@@ -32,7 +32,6 @@ import {
   type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
-  type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
   type RunDefectSource,
@@ -43,7 +42,6 @@ import {
   type EvalExpectation,
   type EvalTargetRef,
   type EvalsPort,
-  type PruneRecordingsResult,
   type StartTrialRunOptions,
 } from '@nsym/contract-evals';
 import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
@@ -104,7 +102,7 @@ import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@nsym/contract-skills';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
 import { readTaskQueueDepths, WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
@@ -120,13 +118,19 @@ import {
   type CaptureLevel,
   type Clock,
   type IdGenerator,
-  type PruneEventsResult,
   type RuntimeContext,
   type StoredEvent,
   isCaptureLevel,
 } from '@nsym/sdk';
 import { EVENT_STREAM_FIELDS, matchRoutePolicy } from './route-policy.js';
-import { collectWaitingSnapshot } from './waiting.js';
+import {
+  collectWaitingSnapshot,
+  isRetentionTarget,
+  pruneRetention,
+  RETENTION_TARGETS,
+  RetentionTargetUnavailableError,
+  type RetentionTarget,
+} from '@nsym/operator';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
 export type ServerRole = 'operator' | 'approver' | 'client';
@@ -3639,74 +3643,23 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           beforeIso = new Date(ctx.nowMs() - body.olderThanDays * 24 * 60 * 60 * 1000).toISOString();
         }
 
-        type RetentionTarget = 'tasks' | 'feedback' | 'evals' | 'events';
-        const validTargets: readonly RetentionTarget[] = ['tasks', 'feedback', 'evals', 'events'];
-        let explicit = false;
-        let selected: Set<RetentionTarget>;
+        let targets: RetentionTarget[] | undefined;
         if (body.targets !== undefined) {
-          if (
-            !Array.isArray(body.targets) ||
-            body.targets.length === 0 ||
-            !body.targets.every((t): t is RetentionTarget => typeof t === 'string' && validTargets.includes(t as RetentionTarget))
-          ) {
+          if (!Array.isArray(body.targets) || body.targets.length === 0 || !body.targets.every(isRetentionTarget)) {
             throw new HttpError(
               400,
               'INVALID_RETENTION',
-              `Field "targets" must be a non-empty array of ${validTargets.join(', ')}.`
+              `Field "targets" must be a non-empty array of ${RETENTION_TARGETS.join(', ')}.`
             );
           }
-          explicit = true;
-          selected = new Set(body.targets);
-        } else {
-          selected = new Set(validTargets);
+          targets = body.targets;
         }
-
-        let tasksResult: PruneTasksResult | undefined;
-        let feedbackResult: PruneFeedbackResult | undefined;
-        let evalsResult: PruneRecordingsResult | undefined;
-        let eventsResult: PruneEventsResult | undefined;
-
-        if (selected.has('tasks')) {
-          const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
-          if (tasks?.pruneTasks) {
-            tasksResult = await tasks.pruneTasks(ctx, { beforeIso });
-          } else if (explicit) {
-            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" does not support pruneTasks.`);
-          }
-          const ui = kernel.getPort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
-          if (ui?.pruneActivity) {
-            await ui.pruneActivity(ctx, { beforeIso });
-          }
+        try {
+          sendJson(res, 200, await pruneRetention(kernel, ctx, { beforeIso, ...(targets ? { targets } : {}) }));
+        } catch (err) {
+          if (err instanceof RetentionTargetUnavailableError) throw new HttpError(503, 'PORT_UNAVAILABLE', err.message);
+          throw err;
         }
-        if (selected.has('feedback')) {
-          const diagnostics = kernel.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
-          if (diagnostics?.pruneFeedback) {
-            feedbackResult = await diagnostics.pruneFeedback(ctx, { beforeIso });
-          } else if (explicit) {
-            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DIAGNOSTICS_PORT}" does not support pruneFeedback.`);
-          }
-        }
-        if (selected.has('evals')) {
-          const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
-          if (evals) {
-            evalsResult = await evals.pruneRecordings(ctx, { beforeIso });
-          } else if (explicit) {
-            throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVALS_PORT}" is not loaded.`);
-          }
-        }
-        if (selected.has('events')) {
-          await kernel.settleEvents();
-          eventsResult = await kernel.pruneEvents(principal.tenantId, { beforeIso });
-        }
-
-        sendJson(res, 200, {
-          tenantId: principal.tenantId,
-          before: beforeIso,
-          ...(tasksResult ? { tasks: tasksResult } : {}),
-          ...(feedbackResult ? { feedback: feedbackResult } : {}),
-          ...(evalsResult ? { evals: evalsResult } : {}),
-          ...(eventsResult ? { events: eventsResult } : {}),
-        });
         return;
       }
 

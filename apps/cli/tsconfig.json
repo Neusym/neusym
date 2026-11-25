@@ -15,6 +15,9 @@
       "path": "../../core/loader"
     },
     {
+      "path": "../../core/operator"
+    },
+    {
       "path": "../../contracts/levels"
     },
     {

@@ -26,7 +26,7 @@ import {
   type ResolvedDomainSeeds,
   type VerifyPackageFn,
 } from '@nsym/loader';
-import { applyDomainSeeds, hasDomainSeeds } from './seeds.js';
+import { applyDomainSeeds, hasDomainSeeds } from '@nsym/operator';
 import {
   type BusDeliveryFailure,
   type BusDeliveryReport,

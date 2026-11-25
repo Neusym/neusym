@@ -16,15 +16,15 @@ export interface WaitingSnapshot {
   readonly deliveryFailures: readonly DeliveryFailureRecord[];
 }
 
+/** What `collectWaitingSnapshot` uses of a kernel. */
+export type WaitingKernel = Pick<Kernel, 'getPort' | 'listDeliveryFailures'>;
+
 /**
- * Collects every parked or unresolved item for a tenant across loaded ports:
- * pending human approvals, unresolved external operations (`UNKNOWN` / `PREPARED`),
- * and retrying/dead-lettered event deliveries.
+ * Collects every parked or unresolved item for the context's tenant across whichever ports are
+ * loaded: pending human approvals, unresolved external operations (`UNKNOWN` / `PREPARED`), and
+ * retrying or dead-lettered event deliveries.
  */
-export async function collectWaitingSnapshot(
-  kernel: Kernel,
-  ctx: RuntimeContext
-): Promise<WaitingSnapshot> {
+export async function collectWaitingSnapshot(kernel: WaitingKernel, ctx: RuntimeContext): Promise<WaitingSnapshot> {
   const approvalsPort = kernel.getPort<ApprovalsPort>(APPROVALS_PORT);
   const operationsPort = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
 

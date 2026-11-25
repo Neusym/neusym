@@ -34,6 +34,18 @@
       "allowNonDeterminism": false,
       "description": "The host-side loader: resolves packages by name from disk and imports their code. Only hosts (apps, testkit) use it."
     },
+    "core/operator": {
+      "allowImports": [
+        "@nsym/sdk",
+        "@nsym/kernel",
+        "@nsym/loader",
+        "declared:@nsym/contract-*"
+      ],
+      "allowNetwork": false,
+      "allowNonDeterminism": false,
+      "dynamicImport": false,
+      "description": "Operator services both hosts run over a booted kernel (domain seeds, retention, the waiting snapshot), kept once so the CLI and the server cannot drift apart. It reaches data only through the kernel's ports: no files, network or clock of its own."
+    },
     "core/testkit": {
       "allowImports": [
         "@nsym/sdk",
@@ -89,6 +101,7 @@
         "@nsym/sdk",
         "@nsym/kernel",
         "@nsym/loader",
+        "@nsym/operator",
         "declared:@nsym/contract-*",
         "node:fs",
         "node:path",

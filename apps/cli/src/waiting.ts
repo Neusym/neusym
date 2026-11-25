@@ -1,51 +1,15 @@
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
-import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
-import type { DeliveryFailureRecord } from '@nsym/sdk';
+import { collectWaitingSnapshot, type WaitingSnapshot } from '@nsym/operator';
 import type { WorkspaceSession } from './session.js';
 
-export interface CliWaitingSnapshot {
-  readonly tenantId: string;
-  readonly counts: {
-    readonly approvals: number;
-    readonly operations: number;
-    readonly deliveryFailures: number;
-    readonly total: number;
-  };
-  readonly approvals: readonly ApprovalRecord[];
-  readonly operations: readonly OperationRecord[];
-  readonly deliveryFailures: readonly DeliveryFailureRecord[];
-}
+export type CliWaitingSnapshot = WaitingSnapshot;
 
 /**
  * Collects every parked or unresolved item for the session's tenant across whichever ports are
  * loaded: pending approvals, unresolved external operations (`UNKNOWN` / `PREPARED`), and failed
- * event deliveries.
+ * event deliveries (the same snapshot as the server's `GET /waiting`).
  */
-export async function collectCliWaiting(session: WorkspaceSession): Promise<CliWaitingSnapshot> {
-  const ctx = session.newContext();
-  const approvalsPort = session.port<ApprovalsPort>(APPROVALS_PORT);
-  const operationsPort = session.port<OperationsPort>(OPERATIONS_PORT);
-
-  const [approvals, unknownOps, preparedOps, deliveryFailures] = await Promise.all([
-    approvalsPort ? approvalsPort.listApprovals(ctx, { status: 'pending' }) : Promise.resolve([]),
-    operationsPort ? operationsPort.listOperations(ctx, { status: 'UNKNOWN' }) : Promise.resolve([]),
-    operationsPort ? operationsPort.listOperations(ctx, { status: 'PREPARED' }) : Promise.resolve([]),
-    session.kernel.listDeliveryFailures(session.tenantId),
-  ]);
-
-  const operations = [...unknownOps, ...preparedOps];
-  return {
-    tenantId: session.tenantId,
-    counts: {
-      approvals: approvals.length,
-      operations: operations.length,
-      deliveryFailures: deliveryFailures.length,
-      total: approvals.length + operations.length + deliveryFailures.length,
-    },
-    approvals,
-    operations,
-    deliveryFailures,
-  };
+export function collectCliWaiting(session: WorkspaceSession): Promise<CliWaitingSnapshot> {
+  return collectWaitingSnapshot(session.kernel, session.newContext());
 }
 
 /** Formats a waiting snapshot into a concise operator summary. */

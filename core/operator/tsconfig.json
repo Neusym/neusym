@@ -1,0 +1,64 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../core/sdk"
+    },
+    {
+      "path": "../../core/kernel"
+    },
+    {
+      "path": "../../core/loader"
+    },
+    {
+      "path": "../../contracts/approvals"
+    },
+    {
+      "path": "../../contracts/budget"
+    },
+    {
+      "path": "../../contracts/diagnostics"
+    },
+    {
+      "path": "../../contracts/evals"
+    },
+    {
+      "path": "../../contracts/executor"
+    },
+    {
+      "path": "../../contracts/grants"
+    },
+    {
+      "path": "../../contracts/model-router"
+    },
+    {
+      "path": "../../contracts/operations"
+    },
+    {
+      "path": "../../contracts/policy"
+    },
+    {
+      "path": "../../contracts/rules"
+    },
+    {
+      "path": "../../contracts/scopes"
+    },
+    {
+      "path": "../../contracts/skills"
+    },
+    {
+      "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/workspace-ui"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts"
+  ]
+}

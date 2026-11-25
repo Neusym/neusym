@@ -74,6 +74,9 @@
       "path": "./core/loader"
     },
     {
+      "path": "./core/operator"
+    },
+    {
       "path": "./core/testkit"
     },
     {

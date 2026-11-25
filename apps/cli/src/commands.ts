@@ -10,7 +10,6 @@ import {
   type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
-  type PruneFeedbackResult,
   type ReportGrouping,
   type RunCategory,
   type RunDefectSource,
@@ -25,7 +24,6 @@ import {
   type EvalExpectation,
   type EvalTargetRef,
   type EvalsPort,
-  type PruneRecordingsResult,
 } from '@nsym/contract-evals';
 import {
   GOALS_PORT,
@@ -68,14 +66,14 @@ import {
   type ReleaseTargetKind,
   type ReleasesPort,
 } from '@nsym/contract-releases';
-import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, WORKER_ROLE_RE, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
 import type { EventQuery } from '@nsym/kernel';
 import { readConfigFile } from '@nsym/loader';
-import type { ActionEffectKind, BusDeliveryFailure, PruneEventsResult, RuntimeContext } from '@nsym/sdk';
+import type { ActionEffectKind, BusDeliveryFailure, RuntimeContext } from '@nsym/sdk';
 import {
   renderCases,
   renderDeliveryFailures,
@@ -90,6 +88,14 @@ import {
   renderSuites,
   renderWorkOutcomes,
 } from './render.js';
+import {
+  isRetentionTarget,
+  pruneRetention,
+  RETENTION_TARGETS,
+  RetentionTargetUnavailableError,
+  type RetentionPruneResult,
+  type RetentionTarget,
+} from '@nsym/operator';
 import type { WorkspaceSession } from './session.js';
 import { collectCliWaiting, renderWaiting } from './waiting.js';
 
@@ -1617,8 +1623,6 @@ async function simulateCommand(session: WorkspaceSession, args: ParsedArgs): Pro
   return { exitCode: 0, stdout: lines.join('\n') };
 }
 
-type RetentionTarget = 'tasks' | 'feedback' | 'evals' | 'events';
-const RETENTION_TARGETS: readonly RetentionTarget[] = ['tasks', 'feedback', 'evals', 'events'];
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 async function retentionCommand(
@@ -1657,78 +1661,32 @@ async function retentionCommand(
     .flatMap((t) => t.split(','))
     .map((t) => t.trim())
     .filter((t) => t.length > 0);
+  const targets: RetentionTarget[] = [];
   for (const t of rawTargets) {
-    if (!RETENTION_TARGETS.includes(t as RetentionTarget)) {
+    if (!isRetentionTarget(t)) {
       throw new Error(`--target must be one of ${RETENTION_TARGETS.join(', ')}, got "${t}".`);
     }
+    targets.push(t);
   }
-  const explicit = rawTargets.length > 0;
-  const selected = new Set<RetentionTarget>(
-    explicit ? (rawTargets as RetentionTarget[]) : RETENTION_TARGETS
-  );
-
-  let tasksResult: PruneTasksResult | undefined;
-  let feedbackResult: PruneFeedbackResult | undefined;
-  let evalsResult: PruneRecordingsResult | undefined;
-  let eventsResult: PruneEventsResult | undefined;
-
-  if (selected.has('tasks')) {
-    const tasks = session.port<TasksPort>(TASKS_PORT);
-    if (tasks?.pruneTasks) {
-      tasksResult = await tasks.pruneTasks(ctx, { beforeIso });
-    } else if (explicit) {
-      throw new Error(`This workspace loads no kit supporting ${TASKS_PORT} pruneTasks.`);
+  let summary: RetentionPruneResult;
+  try {
+    summary = await pruneRetention(session.kernel, ctx, { beforeIso, ...(targets.length > 0 ? { targets } : {}) });
+  } catch (err) {
+    if (err instanceof RetentionTargetUnavailableError) {
+      throw new Error(`This workspace cannot prune ${err.target}: ${err.message} Nothing was pruned.`);
     }
+    throw err;
   }
-
-  if (selected.has('feedback')) {
-    const diagnostics = session.port<DiagnosticsPort>(DIAGNOSTICS_PORT);
-    if (diagnostics?.pruneFeedback) {
-      feedbackResult = await diagnostics.pruneFeedback(ctx, { beforeIso });
-    } else if (explicit) {
-      throw new Error(`This workspace loads no kit supporting ${DIAGNOSTICS_PORT} pruneFeedback.`);
-    }
-  }
-
-  if (selected.has('evals')) {
-    const evals = session.port<EvalsPort>(EVALS_PORT);
-    if (evals) {
-      evalsResult = await evals.pruneRecordings(ctx, { beforeIso });
-    } else if (explicit) {
-      throw new Error(`This workspace loads no kit providing ${EVALS_PORT}.`);
-    }
-  }
-
-  if (selected.has('events')) {
-    // Settle any pending deliveries first so active consumers advance their cursors before pruning.
-    await session.flushEvents();
-    eventsResult = await session.kernel.pruneEvents(session.tenantId, { beforeIso });
-  }
-
-  const summary = {
-    tenantId: session.tenantId,
-    before: beforeIso,
-    ...(tasksResult ? { tasks: tasksResult } : {}),
-    ...(feedbackResult ? { feedback: feedbackResult } : {}),
-    ...(evalsResult ? { evals: evalsResult } : {}),
-    ...(eventsResult ? { events: eventsResult } : {}),
-  };
   if (args.switches.has('json')) return json(summary);
   const lines = [`retention prune (${session.tenantId}) before ${beforeIso}:`];
-  if (tasksResult) {
+  const { tasks, activity, feedback, evals, events } = summary;
+  if (tasks) lines.push(`  tasks: removed=${tasks.removedTasks} runs=${tasks.removedRuns} kept=${tasks.keptTasks}`);
+  if (activity) lines.push(`  activity: removed=${activity.removed} kept=${activity.kept}`);
+  if (feedback) lines.push(`  feedback: removed=${feedback.removed} kept=${feedback.kept}`);
+  if (evals) lines.push(`  evals: removed=${evals.removed} kept=${evals.kept}`);
+  if (events) {
     lines.push(
-      `  tasks: removed=${tasksResult.removedTasks} runs=${tasksResult.removedRuns} kept=${tasksResult.keptTasks}`
-    );
-  }
-  if (feedbackResult) {
-    lines.push(`  feedback: removed=${feedbackResult.removed} kept=${feedbackResult.kept}`);
-  }
-  if (evalsResult) {
-    lines.push(`  evals: removed=${evalsResult.removed} kept=${evalsResult.kept}`);
-  }
-  if (eventsResult) {
-    lines.push(
-      `  events: removed=${eventsResult.removed} kept=${eventsResult.kept}${eventsResult.upToSeq !== undefined ? ` upToSeq=${eventsResult.upToSeq}` : ''}`
+      `  events: removed=${events.removed} kept=${events.kept}${events.upToSeq !== undefined ? ` upToSeq=${events.upToSeq}` : ''}`
     );
   }
   return { exitCode: 0, stdout: lines.join('\n') };
