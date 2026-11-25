@@ -4,12 +4,11 @@
   "type": "module",
   "exports": {
     "./test": "./test.profile.json",
-    "./local": "./local.profile.json",
-    "./self-host": "./self-host.profile.json"
+    "./local": "./local.profile.json"
   },
-  "description": "Built-in Neusym engine binding profiles (test, local, self-host).",
+  "description": "Built-in Neusym Open Source engine binding profiles (test, local).",
   "dependencies": {},
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "*.profile.json"
   ]

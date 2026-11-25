@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -12,6 +12,7 @@ import { computeWorkspaceDigestLock } from '@nsym/loader';
 import { openWorkspace, planWorkspaceDir, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const hasPolicyEngine = existsSync(join(repoRoot, 'kits/permissions/policy-engine/src'));
 
 function createLegalYamlWorkspace(rootDir: string): string {
   const wsDir = join(rootDir, 'legal-workspace');
@@ -39,8 +40,7 @@ kits:
   - "@nsym/kit-tenancy@0.1.0"
   - "@nsym/kit-injection-guard@0.1.0"
   - "@nsym/kit-diagnostics@0.1.0"
-  - "@nsym/kit-policy-engine@0.1.0"
-  - "@nsym/kit-ontology@0.1.0"
+${hasPolicyEngine ? '  - "@nsym/kit-policy-engine@0.1.0"\n' : ''}  - "@nsym/kit-ontology@0.1.0"
   - "@nsym/kit-rules@0.1.0"
   - "@nsym/kit-skills@0.1.0"
 grants:
@@ -82,9 +82,7 @@ domain:
       - ./agents/legal-analyst.md
     defectDefinitionFiles:
       - ./defects/legal-defects.yaml
-    policyRuleFiles:
-      - ./policies/legal-rebac.yaml
-`,
+${hasPolicyEngine ? '    policyRuleFiles:\n      - ./policies/legal-rebac.yaml\n' : ''}`,
     'utf8'
   );
 
@@ -280,15 +278,17 @@ describe('@nsym/cli declarative YAML domain packs', () => {
         assert.equal(foreignLaw.decision, 'require_approval');
         assert.equal(foreignLaw.code, 'LEGAL_PARTNER_REQUIRED');
 
-        // Seeded ReBAC policy denies intern-1
-        const internCtx = session.newContext({ actorId: 'intern-1' });
-        const internDecision = await session.kernel.runGuards(POINT_ACTION_AUTHORIZE, internCtx, {
-          toolName: 'legal.approve_redline',
-          effect: 'read',
-          args: { contract: { jurisdiction: 'US-DE', valueUsd: 5000 } },
-        });
-        assert.equal(internDecision.decision, 'deny');
-        assert.equal(internDecision.code, 'POLICY_DENY');
+        // Seeded ReBAC policy denies intern-1 (when Enterprise policy-engine kit is present)
+        if (hasPolicyEngine) {
+          const internCtx = session.newContext({ actorId: 'intern-1' });
+          const internDecision = await session.kernel.runGuards(POINT_ACTION_AUTHORIZE, internCtx, {
+            toolName: 'legal.approve_redline',
+            effect: 'read',
+            args: { contract: { jurisdiction: 'US-DE', valueUsd: 5000 } },
+          });
+          assert.equal(internDecision.decision, 'deny');
+          assert.equal(internDecision.code, 'POLICY_DENY');
+        }
 
         // Seeded agentDef (from Markdown frontmatter) and defectDefinitions are active
         const executor = session.port<ExecutorPort>(EXECUTOR_PORT)!;

@@ -114,9 +114,15 @@ describe('package specs and versions (loader)', () => {
 
   it('loads kit manifests and profiles by package name', () => {
     const profile = loadProfileBySpec('test', repoRoot);
+    const localProfile = loadProfileBySpec('local', repoRoot);
     const intake = loadKitManifestByPackage('@nsym/kit-intake@0.1.0', repoRoot);
     const scheduler = loadKitManifestByPackage('@nsym/kit-scheduler', repoRoot);
     assert.equal(profile.id, 'test');
+    assert.equal(localProfile.id, 'local');
+    if (existsSync(join(repoRoot, 'profiles-ee', 'self-host.profile.json'))) {
+      const selfHost = loadProfileBySpec('self-host', repoRoot);
+      assert.equal(selfHost.id, 'self-host');
+    }
     assert.equal(intake.id, 'intake');
     assert.equal(intake.needs.minLevel, 'review');
     assert.ok(intake.provides.includes('intake@1'));

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -23,6 +23,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
+const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
 
 function createTempCommitWorkspace(): string {
   const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ws-'));
@@ -1108,7 +1109,10 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
 
-  it('automatically enforces supply-chain@1 vetting before importing pack connectors in openServerWorkspace', async () => {
+  it(
+    'automatically enforces supply-chain@1 vetting before importing pack connectors in openServerWorkspace',
+    { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
+    async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-'));
     try {
       const markerPath = join(wsDir, 'conn-ran.txt');
@@ -1204,7 +1208,10 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
 
-  it('composes host verifyPackage with supply-chain@1 and forwards supplyChainRegistry for allowedRegistries', async () => {
+  it(
+    'composes host verifyPackage with supply-chain@1 and forwards supplyChainRegistry for allowedRegistries',
+    { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
+    async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-reg-'));
     try {
       const { mkdirSync } = await import('node:fs');

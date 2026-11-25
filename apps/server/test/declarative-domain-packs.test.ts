@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -15,6 +15,7 @@ import {
 } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const hasPolicyEngine = existsSync(join(repoRoot, 'kits/permissions/policy-engine/src'));
 
 describe('@nsym/server declarative YAML domain packs', () => {
   it('boots a pure-YAML domain workspace with multi-tenant idempotent seeding', async () => {
@@ -42,8 +43,7 @@ kits:
   - "@nsym/kit-tenancy@0.1.0"
   - "@nsym/kit-injection-guard@0.1.0"
   - "@nsym/kit-diagnostics@0.1.0"
-  - "@nsym/kit-policy-engine@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
+${hasPolicyEngine ? '  - "@nsym/kit-policy-engine@0.1.0"\n' : ''}  - "@nsym/kit-rules@0.1.0"
   - "@nsym/kit-skills@0.1.0"
 grants:
   systemStore:
@@ -91,9 +91,7 @@ domain:
       - id: missing-governing-law
         title: Missing governing law clause
         severity: medium
-    policyRuleFiles:
-      - ./policies/rebac.yaml
-`,
+${hasPolicyEngine ? '    policyRuleFiles:\n      - ./policies/rebac.yaml\n' : ''}`,
         'utf8'
       );
 
@@ -142,10 +140,12 @@ Review agreements for material risk.
         const ctxAlpha = serverWs.kernel.createContext({ tenantId: 'firm-alpha', actorId: 'partner-1' });
         const ctxBeta = serverWs.kernel.createContext({ tenantId: 'firm-beta', actorId: 'paralegal-1' });
 
-        // Both tenants received policy, agentDef, and defectDefinition seeds
-        const policy = serverWs.kernel.getPort<PolicyPort>(POLICY_PORT)!;
-        assert.equal((await policy.listRules(ctxAlpha, { activeOnly: true })).length, 1);
-        assert.equal((await policy.listRules(ctxBeta, { activeOnly: true })).length, 1);
+        // Both tenants received policy (when EE policy-engine is present), agentDef, and defectDefinition seeds
+        if (hasPolicyEngine) {
+          const policy = serverWs.kernel.getPort<PolicyPort>(POLICY_PORT)!;
+          assert.equal((await policy.listRules(ctxAlpha, { activeOnly: true })).length, 1);
+          assert.equal((await policy.listRules(ctxBeta, { activeOnly: true })).length, 1);
+        }
 
         const executor = serverWs.kernel.getPort<ExecutorPort>(EXECUTOR_PORT)!;
         assert.equal((await executor.getActiveAgentDef!(ctxAlpha, 'counsel'))?.agentDefId, 'counsel@v1');
@@ -157,14 +157,16 @@ Review agreements for material risk.
           ['missing-governing-law']
         );
 
-        // Runtime guards enforce both seeded ReBAC and declarative rules
-        const paralegalDenied = await serverWs.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctxBeta, {
-          toolName: 'legal.sign',
-          effect: 'read',
-          args: { amountUsd: 1000 },
-        });
-        assert.equal(paralegalDenied.decision, 'deny');
-        assert.equal(paralegalDenied.code, 'POLICY_DENY');
+        // Runtime guards enforce both seeded ReBAC (when loaded) and declarative rules
+        if (hasPolicyEngine) {
+          const paralegalDenied = await serverWs.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctxBeta, {
+            toolName: 'legal.sign',
+            effect: 'read',
+            args: { amountUsd: 1000 },
+          });
+          assert.equal(paralegalDenied.decision, 'deny');
+          assert.equal(paralegalDenied.code, 'POLICY_DENY');
+        }
 
         const highValue = await serverWs.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctxAlpha, {
           toolName: 'legal.sign',
@@ -198,7 +200,7 @@ Review agreements for material risk.
           agentDefsRegistered: 1,
           agentDefsActivated: 1,
           defectDefinitionsRegistered: 1,
-          policyRulesAdded: 1,
+          policyRulesAdded: hasPolicyEngine ? 1 : 0,
         });
       } finally {
         await serverWs.close();

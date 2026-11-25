@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -10,6 +10,10 @@ import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { executeCommand, openWorkspace, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
+const hasProposalsAndReleases =
+  existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
+  existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
+const hasSimulationKit = existsSync(join(repoRoot, 'kits/tools/simulation/src'));
 
 function createWorkspace(config: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-ext-'));
@@ -130,7 +134,10 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     }
   });
 
-  it('drafts, lists, inspects, and rejects proposals and evaluates, promotes, and rolls back releases', async () => {
+  it(
+    'drafts, lists, inspects, and rejects proposals and evaluates, promotes, and rolls back releases',
+    { skip: !hasProposalsAndReleases && 'EE proposals/release-manager kits not present in OSS checkout' },
+    async () => {
     const dir = createWorkspace({
       level: 'review',
       profile: 'test',
@@ -288,7 +295,10 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     }
   });
 
-  it('rejects an open proposal via nsym proposals reject', async () => {
+  it(
+    'rejects an open proposal via nsym proposals reject',
+    { skip: !hasProposalsAndReleases && 'EE proposals/release-manager kits not present in OSS checkout' },
+    async () => {
     const dir = createWorkspace({
       level: 'review',
       profile: 'test',
@@ -387,7 +397,10 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     }
   });
 
-  it('runs dry-run candidate simulation from JSON file and fetches recorded simulation via nsym simulate', async () => {
+  it(
+    'runs dry-run candidate simulation from JSON file and fetches recorded simulation via nsym simulate',
+    { skip: !hasSimulationKit && 'EE simulation kit not present in OSS checkout' },
+    async () => {
     const dir = createWorkspace({
       level: 'draft',
       profile: 'test',

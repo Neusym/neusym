@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -15,6 +15,7 @@ import { renderEvalReport, renderSuites } from '../src/render.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
+const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
 
 describe('@nsym/cli plan command (package-name loading & kernel socket rules)', () => {
   it('plans examples/demo-product cleanly by package name and demand-driven engine selection', async () => {
@@ -727,7 +728,10 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
     assert.match(rendered, /det 100% · scored 90% · cost \$0\.0010 -> \$0\.0050 \(5x\)/);
   });
 
-  it('vets pack connectors under platform tenant default even with --tenant tenant-b, and supports nsym lock', async () => {
+  it(
+    'vets pack connectors under platform tenant default even with --tenant tenant-b, and supports nsym lock',
+    { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
+    async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'nsym-cli-sc-lock-'));
     try {
       const connDir = join(wsDir, 'cli-conn');

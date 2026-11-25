@@ -393,15 +393,27 @@ export function loadProfileBySpec(
     assertSpecVersion(profileSpec, manifest.version, 'Profile');
     return manifest;
   }
-  return readJsonFile<ProfileManifest>(
-    resolvePackagePath('@nsym/profiles', profileSpec, fromDir, fallbackDirs)
-  );
+  try {
+    return readJsonFile<ProfileManifest>(
+      resolvePackagePath('@nsym/profiles', profileSpec, fromDir, fallbackDirs)
+    );
+  } catch (ossErr) {
+    try {
+      return readJsonFile<ProfileManifest>(
+        resolvePackagePath('@nsym-ee/profiles', profileSpec, fromDir, fallbackDirs)
+      );
+    } catch {
+      throw ossErr;
+    }
+  }
 }
 
 /** Backwards-compatible file-based profile loader when given a repo root directly. */
 export function loadProfileManifest(repoRoot: string, profileId: string): ProfileManifest {
   const direct = join(repoRoot, 'profiles', `${profileId}.profile.json`);
   if (existsSync(direct)) return readJsonFile<ProfileManifest>(direct);
+  const eeDirect = join(repoRoot, 'profiles-ee', `${profileId}.profile.json`);
+  if (existsSync(eeDirect)) return readJsonFile<ProfileManifest>(eeDirect);
   return loadProfileBySpec(profileId, repoRoot);
 }
 
