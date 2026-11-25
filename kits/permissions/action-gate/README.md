@@ -1,0 +1,54 @@
+# @nsym/kit-action-gate
+
+Authority kit for `action.authorize` (`grants@1`) enforcing level ceilings, versioned revocable grants, standing seals, automatic `goal.revised` invalidation, and `commit` approval deferral.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `action-gate` |
+| **Package** | `@nsym/kit-action-gate@0.1.0` |
+| **Section** | `permissions` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `execute` |
+| **Provides Ports** | `grants@1` |
+| **Requires Ports** | — |
+| **Optional Ports** | `goals@1` |
+| **Authority For** | `action.authorize` |
+
+## Extension Points
+
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `action.authorize` | `guard` | `level-and-grant` | `authority` | No |
+| `delegation.spawn` | `guard` | `delegation-policy` | `policy` | Yes |
+
+## Events
+
+- **Publishes:** `grant.issued`, `grant.revoked`, `standing_seal.changed`
+- **Listens:** `goal.revised`
+
+## Owned State & Collections
+
+- **Owns:** `grant`, `standing_seal`
+
+| Collection | Indexes |
+|---|---|
+| `grants` | `by_goal_rev` (`goalId`, `goalRevision`), `by_tenant` (`tenantId`), `by_status` (`status`) |
+| `standing_seals` | `by_work_kind` (`workKind`), `by_tenant` (`tenantId`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `standingSealMode` | `"off"` \| `"enforce"` | `"off"` | No | *(minLength: 1)* |
+
+## Workspace Wiring
+
+```yaml
+level: execute
+kits:
+  - "@nsym/kit-action-gate@0.1.0"
+```
