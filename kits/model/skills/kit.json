@@ -4,12 +4,17 @@
   "needs": {
     "minLevel": "review"
   },
-  "provides": [],
+  "provides": [
+    "skills@1"
+  ],
   "requires": [],
   "optional": [
     "runner@1",
     "secrets@1",
     "tools@1"
+  ],
+  "capabilities": [
+    "versioned-skills"
   ],
   "owns": [
     "skill_package"
@@ -22,6 +27,18 @@
           "name": "by_work_kind",
           "fields": [
             "workKind"
+          ]
+        },
+        {
+          "name": "by_name",
+          "fields": [
+            "name"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
           ]
         }
       ]

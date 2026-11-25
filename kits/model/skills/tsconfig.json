@@ -18,6 +18,9 @@
       "path": "../../../contracts/secrets"
     },
     {
+      "path": "../../../contracts/skills"
+    },
+    {
       "path": "../../../contracts/tools"
     },
     {

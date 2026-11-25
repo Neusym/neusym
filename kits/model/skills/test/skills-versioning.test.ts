@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { buildSkillsContractCases, SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import skillsKit from '../src/index.js';
+
+function makeEngines(): Map<string, EngineDefinition> {
+  return new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+}
+
+describe('@nsym/kit-skills versioning and shadow overrides (R1-5D)', () => {
+  for (const c of buildSkillsContractCases(async () => {
+    const h = await bootKitInIsolation(skillsKit, { engineDefinitions: makeEngines() });
+    return {
+      skills: h.kernel.requirePort<SkillsPort>(SKILLS_PORT),
+      ctx: h.kernel.createContext({ tenantId: 't1', actorId: 'op' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 't2', actorId: 'op' }),
+      cleanup: () => h.stop(),
+    };
+  })) {
+    it(c.name, () => c.run());
+  }
+
+  it('merges active versioned skills into context.build and isolates shadow overrides from live traffic', async () => {
+    const h = await bootKitInIsolation(skillsKit, {
+      engineDefinitions: makeEngines(),
+      kitConfig: {
+        packages: [
+          {
+            id: 'refund-playbook',
+            workKind: 'billing',
+            title: 'Refund Playbook',
+            instructions: 'Static baseline v0 instructions.',
+          },
+        ],
+      },
+    });
+    try {
+      const skills = h.kernel.requirePort<SkillsPort>(SKILLS_PORT);
+      const liveCtx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-1', mode: 'live' });
+      const shadowCtx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-eval-1', mode: 'shadow' });
+
+      const v1 = await skills.registerSkill(liveCtx, {
+        name: 'refund-playbook',
+        workKind: 'billing',
+        title: 'Refund Playbook',
+        instructions: 'Version 1 active instructions.',
+      });
+      await skills.setActiveSkill(liveCtx, { skillVersionId: v1.id });
+
+      const v2 = await skills.registerSkill(liveCtx, {
+        name: 'refund-playbook',
+        workKind: 'billing',
+        title: 'Refund Playbook',
+        instructions: 'Version 2 candidate instructions.',
+      });
+
+      await skills.setShadowSkillOverride!(shadowCtx, v2.id);
+
+      const liveItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, liveCtx, { query: 'refund' }, []);
+      const shadowItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, shadowCtx, { query: 'refund' }, []);
+      assert.equal((liveItems[0]!.content as { instructions: string }).instructions, 'Version 1 active instructions.');
+      assert.equal((shadowItems[0]!.content as { instructions: string }).instructions, 'Version 2 candidate instructions.');
+
+      await skills.setShadowSkillOverride!(shadowCtx, undefined);
+      const afterClear = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, shadowCtx, { query: 'refund' }, []);
+      assert.equal((afterClear[0]!.content as { instructions: string }).instructions, 'Version 1 active instructions.');
+    } finally {
+      await h.stop();
+    }
+  });
+});

@@ -16,6 +16,7 @@
     "@nsym/contract-executor": "^0.1.0",
     "@nsym/contract-runner": "^0.1.0",
     "@nsym/contract-secrets": "^0.1.0",
+    "@nsym/contract-skills": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
@@ -25,7 +26,7 @@
     "@nsym/kit-tool-gateway": "^0.1.0",
     "@nsym/testkit": "^0.1.0"
   },
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
   "files": [
     "dist/src",
     "dist/kit.json",
