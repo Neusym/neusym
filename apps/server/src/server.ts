@@ -9,7 +9,19 @@ import {
 import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import {
+  BUDGET_PORT,
+  type BudgetLimits,
+  type BudgetPort,
+  type ModelUsageRecord,
+  type ReserveAttemptInput,
+} from '@nsym/contract-budget';
+import {
+  DELEGATION_PORT,
+  type DelegationPort,
+  type DisputeStatus,
+  type SpawnBatchInput,
+} from '@nsym/contract-delegation';
 import {
   DEFECT_SEVERITIES,
   DIAGNOSTICS_PORT,
@@ -29,10 +41,12 @@ import {
   EVALS_PORT,
   type CreateTrialCaseInput,
   type EvalExpectation,
+  type EvalTargetRef,
   type EvalsPort,
   type PruneRecordingsResult,
   type StartTrialRunOptions,
 } from '@nsym/contract-evals';
+import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
   GOALS_PORT,
   type GoalCriterion,
@@ -40,6 +54,11 @@ import {
   type GoalStatus,
   type GoalsPort,
 } from '@nsym/contract-goals';
+import {
+  GRANTS_PORT,
+  type GrantStatus,
+  type GrantsPort,
+} from '@nsym/contract-grants';
 import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
@@ -53,12 +72,21 @@ import {
   type MemoryClaimStatus,
   type MemoryPort,
 } from '@nsym/contract-memory';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
 import {
   OPERATIONS_PORT,
   type OperationStatus,
   type OperationsPort,
   type ReconcileOperationInput,
 } from '@nsym/contract-operations';
+import {
+  PLANNER_PORT,
+  type PlanStatus,
+  type CreatePlanInput,
+  type PlanStepInput,
+  type RevisePlanInput,
+  type PlannerPort,
+} from '@nsym/contract-planner';
 import {
   PROPOSALS_PORT,
   PROPOSAL_STATES,
@@ -71,7 +99,10 @@ import {
   type ReleaseState,
   type ReleasesPort,
 } from '@nsym/contract-releases';
+import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
+import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@nsym/contract-skills';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import { TASKS_PORT, WORKER_ROLE_RE, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
@@ -85,6 +116,7 @@ import {
 import type { Kernel } from '@nsym/kernel';
 import {
   isValidSessionId,
+  type ActionEffectKind,
   type CaptureLevel,
   type Clock,
   type IdGenerator,
@@ -248,6 +280,28 @@ const EVENT_CURSOR_RE = /^\d{1,15}$/;
 const EVAL_SUITE_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
 const VALID_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
+const VALID_PLAN_STATUSES: ReadonlySet<PlanStatus> = new Set(['active', 'paused', 'completed', 'cancelled']);
+const VALID_ACTION_EFFECTS: ReadonlySet<ActionEffectKind> = new Set(['read', 'draft', 'execute', 'commit']);
+const VALID_TARGET_KINDS: ReadonlySet<EvalTargetRef['kind']> = new Set(['agent_def', 'skill', 'rule_table', 'model_route']);
+
+function parseOptionalTargetRef(raw: unknown, errorCode: string, label: string): EvalTargetRef | undefined {
+  if (raw === undefined) return undefined;
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new HttpError(400, errorCode, `${label} must be an object with kind and id.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  if (typeof obj.kind !== 'string' || !VALID_TARGET_KINDS.has(obj.kind as EvalTargetRef['kind'])) {
+    throw new HttpError(400, errorCode, `${label}.kind must be agent_def, skill, rule_table, or model_route.`);
+  }
+  if (typeof obj.id !== 'string' || obj.id.trim().length === 0) {
+    throw new HttpError(400, errorCode, `${label}.id must be a non-empty string.`);
+  }
+  return {
+    kind: obj.kind as EvalTargetRef['kind'],
+    id: obj.id.trim(),
+    ...(typeof obj.name === 'string' && obj.name.trim().length > 0 ? { name: obj.name.trim() } : {}),
+  };
+}
 const RESPONSE_TAKEN = Symbol('nsym.server.response-taken');
 
 const SECURITY_HEADERS: Readonly<Record<string, string>> = Object.freeze({
@@ -470,12 +524,18 @@ export function mapDomainError(err: unknown): HttpError {
   switch (code) {
     case 'IDENTITY_PROVIDER_UNAVAILABLE':
       return new HttpError(503, code, 'Identity provider is temporarily unavailable.');
+    case 'ARBITER_MISMATCH':
+    case 'DELEGATION_DENIED':
     case 'SELF_APPROVAL_FORBIDDEN':
+    case 'STANDING_SEAL_REQUIRED':
     case 'TASK_ACTOR_MISMATCH':
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
     case 'APPROVAL_NOT_FOUND':
     case 'DEFECT_NOT_DEFINED':
+    case 'DISPUTE_NOT_FOUND':
+    case 'PARENT_TASK_NOT_FOUND':
+    case 'PLAN_NOT_FOUND':
     case 'EVAL_RUN_NOT_FOUND':
     case 'GOAL_NOT_FOUND':
     case 'MEMORY_CLAIM_NOT_FOUND':
@@ -483,18 +543,26 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PROPOSAL_NOT_FOUND':
     case 'RELEASE_NOT_FOUND':
     case 'TASK_NOT_FOUND':
+    case 'TRIAL_TARGET_NOT_FOUND':
       return new HttpError(404, code, msg);
     case 'APPROVAL_STALE':
     case 'APPROVAL_TARGET_STATE_CHANGED':
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
     case 'CAS_CONFLICT':
+    case 'DISPUTE_ALREADY_RESOLVED':
     case 'EVAL_GATE_REQUIRED':
     case 'EVAL_SUITE_HELD_OUT_IMMUTABLE':
     case 'EVAL_SUITE_IS_TRIAL':
     case 'EVAL_SUITE_LOCKED':
     case 'EVAL_SUITE_NOT_TRIAL':
+    case 'MAX_SUBTASKS_EXCEEDED':
     case 'OPERATION_ALREADY_TERMINAL':
+    case 'GOAL_CANCELLED':
+    case 'PLAN_ALREADY_EXISTS':
+    case 'PLAN_BUDGET_LIMIT_EXCEEDED':
+    case 'PLAN_CLOSED':
+    case 'PLAN_STALE_GOAL_REVISION':
     case 'PROPOSAL_CLAIM_LOST':
     case 'PROPOSAL_CLOSED':
     case 'PROPOSAL_RELEASE_REVOKED':
@@ -502,6 +570,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'RELEASE_GATE_BLOCKED':
     case 'RESTORE_MODE_BLOCKED':
     case 'ROLLBACK_TARGET_INELIGIBLE':
+    case 'SCOPE_ID_IN_USE':
+    case 'SCOPE_REVOKED':
     case 'AUDIT_CHAIN_INVALID':
       return new HttpError(409, code, msg);
     case 'CAPTURE_NOT_ALLOWED':
@@ -510,10 +580,22 @@ export function mapDomainError(err: unknown): HttpError {
     case 'EVAL_TRIAL_BUDGET_REQUIRED':
     case 'EVAL_TRIAL_EVIDENCE_UNAVAILABLE':
     case 'EVAL_TRIAL_NOT_CAPTURABLE':
+    case 'ARBITER_REQUIRED':
     case 'INVALID_DECISION':
+    case 'INVALID_DELEGATION_BATCH':
+    case 'INVALID_DISPUTE':
+    case 'INVALID_DISPUTE_CHOICE':
     case 'INVALID_APPROVAL_REQUEST':
+    case 'INVALID_MODEL_ROUTE':
+    case 'INVALID_PLAN':
+    case 'INVALID_PLAN_CYCLE':
+    case 'INVALID_PLAN_DEPENDENCY':
+    case 'INVALID_PROCEDURE_INPUT':
     case 'INVALID_RECONCILE_STATUS':
+    case 'INVALID_RULE_TABLE':
+    case 'INVALID_SKILL':
     case 'INVALID_TASK_INPUT':
+    case 'PLAN_PROCEDURE_INPUT_FORBIDDEN':
     case 'PROPOSAL_CAPTURE_NOT_ALLOWED':
     case 'PROPOSAL_DRAFT_CONTAINS_SECRET':
     case 'PROPOSAL_DRAFT_INVALID':
@@ -526,6 +608,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PROPOSAL_MODE_NOT_LIVE':
     case 'PROPOSAL_NO_ACTIVE_DEFINITION':
     case 'PROPOSAL_NO_CORRECTIONS':
+    case 'PROPOSAL_TARGET_UNSUPPORTED':
+    case 'STANDING_SEAL_COMMIT_FORBIDDEN':
       return new HttpError(400, code, msg);
     default:
       // review #26: only the domain codes above reach the client. Anything else, such as a Node
@@ -533,6 +617,44 @@ export function mapDomainError(err: unknown): HttpError {
       // internals, so it is never echoed.
       return new HttpError(500, 'INTERNAL_ERROR', 'Internal server error.');
   }
+}
+
+/**
+ * The budget port's reserve refusals, a closed set (each a 409 a relay proxy acts on: wait, stop, or
+ * fix its pricing). A code a newer provider adds is reported generically rather than echoed.
+ */
+function reserveRefusal(code: string, reason: string): HttpError {
+  switch (code) {
+    case 'BUDGET_COST_EXCEEDED':
+    case 'BUDGET_COST_UNPRICED':
+    case 'BUDGET_SCOPE_NOT_FOUND':
+    case 'BUDGET_TOKENS_EXCEEDED':
+    case 'FENCE_STALE':
+    case 'FENCE_UNVERIFIABLE':
+    case 'KILL_SWITCH_ACTIVE':
+    case 'TOKENS_RESERVED':
+      return new HttpError(409, code, reason);
+    default:
+      return new HttpError(409, 'BUDGET_RESERVATION_REFUSED', reason);
+  }
+}
+
+/** Every prompt a task-creating body carries (plan steps, delegation items) obeys the task prompt cap. */
+function assertPromptsWithinLimit(items: unknown, maxChars: number, code: string, label: string): void {
+  if (!Array.isArray(items)) return;
+  for (const item of items) {
+    const prompt = (item as { prompt?: unknown } | null)?.prompt;
+    if (typeof prompt === 'string' && prompt.length > maxChars) {
+      throw new HttpError(400, code, `${label} prompt exceeds maximum allowed length of ${maxChars} characters.`);
+    }
+  }
+}
+
+/** Whether `attemptId` still holds a reservation on `scopeId`; a scope without a ledger is a 404. */
+async function heldAttempt(budget: BudgetPort, ctx: RuntimeContext, scopeId: string, attemptId: string): Promise<boolean> {
+  const ledger = await budget.getScopeBudget(ctx, scopeId);
+  if (!ledger) throw new HttpError(404, 'BUDGET_SCOPE_NOT_FOUND', `Budget scope "${scopeId}" was not found.`);
+  return ledger.attemptReservations !== undefined && Object.hasOwn(ledger.attemptReservations, attemptId);
 }
 
 /**
@@ -2259,6 +2381,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!rawLimits || typeof rawLimits !== 'object' || Array.isArray(rawLimits) || typeof rawLimits.maxCostUsd !== 'number') {
           throw new HttpError(400, 'EVAL_TRIAL_BUDGET_REQUIRED', 'startTrialRun requires limits.maxCostUsd.');
         }
+        const target = parseOptionalTargetRef(body.target, 'INVALID_EVAL_TRIAL', 'target');
+        const pairWithTarget = parseOptionalTargetRef(body.pairWithTarget, 'INVALID_EVAL_TRIAL', 'pairWithTarget');
         const options: StartTrialRunOptions = {
           limits: {
             maxCostUsd: rawLimits.maxCostUsd,
@@ -2267,7 +2391,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           },
           ...(typeof body.repeats === 'number' ? { repeats: body.repeats } : {}),
           ...(typeof body.agentDefId === 'string' ? { agentDefId: body.agentDefId } : {}),
+          ...(target !== undefined ? { target } : {}),
           ...(typeof body.pairWith === 'string' ? { pairWith: body.pairWith } : {}),
+          ...(pairWithTarget !== undefined ? { pairWithTarget } : {}),
           ...(typeof body.deadlineMs === 'number' ? { deadlineMs: body.deadlineMs } : {}),
           ...(typeof body.costIncreaseThresholdRatio === 'number'
             ? { costIncreaseThresholdRatio: body.costIncreaseThresholdRatio }
@@ -2660,6 +2786,821 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           );
         }
         sendJson(res, 200, { ledger });
+        return;
+      }
+
+      case 'budget.scope.set': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const source =
+          body.limits !== undefined && body.limits !== null && typeof body.limits === 'object' && !Array.isArray(body.limits)
+            ? (body.limits as Record<string, unknown>)
+            : body;
+        // setScopeBudget replaces every limit, so an empty or misspelled body would leave the scope
+        // unlimited: refuse unknown keys and require at least one limit.
+        const knownLimitKeys = new Set(['maxSteps', 'maxActions', 'maxTokens', 'maxCostUsd']);
+        const unknownKeys = Object.keys(source).filter((k) => !knownLimitKeys.has(k) && !(source === body && k === 'limits'));
+        if (unknownKeys.length > 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', `Unknown budget field(s): ${unknownKeys.join(', ')}.`);
+        }
+        const limits: BudgetLimits = {};
+        for (const key of ['maxSteps', 'maxActions', 'maxTokens'] as const) {
+          if (source[key] !== undefined) {
+            if (typeof source[key] !== 'number' || !Number.isInteger(source[key]) || (source[key] as number) < 0) {
+              throw new HttpError(400, 'INVALID_BUDGET', `Budget "${key}" must be a non-negative integer.`);
+            }
+            limits[key] = source[key] as number;
+          }
+        }
+        if (source.maxCostUsd !== undefined) {
+          if (typeof source.maxCostUsd !== 'number' || !Number.isFinite(source.maxCostUsd) || source.maxCostUsd < 0) {
+            throw new HttpError(400, 'INVALID_BUDGET', 'Budget "maxCostUsd" must be a non-negative finite number.');
+          }
+          limits.maxCostUsd = source.maxCostUsd;
+        }
+        if (Object.keys(limits).length === 0) {
+          throw new HttpError(
+            400,
+            'INVALID_BUDGET',
+            'A scope budget needs at least one of maxSteps, maxActions, maxTokens or maxCostUsd.'
+          );
+        }
+        const ledger = await budget.setScopeBudget(makeContext(principal, req), params.scopeId!, limits);
+        await kernel.settleEvents();
+        sendJson(res, 200, { ledger });
+        return;
+      }
+
+      case 'budget.attempts.reserve': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget?.reserveAttempt) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support reserveAttempt.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
+        }
+        if (typeof body.attemptId !== 'string' || body.attemptId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "attemptId" must be a non-empty string.');
+        }
+        if (typeof body.maxTokens !== 'number' || !Number.isInteger(body.maxTokens) || body.maxTokens < 1) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "maxTokens" must be a positive integer.');
+        }
+        if (body.maxCostUsd !== undefined && (typeof body.maxCostUsd !== 'number' || !Number.isFinite(body.maxCostUsd) || body.maxCostUsd < 0)) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "maxCostUsd" must be a non-negative finite number.');
+        }
+        if (body.claimEpoch !== undefined && (typeof body.claimEpoch !== 'number' || !Number.isInteger(body.claimEpoch) || body.claimEpoch < 0)) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "claimEpoch" must be a non-negative integer.');
+        }
+        if (body.claimEpoch !== undefined && (typeof body.runId !== 'string' || body.runId.trim().length === 0)) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "runId" is required when "claimEpoch" is provided.');
+        }
+        if (body.ttlMs !== undefined && (typeof body.ttlMs !== 'number' || !Number.isInteger(body.ttlMs) || body.ttlMs < 1)) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "ttlMs" must be a positive integer.');
+        }
+        const input: ReserveAttemptInput = {
+          scopeId: body.scopeId.trim(),
+          attemptId: body.attemptId.trim(),
+          ...(typeof body.runId === 'string' && body.runId.trim().length > 0 ? { runId: body.runId.trim() } : {}),
+          ...(typeof body.claimEpoch === 'number' ? { claimEpoch: body.claimEpoch } : {}),
+          maxTokens: body.maxTokens,
+          ...(typeof body.maxCostUsd === 'number' ? { maxCostUsd: body.maxCostUsd } : {}),
+          ...(typeof body.modelId === 'string' && body.modelId.trim().length > 0 ? { modelId: body.modelId.trim() } : {}),
+          ...(typeof body.ttlMs === 'number' ? { ttlMs: body.ttlMs } : {}),
+        };
+        const result = await budget.reserveAttempt(makeContext(principal, req), input);
+        await kernel.settleEvents();
+        if (result.ok) {
+          sendJson(res, 200, result);
+        } else {
+          const refusal = reserveRefusal(result.code, result.reason);
+          sendJson(res, refusal.status, { ...result, error: refusal.code, message: refusal.message });
+        }
+        return;
+      }
+
+      case 'budget.attempts.settle': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget?.settleAttempt) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support settleAttempt.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
+        }
+        const uSrc =
+          body.usage !== undefined && body.usage !== null && typeof body.usage === 'object' && !Array.isArray(body.usage)
+            ? (body.usage as Record<string, unknown>)
+            : body;
+        if (
+          typeof uSrc.inputTokens !== 'number' ||
+          !Number.isFinite(uSrc.inputTokens) ||
+          uSrc.inputTokens < 0 ||
+          typeof uSrc.outputTokens !== 'number' ||
+          !Number.isFinite(uSrc.outputTokens) ||
+          uSrc.outputTokens < 0 ||
+          typeof uSrc.costUsd !== 'number' ||
+          !Number.isFinite(uSrc.costUsd) ||
+          uSrc.costUsd < 0
+        ) {
+          throw new HttpError(
+            400,
+            'INVALID_BUDGET',
+            'Fields "inputTokens", "outputTokens", and "costUsd" must be non-negative finite numbers.'
+          );
+        }
+        const usage: ModelUsageRecord = {
+          inputTokens: uSrc.inputTokens,
+          outputTokens: uSrc.outputTokens,
+          costUsd: uSrc.costUsd,
+        };
+        const ledger = await budget.settleAttempt(
+          makeContext(principal, req),
+          body.scopeId.trim(),
+          params.attemptId!,
+          usage
+        );
+        await kernel.settleEvents();
+        sendJson(res, 200, { ledger: ledger ?? null });
+        return;
+      }
+
+      case 'budget.attempts.uncertain': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget?.markAttemptUncertain) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support markAttemptUncertain.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
+        }
+        if (typeof body.reason !== 'string' || body.reason.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "reason" must be a non-empty string.');
+        }
+        const scopeId = body.scopeId.trim();
+        const held = await heldAttempt(budget, makeContext(principal, req), scopeId, params.attemptId!);
+        if (!held) {
+          throw new HttpError(404, 'ATTEMPT_NOT_FOUND', `Attempt "${params.attemptId}" holds no reservation on scope "${scopeId}".`);
+        }
+        await budget.markAttemptUncertain(
+          makeContext(principal, req),
+          scopeId,
+          params.attemptId!,
+          body.reason.trim()
+        );
+        await kernel.settleEvents();
+        sendJson(res, 200, { scopeId, attemptId: params.attemptId!, state: 'uncertain' });
+        return;
+      }
+
+      case 'budget.attempts.release': {
+        const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
+        if (!budget?.releaseAttempt) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BUDGET_PORT}" does not support releaseAttempt.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_BUDGET', 'Field "scopeId" must be a non-empty string.');
+        }
+        const scopeId = body.scopeId.trim();
+        // Idempotent for a relay that retries: an attempt holding nothing (already settled or released)
+        // answers released: false; only an unknown scope is a 404.
+        const held = await heldAttempt(budget, makeContext(principal, req), scopeId, params.attemptId!);
+        if (held) await budget.releaseAttempt(makeContext(principal, req), scopeId, params.attemptId!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { scopeId, attemptId: params.attemptId!, released: held });
+        return;
+      }
+
+      // grants@1
+      case 'grants.list': {
+        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
+        const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
+        const statusRaw = parsedUrl.searchParams.get('status');
+        if (statusRaw !== null && statusRaw !== 'active' && statusRaw !== 'revoked') {
+          throw new HttpError(400, 'INVALID_URL', `Invalid grant status "${statusRaw}".`);
+        }
+        const includeSeals = parsedUrl.searchParams.get('includeSeals') === 'true';
+        const ctx = makeContext(principal, req);
+        const list = await grants.listGrants(ctx, {
+          ...(goalId !== undefined ? { goalId } : {}),
+          ...(statusRaw !== null ? { status: statusRaw as GrantStatus } : {}),
+        });
+        const standingSeals = includeSeals && grants.listStandingSeals ? await grants.listStandingSeals(ctx) : undefined;
+        sendJson(res, 200, {
+          grants: list,
+          ...(standingSeals !== undefined ? { standingSeals } : {}),
+        });
+        return;
+      }
+
+      case 'grants.issue': {
+        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (
+          !Array.isArray(body.tools) ||
+          body.tools.length === 0 ||
+          body.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)
+        ) {
+          throw new HttpError(400, 'INVALID_GRANT', 'Field "tools" must be a non-empty array of strings.');
+        }
+        let effects: ActionEffectKind[] | undefined;
+        if (body.effects !== undefined) {
+          if (
+            !Array.isArray(body.effects) ||
+            body.effects.length === 0 ||
+            body.effects.some((e) => typeof e !== 'string' || !VALID_ACTION_EFFECTS.has(e as ActionEffectKind))
+          ) {
+            throw new HttpError(400, 'INVALID_GRANT', 'Field "effects" must be a non-empty array of valid action effects.');
+          }
+          effects = [...new Set(body.effects as ActionEffectKind[])];
+        }
+        for (const intKey of ['goalRevision', 'maxUses'] as const) {
+          if (body[intKey] !== undefined && (typeof body[intKey] !== 'number' || !Number.isInteger(body[intKey]) || (body[intKey] as number) < 1)) {
+            throw new HttpError(400, 'INVALID_GRANT', `Field "${intKey}" must be a positive integer.`);
+          }
+        }
+        if (body.expiresAtMs !== undefined && (typeof body.expiresAtMs !== 'number' || !Number.isFinite(body.expiresAtMs))) {
+          throw new HttpError(400, 'INVALID_GRANT', 'Field "expiresAtMs" must be a finite number.');
+        }
+        const grant = await grants.issueGrant(makeContext(principal, req), {
+          ...(typeof body.id === 'string' && body.id.trim().length > 0 ? { id: body.id.trim() } : {}),
+          ...(typeof body.policyVersion === 'string' && body.policyVersion.trim().length > 0
+            ? { policyVersion: body.policyVersion.trim() }
+            : {}),
+          ...(typeof body.actorId === 'string' && body.actorId.trim().length > 0 ? { actorId: body.actorId.trim() } : {}),
+          ...(typeof body.goalId === 'string' && body.goalId.trim().length > 0 ? { goalId: body.goalId.trim() } : {}),
+          ...(typeof body.goalRevision === 'number' ? { goalRevision: body.goalRevision } : {}),
+          ...(typeof body.paramsHash === 'string' && body.paramsHash.trim().length > 0
+            ? { paramsHash: body.paramsHash.trim() }
+            : {}),
+          ...(typeof body.opKey === 'string' && body.opKey.trim().length > 0 ? { opKey: body.opKey.trim() } : {}),
+          ...(typeof body.taskId === 'string' && body.taskId.trim().length > 0 ? { taskId: body.taskId.trim() } : {}),
+          tools: (body.tools as string[]).map((t) => t.trim()),
+          ...(effects !== undefined ? { effects } : {}),
+          ...(typeof body.maxUses === 'number' ? { maxUses: body.maxUses } : {}),
+          ...(typeof body.expiresAtMs === 'number' ? { expiresAtMs: body.expiresAtMs } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { grant });
+        return;
+      }
+
+      case 'grants.revoke': {
+        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const ctx = makeContext(principal, req);
+        const existing = await grants.getGrant(ctx, params.id!);
+        if (!existing) {
+          throw new HttpError(404, 'GRANT_NOT_FOUND', `Grant "${params.id}" was not found.`);
+        }
+        const reason = typeof body.reason === 'string' && body.reason.trim().length > 0 ? body.reason.trim() : undefined;
+        const grant = await grants.revokeGrant(ctx, params.id!, reason);
+        await kernel.settleEvents();
+        sendJson(res, 200, { grant });
+        return;
+      }
+
+      case 'grants.standing_seals.issue': {
+        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.workKind !== 'string' || body.workKind.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_STANDING_SEAL', 'Field "workKind" must be a non-empty string.');
+        }
+        if (
+          !Array.isArray(body.tools) ||
+          body.tools.length === 0 ||
+          body.tools.some((t) => typeof t !== 'string' || t.trim().length === 0)
+        ) {
+          throw new HttpError(400, 'INVALID_STANDING_SEAL', 'Field "tools" must be a non-empty array of strings.');
+        }
+        let effects: ActionEffectKind[] | undefined;
+        if (body.effects !== undefined) {
+          if (
+            !Array.isArray(body.effects) ||
+            body.effects.length === 0 ||
+            body.effects.some((e) => typeof e !== 'string' || !VALID_ACTION_EFFECTS.has(e as ActionEffectKind))
+          ) {
+            throw new HttpError(
+              400,
+              'INVALID_STANDING_SEAL',
+              'Field "effects" must be a non-empty array of valid action effects.'
+            );
+          }
+          effects = [...new Set(body.effects as ActionEffectKind[])];
+        }
+        const standingSeal = await grants.issueStandingSeal(makeContext(principal, req), {
+          ...(typeof body.id === 'string' && body.id.trim().length > 0 ? { id: body.id.trim() } : {}),
+          workKind: body.workKind.trim(),
+          ...(typeof body.policyVersion === 'string' && body.policyVersion.trim().length > 0
+            ? { policyVersion: body.policyVersion.trim() }
+            : {}),
+          tools: (body.tools as string[]).map((t) => t.trim()),
+          ...(effects !== undefined ? { effects } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { standingSeal });
+        return;
+      }
+
+      case 'grants.standing_seals.revoke': {
+        const grants = kernel.getPort<GrantsPort>(GRANTS_PORT);
+        if (!grants) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${GRANTS_PORT}" is not loaded.`);
+        const ctx = makeContext(principal, req);
+        if (grants.getStandingSeal) {
+          const existing = await grants.getStandingSeal(ctx, params.id!);
+          if (!existing) {
+            throw new HttpError(404, 'STANDING_SEAL_NOT_FOUND', `Standing seal "${params.id}" was not found.`);
+          }
+        }
+        const standingSeal = await grants.revokeStandingSeal(ctx, params.id!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { standingSeal });
+        return;
+      }
+
+      // scopes@1
+      case 'scopes.list': {
+        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
+        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
+        const actorId = parsedUrl.searchParams.get('actorId')?.trim() || undefined;
+        if (!actorId) {
+          throw new HttpError(400, 'INVALID_URL', 'GET /scopes requires query parameter "actorId".');
+        }
+        const list = await scopes.listActorScopes(makeContext(principal, req), actorId);
+        sendJson(res, 200, { scopes: list });
+        return;
+      }
+
+      case 'scopes.grant': {
+        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
+        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.actorId !== 'string' || body.actorId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_SCOPE', 'Field "actorId" must be a non-empty string.');
+        }
+        let allowedProducers: string[] | undefined;
+        if (body.allowedProducers !== undefined) {
+          if (
+            !Array.isArray(body.allowedProducers) ||
+            body.allowedProducers.some((p) => typeof p !== 'string' || p.trim().length === 0)
+          ) {
+            throw new HttpError(400, 'INVALID_SCOPE', 'Field "allowedProducers" must be an array of non-empty strings.');
+          }
+          allowedProducers = (body.allowedProducers as string[]).map((p) => p.trim());
+        }
+        const id = typeof body.id === 'string' && body.id.trim().length > 0 ? body.id.trim() : ids.next('scope');
+        const scope = await scopes.grantScope(makeContext(principal, req), {
+          id,
+          tenantId: principal.tenantId,
+          actorId: body.actorId.trim(),
+          ...(allowedProducers !== undefined ? { allowedProducers } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { scope });
+        return;
+      }
+
+      case 'scopes.revoke': {
+        const scopes = kernel.getPort<ScopesPort>(SCOPES_PORT);
+        if (!scopes) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SCOPES_PORT}" is not loaded.`);
+        await scopes.revokeScope(makeContext(principal, req), params.id!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { scopeId: params.id!, revoked: true });
+        return;
+      }
+
+      // planner@1
+      case 'plans.list': {
+        const planner = kernel.getPort<PlannerPort>(PLANNER_PORT);
+        if (!planner) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PLANNER_PORT}" is not loaded.`);
+        const statusRaw = parsedUrl.searchParams.get('status');
+        if (statusRaw !== null && !VALID_PLAN_STATUSES.has(statusRaw as PlanStatus)) {
+          throw new HttpError(400, 'INVALID_URL', `Invalid plan status "${statusRaw}".`);
+        }
+        const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
+        const list = await planner.listPlans(makeContext(principal, req), {
+          ...(statusRaw !== null ? { status: statusRaw as PlanStatus } : {}),
+        });
+        const filtered = goalId ? list.filter((p) => p.goalId === goalId) : list;
+        sendJson(res, 200, { plans: filtered });
+        return;
+      }
+
+      case 'plans.create': {
+        const planner = kernel.getPort<PlannerPort>(PLANNER_PORT);
+        if (!planner) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PLANNER_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.goalId !== 'string' || body.goalId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_PLAN', 'Field "goalId" must be a non-empty string.');
+        }
+        if (body.steps !== undefined && (!Array.isArray(body.steps) || body.steps.some((s) => s === null || typeof s !== 'object' || Array.isArray(s)))) {
+          throw new HttpError(400, 'INVALID_PLAN', 'Field "steps" must be an array of step objects.');
+        }
+        assertPromptsWithinLimit(body.steps, maxPromptChars, 'INVALID_PLAN', 'Plan step');
+        // A plan's id derives from its goal, and subtask/parallelism limits are planner kit config
+        // (maxSubtasksPerGoal, maxParallelSteps): refuse them rather than silently dropping them.
+        if (body.id !== undefined || body.maxSubtasks !== undefined || body.maxParallelSteps !== undefined) {
+          throw new HttpError(
+            400,
+            'INVALID_PLAN',
+            'Plans take no id, maxSubtasks or maxParallelSteps; limits are planner kit config.'
+          );
+        }
+        const input: CreatePlanInput = {
+          goalId: body.goalId.trim(),
+          ...(Array.isArray(body.steps) ? { steps: body.steps as readonly PlanStepInput[] } : {}),
+          ...(typeof body.checkIntervalMs === 'number' ? { checkIntervalMs: body.checkIntervalMs } : {}),
+          ...(typeof body.checkPrompt === 'string' ? { checkPrompt: body.checkPrompt } : {}),
+          ...(typeof body.startImmediately === 'boolean' ? { startImmediately: body.startImmediately } : {}),
+        };
+        const plan = await planner.createPlan(makeContext(principal, req), input);
+        await kernel.settleEvents();
+        sendJson(res, 201, { plan });
+        return;
+      }
+
+      case 'plans.get': {
+        const planner = kernel.getPort<PlannerPort>(PLANNER_PORT);
+        if (!planner) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PLANNER_PORT}" is not loaded.`);
+        const plan = await planner.getPlan(makeContext(principal, req), params.id!);
+        if (!plan) throw new HttpError(404, 'PLAN_NOT_FOUND', `Plan "${params.id}" was not found.`);
+        sendJson(res, 200, { plan });
+        return;
+      }
+
+      case 'plans.revise': {
+        const planner = kernel.getPort<PlannerPort>(PLANNER_PORT);
+        if (!planner) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PLANNER_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.steps !== undefined && (!Array.isArray(body.steps) || body.steps.some((s) => s === null || typeof s !== 'object' || Array.isArray(s)))) {
+          throw new HttpError(400, 'INVALID_PLAN', 'Field "steps" must be an array of step objects.');
+        }
+        assertPromptsWithinLimit(body.steps, maxPromptChars, 'INVALID_PLAN', 'Plan step');
+        const ctx = makeContext(principal, req);
+        const existing = await planner.getPlan(ctx, params.id!);
+        if (!existing) throw new HttpError(404, 'PLAN_NOT_FOUND', `Plan "${params.id}" was not found.`);
+        // RevisePlanInput carries only steps, checkIntervalMs and checkPrompt; subtask and parallelism
+        // limits are planner kit config, so they are refused here rather than silently ignored.
+        if (body.maxSubtasks !== undefined || body.maxParallelSteps !== undefined) {
+          throw new HttpError(400, 'INVALID_PLAN', 'maxSubtasks and maxParallelSteps are planner kit config, not plan fields.');
+        }
+        const patch: RevisePlanInput = {
+          ...(Array.isArray(body.steps) ? { steps: body.steps as readonly PlanStepInput[] } : {}),
+          ...(typeof body.checkIntervalMs === 'number' ? { checkIntervalMs: body.checkIntervalMs } : {}),
+          ...(typeof body.checkPrompt === 'string' ? { checkPrompt: body.checkPrompt } : {}),
+        };
+        const plan = await planner.revisePlan(ctx, params.id!, patch);
+        await kernel.settleEvents();
+        sendJson(res, 200, { plan });
+        return;
+      }
+
+      case 'plans.status': {
+        const planner = kernel.getPort<PlannerPort>(PLANNER_PORT);
+        if (!planner) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${PLANNER_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.status !== 'active' && body.status !== 'paused' && body.status !== 'cancelled') {
+          throw new HttpError(400, 'INVALID_PLAN', 'Plan status must be "active", "paused", or "cancelled".');
+        }
+        const ctx = makeContext(principal, req);
+        const existing = await planner.getPlan(ctx, params.id!);
+        if (!existing) throw new HttpError(404, 'PLAN_NOT_FOUND', `Plan "${params.id}" was not found.`);
+        const plan = await planner.setPlanStatus(ctx, params.id!, body.status);
+        await kernel.settleEvents();
+        sendJson(res, 200, { plan });
+        return;
+      }
+
+      // delegation@1
+      case 'delegations.list': {
+        const delegation = kernel.getPort<DelegationPort>(DELEGATION_PORT);
+        if (!delegation) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DELEGATION_PORT}" is not loaded.`);
+        const id = parsedUrl.searchParams.get('id')?.trim() || undefined;
+        const parentTaskId = parsedUrl.searchParams.get('parentTaskId')?.trim() || undefined;
+        const childTaskId = parsedUrl.searchParams.get('childTaskId')?.trim() || undefined;
+        if (!id && !parentTaskId && !childTaskId) {
+          throw new HttpError(400, 'INVALID_URL', 'GET /delegations requires id, parentTaskId, or childTaskId.');
+        }
+        const ctx = makeContext(principal, req);
+        if (id) {
+          const single = await delegation.getDelegation(ctx, id);
+          sendJson(res, 200, { delegations: single ? [single] : [] });
+          return;
+        }
+        if (childTaskId) {
+          const single = await delegation.getByChildTask(ctx, childTaskId);
+          sendJson(res, 200, { delegations: single ? [single] : [] });
+          return;
+        }
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 500);
+        const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
+        const delegations = await delegation.listForParent(ctx, parentTaskId!, {
+          ...(limit !== undefined ? { limit } : {}),
+          ...(afterId !== undefined ? { afterId } : {}),
+        });
+        sendJson(res, 200, { delegations });
+        return;
+      }
+
+      case 'delegations.batches.spawn': {
+        const delegation = kernel.getPort<DelegationPort>(DELEGATION_PORT);
+        if (!delegation?.spawnBatch) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DELEGATION_PORT}" does not support spawnBatch.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.parentTaskId !== 'string' || body.parentTaskId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DELEGATION', 'Field "parentTaskId" must be a non-empty string.');
+        }
+        if (
+          !Array.isArray(body.items) ||
+          body.items.length === 0 ||
+          body.items.some(
+            (item) =>
+              item === null ||
+              typeof item !== 'object' ||
+              Array.isArray(item) ||
+              typeof (item as Record<string, unknown>).prompt !== 'string' ||
+              ((item as Record<string, unknown>).prompt as string).trim().length === 0
+          )
+        ) {
+          throw new HttpError(
+            400,
+            'INVALID_DELEGATION',
+            'Field "items" must be a non-empty array of delegation items with non-empty "prompt".'
+          );
+        }
+        assertPromptsWithinLimit(body.items, maxPromptChars, 'INVALID_DELEGATION', 'Delegation item');
+        const result = await delegation.spawnBatch(makeContext(principal, req), {
+          parentTaskId: body.parentTaskId.trim(),
+          ...(typeof body.batchKey === 'string' && body.batchKey.trim().length > 0
+            ? { batchKey: body.batchKey.trim() }
+            : {}),
+          items: body.items as SpawnBatchInput['items'],
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, result);
+        return;
+      }
+
+      case 'delegations.disputes.list': {
+        const delegation = kernel.getPort<DelegationPort>(DELEGATION_PORT);
+        if (!delegation) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DELEGATION_PORT}" is not loaded.`);
+        const taskId = parsedUrl.searchParams.get('taskId')?.trim() || undefined;
+        const statusRaw = parsedUrl.searchParams.get('status');
+        if (statusRaw !== null && statusRaw !== 'open' && statusRaw !== 'resolved') {
+          throw new HttpError(400, 'INVALID_URL', `Invalid dispute status "${statusRaw}".`);
+        }
+        const disputes = await delegation.listDisputes(makeContext(principal, req), {
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...(statusRaw !== null ? { status: statusRaw as DisputeStatus } : {}),
+        });
+        sendJson(res, 200, { disputes });
+        return;
+      }
+
+      case 'delegations.disputes.resolve': {
+        const delegation = kernel.getPort<DelegationPort>(DELEGATION_PORT);
+        if (!delegation) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${DELEGATION_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.decision !== 'string' || body.decision.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_DELEGATION', 'Field "decision" must be a non-empty string.');
+        }
+        const ctx = makeContext(principal, req);
+        const existing = await delegation.getDispute(ctx, params.id!);
+        if (!existing) throw new HttpError(404, 'DISPUTE_NOT_FOUND', `Dispute "${params.id}" was not found.`);
+        const dispute = await delegation.resolveDispute(ctx, {
+          disputeId: params.id!,
+          decision: body.decision.trim(),
+          ...(typeof body.chosenAgentId === 'string' && body.chosenAgentId.trim().length > 0
+            ? { chosenAgentId: body.chosenAgentId.trim() }
+            : {}),
+          ...(typeof body.rationale === 'string' ? { rationale: body.rationale } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { dispute });
+        return;
+      }
+
+      // versioned targets (executor@1, skills@1, rules@1, model-router@1)
+      case 'agent_defs.list': {
+        const executor = kernel.getPort<ExecutorPort>(EXECUTOR_PORT);
+        if (!executor?.listAgentDefs || !executor.getActiveAgentDef) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EXECUTOR_PORT}" does not support agent definitions.`);
+        }
+        const name = parsedUrl.searchParams.get('name')?.trim() || undefined;
+        const ctx = makeContext(principal, req);
+        const agentDefs = await executor.listAgentDefs(ctx, name);
+        const active = await executor.getActiveAgentDef(ctx, name);
+        sendJson(res, 200, { agentDefs, active: active ?? null });
+        return;
+      }
+
+      case 'agent_defs.register': {
+        const executor = kernel.getPort<ExecutorPort>(EXECUTOR_PORT);
+        if (!executor?.registerAgentDef || !executor.setActiveAgentDef) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EXECUTOR_PORT}" does not support agent definitions.`);
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.instructions !== 'string' || body.instructions.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "instructions" must be a non-empty string.');
+        }
+        let toolAllowlist: string[] | undefined;
+        if (body.toolAllowlist !== undefined) {
+          if (
+            !Array.isArray(body.toolAllowlist) ||
+            body.toolAllowlist.some((t) => typeof t !== 'string' || t.trim().length === 0)
+          ) {
+            throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "toolAllowlist" must be an array of non-empty strings.');
+          }
+          toolAllowlist = (body.toolAllowlist as string[]).map((t) => t.trim());
+        }
+        if (body.maxSteps !== undefined && (typeof body.maxSteps !== 'number' || !Number.isInteger(body.maxSteps) || body.maxSteps < 1)) {
+          throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "maxSteps" must be a positive integer.');
+        }
+        if (body.temperature !== undefined && (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature) || body.temperature < 0 || body.temperature > 2)) {
+          throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "temperature" must be a finite number in [0, 2].');
+        }
+        const ctx = makeContext(principal, req);
+        const agentDef = await executor.registerAgentDef(ctx, {
+          ...(typeof body.name === 'string' && body.name.trim().length > 0 ? { name: body.name.trim() } : {}),
+          instructions: body.instructions,
+          ...(typeof body.model === 'string' && body.model.trim().length > 0 ? { model: body.model.trim() } : {}),
+          ...(toolAllowlist !== undefined ? { toolAllowlist } : {}),
+          ...(typeof body.maxSteps === 'number' ? { maxSteps: body.maxSteps } : {}),
+          ...(typeof body.temperature === 'number' ? { temperature: body.temperature } : {}),
+        });
+        const active =
+          body.activate === true
+            ? await executor.setActiveAgentDef(ctx, {
+                agentDefId: agentDef.id,
+                ...(body.setAsDefault === true ? { setAsDefault: true } : {}),
+              })
+            : undefined;
+        await kernel.settleEvents();
+        sendJson(res, 201, { agentDef, ...(active ? { active } : {}) });
+        return;
+      }
+
+      case 'skills.list': {
+        const skills = kernel.getPort<SkillsPort>(SKILLS_PORT);
+        if (!skills) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SKILLS_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name')?.trim() || undefined;
+        const ctx = makeContext(principal, req);
+        const list = await skills.listSkills(ctx, name);
+        const activeSkills = await skills.listActiveSkills(ctx);
+        sendJson(res, 200, { skills: list, activeSkills });
+        return;
+      }
+
+      case 'skills.register': {
+        const skills = kernel.getPort<SkillsPort>(SKILLS_PORT);
+        if (!skills) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SKILLS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        for (const reqKey of ['name', 'workKind', 'title', 'instructions'] as const) {
+          if (typeof body[reqKey] !== 'string' || (body[reqKey] as string).trim().length === 0) {
+            throw new HttpError(400, 'INVALID_SKILL', `Field "${reqKey}" must be a non-empty string.`);
+          }
+        }
+        let triggers: string[] | undefined;
+        if (body.triggers !== undefined) {
+          if (!Array.isArray(body.triggers) || body.triggers.some((t) => typeof t !== 'string' || t.trim().length === 0)) {
+            throw new HttpError(400, 'INVALID_SKILL', 'Field "triggers" must be an array of non-empty strings.');
+          }
+          triggers = (body.triggers as string[]).map((t) => t.trim());
+        }
+        let script: SkillScriptSpec | undefined;
+        if (body.script !== undefined) {
+          if (
+            body.script === null ||
+            typeof body.script !== 'object' ||
+            Array.isArray(body.script) ||
+            typeof (body.script as Record<string, unknown>).command !== 'string' ||
+            ((body.script as Record<string, unknown>).command as string).trim().length === 0
+          ) {
+            throw new HttpError(400, 'INVALID_SKILL', 'Field "script" must be an object with non-empty "command".');
+          }
+          script = body.script as SkillScriptSpec;
+        }
+        const ctx = makeContext(principal, req);
+        const skill = await skills.registerSkill(ctx, {
+          name: (body.name as string).trim(),
+          workKind: (body.workKind as string).trim(),
+          title: (body.title as string).trim(),
+          instructions: body.instructions as string,
+          ...(triggers !== undefined ? { triggers } : {}),
+          ...(script !== undefined ? { script } : {}),
+        });
+        const active = body.activate === true ? await skills.setActiveSkill(ctx, { skillVersionId: skill.id }) : undefined;
+        await kernel.settleEvents();
+        sendJson(res, 201, { skill, ...(active ? { active } : {}) });
+        return;
+      }
+
+      case 'rules.list': {
+        const rules = kernel.getPort<RulesPort>(RULES_PORT);
+        if (!rules) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RULES_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name')?.trim() || undefined;
+        const ctx = makeContext(principal, req);
+        const ruleTables = await rules.listRuleTables(ctx, name);
+        const activeRuleTables = await rules.listActiveRuleTables(ctx);
+        sendJson(res, 200, { ruleTables, activeRuleTables });
+        return;
+      }
+
+      case 'rules.register': {
+        const rules = kernel.getPort<RulesPort>(RULES_PORT);
+        if (!rules) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RULES_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RULE_TABLE', 'Field "name" must be a non-empty string.');
+        }
+        if (typeof body.domain !== 'string' || body.domain.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_RULE_TABLE', 'Field "domain" must be a non-empty string.');
+        }
+        if (!Array.isArray(body.rules) || body.rules.some((r) => r === null || typeof r !== 'object' || Array.isArray(r))) {
+          throw new HttpError(400, 'INVALID_RULE_TABLE', 'Field "rules" must be an array of rule objects.');
+        }
+        const ctx = makeContext(principal, req);
+        // The kit's coded INVALID_RULE_TABLE refusal maps to 400; anything else stays an internal error.
+        const ruleTable = await rules.registerRuleTable(ctx, {
+          name: body.name.trim(),
+          domain: body.domain.trim(),
+          rules: body.rules as readonly DeclarativeRule[],
+        });
+        const active =
+          body.activate === true ? await rules.setActiveRuleTable(ctx, { ruleTableVersionId: ruleTable.id }) : undefined;
+        await kernel.settleEvents();
+        sendJson(res, 201, { ruleTable, ...(active ? { active } : {}) });
+        return;
+      }
+
+      case 'model_routes.list': {
+        const router = kernel.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
+        if (!router) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${MODEL_ROUTER_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name')?.trim() || undefined;
+        const ctx = makeContext(principal, req);
+        const routes = await router.listRoutes(ctx);
+        const routeVersions = router.listRouteVersions ? await router.listRouteVersions(ctx, name) : [];
+        const active =
+          name !== undefined && router.getActiveRouteVersion ? await router.getActiveRouteVersion(ctx, name) : undefined;
+        sendJson(res, 200, {
+          routes,
+          routeVersions,
+          ...(name !== undefined ? { active: active ?? null } : {}),
+        });
+        return;
+      }
+
+      case 'model_routes.register': {
+        const router = kernel.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
+        if (!router?.registerRouteVersion || !router.setActiveRouteVersion) {
+          throw new HttpError(
+            503,
+            'PORT_UNAVAILABLE',
+            `Port "${MODEL_ROUTER_PORT}" does not support versioned model routes.`
+          );
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_MODEL_ROUTE', 'Field "name" must be a non-empty string.');
+        }
+        if (
+          !Array.isArray(body.candidates) ||
+          body.candidates.length === 0 ||
+          body.candidates.some((c) => typeof c !== 'string' || c.trim().length === 0)
+        ) {
+          throw new HttpError(400, 'INVALID_MODEL_ROUTE', 'Field "candidates" must be a non-empty array of strings.');
+        }
+        for (const key of ['maxInputUsdPerMillion', 'maxOutputUsdPerMillion'] as const) {
+          if (body[key] !== undefined && (typeof body[key] !== 'number' || !Number.isFinite(body[key]) || (body[key] as number) <= 0)) {
+            throw new HttpError(400, 'INVALID_MODEL_ROUTE', `Field "${key}" must be a positive finite number.`);
+          }
+        }
+        const ctx = makeContext(principal, req);
+        const routeVersion = await router.registerRouteVersion(ctx, {
+          name: body.name.trim(),
+          candidates: (body.candidates as string[]).map((c) => c.trim()),
+          ...(typeof body.maxInputUsdPerMillion === 'number'
+            ? { maxInputUsdPerMillion: body.maxInputUsdPerMillion }
+            : {}),
+          ...(typeof body.maxOutputUsdPerMillion === 'number'
+            ? { maxOutputUsdPerMillion: body.maxOutputUsdPerMillion }
+            : {}),
+          ...(typeof body.requireTools === 'boolean' ? { requireTools: body.requireTools } : {}),
+          ...(typeof body.requireJsonSchema === 'boolean' ? { requireJsonSchema: body.requireJsonSchema } : {}),
+        });
+        const active =
+          body.activate === true
+            ? await router.setActiveRouteVersion(ctx, { routeVersionId: routeVersion.id })
+            : undefined;
+        await kernel.settleEvents();
+        sendJson(res, 201, { routeVersion, ...(active ? { active } : {}) });
         return;
       }
 

@@ -2,9 +2,9 @@
 
 Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`nsym-server`) for Neusym workspaces.
 
-> **Status: Complete (`68` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases, retention pruning, and continuous `--watch` worker loop).**
+> **Status: Complete (`98` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, and continuous `--watch` worker loop).**
 
-## Endpoints (`68` Closed-Policy Routes)
+## Endpoints (`98` Closed-Policy Routes)
 
 ### Health & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
@@ -47,6 +47,46 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /budget/kill-switch` · `POST /budget/kill-switch` · `GET /budget/scopes/:scopeId` — tenant kill switch controls and scope budget ledger inspection
 - `POST /retention/prune` — operator-only per-tenant archival pruning across `tasks`, `feedback`, `evals`, and `events` (keeps summaries and `audit-ledger` intact)
 
+### Grants, Standing Seals & Actor Scopes
+- `GET /grants` (`?includeSeals=true`) · `POST /grants` · `POST /grants/:id/revoke` — list (operator/approver), issue, and revoke execution grants (`404 GRANT_NOT_FOUND`)
+- `POST /grants/standing-seals` · `POST /grants/standing-seals/:id/revoke` — standing seals, which never cover `commit` (`400 STANDING_SEAL_COMMIT_FORBIDDEN`)
+- `GET /scopes?actorId=` · `POST /scopes` · `POST /scopes/:id/revoke` — operator-only actor scope management (a revoked scope id is never granted again: `409 SCOPE_REVOKED`)
+
+### Budget Scopes & External-Proxy Attempts
+- `POST /budget/scopes/:scopeId` — set a scope's limits (`maxSteps`, `maxActions`, `maxTokens`, `maxCostUsd`); replaces all limits, so at least one is required and unknown fields are refused (`400 INVALID_BUDGET`)
+- `POST /budget/attempts/reserve` · `POST /budget/attempts/:attemptId/settle` · `POST /budget/attempts/:attemptId/uncertain` · `POST /budget/attempts/:attemptId/release` — reserve, settle, park, or release one model attempt for a relay proxy running outside the worker process. A refused reservation is a `409` with a closed code (`TOKENS_RESERVED`, `BUDGET_TOKENS_EXCEEDED`, `BUDGET_COST_EXCEEDED`, `BUDGET_COST_UNPRICED`, `BUDGET_SCOPE_NOT_FOUND`, `KILL_SWITCH_ACTIVE`, `FENCE_STALE`, `FENCE_UNVERIFIABLE`, else `BUDGET_RESERVATION_REFUSED`); `uncertain` on an attempt holding nothing is `404 ATTEMPT_NOT_FOUND`; `release` is idempotent (`released: false` when nothing was held)
+
+### Planner & Delegation
+- `GET /plans` · `POST /plans` · `GET /plans/:id` · `POST /plans/:id/revise` · `POST /plans/:id/status` — goal plans whose steps may carry operator-supplied `procedureInput`; parallelism and subtask limits are planner kit config, not plan fields (`400 INVALID_PLAN`), and step prompts obey the task prompt cap
+- `GET /delegations` · `POST /delegations/batches` · `GET /delegations/disputes` · `POST /delegations/disputes/:id/resolve` — fan-out batches (`403 STANDING_SEAL_REQUIRED` / `DELEGATION_DENIED` when the delegation guard refuses) and named-arbiter dispute resolution (`403 ARBITER_MISMATCH`)
+
+### Versioned Targets
+- `GET /agent-defs` · `POST /agent-defs` · `GET /skills` · `POST /skills` · `GET /rules` · `POST /rules` · `GET /model-routes` · `POST /model-routes` — register (optionally activate) and list versioned agent definitions, skills, rule tables, and model routes (`400 INVALID_SKILL` / `INVALID_RULE_TABLE` / `INVALID_MODEL_ROUTE`); reads are operator/approver, writes operator
+
+## Embedding a Worker Host (relay proxy pattern)
+
+The `nsym-server` binary loads no host code. A host that meters commercial model APIs outside the sandbox embeds the server instead:
+
+```ts
+import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@nsym/server';
+
+const ws = await openServerWorkspace(wsDir, {
+  runtimeOverrides: {
+    runner: {
+      // One host socket per session; the identity it serves (tenant, run, task, claim epoch,
+      // budget scope) comes from this context, never from headers the container sends.
+      relaySocketProvider: async (ctx) => startRelaySocket(ctx),
+      onSessionClosed: async ({ sessionId, reason, relaySocketPath }) => stopRelaySocket(sessionId),
+    },
+  },
+});
+const http = createOperatorServer({ kernel: ws.kernel, tokens });
+await http.listen();
+// Worker loop: await runServerWorkerTick(ws.kernel)
+```
+
+With `cli-executor` `billingMode: 'external-proxy'`, the relay reserves and settles each upstream call against `budget@1`, either through the embedded kernel's port or, when the relay is a separate process, through `/budget/attempts/*` with an operator token. `test/control-plane-and-relay.test.ts` exercises this path end to end.
+
 ## Security Headers, Error Codes & Closed Policy
 
 Every response sets strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`). Error bodies are `{ "error": "<CODE>", "message": "…" }` strictly validated against the closed `SERVER_ERROR_CODES` set (`src/route-policy.ts`, enforced by `test/route-policy.test.ts`).
@@ -56,7 +96,7 @@ Every response sets strict security headers (`Content-Security-Policy`, `X-Conte
 | `INVALID_URL` / `INVALID_CURSOR` | 400 | Malformed path/query limits or invalid SSE cursor (must be 1–15 digits) |
 | `UNAUTHORIZED` | 401 | Missing or invalid `Authorization: Bearer` token |
 | `FORBIDDEN` | 403 | Insufficient role (`operator` / `approver`), self-approval, or client accessing another actor's task/session |
-| `TASK_NOT_FOUND` / `ARTIFACT_NOT_FOUND` / `GOAL_NOT_FOUND` / `BUDGET_SCOPE_NOT_FOUND` / `DEFECT_NOT_DEFINED` / `RUN_NOT_FOUND` | 404 | Target resource or ledger does not exist in caller's tenant |
+| `TASK_NOT_FOUND` / `ARTIFACT_NOT_FOUND` / `GOAL_NOT_FOUND` / `BUDGET_SCOPE_NOT_FOUND` / `ATTEMPT_NOT_FOUND` / `PLAN_NOT_FOUND` / `GRANT_NOT_FOUND` / `DEFECT_NOT_DEFINED` / `RUN_NOT_FOUND` | 404 | Target resource or ledger does not exist in caller's tenant |
 | `EVAL_SUITE_HELD_OUT_IMMUTABLE` / `EVAL_SUITE_LOCKED` / stale approval | 409 | Conflict with immutable suite lock, stale goal revision, or changed target state |
 | `ARTIFACT_TOO_LARGE` | 413 | Artifact exceeds `maxArtifactResponseBytes` (default 1 MiB), rejected before reading blob |
 | `RATE_LIMITED` / `STREAM_LIMIT_REACHED` | 429 | Per-IP/principal rate limit or SSE connection limit (`64` global / `8` per tenant) exceeded |
