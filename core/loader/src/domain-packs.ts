@@ -18,6 +18,14 @@ export interface DomainDefectDefinitionSeed {
   readonly id: string;
   readonly title: string;
   readonly severity: 'low' | 'medium' | 'high' | 'critical';
+  readonly ownerLayer?:
+    | 'harness_tool'
+    | 'harness_memory'
+    | 'loop_check'
+    | 'graph_split'
+    | 'policy_rule'
+    | 'model_route'
+    | 'prompt';
   readonly remediationTarget?: string;
   readonly description?: string;
 }
@@ -62,12 +70,31 @@ export interface DomainVersionedModelRouteSeed {
   readonly activate?: boolean;
 }
 
+export interface DomainVersionedConstraintSetSeed {
+  readonly name: string;
+  readonly domain?: string;
+  readonly entries: readonly Record<string, unknown>[];
+  readonly activate?: boolean;
+}
+
+export interface DomainReversibilityPolicySeed {
+  readonly name: string;
+  readonly active?: boolean;
+  readonly defaultTierByEffect?: Readonly<Record<string, 'one_click' | 'cleanup' | 'no_undo'>>;
+  readonly rules: readonly Record<string, unknown>[];
+  readonly labelTierMap?: Readonly<Record<string, 'one_click' | 'cleanup' | 'no_undo'>>;
+  readonly unknownLabelTier?: 'one_click' | 'cleanup' | 'no_undo';
+  readonly requireTrustedEvidenceTiers?: readonly ('one_click' | 'cleanup' | 'no_undo')[];
+  readonly requiredTraceToolsForCleanup?: readonly string[];
+}
+
 export interface DomainBudgetScopeSeed {
   readonly scopeId: string;
   readonly maxSteps?: number;
   readonly maxActions?: number;
   readonly maxCostUsd?: number;
   readonly maxTokens?: number;
+  readonly maxDurationMs?: number;
 }
 
 export interface DomainStandingSealSeed {
@@ -106,6 +133,8 @@ export interface ResolvedDomainSeeds {
   readonly versionedSkills: readonly DomainVersionedSkillSeed[];
   readonly versionedRuleTables: readonly DomainVersionedRuleTableSeed[];
   readonly versionedModelRoutes: readonly DomainVersionedModelRouteSeed[];
+  readonly versionedConstraintSets: readonly DomainVersionedConstraintSetSeed[];
+  readonly reversibilityPolicies: readonly DomainReversibilityPolicySeed[];
   readonly budgetScopes: readonly DomainBudgetScopeSeed[];
   readonly standingSeals: readonly DomainStandingSealSeed[];
   readonly grants: readonly DomainGrantSeed[];
@@ -132,6 +161,16 @@ export interface ResolvedWorkspaceDomain {
 }
 
 const VALID_DEFECT_SEVERITIES: ReadonlySet<string> = new Set(['low', 'medium', 'high', 'critical']);
+const VALID_DEFECT_OWNER_LAYERS: ReadonlySet<string> = new Set([
+  'harness_tool',
+  'harness_memory',
+  'loop_check',
+  'graph_split',
+  'policy_rule',
+  'model_route',
+  'prompt',
+]);
+const VALID_UNDO_TIERS: ReadonlySet<string> = new Set(['one_click', 'cleanup', 'no_undo']);
 const VALID_POLICY_EFFECTS: ReadonlySet<string> = new Set(['allow', 'deny']);
 const VALID_GRANT_EFFECTS: ReadonlySet<string> = new Set(['read', 'draft', 'execute', 'commit']);
 const VALID_SEAL_EFFECTS: ReadonlySet<string> = new Set(['read', 'draft', 'execute']);
@@ -144,6 +183,8 @@ function emptyResolvedDomainSeeds(): ResolvedDomainSeeds {
     versionedSkills: [],
     versionedRuleTables: [],
     versionedModelRoutes: [],
+    versionedConstraintSets: [],
+    reversibilityPolicies: [],
     budgetScopes: [],
     standingSeals: [],
     grants: [],
@@ -279,6 +320,11 @@ function validateDefectSeed(raw: Record<string, unknown>, label: string): Domain
   if (typeof raw.severity !== 'string' || !VALID_DEFECT_SEVERITIES.has(raw.severity)) {
     throw new Error(`${label}: defect definition "${raw.id}" severity must be low, medium, high, or critical.`);
   }
+  if (raw.ownerLayer !== undefined && (typeof raw.ownerLayer !== 'string' || !VALID_DEFECT_OWNER_LAYERS.has(raw.ownerLayer))) {
+    throw new Error(
+      `${label}: defect definition "${raw.id}" ownerLayer must be one of ${[...VALID_DEFECT_OWNER_LAYERS].join(', ')}.`
+    );
+  }
   if (raw.remediationTarget !== undefined && (typeof raw.remediationTarget !== 'string' || raw.remediationTarget.trim().length === 0)) {
     throw new Error(`${label}: defect definition "${raw.id}" remediationTarget must be a non-empty string.`);
   }
@@ -289,6 +335,9 @@ function validateDefectSeed(raw: Record<string, unknown>, label: string): Domain
     id: raw.id.trim(),
     title: raw.title.trim(),
     severity: raw.severity as DomainDefectDefinitionSeed['severity'],
+    ...(typeof raw.ownerLayer === 'string'
+      ? { ownerLayer: raw.ownerLayer as NonNullable<DomainDefectDefinitionSeed['ownerLayer']> }
+      : {}),
     ...(typeof raw.remediationTarget === 'string' ? { remediationTarget: raw.remediationTarget.trim() } : {}),
     ...(typeof raw.description === 'string' ? { description: raw.description } : {}),
   };
@@ -451,12 +500,19 @@ function validateBudgetScopeSeed(raw: Record<string, unknown>, label: string): D
   if (source.maxCostUsd !== undefined && (typeof source.maxCostUsd !== 'number' || !Number.isFinite(source.maxCostUsd) || source.maxCostUsd < 0)) {
     throw new Error(`${label}: budgetScope "${scopeId}" maxCostUsd must be a non-negative finite number.`);
   }
+  if (
+    source.maxDurationMs !== undefined &&
+    (typeof source.maxDurationMs !== 'number' || !Number.isInteger(source.maxDurationMs) || source.maxDurationMs < 1)
+  ) {
+    throw new Error(`${label}: budgetScope "${scopeId}" maxDurationMs must be a positive integer.`);
+  }
   return {
     scopeId,
     ...(source.maxSteps !== undefined ? { maxSteps: source.maxSteps as number } : {}),
     ...(source.maxActions !== undefined ? { maxActions: source.maxActions as number } : {}),
     ...(source.maxCostUsd !== undefined ? { maxCostUsd: source.maxCostUsd as number } : {}),
     ...(source.maxTokens !== undefined ? { maxTokens: source.maxTokens as number } : {}),
+    ...(source.maxDurationMs !== undefined ? { maxDurationMs: source.maxDurationMs as number } : {}),
   };
 }
 
@@ -579,6 +635,103 @@ function validateActorScopeSeed(raw: Record<string, unknown>, label: string): Do
   };
 }
 
+function validateVersionedConstraintSetSeed(
+  raw: Record<string, unknown>,
+  label: string
+): DomainVersionedConstraintSetSeed {
+  const nameRaw = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : raw.id;
+  if (typeof nameRaw !== 'string' || nameRaw.trim().length === 0) {
+    throw new Error(`${label}: versionedConstraintSet requires non-empty string "name".`);
+  }
+  const name = nameRaw.trim();
+  if (raw.domain !== undefined && (typeof raw.domain !== 'string' || raw.domain.trim().length === 0)) {
+    throw new Error(`${label}: versionedConstraintSet "${name}" domain must be a non-empty string when provided.`);
+  }
+  if (!Array.isArray(raw.entries) || raw.entries.length === 0 || !raw.entries.every(isPlainObject)) {
+    throw new Error(`${label}: versionedConstraintSet "${name}" requires a non-empty array of entry objects.`);
+  }
+  if (raw.activate !== undefined && typeof raw.activate !== 'boolean') {
+    throw new Error(`${label}: versionedConstraintSet "${name}" activate must be a boolean.`);
+  }
+  return {
+    name,
+    ...(typeof raw.domain === 'string' ? { domain: raw.domain.trim() } : {}),
+    entries: raw.entries as readonly Record<string, unknown>[],
+    ...(raw.activate !== undefined ? { activate: raw.activate as boolean } : {}),
+  };
+}
+
+function validateReversibilityPolicySeed(
+  raw: Record<string, unknown>,
+  label: string
+): DomainReversibilityPolicySeed {
+  const nameRaw = typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name : raw.id;
+  if (typeof nameRaw !== 'string' || nameRaw.trim().length === 0) {
+    throw new Error(`${label}: reversibilityPolicy requires non-empty string "name".`);
+  }
+  const name = nameRaw.trim();
+  if (raw.active !== undefined && typeof raw.active !== 'boolean') {
+    throw new Error(`${label}: reversibilityPolicy "${name}" active must be a boolean.`);
+  }
+  if (!Array.isArray(raw.rules) || !raw.rules.every(isPlainObject)) {
+    throw new Error(`${label}: reversibilityPolicy "${name}" requires an array of rule objects.`);
+  }
+  const checkTierMap = (
+    val: unknown,
+    field: string
+  ): Readonly<Record<string, 'one_click' | 'cleanup' | 'no_undo'>> | undefined => {
+    if (val === undefined) return undefined;
+    if (!isPlainObject(val)) throw new Error(`${label}: reversibilityPolicy "${name}" ${field} must be an object.`);
+    const out: Record<string, 'one_click' | 'cleanup' | 'no_undo'> = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (typeof v !== 'string' || !VALID_UNDO_TIERS.has(v)) {
+        throw new Error(`${label}: reversibilityPolicy "${name}" ${field}.${k} must be one_click, cleanup, or no_undo.`);
+      }
+      out[k] = v as 'one_click' | 'cleanup' | 'no_undo';
+    }
+    return out;
+  };
+  const defaultTierByEffect = checkTierMap(raw.defaultTierByEffect, 'defaultTierByEffect');
+  const labelTierMap = checkTierMap(raw.labelTierMap, 'labelTierMap');
+  if (raw.unknownLabelTier !== undefined && (typeof raw.unknownLabelTier !== 'string' || !VALID_UNDO_TIERS.has(raw.unknownLabelTier))) {
+    throw new Error(`${label}: reversibilityPolicy "${name}" unknownLabelTier must be one_click, cleanup, or no_undo.`);
+  }
+  let requireTrustedEvidenceTiers: readonly ('one_click' | 'cleanup' | 'no_undo')[] | undefined;
+  if (raw.requireTrustedEvidenceTiers !== undefined) {
+    if (
+      !Array.isArray(raw.requireTrustedEvidenceTiers) ||
+      raw.requireTrustedEvidenceTiers.some((t) => typeof t !== 'string' || !VALID_UNDO_TIERS.has(t))
+    ) {
+      throw new Error(`${label}: reversibilityPolicy "${name}" requireTrustedEvidenceTiers must be an array of undo tiers.`);
+    }
+    requireTrustedEvidenceTiers = raw.requireTrustedEvidenceTiers as readonly ('one_click' | 'cleanup' | 'no_undo')[];
+  }
+  let requiredTraceToolsForCleanup: readonly string[] | undefined;
+  if (raw.requiredTraceToolsForCleanup !== undefined) {
+    if (
+      !Array.isArray(raw.requiredTraceToolsForCleanup) ||
+      raw.requiredTraceToolsForCleanup.some((t) => typeof t !== 'string' || t.trim().length === 0)
+    ) {
+      throw new Error(
+        `${label}: reversibilityPolicy "${name}" requiredTraceToolsForCleanup must be an array of non-empty strings.`
+      );
+    }
+    requiredTraceToolsForCleanup = (raw.requiredTraceToolsForCleanup as string[]).map((t) => t.trim());
+  }
+  return {
+    name,
+    ...(raw.active !== undefined ? { active: raw.active as boolean } : {}),
+    ...(defaultTierByEffect !== undefined ? { defaultTierByEffect } : {}),
+    rules: raw.rules as readonly Record<string, unknown>[],
+    ...(labelTierMap !== undefined ? { labelTierMap } : {}),
+    ...(raw.unknownLabelTier !== undefined
+      ? { unknownLabelTier: raw.unknownLabelTier as 'one_click' | 'cleanup' | 'no_undo' }
+      : {}),
+    ...(requireTrustedEvidenceTiers !== undefined ? { requireTrustedEvidenceTiers } : {}),
+    ...(requiredTraceToolsForCleanup !== undefined ? { requiredTraceToolsForCleanup } : {}),
+  };
+}
+
 /**
  * Resolves a single `DomainConfigManifest` (from a pack or workspace) relative to `baseDir`,
  * loading and validating all referenced YAML, JSON, and Markdown files into pure JSON data.
@@ -613,6 +766,8 @@ export function resolveDomainConfig(
   const versionedSkills: DomainVersionedSkillSeed[] = [];
   const versionedRuleTables: DomainVersionedRuleTableSeed[] = [];
   const versionedModelRoutes: DomainVersionedModelRouteSeed[] = [];
+  const versionedConstraintSets: DomainVersionedConstraintSetSeed[] = [];
+  const reversibilityPolicies: DomainReversibilityPolicySeed[] = [];
   const budgetScopes: DomainBudgetScopeSeed[] = [];
   const standingSeals: DomainStandingSealSeed[] = [];
   const grants: DomainGrantSeed[] = [];
@@ -787,6 +942,42 @@ export function resolveDomainConfig(
       );
     }
 
+    for (const rel of seeds.versionedConstraintSetFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.versionedConstraintSetFiles`);
+      files.push(full);
+      for (const item of asObjectList(
+        readConfigFile(full),
+        ['versionedConstraintSets', 'constraintSets', 'constraints'],
+        `${sourceLabel}:${rel}`
+      )) {
+        versionedConstraintSets.push(validateVersionedConstraintSetSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.versionedConstraintSets ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.versionedConstraintSets: expected objects.`);
+      versionedConstraintSets.push(
+        validateVersionedConstraintSetSeed(item, `${sourceLabel}.domain.seeds.versionedConstraintSets`)
+      );
+    }
+
+    for (const rel of seeds.reversibilityPolicyFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.reversibilityPolicyFiles`);
+      files.push(full);
+      for (const item of asObjectList(
+        readConfigFile(full),
+        ['reversibilityPolicies', 'policies'],
+        `${sourceLabel}:${rel}`
+      )) {
+        reversibilityPolicies.push(validateReversibilityPolicySeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.reversibilityPolicies ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.reversibilityPolicies: expected objects.`);
+      reversibilityPolicies.push(
+        validateReversibilityPolicySeed(item, `${sourceLabel}.domain.seeds.reversibilityPolicies`)
+      );
+    }
+
     for (const rel of seeds.budgetScopeFiles ?? []) {
       const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.budgetScopeFiles`);
       files.push(full);
@@ -856,6 +1047,8 @@ export function resolveDomainConfig(
       versionedSkills,
       versionedRuleTables,
       versionedModelRoutes,
+      versionedConstraintSets,
+      reversibilityPolicies,
       budgetScopes,
       standingSeals,
       grants,
@@ -936,6 +1129,10 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   const seenVersionedRuleTableNames = new Set<string>();
   const versionedModelRoutes: DomainVersionedModelRouteSeed[] = [];
   const seenVersionedModelRouteNames = new Set<string>();
+  const versionedConstraintSets: DomainVersionedConstraintSetSeed[] = [];
+  const seenVersionedConstraintSetNames = new Set<string>();
+  const reversibilityPolicies: DomainReversibilityPolicySeed[] = [];
+  const seenReversibilityPolicyNames = new Set<string>();
   const budgetScopes: DomainBudgetScopeSeed[] = [];
   const seenBudgetScopeIds = new Set<string>();
   const standingSeals: DomainStandingSealSeed[] = [];
@@ -1049,6 +1246,22 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       versionedModelRoutes.push(route);
     }
 
+    for (const cs of bundle.seeds.versionedConstraintSets) {
+      if (seenVersionedConstraintSetNames.has(cs.name)) {
+        throw new Error(`Duplicate seeded versionedConstraintSet name "${cs.name}" declared in ${label}.`);
+      }
+      seenVersionedConstraintSetNames.add(cs.name);
+      versionedConstraintSets.push(cs);
+    }
+
+    for (const rp of bundle.seeds.reversibilityPolicies) {
+      if (seenReversibilityPolicyNames.has(rp.name)) {
+        throw new Error(`Duplicate seeded reversibilityPolicy name "${rp.name}" declared in ${label}.`);
+      }
+      seenReversibilityPolicyNames.add(rp.name);
+      reversibilityPolicies.push(rp);
+    }
+
     for (const bs of bundle.seeds.budgetScopes) {
       if (seenBudgetScopeIds.has(bs.scopeId)) {
         throw new Error(`Duplicate seeded budgetScope scopeId "${bs.scopeId}" declared in ${label}.`);
@@ -1148,6 +1361,8 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       versionedSkills,
       versionedRuleTables,
       versionedModelRoutes,
+      versionedConstraintSets,
+      reversibilityPolicies,
       budgetScopes,
       standingSeals,
       grants,
