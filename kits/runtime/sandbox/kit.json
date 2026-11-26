@@ -72,6 +72,30 @@
         "type": "boolean",
         "default": false
       },
+      "allowBaseDir": {
+        "description": "Allows sandbox.verify_archive to accept a dynamic baseDir (validated against the runner engine's allowedMountRoots) instead of a named workspace.",
+        "type": "boolean",
+        "default": false
+      },
+      "maxVerifyLogBytes": {
+        "description": "Maximum UTF-8 bytes of redacted verification output saved as an untrusted data artifact by sandbox.verify_archive (0 disables saving the log artifact).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 65536
+      },
+      "verifyMounts": {
+        "description": "Operator-configured read-only host directories mounted into sandbox.verify_archive sessions (e.g. an external verification harness mounted under /opt/verifier when verifying dynamic baseDir targets).",
+        "type": "array",
+        "items": {
+          "type": "object",
+          "required": ["hostPath", "target"],
+          "additionalProperties": false,
+          "properties": {
+            "hostPath": { "type": "string", "minLength": 1 },
+            "target": { "type": "string", "minLength": 1 }
+          }
+        }
+      },
       "allowedVerifyCommands": {
         "description": "Exact verification invocations sandbox.verify_archive may run (required non-empty when enableArchiveVerify is true): each { command, args, cwd } allows exactly that argv (no args when omitted) in that working directory. The model picks an entry; it never supplies free arguments.",
         "type": "array",

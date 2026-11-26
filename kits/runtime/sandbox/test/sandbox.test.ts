@@ -7,6 +7,7 @@ import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { RUNNER_CONTRACT, type RunnerEngine, type RunnerExecRequest } from '@nsym/contract-runner';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
@@ -460,10 +461,11 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
         const verifyDone = await vTasks.runTask(vCtx, verifyTask.id);
         assert.equal(verifyDone.status, 'completed', verifyDone.haltReason ?? '');
 
-        const evidenceList = await vArtifacts.listArtifacts(vCtx, { taskId: verifyTask.id });
-        assert.equal(evidenceList.length, 1);
-        assert.equal(evidenceList[0]!.trusted, true);
-        const content = await vArtifacts.getArtifactContent(vCtx, evidenceList[0]!.id);
+        const verifyArtifacts = await vArtifacts.listArtifacts(vCtx, { taskId: verifyTask.id });
+        const evidenceArts = verifyArtifacts.filter((a) => a.kind === 'evidence');
+        assert.equal(evidenceArts.length, 1);
+        assert.equal(evidenceArts[0]!.trusted, true);
+        const content = await vArtifacts.getArtifactContent(vCtx, evidenceArts[0]!.id);
         const parsed = JSON.parse(content!.text!) as Record<string, unknown>;
         assert.equal(parsed.passed, true);
         assert.equal(parsed.exitCode, 0);
@@ -475,10 +477,327 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
         assert.equal('stdout' in parsed, false, 'trusted scalar evidence must omit raw stdout');
         assert.equal('stderr' in parsed, false, 'trusted scalar evidence must omit raw stderr');
         assert.equal(typeof parsed.stdoutBlobSha256, 'string');
+        assert.equal(typeof parsed.logArtifactId, 'string', 'bounded untrusted log artifact id is recorded');
+        const logArt = verifyArtifacts.find((a) => a.id === parsed.logArtifactId);
+        assert.ok(logArt, 'log artifact saved under verify task');
+        assert.equal(logArt.kind, 'data');
+        assert.notEqual(logArt.trusted, true, 'verify log artifact must stay untrusted');
+        const logContent = await vArtifacts.getArtifactContent(vCtx, logArt.id);
+        assert.match(logContent?.text ?? '', /check passed/);
         const outBlob = await vBlobs.get('t1', parsed.stdoutBlobSha256 as string);
         assert.match(new TextDecoder().decode(outBlob?.data), /check passed/);
       } finally {
         await hVerifier.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('supports dynamic baseDir (gated by allowBaseDir), archiveArtifactIds fan-in, and redacted untrusted verify log artifacts respecting capture', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sandbox-multi-'));
+    const dossierDir = join(tmpRoot, 'dossier');
+    const sessionRootA = join(tmpRoot, 'sessions-a');
+    const sessionRootV = join(tmpRoot, 'sessions-v');
+    mkdirSync(dossierDir, { recursive: true });
+    writeFileSync(
+      join(dossierDir, 'check-dossier.cjs'),
+      `const fs = require('node:fs');
+const a = fs.existsSync('sec-a.txt') ? fs.readFileSync('sec-a.txt', 'utf8').trim() : '';
+const b = fs.existsSync('sec-b.txt') ? fs.readFileSync('sec-b.txt', 'utf8').trim() : '';
+if (a === 'ALPHA_OK' && b === 'BETA_OK') {
+  console.log('dossier checks passed');
+  process.exit(0);
+}
+console.error('MISSING_SECTION: a=' + a + ' b=' + b + ' token=sk_live_verify_leak_999');
+process.exit(1);
+`,
+      'utf8'
+    );
+
+    try {
+      let storeInst: Awaited<ReturnType<typeof memoryStoreEngine.create>> | undefined;
+      let blobsInst: Awaited<ReturnType<typeof memoryBlobsEngine.create>> | undefined;
+      const storeDef: EngineDefinition = {
+        ...memoryStoreEngine,
+        create: async (env, cfg) => (storeInst ??= await memoryStoreEngine.create(env, cfg)),
+      };
+      const blobsDef: EngineDefinition = {
+        ...memoryBlobsEngine,
+        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsEngine.create(env, cfg)), close: async () => {} }),
+      };
+      const allowAll: KitDefinition = {
+        manifest: {
+          id: 'allow-complete-multi',
+          version: '0.1.0',
+          needs: { minLevel: 'draft' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          authorityFor: [POINT_TASK_COMPLETE],
+          contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+          events: { publishes: [], listens: [] },
+          configSchema: EMPTY_CONFIG_SCHEMA,
+        },
+        contracts: { points: TASKS_POINTS },
+        create: () => ({ guards: { allow: async () => ({ decision: 'allow' as const }) } }),
+      };
+      const stubSecrets: KitDefinition = {
+        manifest: {
+          id: 'stub-secrets-verify',
+          version: '0.1.0',
+          needs: { minLevel: 'draft' },
+          provides: [SECRETS_PORT],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          authorityFor: [],
+          contributes: [],
+          events: { publishes: [], listens: [] },
+          configSchema: EMPTY_CONFIG_SCHEMA,
+        },
+        contracts: { ports: [SECRETS_CONTRACT] },
+        create: () => {
+          const port: SecretsPort = {
+            registerRef: async () => {
+              throw new Error('unused');
+            },
+            leaseForTarget: async () => {
+              throw new Error('unused');
+            },
+            redactText: (_ctx, text) => text.replaceAll('sk_live_verify_leak_999', '[REDACTED]'),
+            redactValue: <T,>(_ctx: unknown, v: T): T => v,
+            containsSecret: (_ctx, text) => text.includes('sk_live_verify_leak_999'),
+          };
+          return { ports: { [SECRETS_PORT]: port } };
+        },
+      };
+
+      // Produce two disjoint archives against dossierDir.
+      const hAuthor = await createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        ids: new SeqIdGenerator({ namespace: 'auth' }),
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', storeDef],
+          ['bus', inprocBusEngine],
+          ['blobs', blobsDef],
+          ['runner', processRunnerEngine],
+          ['cli-harness', scriptedCliHarnessEngine],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: { testOnly: true, sessionRootDir: sessionRootA, workspaces: { dossier: { baseDir: dossierDir } } },
+          },
+        },
+        runtimeOverrides: {
+          'cli-harness': {
+            runs: [
+              {
+                commands: [{ command: process.execPath, args: ['-e', "require('fs').writeFileSync('sec-a.txt','ALPHA_OK\\n')"] }],
+                result: { status: 'ok', output: 'wrote a', exitCode: 0 },
+              },
+              {
+                commands: [{ command: process.execPath, args: ['-e', "require('fs').writeFileSync('sec-b.txt','BETA_OK\\n')"] }],
+                result: { status: 'ok', output: 'wrote b', exitCode: 0 },
+              },
+            ],
+          },
+        },
+        kits: [tasksKit, artifactsKit, cliExecutorKit, allowAll],
+        kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'dossier' } } },
+      });
+
+      let artA!: string;
+      let artB!: string;
+      try {
+        const aCtx = hAuthor.kernel.createContext({ tenantId: 't1', actorId: 'author-1' });
+        const aTasks = hAuthor.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const aArtifacts = hAuthor.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const tA = await aTasks.createTask(aCtx, { prompt: 'Write sec-a' });
+        assert.equal((await aTasks.runTask(aCtx, tA.id)).status, 'completed');
+        artA = (await aArtifacts.listArtifacts(aCtx, { taskId: tA.id }))[0]!.id;
+        const tB = await aTasks.createTask(aCtx, { prompt: 'Write sec-b' });
+        assert.equal((await aTasks.runTask(aCtx, tB.id)).status, 'completed');
+        artB = (await aArtifacts.listArtifacts(aCtx, { taskId: tB.id }))[0]!.id;
+      } finally {
+        await hAuthor.stop();
+      }
+
+      // 1. Default allowBaseDir: false refuses baseDir.
+      const hStrict = await bootKitInIsolation(sandboxKit, {
+        level: 'draft',
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', storeDef],
+          ['bus', inprocBusEngine],
+          ['blobs', blobsDef],
+          ['runner', processRunnerEngine],
+        ]),
+        bindingOverrides: {
+          runner: { config: { testOnly: true, sessionRootDir: sessionRootV } },
+        },
+        extraKits: [toolGatewayKit, artifactsKit],
+        kitConfig: {
+          enableArchiveVerify: true,
+          allowedVerifyCommands: [{ command: process.execPath, args: ['check-dossier.cjs'] }],
+        },
+      });
+      try {
+        const sCtx = hStrict.kernel.createContext({ tenantId: 't1', actorId: 'v-1' });
+        const sTools = hStrict.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const denied = await sTools.invoke(sCtx, {
+          toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+          args: {
+            archiveArtifactId: artA,
+            baseDir: dossierDir,
+            command: process.execPath,
+            args: ['check-dossier.cjs'],
+          },
+        });
+        assert.equal(denied.status, 'error');
+        assert.match(denied.reason ?? '', /allowBaseDir/);
+      } finally {
+        await hStrict.stop();
+      }
+
+      // 2. allowBaseDir: true + secrets@1: single archive fails with redacted untrusted logArtifactId; capture='metadata' skips log;
+      //    archiveArtifactIds: [artA, artB] passes!
+      const hVerify = await bootKitInIsolation(sandboxKit, {
+        level: 'draft',
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', storeDef],
+          ['bus', inprocBusEngine],
+          ['blobs', blobsDef],
+          ['runner', processRunnerEngine],
+        ]),
+        bindingOverrides: {
+          runner: { config: { testOnly: true, sessionRootDir: sessionRootV, allowedMountRoots: [tmpRoot] } },
+        },
+        extraKits: [toolGatewayKit, artifactsKit, stubSecrets],
+        kitConfig: {
+          enableArchiveVerify: true,
+          allowBaseDir: true,
+          allowedVerifyCommands: [{ command: process.execPath, args: ['check-dossier.cjs'] }],
+        },
+      });
+      try {
+        const vTools = hVerify.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const vArtifacts = hVerify.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+        const failCtx = hVerify.kernel.createContext({ tenantId: 't1', actorId: 'v-1', taskId: 'task-v-fail' });
+        const failed = await vTools.invoke(failCtx, {
+          toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+          args: {
+            archiveArtifactId: artA,
+            baseDir: dossierDir,
+            command: process.execPath,
+            args: ['check-dossier.cjs'],
+          },
+        });
+        assert.equal(failed.status, 'ok', `verify failed: ${failed.code ?? ''} ${failed.reason ?? ''}`);
+        const failData = failed.data as Record<string, unknown>;
+        assert.equal(failData.passed, false);
+        assert.equal('stderr' in failData, false);
+        assert.equal(typeof failData.logArtifactId, 'string');
+        const logArt = (await vArtifacts.getArtifactContent(failCtx, failData.logArtifactId as string))!;
+        assert.equal(logArt.artifact.kind, 'data');
+        assert.notEqual(logArt.artifact.trusted, true);
+        assert.match(logArt.text ?? '', /MISSING_SECTION/);
+        assert.equal((logArt.text ?? '').includes('sk_live_verify_leak_999'), false, 'verify log must redact secrets');
+        assert.match(logArt.text ?? '', /\[REDACTED\]/);
+
+        // capture='metadata' omits logArtifactId and does not save a log artifact.
+        const metaCtx = hVerify.kernel.createContext({
+          tenantId: 't1',
+          actorId: 'v-1',
+          taskId: 'task-v-meta',
+          capture: 'metadata',
+        });
+        const metaRes = await vTools.invoke(metaCtx, {
+          toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+          args: {
+            archiveArtifactId: artA,
+            baseDir: dossierDir,
+            command: process.execPath,
+            args: ['check-dossier.cjs'],
+          },
+        });
+        assert.equal(metaRes.status, 'ok');
+        assert.equal((metaRes.data as Record<string, unknown>).logArtifactId, undefined);
+        assert.equal((await vArtifacts.listArtifacts(metaCtx, { taskId: 'task-v-meta' })).length, 0);
+
+        // Multi-archive fan-in [artA, artB] passes!
+        const passCtx = hVerify.kernel.createContext({ tenantId: 't1', actorId: 'v-1', taskId: 'task-v-pass' });
+        const passed = await vTools.invoke(passCtx, {
+          toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+          args: {
+            archiveArtifactIds: [artA, artB],
+            baseDir: dossierDir,
+            command: process.execPath,
+            args: ['check-dossier.cjs'],
+          },
+        });
+        assert.equal(passed.status, 'ok');
+        const passData = passed.data as Record<string, unknown>;
+        assert.equal(passData.passed, true);
+        assert.deepEqual(passData.archiveArtifactIds, [artA, artB]);
+      } finally {
+        await hVerify.stop();
+      }
+
+      // 3. Operator-configured verifyMounts lets sandbox.verify_archive run an external read-only
+      //    verifier script against a dynamic baseDir that does not contain the script itself.
+      const extVerifierDir = join(tmpRoot, 'ext-verifier');
+      mkdirSync(extVerifierDir, { recursive: true });
+      writeFileSync(
+        join(extVerifierDir, 'run-check.cjs'),
+        `const fs = require('node:fs');
+const ok = fs.existsSync('sec-a.txt') && fs.readFileSync('sec-a.txt', 'utf8').trim() === 'ALPHA_OK';
+if (!ok) { console.error('ext check failed'); process.exit(1); }
+console.log('ext mounted check passed');
+`,
+        'utf8'
+      );
+      const hMount = await bootKitInIsolation(sandboxKit, {
+        level: 'draft',
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', storeDef],
+          ['bus', inprocBusEngine],
+          ['blobs', blobsDef],
+          ['runner', processRunnerEngine],
+        ]),
+        bindingOverrides: {
+          runner: { config: { testOnly: true, sessionRootDir: sessionRootV, allowedMountRoots: [tmpRoot] } },
+        },
+        extraKits: [toolGatewayKit, artifactsKit],
+        kitConfig: {
+          enableArchiveVerify: true,
+          allowBaseDir: true,
+          verifyMounts: [{ hostPath: extVerifierDir, target: '.ext-verifier' }],
+          allowedVerifyCommands: [{ command: process.execPath, args: ['.ext-verifier/run-check.cjs'] }],
+        },
+      });
+      try {
+        const mCtx = hMount.kernel.createContext({ tenantId: 't1', actorId: 'v-mount', taskId: 'task-v-mount' });
+        const mTools = hMount.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const mRes = await mTools.invoke(mCtx, {
+          toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+          args: {
+            archiveArtifactId: artA,
+            baseDir: dossierDir,
+            command: process.execPath,
+            args: ['.ext-verifier/run-check.cjs'],
+          },
+        });
+        assert.equal(mRes.status, 'ok', mRes.reason ?? '');
+        assert.equal((mRes.data as Record<string, unknown>).passed, true);
+      } finally {
+        await hMount.stop();
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

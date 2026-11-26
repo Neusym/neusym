@@ -4,15 +4,17 @@ import {
   RUNNER_CONTRACT,
   RUNNER_PORT,
   assertSafeImageRef,
+  assertSafeMountTarget,
   assertSafeRelativePath,
   assertSafeWorkspaceName,
   validateSessionArchive,
   type RunnerEngine,
+  type RunnerMountSpec,
   type RunnerSessionArchive,
 } from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import type { KitDefinition, KitEnginePort, KitManifest } from '@nsym/sdk';
+import { captureAllows, type KitDefinition, type KitEnginePort, type KitManifest } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import {
   assertZeroSecretSandboxInputs,
@@ -75,6 +77,22 @@ function truncateUtf8(text: string, maxBytes: number): { text: string; truncated
   return { text: sliced, truncated: true };
 }
 
+/** Keeps head and tail of bounded diagnostic output so both early errors and final summaries survive truncation. */
+function boundVerifyLogUtf8(text: string, maxBytes: number): string {
+  const bytes = new TextEncoder().encode(text);
+  if (bytes.byteLength <= maxBytes) return text;
+  const marker = '\n... [truncated] ...\n';
+  const markerBytes = new TextEncoder().encode(marker).byteLength;
+  if (maxBytes <= markerBytes + 16) {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(bytes.byteLength - maxBytes));
+  }
+  const keep = maxBytes - markerBytes;
+  const headBytes = Math.floor(keep * 0.25);
+  const tailBytes = keep - headBytes;
+  const dec = new TextDecoder('utf-8', { fatal: false });
+  return `${dec.decode(bytes.subarray(0, headBytes))}${marker}${dec.decode(bytes.subarray(bytes.byteLength - tailBytes))}`;
+}
+
 export const sandboxKit: KitDefinition = {
   manifest: SANDBOX_KIT,
   contracts: {
@@ -98,6 +116,15 @@ export const sandboxKit: KitDefinition = {
     const defaultWorkspace =
       typeof config.defaultWorkspace === 'string' ? config.defaultWorkspace : undefined;
     const enableArchiveVerify = config.enableArchiveVerify === true;
+    const allowBaseDir = config.allowBaseDir === true;
+    const maxVerifyLogBytes =
+      typeof config.maxVerifyLogBytes === 'number' ? config.maxVerifyLogBytes : 65_536;
+    const verifyMounts: readonly RunnerMountSpec[] = Array.isArray(config.verifyMounts)
+      ? (config.verifyMounts as readonly { hostPath: string; target: string }[]).map((m) => {
+          assertSafeMountTarget(m.target);
+          return { hostPath: m.hostPath, target: m.target, readOnly: true as const };
+        })
+      : [];
     // Each allowed verification is an exact invocation (command, argv, cwd): a command alone would let
     // a model pass free arguments (`node -e 0`) and mint a trusted `passed: true`.
     const allowedVerifications: readonly VerifyInvocation[] = Array.isArray(config.allowedVerifyCommands)
@@ -292,7 +319,7 @@ export const sandboxKit: KitDefinition = {
           tools.registerTool({
             name: SANDBOX_VERIFY_ARCHIVE_TOOL,
             description:
-              'Apply an exported tree-delta archive inside a fresh isolated runner session, execute an operator-allowlisted verification command, spill diagnostic logs to blobs@1, and return trusted scalar verification metadata.',
+              'Apply one or more exported tree-delta archives inside a fresh isolated runner session, execute an operator-allowlisted verification command, spill diagnostic logs to blobs@1 and an untrusted data artifact, and return trusted scalar verification metadata.',
             effect: 'draft',
             dataContract: {
               evidenceFields: [
@@ -304,27 +331,65 @@ export const sandboxKit: KitDefinition = {
                 'baseDigestSha256',
                 'resultDigestSha256',
                 'command',
+                'logArtifactId',
               ],
             },
             inputSchema: {
               type: 'object',
-              required: ['archiveArtifactId', 'command'],
+              required: ['command'],
               additionalProperties: false,
               properties: {
                 archiveArtifactId: { type: 'string', minLength: 1 },
+                archiveArtifactIds: { type: 'array' },
                 command: { type: 'string', minLength: 1 },
                 args: { type: 'array' },
                 workspace: { type: 'string', minLength: 1 },
+                baseDir: { type: 'string', minLength: 1 },
                 cwd: { type: 'string', minLength: 1 },
                 image: { type: 'string', minLength: 1 },
                 timeoutMs: { type: 'integer', minimum: 1, maximum: maxTimeoutMs },
               },
             },
             async execute(args, env) {
-              const archiveArtifactId = args.archiveArtifactId as string;
+              const singleId = typeof args.archiveArtifactId === 'string' ? args.archiveArtifactId.trim() : undefined;
+              const multiRaw = args.archiveArtifactIds;
+              if (singleId !== undefined && multiRaw !== undefined) {
+                throw Object.assign(
+                  new Error('sandbox.verify_archive cannot specify both archiveArtifactId and archiveArtifactIds.'),
+                  { code: CODE_INVALID_ARCHIVE_ARTIFACT }
+                );
+              }
+              let archiveIds: string[];
+              if (singleId !== undefined) {
+                if (singleId.length === 0) {
+                  throw Object.assign(new Error('sandbox.verify_archive archiveArtifactId must be non-empty.'), {
+                    code: CODE_INVALID_ARCHIVE_ARTIFACT,
+                  });
+                }
+                archiveIds = [singleId];
+              } else if (Array.isArray(multiRaw) && multiRaw.length > 0 && multiRaw.every((x) => typeof x === 'string' && x.trim().length > 0)) {
+                archiveIds = (multiRaw as readonly string[]).map((x) => x.trim());
+              } else {
+                throw Object.assign(
+                  new Error('sandbox.verify_archive requires archiveArtifactId or a non-empty archiveArtifactIds array.'),
+                  { code: CODE_INVALID_ARCHIVE_ARTIFACT }
+                );
+              }
+
               const command = args.command as string;
+              const baseDir = typeof args.baseDir === 'string' ? args.baseDir.trim() : undefined;
+              if (baseDir !== undefined && args.workspace !== undefined) {
+                throw new Error('sandbox.verify_archive cannot specify both "workspace" and "baseDir".');
+              }
+              if (baseDir !== undefined && !allowBaseDir) {
+                throw new Error('sandbox.verify_archive baseDir is disabled (configure allowBaseDir: true).');
+              }
               const workspace =
-                typeof args.workspace === 'string' ? args.workspace : defaultWorkspace;
+                baseDir !== undefined
+                  ? undefined
+                  : typeof args.workspace === 'string'
+                    ? args.workspace
+                    : defaultWorkspace;
               if (workspace !== undefined) {
                 assertSafeWorkspaceName(workspace);
                 if (allowedWorkspaces && !allowedWorkspaces.has(workspace)) {
@@ -372,37 +437,51 @@ export const sandboxKit: KitDefinition = {
                 ...(secrets ? { redactText: (t: string) => secrets.redactText(env.ctx, t) } : {}),
               });
 
-              const loaded = await artifacts.getArtifactContent(env.ctx, archiveArtifactId);
-              if (!loaded) {
-                throw Object.assign(
-                  new Error(`Archive artifact "${archiveArtifactId}" was not found.`),
-                  { code: CODE_ARCHIVE_ARTIFACT_NOT_FOUND }
-                );
-              }
-              const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
-              if (mime !== TREE_DELTA_CONTENT_TYPE) {
-                throw Object.assign(
-                  new Error(
-                    `Artifact "${archiveArtifactId}" has contentType "${loaded.artifact.contentType}", expected "${TREE_DELTA_CONTENT_TYPE}".`
-                  ),
-                  { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-                );
-              }
-              const rawText =
-                loaded.text !== undefined
-                  ? loaded.text
-                  : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
-              let archive: RunnerSessionArchive;
-              try {
-                archive = JSON.parse(rawText) as RunnerSessionArchive;
-                validateSessionArchive(archive);
-              } catch (err) {
-                throw Object.assign(
-                  new Error(
-                    `Artifact "${archiveArtifactId}" is not a valid RunnerSessionArchive: ${err instanceof Error ? err.message : String(err)}`
-                  ),
-                  { code: CODE_INVALID_ARCHIVE_ARTIFACT }
-                );
+              const loadedArchives: Array<{
+                readonly artifactId: string;
+                readonly taskId?: string;
+                readonly runId?: string;
+                readonly archive: RunnerSessionArchive;
+              }> = [];
+              for (const id of archiveIds) {
+                const loaded = await artifacts.getArtifactContent(env.ctx, id);
+                if (!loaded) {
+                  throw Object.assign(
+                    new Error(`Archive artifact "${id}" was not found.`),
+                    { code: CODE_ARCHIVE_ARTIFACT_NOT_FOUND }
+                  );
+                }
+                const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
+                if (mime !== TREE_DELTA_CONTENT_TYPE) {
+                  throw Object.assign(
+                    new Error(
+                      `Artifact "${id}" has contentType "${loaded.artifact.contentType}", expected "${TREE_DELTA_CONTENT_TYPE}".`
+                    ),
+                    { code: CODE_INVALID_ARCHIVE_ARTIFACT }
+                  );
+                }
+                const rawText =
+                  loaded.text !== undefined
+                    ? loaded.text
+                    : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+                let archive: RunnerSessionArchive;
+                try {
+                  archive = JSON.parse(rawText) as RunnerSessionArchive;
+                  validateSessionArchive(archive);
+                } catch (err) {
+                  throw Object.assign(
+                    new Error(
+                      `Artifact "${id}" is not a valid RunnerSessionArchive: ${err instanceof Error ? err.message : String(err)}`
+                    ),
+                    { code: CODE_INVALID_ARCHIVE_ARTIFACT }
+                  );
+                }
+                loadedArchives.push({
+                  artifactId: id,
+                  ...(loaded.artifact.taskId !== undefined ? { taskId: loaded.artifact.taskId } : {}),
+                  ...(loaded.artifact.runId !== undefined ? { runId: loaded.artifact.runId } : {}),
+                  archive,
+                });
               }
 
               const sessionKey = `verify:${env.ctx.nextId('sbxv')}`;
@@ -410,8 +489,12 @@ export const sandboxKit: KitDefinition = {
                 sessionKey,
                 claimEpoch: 1,
                 ...(workspace !== undefined ? { workspace } : {}),
+                ...(baseDir !== undefined ? { baseDir } : {}),
+                ...(verifyMounts.length > 0 ? { mounts: verifyMounts } : {}),
                 ...(image !== undefined ? { image } : {}),
-                applyArchive: archive,
+                ...(loadedArchives.length === 1
+                  ? { applyArchive: loadedArchives[0]!.archive }
+                  : { applyArchives: loadedArchives.map((x) => x.archive) }),
                 ttlMs: Math.max(timeoutMs + 5_000, 10_000),
                 ...(env.ctx.runId !== undefined ? { runId: env.ctx.runId } : {}),
                 ...(env.ctx.taskId !== undefined ? { taskId: env.ctx.taskId } : {}),
@@ -441,7 +524,36 @@ export const sandboxKit: KitDefinition = {
                   })
                 ).sha256;
 
+                let logArtifactId: string | undefined;
+                if (
+                  maxVerifyLogBytes > 0 &&
+                  captureAllows(env.ctx.capture, 'content') &&
+                  (safeStdout.trim().length > 0 || safeStderr.trim().length > 0)
+                ) {
+                  const sections: string[] = [];
+                  if (safeStdout.trim().length > 0) sections.push(`--- stdout ---\n${safeStdout.trimEnd()}`);
+                  if (safeStderr.trim().length > 0) sections.push(`--- stderr ---\n${safeStderr.trimEnd()}`);
+                  const combinedLog = boundVerifyLogUtf8(sections.join('\n\n'), maxVerifyLogBytes);
+                  const savedLog = await artifacts.saveArtifact(env.ctx, {
+                    key: `verify-log/${env.ctx.runId ?? env.ctx.taskId ?? sessionKey}`,
+                    kind: 'data',
+                    content: combinedLog,
+                    contentType: 'text/plain; charset=utf-8',
+                    ...(env.ctx.taskId !== undefined ? { taskId: env.ctx.taskId } : {}),
+                    ...(env.ctx.runId !== undefined ? { runId: env.ctx.runId } : {}),
+                    metadata: {
+                      command,
+                      exitCode: result.exitCode,
+                      timedOut: result.timedOut,
+                      stdoutBlobSha256,
+                      stderrBlobSha256,
+                    },
+                  });
+                  logArtifactId = savedLog.artifact.id;
+                }
+
                 const passed = result.exitCode === 0 && !result.timedOut;
+                const primary = loadedArchives[0]!;
                 return {
                   untrusted: false,
                   data: {
@@ -449,18 +561,28 @@ export const sandboxKit: KitDefinition = {
                     exitCode: result.exitCode,
                     timedOut: result.timedOut,
                     durationMs: result.durationMs,
-                    archiveArtifactId,
+                    archiveArtifactId: primary.artifactId,
+                    ...(loadedArchives.length > 1
+                      ? { archiveArtifactIds: loadedArchives.map((x) => x.artifactId) }
+                      : {}),
                     // Which task produced the verified change, so a gate can tie the verdict to it.
-                    ...(loaded.artifact.taskId !== undefined ? { archiveTaskId: loaded.artifact.taskId } : {}),
-                    ...(loaded.artifact.runId !== undefined ? { archiveRunId: loaded.artifact.runId } : {}),
-                    baseDigestSha256: archive.baseDigestSha256,
-                    resultDigestSha256: archive.resultDigestSha256,
+                    ...(loadedArchives.length === 1 && primary.taskId !== undefined
+                      ? { archiveTaskId: primary.taskId }
+                      : {}),
+                    ...(loadedArchives.length === 1 && primary.runId !== undefined
+                      ? { archiveRunId: primary.runId }
+                      : {}),
+                    baseDigestSha256: handle.baseDigestSha256,
+                    ...(loadedArchives.length === 1
+                      ? { resultDigestSha256: primary.archive.resultDigestSha256 }
+                      : {}),
                     // The operator-allowlisted invocation that produced the verdict.
                     command,
                     args: cmdArgs,
                     ...(cwd !== undefined ? { cwd } : {}),
                     stdoutBlobSha256,
                     stderrBlobSha256,
+                    ...(logArtifactId !== undefined ? { logArtifactId } : {}),
                   },
                 };
               } finally {
