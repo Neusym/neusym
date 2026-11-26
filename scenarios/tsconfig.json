@@ -387,6 +387,36 @@
       "path": "../kits/tools/mcp-bridge"
     },
     {
+      "path": "../contracts/working-state"
+    },
+    {
+      "path": "../kits/runtime/working-state"
+    },
+    {
+      "path": "../contracts/convergence"
+    },
+    {
+      "path": "../kits/runtime/convergence"
+    },
+    {
+      "path": "../contracts/review"
+    },
+    {
+      "path": "../kits/assurance/independent-review"
+    },
+    {
+      "path": "../contracts/reversibility"
+    },
+    {
+      "path": "../kits/permissions/reversibility-gate"
+    },
+    {
+      "path": "../contracts/constraints"
+    },
+    {
+      "path": "../kits/knowledge/constraints"
+    },
+    {
       "path": "../apps/server"
     }
   ],
