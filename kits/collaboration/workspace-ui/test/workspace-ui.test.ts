@@ -335,6 +335,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       assert.equal(snap.releases[0]?.id, 'rel-2');
       assert.equal(snap.audit?.verified, true);
       assert.equal(snap.audit?.chainValid, true);
+      assert.equal(snap.audit?.auditChainVerified, true);
       assert.equal(snap.audit?.latestAnchor?.seq, 4);
 
       const html = await ui.renderSnapshotHtml(ctx, snap);
@@ -352,6 +353,7 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       const brokenSnap = await ui.getWorkspaceSnapshot(ctx, { verifyAudit: true });
       assert.equal(brokenSnap.audit?.verified, true);
       assert.equal(brokenSnap.audit?.chainValid, false);
+      assert.equal(brokenSnap.audit?.auditChainVerified, false);
       assert.equal(brokenSnap.audit?.brokenAtSeq, 3);
       const brokenHtml = await ui.renderSnapshotHtml(ctx, brokenSnap);
       assert.ok(brokenHtml.includes('BROKEN'));

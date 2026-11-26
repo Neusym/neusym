@@ -292,6 +292,7 @@ export const workspaceUiKit: KitDefinition = {
             entryCount: verification.count,
             verified: true,
             chainValid: verification.valid,
+            auditChainVerified: verification.valid,
             ...(latestAnchor !== undefined ? { latestAnchor } : {}),
             ...(verification.brokenAtSeq !== undefined ? { brokenAtSeq: verification.brokenAtSeq } : {}),
             ...(verification.reason !== undefined ? { reason: verification.reason } : {}),
