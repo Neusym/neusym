@@ -145,13 +145,43 @@ export interface TrialCaseInput {
   readonly contextItems?: readonly ContextItem[];
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly outputSchema?: JsonSchema;
+  /** Optional worker role for the trial attempt task (defaults to the evals kit's `trialRole`). */
+  readonly workerRole?: string;
+}
+
+export const TRIAL_OUTPUT_REF_KEY = '$fromTrial' as const;
+
+/**
+ * A value inside `TrialVerifySpec.procedureInput` replaced with an output of the completed trial
+ * attempt before the verification task starts: `{ "$fromTrial": "artifactId", "contentType": "…" }`,
+ * `{ "$fromTrial": "taskId" }`, or `{ "$fromTrial": "runId" }`.
+ */
+export interface TrialOutputRef {
+  readonly $fromTrial: 'taskId' | 'runId' | 'artifactId';
+  readonly contentType?: string;
+  readonly kind?: string;
+  readonly key?: string;
+}
+
+/**
+ * Optional independent verification task dispatched after a trial attempt completes.
+ * Any `TrialOutputRef` inside `procedureInput` is resolved from the completed attempt;
+ * `check.evidence` then inspects trusted JSON evidence artifacts produced by this verification task.
+ */
+export interface TrialVerifySpec {
+  readonly prompt?: string;
+  /** Worker role for the verification task (defaults to the evals kit's `verifyRole`, `'verifier'`). */
+  readonly workerRole?: string;
+  readonly procedureInput: Readonly<Record<string, unknown>>;
 }
 
 export interface TrialCheck {
   /** Existing deterministic and answer-scorer expectations (`status` defaults to `'completed'`). */
   readonly expect?: EvalExpectation;
-  /** Field checks on the trial task's trusted JSON evidence artifacts. */
+  /** Field checks on trusted JSON evidence artifacts (of the verification task when `verify` is set, else the attempt task). */
   readonly evidence?: readonly EvidenceFieldCheck[];
+  /** Optional post-run deterministic verification task whose trusted evidence grades the attempt. */
+  readonly verify?: TrialVerifySpec;
 }
 
 export interface TrialCase {
@@ -342,6 +372,8 @@ export interface CaptureCaseInput {
 export interface EvalAttempt {
   taskId: string;
   runId?: string;
+  /** Optional verification task id when the trial case ran a post-run `verify` stage. */
+  verifyTaskId?: string;
   /** Set for paired trial runs (`'candidate'` or `'baseline'`). */
   arm?: TrialArm;
   outcome: EvalOutcome;
