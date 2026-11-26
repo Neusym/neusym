@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   EVIDENCE_FIELD_PATH_RE,
+  type ActionEffectKind,
   type CaptureLevel,
   type EvidenceFieldCheck,
   type ExecutionMode,
@@ -10,8 +11,11 @@ import {
   type JsonSchema,
   type PortContract,
   type RuntimeContext,
+  type ToolObservationRequirement,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
+
+export type { ToolObservationRequirement };
 
 export const TASKS_PORT = 'tasks@1' as const;
 
@@ -92,10 +96,13 @@ export interface TaskAcceptanceCriterion {
   readonly minEvidenceCount?: number;
   /** Every check must hold in one trusted (`trusted: true`) JSON evidence artifact of the task. */
   readonly requiredEvidenceFields?: readonly EvidenceFieldCheck[];
+  /** Tool-observation trace checks enforced against persisted run observations. */
+  readonly requiredToolObservations?: readonly ToolObservationRequirement[];
 }
 
 const MAX_TASK_CRITERIA = 16;
 const MAX_TASK_EVIDENCE_FIELD_CHECKS = 16;
+const MAX_TASK_TOOL_OBSERVATION_REQS = 16;
 
 /**
  * Why `criteria` is not a valid `acceptanceCriteria` list, or `undefined` when it is. `createTask`
@@ -114,7 +121,16 @@ export function describeInvalidTaskCriteria(criteria: unknown): string | undefin
     seen.add(crit.id);
     if (typeof crit.description !== 'string') return `Criterion "${crit.id}" needs a description string.`;
     for (const key of Object.keys(crit)) {
-      if (!['id', 'description', 'requiredEvidenceKinds', 'minEvidenceCount', 'requiredEvidenceFields'].includes(key)) {
+      if (
+        ![
+          'id',
+          'description',
+          'requiredEvidenceKinds',
+          'minEvidenceCount',
+          'requiredEvidenceFields',
+          'requiredToolObservations',
+        ].includes(key)
+      ) {
         return `Criterion "${crit.id}" has unknown field "${key}".`;
       }
     }
@@ -143,6 +159,42 @@ export function describeInvalidTaskCriteria(criteria: unknown): string | undefin
         const eq = ch.equals;
         if (!(typeof eq === 'string' || typeof eq === 'boolean' || (typeof eq === 'number' && Number.isFinite(eq)))) {
           return `Criterion "${crit.id}" check "${ch.path}" equals must be a string, boolean, or finite number.`;
+        }
+      }
+    }
+    if (crit.requiredToolObservations !== undefined) {
+      const reqs = crit.requiredToolObservations;
+      if (!Array.isArray(reqs) || reqs.length > MAX_TASK_TOOL_OBSERVATION_REQS) {
+        return `Criterion "${crit.id}" requiredToolObservations must be an array of at most ${MAX_TASK_TOOL_OBSERVATION_REQS} entries.`;
+      }
+      for (const item of reqs as unknown[]) {
+        const r = item as Record<string, unknown> | null;
+        if (r === null || typeof r !== 'object' || Array.isArray(r)) {
+          return `Criterion "${crit.id}" requiredToolObservations entries must be objects.`;
+        }
+        for (const rk of Object.keys(r)) {
+          if (!['toolName', 'minCount', 'trustedOnly', 'afterLastMutatingTool', 'mutatingToolNames'].includes(rk)) {
+            return `Criterion "${crit.id}" requiredToolObservations entry has unknown field "${rk}".`;
+          }
+        }
+        if (typeof r.toolName !== 'string' || r.toolName.trim().length === 0) {
+          return `Criterion "${crit.id}" requiredToolObservations toolName must be a non-empty string.`;
+        }
+        if (r.minCount !== undefined && (!Number.isInteger(r.minCount) || (r.minCount as number) < 1)) {
+          return `Criterion "${crit.id}" requiredToolObservations minCount must be a positive integer.`;
+        }
+        if (r.trustedOnly !== undefined && typeof r.trustedOnly !== 'boolean') {
+          return `Criterion "${crit.id}" requiredToolObservations trustedOnly must be a boolean.`;
+        }
+        if (r.afterLastMutatingTool !== undefined && typeof r.afterLastMutatingTool !== 'boolean') {
+          return `Criterion "${crit.id}" requiredToolObservations afterLastMutatingTool must be a boolean.`;
+        }
+        if (
+          r.mutatingToolNames !== undefined &&
+          (!Array.isArray(r.mutatingToolNames) ||
+            r.mutatingToolNames.some((n) => typeof n !== 'string' || n.trim().length === 0))
+        ) {
+          return `Criterion "${crit.id}" requiredToolObservations mutatingToolNames must be an array of non-empty strings.`;
         }
       }
     }
@@ -236,6 +288,8 @@ export function isAllowedTaskTransition(from: TaskStatus, to: TaskStatus): boole
 export interface ToolObservation {
   id: string;
   toolName: string;
+  /** Declared effect of the tool when recorded (`read` | `draft` | `execute` | `commit`). */
+  readonly effect?: ActionEffectKind;
   /** The tool gateway's verdict (`ok`, `denied`, `quarantined`, ...), or `filtered` when context filters dropped it. */
   status: string;
   code?: string;
@@ -283,7 +337,7 @@ export interface RunCheckpoint {
   executorState?: Readonly<Record<string, unknown>>;
 }
 
-export type EvalTrialTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+export type EvalTrialTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route' | 'constraint_set';
 
 export interface EvalTrialTargetRef {
   readonly kind: EvalTrialTargetKind;
@@ -459,6 +513,8 @@ export interface TaskCompleteInput {
   readonly output?: string;
   readonly structuredOutput?: unknown;
   readonly evidenceIds: readonly string[];
+  /** Persisted run observations populated by `tasks@1.completeTask` (never caller-forged). */
+  readonly observations?: readonly ToolObservation[];
   /** The task's own acceptance criteria, checked besides its goal's. */
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
 }
