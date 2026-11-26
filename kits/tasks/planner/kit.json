@@ -15,7 +15,8 @@
   ],
   "optional": [
     "tools@1",
-    "artifacts@1"
+    "artifacts@1",
+    "secrets@1"
   ],
   "owns": [
     "plan"

@@ -9,6 +9,7 @@ import {
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
+  HALT_PLAN_CANCELLED,
   PLAN_RETRY_CONTEXT_KIND,
   HALT_PLAN_REVISED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -22,6 +23,7 @@ import {
   type PlanRecord,
   type PlannerPort,
 } from '@nsym/contract-planner';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
@@ -1060,6 +1062,145 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       assert.deepEqual(created.procedureInput, { session: { workspace: 'main' } });
     } finally {
       await hAllowed.stop();
+    }
+  });
+
+  it('forwards bounded redacted diagnostic detail on retry (respecting capture ceiling), halts active tasks on plan cancel, and exposes continueOnStepFailure on planner.create_plan', async () => {
+    const stubSecretsKit: KitDefinition = {
+      manifest: {
+        id: 'stub-secrets',
+        version: '0.1.0',
+        needs: { minLevel: 'draft' },
+        provides: [SECRETS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { ports: [SECRETS_CONTRACT] },
+      create() {
+        const port: SecretsPort = {
+          registerRef: async () => {
+            throw new Error('unused');
+          },
+          leaseForTarget: async () => {
+            throw new Error('unused');
+          },
+          redactText: (_ctx, text) => text.replaceAll('sk_live_planner_secret_777', '[REDACTED]'),
+          redactValue: <T,>(_ctx: unknown, value: T): T => value,
+          containsSecret: (_ctx, text) => text.includes('sk_live_planner_secret_777'),
+        };
+        return { ports: { [SECRETS_PORT]: port } };
+      },
+    };
+
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      kitConfig: { maxParallelSteps: 2 },
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['blobs', memoryBlobsEngine]]),
+      extraKits: [goalsKit, tasksKit, artifactsKit, budgetKit, schedulerKit, toolGatewayKit, stubSecretsKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+
+      let verifyAttempt = 0;
+      tasks.registerExecutor(async (runCtx, task) => {
+        if (task.prompt === 'prepare-dossier') {
+          return (await tasks.completeTask(runCtx, task.id, { output: 'prepared' })).task;
+        }
+        verifyAttempt++;
+        if (verifyAttempt === 1) {
+          await artifacts.saveArtifact(runCtx, {
+            key: `verify-log/${task.id}`,
+            kind: 'data',
+            content: `Clause 4.2 discrepancy: missing signature date. leaked=sk_live_planner_secret_777`,
+            contentType: 'text/plain; charset=utf-8',
+            taskId: task.id,
+          });
+          return tasks.transitionTask(runCtx, task.id, 'failed', {
+            haltCode: 'CHECK_FAILED',
+            haltReason: 'compliance check failed',
+          });
+        }
+        return (await tasks.completeTask(runCtx, task.id, { output: 'verified' })).task;
+      });
+
+      // 1. Retry forwards bounded, redacted data artifact excerpt in tainted plan.retry context.
+      const g1 = await goals.createGoal(ctx, { title: 'Compliance dossier', kind: 'finite', requireEvidence: false });
+      const p1 = await planner.createPlan(ctx, {
+        goalId: g1.id,
+        steps: [
+          { id: 'draft', title: 'Draft dossier', prompt: 'prepare-dossier', dependsOn: [] },
+          {
+            id: 'check',
+            title: 'Verify dossier',
+            prompt: 'check-dossier',
+            dependsOn: ['draft'],
+            retry: { maxAttempts: 2, rerun: ['draft'] },
+          },
+        ],
+      });
+      await tasks.runTask(ctx, `${p1.id}-s-draft-a1`);
+      await h.kernel.drainEvents('t1');
+      await tasks.runTask(ctx, `${p1.id}-s-check-a1`);
+      await h.kernel.drainEvents('t1');
+
+      const draft2 = (await tasks.getTask(ctx, `${p1.id}-s-draft-a2`))!;
+      const retryCtx = draft2.contextItems.find((c) => c.kind === PLAN_RETRY_CONTEXT_KIND);
+      assert.ok(retryCtx, 'retry context must be attached');
+      assert.equal(retryCtx.tainted, true);
+      const retryText = String(retryCtx.content);
+      assert.match(retryText, /Clause 4\.2 discrepancy: missing signature date\./);
+      assert.equal(retryText.includes('sk_live_planner_secret_777'), false, 'secret must be redacted');
+      assert.match(retryText, /\[REDACTED\]/);
+
+      // 2. Cancelling an active plan halts all active tasks with HALT_PLAN_CANCELLED and clears activeTaskIds.
+      const g2 = await goals.createGoal(ctx, { title: 'Cancellable workflow', kind: 'finite', requireEvidence: false });
+      const p2 = await planner.createPlan(ctx, {
+        goalId: g2.id,
+        steps: [
+          { id: 'part-a', title: 'Part A', prompt: 'prepare-dossier', dependsOn: [] },
+          { id: 'part-b', title: 'Part B', prompt: 'prepare-dossier', dependsOn: [] },
+        ],
+      });
+      assert.equal(p2.activeTaskIds?.length, 2);
+      const cancelled = await planner.setPlanStatus(ctx, p2.id, 'cancelled');
+      assert.equal(cancelled.status, 'cancelled');
+      assert.equal(cancelled.activeTaskIds, undefined);
+      assert.equal(cancelled.activeTaskId, undefined);
+      for (const tid of p2.activeTaskIds!) {
+        const t = (await tasks.getTask(ctx, tid))!;
+        assert.equal(t.status, 'halted');
+        assert.equal(t.haltCode, HALT_PLAN_CANCELLED);
+      }
+
+      // 3. planner.create_plan tool accepts continueOnStepFailure.
+      const g3 = await goals.createGoal(ctx, { title: 'Independent streams', kind: 'finite', requireEvidence: false });
+      const toolRes = await tools.invoke(ctx, {
+        toolName: PLANNER_CREATE_PLAN_TOOL,
+        args: {
+          goalId: g3.id,
+          continueOnStepFailure: true,
+          steps: [{ id: 's1', title: 'Stream 1', prompt: 'prepare-dossier' }],
+        },
+      });
+      assert.equal(toolRes.status, 'ok');
+      const createdPlanId = (toolRes.data as { planId: string }).planId;
+      const fetched = (await planner.getPlan(ctx, createdPlanId))!;
+      assert.equal(fetched.continueOnStepFailure, true);
+    } finally {
+      await h.stop();
     }
   });
 });

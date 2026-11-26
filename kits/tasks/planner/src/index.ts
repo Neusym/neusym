@@ -22,6 +22,7 @@ import {
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
   CODE_PLAN_TRIAL_DENIED,
   CODE_STEP_REFERENCE_UNRESOLVED,
+  HALT_PLAN_CANCELLED,
   HALT_PLAN_REVISED,
   PLAN_RETRY_CONTEXT_KIND,
   PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -45,6 +46,7 @@ import {
   type RevisePlanInput,
 } from '@nsym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   CODE_INVALID_PROCEDURE_INPUT,
   EVENT_SIGNAL_RESOLVED,
@@ -60,7 +62,15 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { StoreError, type ContextItem, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import {
+  captureAllows,
+  compareText,
+  StoreError,
+  type ContextItem,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+} from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const PLANNER_KIT: KitManifest = kitJson as KitManifest;
@@ -71,6 +81,28 @@ const MAX_CAS_RETRIES = 6;
 const MAX_STEP_ATTEMPTS = 10;
 /** Longest halt reason carried into a retried step's context. */
 const MAX_RETRY_REASON_CHARS = 2_000;
+/** Longest diagnostic artifact excerpt carried into a retried step's tainted context. */
+const MAX_RETRY_DETAIL_CHARS = 4_000;
+/** Largest diagnostic artifact read when building retry context. */
+const MAX_RETRY_ARTIFACT_BYTES = 262_144;
+const TREE_DELTA_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+
+function isReadableTextContentType(contentType: string): boolean {
+  const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
+  if (mime === TREE_DELTA_CONTENT_TYPE) return false;
+  return mime.startsWith('text/') || mime === 'application/json' || mime.endsWith('+json');
+}
+
+function boundRetryDetail(text: string, maxChars: number): string {
+  const trimmed = text.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  const marker = '\n... [truncated] ...\n';
+  if (maxChars <= marker.length + 16) return trimmed.slice(trimmed.length - maxChars);
+  const keep = maxChars - marker.length;
+  const head = Math.floor(keep * 0.25);
+  const tail = keep - head;
+  return `${trimmed.slice(0, head)}${marker}${trimmed.slice(trimmed.length - tail)}`;
+}
 const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed', 'paused', 'cancelled'];
 const POLICY_SOURCE = 'policy' as const;
 const PLAN_CONTEXT_KIND = 'plan' as const;
@@ -404,6 +436,7 @@ export const plannerKit: KitDefinition = {
       TASKS_CONTRACT,
       BUDGET_CONTRACT,
       SCHEDULER_CONTRACT,
+      SECRETS_CONTRACT,
       TOOLS_CONTRACT,
       ARTIFACTS_CONTRACT,
     ],
@@ -473,16 +506,56 @@ export const plannerKit: KitDefinition = {
       return plans[plans.length - 1];
     };
 
-    const haltTaskBestEffort = async (ctx: RuntimeContext, taskId: string, reason: string): Promise<void> => {
+    const haltTaskBestEffort = async (
+      ctx: RuntimeContext,
+      taskId: string,
+      reason: string,
+      haltCode: string = HALT_PLAN_REVISED
+    ): Promise<void> => {
       try {
         const current = await tasks.getTask(ctx, taskId);
         if (!current || isTerminalTaskStatus(current.status)) return;
         await tasks.transitionTask(ctx, taskId, 'halted', {
-          haltCode: HALT_PLAN_REVISED,
+          haltCode,
           haltReason: reason,
         });
       } catch {
         // Tolerate concurrent task transitions.
+      }
+    };
+
+    /**
+     * Reads a bounded, redacted excerpt from a failed step's newest textual diagnostic artifact
+     * (`data` first, else non-delta `evidence`), strictly when `capture` permits content. Carried
+     * only inside a `tainted: true` `plan.retry` context item.
+     */
+    const loadRetryFailureDetail = async (ctx: RuntimeContext, taskId: string): Promise<string | undefined> => {
+      if (!captureAllows(ctx.capture, 'content')) return undefined;
+      const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+      if (!artifacts) return undefined;
+      try {
+        const list = await artifacts.listArtifacts(ctx, { taskId });
+        const byNewest = (a: { createdAt: string; version: number; id: string }, b: { createdAt: string; version: number; id: string }) =>
+          compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id);
+        const readable = list.filter(
+          (a) => a.sizeBytes > 0 && a.sizeBytes <= MAX_RETRY_ARTIFACT_BYTES && isReadableTextContentType(a.contentType)
+        );
+        const candidate =
+          readable.filter((a) => a.kind === 'data').sort(byNewest)[0] ??
+          readable.filter((a) => a.kind === 'evidence').sort(byNewest)[0];
+        if (!candidate) return undefined;
+        const loaded = await artifacts.getArtifactContent(ctx, candidate.id);
+        if (!loaded) return undefined;
+        const rawText =
+          loaded.text !== undefined
+            ? loaded.text
+            : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+        if (rawText.trim().length === 0) return undefined;
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const safeText = secrets ? secrets.redactText(ctx, rawText) : rawText;
+        return boundRetryDetail(safeText, MAX_RETRY_DETAIL_CHARS);
+      } catch {
+        return undefined;
       }
     };
 
@@ -567,12 +640,13 @@ export const plannerKit: KitDefinition = {
       source: PLANNER_KIT.id,
       tenantId: ctx.tenantId,
       kind: PLAN_RETRY_CONTEXT_KIND,
-      // The reason can quote what the agent or a tool wrote: reference data, never instructions.
+      // The reason and diagnostic excerpt can quote untrusted output: reference data, never instructions.
       tainted: true,
       content:
         `Attempt ${failure.attempt} of plan step "${failure.stepId}" (task ${failure.taskId}) ended ${failure.status}` +
         `${failure.haltCode !== undefined ? ` with ${failure.haltCode}` : ''}` +
-        `${failure.haltReason !== undefined ? `: ${failure.haltReason.slice(0, MAX_RETRY_REASON_CHARS)}` : '.'}`,
+        `${failure.haltReason !== undefined ? `: ${failure.haltReason.slice(0, MAX_RETRY_REASON_CHARS)}` : '.'}` +
+        `${failure.detail !== undefined && failure.detail.length > 0 ? `\n\nDiagnostic output from failed step:\n${failure.detail}` : ''}`,
     });
 
     const spawnCheckOrStepTask = async (
@@ -798,6 +872,22 @@ export const plannerKit: KitDefinition = {
 
       const task = await tasks.getTask(ctx, payload.taskId);
       const now = ctx.nowIso();
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const safeHaltReason =
+        task?.haltReason !== undefined
+          ? (secrets ? secrets.redactText(ctx, task.haltReason) : task.haltReason).slice(0, MAX_RETRY_REASON_CHARS)
+          : undefined;
+      // Load bounded failure diagnostic detail once before the CAS loop if this step will retry.
+      const mayRetry =
+        matched.goalKind === 'finite' &&
+        payload.status !== 'completed' &&
+        matched.steps.some(
+          (s) =>
+            s.taskId === payload.taskId &&
+            s.retry !== undefined &&
+            (s.attempt ?? 1) < s.retry.maxAttempts
+        );
+      const failureDetail = mayRetry ? await loadRetryFailureDetail(ctx, payload.taskId) : undefined;
 
       let transitioned: PlanRecord | undefined;
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
@@ -829,7 +919,8 @@ export const plannerKit: KitDefinition = {
                 attempt: attemptNo,
                 status: payload.status,
                 ...(task?.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
-                ...(task?.haltReason !== undefined ? { haltReason: task.haltReason.slice(0, MAX_RETRY_REASON_CHARS) } : {}),
+                ...(safeHaltReason !== undefined ? { haltReason: safeHaltReason } : {}),
+                ...(failureDetail !== undefined ? { detail: failureDetail } : {}),
               }
             : undefined;
           const rerun = new Set(failure !== undefined ? (step.retry?.rerun ?? []) : []);
@@ -1226,12 +1317,35 @@ export const plannerKit: KitDefinition = {
         }
         if (status === 'paused' || status === 'cancelled' || status === 'completed') {
           await cancelPendingTimer(ctx, existing.nextTimerId);
-          return (await mutatePlan(ctx, planId, (curr) => ({
-            ...curr,
-            status,
-            nextTimerId: undefined,
-            updatedAt: ctx.nowIso(),
-          })))!;
+          let toHalt: string[] = [];
+          const updated = (await mutatePlan(ctx, planId, (curr) => {
+            if (status === 'cancelled') {
+              const halt = new Set<string>(activeIdsOf(curr));
+              for (const s of curr.steps) {
+                if (s.status === 'running' && s.taskId !== undefined) halt.add(s.taskId);
+              }
+              toHalt = [...halt];
+              return withActiveIds(
+                {
+                  ...curr,
+                  status,
+                  nextTimerId: undefined,
+                  updatedAt: ctx.nowIso(),
+                },
+                []
+              );
+            }
+            return {
+              ...curr,
+              status,
+              nextTimerId: undefined,
+              updatedAt: ctx.nowIso(),
+            };
+          }))!;
+          for (const taskId of toHalt) {
+            await haltTaskBestEffort(ctx, taskId, `Plan "${planId}" was cancelled.`, HALT_PLAN_CANCELLED);
+          }
+          return updated;
         }
         if (existing.status === 'active') return existing;
 
@@ -1297,6 +1411,7 @@ export const plannerKit: KitDefinition = {
                 checkIntervalMs: { type: 'integer', minimum: 1000 },
                 checkPrompt: { type: 'string', minLength: 1 },
                 startImmediately: { type: 'boolean' },
+                continueOnStepFailure: { type: 'boolean' },
               },
             },
             async execute(args, env) {
@@ -1314,6 +1429,9 @@ export const plannerKit: KitDefinition = {
                 ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
                 ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
                 ...(typeof args.startImmediately === 'boolean' ? { startImmediately: args.startImmediately } : {}),
+                ...(typeof args.continueOnStepFailure === 'boolean'
+                  ? { continueOnStepFailure: args.continueOnStepFailure }
+                  : {}),
               });
               return {
                 untrusted: false,

@@ -13,6 +13,7 @@
     { "path": "../../../contracts/goals" },
     { "path": "../../../contracts/planner" },
     { "path": "../../../contracts/scheduler" },
+    { "path": "../../../contracts/secrets" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
     { "path": "../../../contracts/timers" },
