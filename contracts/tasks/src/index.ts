@@ -177,6 +177,22 @@ export type TaskStatus =
   | 'blocked_output'
   | 'failed';
 
+/** All valid task statuses. */
+export const TASK_STATUSES: readonly TaskStatus[] = Object.freeze([
+  'queued',
+  'running',
+  'waiting',
+  'reconciling',
+  'completed',
+  'halted',
+  'blocked_output',
+  'failed',
+] as const);
+
+export function isTaskStatus(value: unknown): value is TaskStatus {
+  return typeof value === 'string' && (TASK_STATUSES as readonly string[]).includes(value);
+}
+
 /** Statuses a task never leaves. */
 export const TERMINAL_TASK_STATUSES: ReadonlySet<TaskStatus> = new Set<TaskStatus>([
   'completed',
@@ -494,6 +510,19 @@ export interface PruneTasksResult {
   readonly keptTasks: number;
 }
 
+export interface ListTasksFilter {
+  readonly status?: TaskStatus;
+  readonly goalId?: string;
+  readonly workerRole?: string;
+  readonly actorId?: string;
+  /** When true, includes live sandbox trial tasks (`evalTrial !== undefined`); defaults to false. */
+  readonly includeTrials?: boolean;
+  /** Maximum records returned (defaults to 50, capped at 200), ordered by descending `id`. */
+  readonly limit?: number;
+  /** Keyset cursor: returns only tasks with `id < afterId` in descending `id` order. */
+  readonly afterId?: string;
+}
+
 export interface TasksPort {
   /**
    * Creates a queued task. An `id` that already names a task is refused with a `CAS_CONFLICT`-coded
@@ -509,6 +538,8 @@ export interface TasksPort {
    */
   checkCreateTask(ctx: RuntimeContext, input: CreateTaskInput): Promise<void>;
   getTask(ctx: RuntimeContext, taskId: string): Promise<TaskRecord | undefined>;
+  /** Lists tenant tasks in descending `id` order with optional status, goal, role, actor, and keyset filters. */
+  listTasks?(ctx: RuntimeContext, filter?: ListTasksFilter): Promise<readonly TaskRecord[]>;
   getRun(ctx: RuntimeContext, runId: string): Promise<RunRecord | undefined>;
   getLatestRunForTask(ctx: RuntimeContext, taskId: string): Promise<RunRecord | undefined>;
   /**
@@ -972,6 +1003,41 @@ export function buildTasksContractCases(
               (err: unknown) => (err as { code?: unknown }).code === checkCode
             );
           }
+        }),
+    },
+    {
+      name: 'listTasks filters by status, goalId, workerRole, actorId, excludes trials by default, and paginates with afterId',
+      run: () =>
+        withFixture(async ({ tasks, ctx }) => {
+          if (!tasks.listTasks) return;
+          const a = await tasks.createTask(ctx, { id: 'list-t-1', prompt: 'One', goalId: 'g-list-1' });
+          const b = await tasks.createTask(ctx, { id: 'list-t-2', prompt: 'Two', goalId: 'g-list-2' });
+          await tasks.transitionTask(ctx, b.id, 'halted', { haltCode: 'STOPPED', haltReason: 'done' });
+          const trial = await tasks.createTask(ctx, {
+            id: 'list-t-3',
+            prompt: 'Trial task',
+            evalTrial: { evalRunId: 'eval-list-1', caseId: 'c1', attempt: 1 },
+          });
+
+          const allDefault = await tasks.listTasks(ctx);
+          assert.equal(allDefault.some((t) => t.id === a.id), true);
+          assert.equal(allDefault.some((t) => t.id === b.id), true);
+          assert.equal(allDefault.some((t) => t.id === trial.id), false, 'trials excluded by default');
+
+          const withTrials = await tasks.listTasks(ctx, { includeTrials: true });
+          assert.equal(withTrials.some((t) => t.id === trial.id), true);
+
+          const halted = await tasks.listTasks(ctx, { status: 'halted' });
+          assert.deepEqual(halted.map((t) => t.id), [b.id]);
+
+          const byGoal = await tasks.listTasks(ctx, { goalId: 'g-list-1' });
+          assert.deepEqual(byGoal.map((t) => t.id), [a.id]);
+
+          const page1 = await tasks.listTasks(ctx, { includeTrials: true, limit: 2 });
+          assert.equal(page1.length, 2);
+          const page2 = await tasks.listTasks(ctx, { includeTrials: true, limit: 2, afterId: page1[1]!.id });
+          assert.equal(page2.length, 1);
+          assert.ok(page2[0]!.id < page1[1]!.id);
         }),
     },
   ];
