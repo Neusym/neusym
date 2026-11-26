@@ -452,6 +452,9 @@
       "path": "./contracts/reversibility"
     },
     {
+      "path": "./kits/permissions/reversibility-gate"
+    },
+    {
       "path": "./contracts/constraints"
     },
     {
