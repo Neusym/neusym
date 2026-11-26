@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  CONSTRAINTS_CONTEXT_KIND,
+  CONSTRAINTS_PORT,
+  buildConstraintsContractCases,
+  type ConstraintsPort,
+} from '@nsym/contract-constraints';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
+import { CODE_PLAN_SPLIT_RULE_VIOLATION, PLANNER_PORT, type PlannerPort } from '@nsym/contract-planner';
+import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryQueueEngine from '@nsym/engine-queue-memory';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import budgetKit from '@nsym/kit-budget';
+import completionGateKit, { TASK_CRITERIA_UNMET } from '@nsym/kit-completion-gate';
+import goalsKit from '@nsym/kit-goals';
+import plannerKit from '@nsym/kit-planner';
+import schedulerKit from '@nsym/kit-scheduler';
+import tasksKit from '@nsym/kit-tasks';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+import constraintsKit from '../src/index.js';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+
+describe('@nsym/kit-constraints (contract suite + completion-gate & planner enforcement)', () => {
+  const cases = buildConstraintsContractCases(async () => {
+    const h = await bootKitInIsolation(constraintsKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+    });
+    return {
+      constraints: h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT),
+      ctx: h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b', actorId: 'op-2' }),
+      cleanup: () => h.stop(),
+    };
+  });
+
+  for (const c of cases) {
+    it(`contract: ${c.name}`, () => c.run());
+  }
+
+  it('injects active constraints, enforces required_check in completion-gate, and enforces split_rule in planner', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [
+        tasksKit,
+        goalsKit,
+        budgetKit,
+        schedulerKit,
+        plannerKit,
+        completionGateKit,
+        toolGatewayKit,
+        constraintsKit,
+      ],
+      kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
+      grants: { contextIssuer: ['scheduler'] },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const constraints = h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+
+      const cs = await constraints.registerConstraintSet(ctx, {
+        name: 'ops-guardrails',
+        entries: [
+          {
+            id: 'must-lint',
+            kind: 'required_check',
+            rule: 'Always observe check.lint before task completion.',
+            checkSpec: {
+              id: 'lint-obs',
+              description: 'Observe check.lint',
+              requiredToolObservations: [{ toolName: 'check.lint', trustedOnly: true }],
+            },
+          },
+          {
+            id: 'split-ui-db',
+            kind: 'split_rule',
+            rule: 'Never combine ui/ and db/ edits in a single plan step.',
+            splitSpec: {
+              strategy: 'by_path_prefix',
+              disjointPathPrefixes: ['ui/', 'db/'],
+            },
+          },
+        ],
+      });
+      await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: cs.id });
+
+      // 1. context.build collects active constraints cleanly (tainted: false)
+      const collected = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      const item = collected.find((i) => i.kind === CONSTRAINTS_CONTEXT_KIND);
+      assert.ok(item);
+      assert.equal(item.tainted, false);
+
+      // 2. completion-gate enforces active required_check
+      const goal = await goals.createGoal(ctx, { title: 'Ship safely', kind: 'finite', requireEvidence: false });
+      const denied = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-x',
+        goalId: goal.id,
+        output: 'done',
+        evidenceIds: [],
+        observations: [],
+      });
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, TASK_CRITERIA_UNMET);
+
+      const allowed = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 'task-x',
+        goalId: goal.id,
+        output: 'done',
+        evidenceIds: ['o1'],
+        observations: [{ id: 'o1', toolName: 'check.lint', effect: 'read', status: 'ok', untrusted: false, step: 0 }],
+      });
+      assert.equal(allowed.decision, 'allow');
+
+      // 3. planner enforces split_rule disjointPathPrefixes on createPlan
+      await assert.rejects(
+        () =>
+          planner.createPlan(ctx, {
+            goalId: goal.id,
+            steps: [
+              {
+                id: 'combined',
+                title: 'Edit both ui and db',
+                prompt: 'Do both',
+                procedureInput: { lease: { paths: ['ui/button.ts', 'db/schema.sql'] } },
+              },
+            ],
+          }),
+        (err: { code?: string }) => err.code === CODE_PLAN_SPLIT_RULE_VIOLATION
+      );
+
+      // Separate steps obeying split_rule succeed and inherit required_check acceptanceCriteria!
+      const okPlan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          {
+            id: 'ui-step',
+            title: 'Edit UI',
+            prompt: 'Update UI',
+            dependsOn: [],
+            procedureInput: { lease: { paths: ['ui/button.ts'] } },
+          },
+          {
+            id: 'db-step',
+            title: 'Edit DB',
+            prompt: 'Update DB',
+            dependsOn: [],
+            procedureInput: { lease: { paths: ['db/schema.sql'] } },
+          },
+        ],
+      });
+      assert.equal(okPlan.steps.length, 2);
+      const firstTask = (await tasks.getTask(ctx, okPlan.activeTaskId!))!;
+      assert.ok(firstTask.acceptanceCriteria?.some((c) => c.id === 'lint-obs'));
+    } finally {
+      await h.stop();
+    }
+  });
+});

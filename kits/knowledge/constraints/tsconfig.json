@@ -1,0 +1,29 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    { "path": "../../../core/sdk" },
+    { "path": "../../../contracts/constraints" },
+    { "path": "../../../contracts/executor" },
+    { "path": "../../../contracts/tasks" },
+    { "path": "../../../core/testkit" },
+    { "path": "../../../engines/store/memory" },
+    { "path": "../../../engines/bus/inproc" },
+    { "path": "../../../engines/queue/memory" },
+    { "path": "../../tasks/tasks" },
+    { "path": "../../tasks/goals" },
+    { "path": "../../permissions/budget" },
+    { "path": "../../runtime/scheduler" },
+    { "path": "../../tasks/planner" },
+    { "path": "../../tasks/completion-gate" },
+    { "path": "../../tools/tool-gateway" }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

@@ -453,6 +453,9 @@
     },
     {
       "path": "./contracts/constraints"
+    },
+    {
+      "path": "./kits/knowledge/constraints"
     }
   ]
 }

@@ -1,0 +1,63 @@
+{
+  "id": "constraints",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "constraints@1"
+  ],
+  "requires": [],
+  "optional": [
+    "tasks@1"
+  ],
+  "owns": [
+    "constraint_set"
+  ],
+  "collections": [
+    {
+      "name": "constraint_sets",
+      "indexes": [
+        {
+          "name": "by_name",
+          "fields": [
+            "name"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "active-constraints",
+      "phase": "skills",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "constraints.changed"
+    ],
+    "listens": []
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "staticSets": {
+        "description": "Optional static constraint sets merged below tenant-activated versions of the same name.",
+        "type": "array",
+        "default": []
+      }
+    }
+  }
+}
