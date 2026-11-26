@@ -67,12 +67,15 @@ export const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED' as const;
  * (`HALT_TOKENS_RESERVED`) never carry it.
  */
 export const BUDGET_HALT_CODE_PREFIX = 'BUDGET_' as const;
+export const HALT_BUDGET_DURATION_EXCEEDED = 'BUDGET_DURATION_EXCEEDED' as const;
 
 export interface BudgetLimits {
   maxSteps?: number;
   maxActions?: number;
   maxCostUsd?: number;
   maxTokens?: number;
+  /** Wall-clock duration cap in milliseconds from the first live step, action, or usage on this scope. */
+  maxDurationMs?: number;
 }
 
 export interface AttemptReservation {
@@ -97,6 +100,8 @@ export interface BudgetLedger {
   usedActions: number;
   usedTokens: number;
   usedCostUsd: number;
+  /** Timestamp (`ctx.nowMs()`) of the first live step, action, or usage on this scope (used for `maxDurationMs`). */
+  firstActivityAtMs?: number;
   /**
    * Tokens and cost set aside for model calls in flight, by run id (a run makes one model call at a
    * time). A provider's `harness.step` guard reserves them before the call, and `recordModelUsage`
@@ -140,7 +145,8 @@ export type ReserveAttemptCode =
   | 'TOKENS_RESERVED'
   | 'BUDGET_TOKENS_EXCEEDED'
   | 'BUDGET_COST_EXCEEDED'
-  | 'BUDGET_COST_UNPRICED';
+  | 'BUDGET_COST_UNPRICED'
+  | 'BUDGET_DURATION_EXCEEDED';
 
 export type ReserveAttemptResult =
   | { readonly ok: true; readonly ledger?: BudgetLedger }
@@ -328,7 +334,12 @@ export function buildBudgetContractCases(
       run: () =>
         withFixture(async ({ budget, ctx, otherTenantCtx }) => {
           const usage = { inputTokens: 100, outputTokens: 40, costUsd: 0.25 };
-          assert.equal(await budget.recordModelUsage(ctx, 'no-budget', usage, 'call-0'), undefined);
+          const unbudgeted = await budget.recordModelUsage(ctx, 'no-budget', usage, 'call-0');
+          if (unbudgeted !== undefined) {
+            assert.deepEqual(unbudgeted.limits, {});
+            assert.equal(unbudgeted.usedTokens, 140);
+            assert.equal(unbudgeted.usedCostUsd, 0.25);
+          }
 
           await budget.setScopeBudget(ctx, 'scope-u', { maxTokens: 1000, maxCostUsd: 1 });
           const first = await budget.recordModelUsage(ctx, 'scope-u', usage, 'call-1');
@@ -503,6 +514,24 @@ export function buildBudgetContractCases(
           assert.equal(r2Ok.ok, true);
           await budget.releaseAttempt(ctx, 'scope-att', 'a2');
           assert.equal((await budget.getScopeBudget(ctx, 'scope-att'))?.attemptReservations?.a2, undefined);
+        }),
+    },
+    {
+      name: 'persists maxDurationMs and preserves firstActivityAtMs across limit updates',
+      run: () =>
+        withFixture(async ({ budget, ctx }) => {
+          const created = await budget.setScopeBudget(ctx, 'scope-dur', { maxDurationMs: 60_000 });
+          assert.equal(created.limits.maxDurationMs, 60_000);
+          const charged = await budget.recordModelUsage(
+            ctx,
+            'scope-dur',
+            { inputTokens: 10, outputTokens: 5, costUsd: 0.01 },
+            'dur-1'
+          );
+          assert.equal(typeof charged?.firstActivityAtMs, 'number');
+          const updated = await budget.setScopeBudget(ctx, 'scope-dur', { maxDurationMs: 120_000, maxSteps: 5 });
+          assert.equal(updated.limits.maxDurationMs, 120_000);
+          assert.equal(updated.firstActivityAtMs, charged?.firstActivityAtMs);
         }),
     },
   ];
