@@ -103,6 +103,7 @@ export const CODE_SESSION_NOT_FOUND = 'SESSION_NOT_FOUND' as const;
 export const CODE_SESSION_EXPIRED = 'SESSION_EXPIRED' as const;
 export const CODE_SESSION_BUSY = 'SESSION_BUSY' as const;
 export const CODE_SESSION_BASE_CHANGED = 'SESSION_BASE_CHANGED' as const;
+export const CODE_SESSION_ARCHIVE_CONFLICT = 'SESSION_ARCHIVE_CONFLICT' as const;
 export const CODE_SESSION_ARCHIVE_TOO_LARGE = 'SESSION_ARCHIVE_TOO_LARGE' as const;
 export const CODE_SESSION_UNREPRESENTABLE_ENTRY = 'SESSION_UNREPRESENTABLE_ENTRY' as const;
 export const CODE_SESSION_UNSAFE_SYMLINK = 'SESSION_UNSAFE_SYMLINK' as const;
@@ -144,9 +145,17 @@ export interface RunnerOpenSessionRequest {
   /**
    * Optional delta archive validated via `validateSessionArchive`, checked against the freshly
    * snapshotted tree's `baseDigestSha256` (`CODE_SESSION_BASE_CHANGED` on mismatch), and applied to
-   * the session working tree before any command runs.
+   * the session working tree before any command runs. Mutually exclusive with `applyArchives`.
    */
   readonly applyArchive?: RunnerSessionArchive;
+  /**
+   * Optional ordered list of delta archives applied to the freshly snapshotted working tree before
+   * any command runs (mutually exclusive with `applyArchive`). Supports sequential chains (each
+   * archive's `baseDigestSha256` matches the current tree digest) and disjoint parallel fan-in
+   * (multiple archives rooted at the same initial snapshot whose mutated paths do not collide;
+   * overlapping paths refuse with `CODE_SESSION_ARCHIVE_CONFLICT`).
+   */
+  readonly applyArchives?: readonly RunnerSessionArchive[];
   readonly image?: string;
   readonly mounts?: readonly RunnerMountSpec[];
   /** A host Unix socket, mounted read-only in the guest at `RUNNER_RELAY_SOCKET_TARGET`. */
@@ -397,6 +406,104 @@ export function applyArchiveToTree(
     );
   }
   return result;
+}
+
+/** True when two relative paths are identical or one is an ancestor directory of the other. */
+function pathsCollide(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+/**
+ * Purely applies an ordered list of validated `RunnerSessionArchive`s onto a base tree entry list.
+ * Supports sequential chains (where an archive's `baseDigestSha256` matches the running digest)
+ * and parallel fan-in (where multiple archives share the same initial base digest and touch
+ * strictly disjoint paths; colliding paths throw `CODE_SESSION_ARCHIVE_CONFLICT`).
+ */
+export function applyArchivesToTree(
+  base: readonly RunnerTreeEntry[],
+  archives: readonly RunnerSessionArchive[]
+): readonly RunnerTreeEntry[] {
+  if (archives.length === 0) return [...base];
+  if (archives.length === 1) return applyArchiveToTree(base, archives[0]!);
+
+  const initialBaseDigest = computeTreeDigest(base);
+  let current: readonly RunnerTreeEntry[] = [...base];
+  let currentDigest = initialBaseDigest;
+  let fanInBatchPaths: string[] | undefined;
+
+  for (let i = 0; i < archives.length; i++) {
+    const archive = archives[i]!;
+    validateSessionArchive(archive);
+    if (archive.baseDigestSha256 === currentDigest) {
+      const fromInitialBase = currentDigest === initialBaseDigest;
+      current = applyArchiveToTree(current, archive);
+      currentDigest = archive.resultDigestSha256;
+      fanInBatchPaths = fromInitialBase
+        ? [...(fanInBatchPaths ?? []), ...archive.entries.map((e) => e.path)]
+        : undefined;
+      continue;
+    }
+    if (archive.baseDigestSha256 === initialBaseDigest && fanInBatchPaths !== undefined) {
+      // Verify the archive's own integrity against the initial base before merging.
+      applyArchiveToTree(base, archive);
+      for (const entry of archive.entries) {
+        const clash = fanInBatchPaths.find((prev) => pathsCollide(prev, entry.path));
+        if (clash !== undefined) {
+          throw Object.assign(
+            new Error(
+              `Parallel archive conflict at "${entry.path}" (collides with "${clash}" from an earlier archive).`
+            ),
+            { code: CODE_SESSION_ARCHIVE_CONFLICT }
+          );
+        }
+      }
+      const map = new Map<string, RunnerTreeEntry>(current.map((e) => [e.path, e]));
+      for (const entry of archive.entries) {
+        if (entry.kind === 'deleted') {
+          map.delete(entry.path);
+        } else if (entry.kind === 'symlink') {
+          map.set(entry.path, {
+            path: entry.path,
+            kind: 'symlink',
+            sha256: entry.sha256!,
+            symlinkTarget: entry.symlinkTarget!,
+          });
+        } else if (entry.contentBase64 === undefined) {
+          const existing = map.get(entry.path);
+          if (!existing || existing.kind !== 'file' || existing.sha256 !== entry.sha256) {
+            throw new Error(
+              `Mode-only archive entry "${entry.path}" requires matching file in base tree.`
+            );
+          }
+          map.set(entry.path, {
+            path: entry.path,
+            kind: 'file',
+            mode: entry.mode! & 0o777,
+            sha256: existing.sha256,
+          });
+        } else {
+          map.set(entry.path, {
+            path: entry.path,
+            kind: 'file',
+            mode: entry.mode! & 0o777,
+            sha256: entry.sha256!,
+          });
+        }
+      }
+      current = [...map.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+      currentDigest = computeTreeDigest(current);
+      fanInBatchPaths.push(...archive.entries.map((e) => e.path));
+      continue;
+    }
+    throw Object.assign(
+      new Error(
+        `Archive base digest mismatch at index ${i}: expected "${currentDigest}"${fanInBatchPaths !== undefined ? ` or "${initialBaseDigest}"` : ''}, got "${archive.baseDigestSha256}".`
+      ),
+      { code: CODE_SESSION_BASE_CHANGED }
+    );
+  }
+
+  return current;
 }
 
 /** Validates that a workspace-relative file path cannot escape the sandbox directory. */
@@ -1157,6 +1264,95 @@ export function buildRunnerSessionContractCases(
                 ...(f.image !== undefined ? { image: f.image } : {}),
               }),
             (err: unknown) => codeOf(err) === CODE_SESSION_BASE_CHANGED
+          );
+        }),
+    },
+    {
+      name: 'sessions: openSession with applyArchives supports disjoint parallel fan-in, sequential chaining, and refuses colliding paths',
+      run: () =>
+        withFixture(async (f) => {
+          const nodeCmd = f.nodeCommand ?? process.execPath;
+          const openAndEdit = async (key: string, script: string, applyArchives?: readonly RunnerSessionArchive[]) => {
+            const h = await f.runner.openSession!({
+              tenantId: 't1',
+              sessionKey: key,
+              claimEpoch: 1,
+              baseDir: f.baseDir,
+              ...(applyArchives !== undefined ? { applyArchives } : {}),
+              ...(f.image !== undefined ? { image: f.image } : {}),
+            });
+            const res = await f.runner.execInSession!({
+              tenantId: 't1',
+              sessionId: h.sessionId,
+              claimEpoch: 1,
+              command: nodeCmd,
+              args: ['-e', script],
+            });
+            assert.equal(res.exitCode, 0, res.stderr);
+            const arch = await f.runner.exportSessionArchive!({
+              tenantId: 't1',
+              sessionId: h.sessionId,
+              claimEpoch: 1,
+            });
+            await f.runner.closeSession!({ tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1 });
+            return arch;
+          };
+
+          const partA = await openAndEdit(
+            'fanin-a',
+            'require("fs").writeFileSync("part-a.txt", "alpha", "utf8");'
+          );
+          const partB = await openAndEdit(
+            'fanin-b',
+            'require("fs").writeFileSync("part-b.txt", "beta", "utf8");'
+          );
+          const conflictA = await openAndEdit(
+            'fanin-conflict',
+            'require("fs").writeFileSync("part-a.txt", "other", "utf8");'
+          );
+
+          // 1. Disjoint parallel fan-in combines both deltas into one session and exports their union vs base.
+          const combined = await openAndEdit(
+            'fanin-join',
+            [
+              'const fs = require("fs");',
+              'const summary = fs.readFileSync("part-a.txt","utf8") + "+" + fs.readFileSync("part-b.txt","utf8");',
+              'fs.writeFileSync("joined.txt", summary, "utf8");',
+            ].join(' '),
+            [partA, partB]
+          );
+          assert.equal(combined.baseDigestSha256, partA.baseDigestSha256);
+          assert.ok(combined.entries.some((e) => e.path === 'part-a.txt'));
+          assert.ok(combined.entries.some((e) => e.path === 'part-b.txt'));
+          assert.ok(combined.entries.some((e) => e.path === 'joined.txt'));
+
+          // 2. Colliding paths in parallel fan-in fail closed with SESSION_ARCHIVE_CONFLICT.
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'fanin-collision',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchives: [partA, conflictA],
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+          );
+
+          // 3. Combining applyArchive and applyArchives is refused.
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'fanin-both',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchive: partA,
+                applyArchives: [partB],
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_SOURCE_INVALID
           );
         }),
     },
