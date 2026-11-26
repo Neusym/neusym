@@ -15,12 +15,14 @@
     "exec",
     "openSession",
     "execInSession",
+    "readSessionFiles",
     "exportSessionArchive",
     "closeSession",
     "reapExpiredSessions",
     "limits"
   ],
   "readMembers": [
+    "readSessionFiles",
     "limits"
   ],
   "tenantBinding": {
@@ -30,6 +32,10 @@
       "field": "tenantId"
     },
     "execInSession": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "readSessionFiles": {
       "arg": 0,
       "field": "tenantId"
     },

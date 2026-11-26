@@ -235,10 +235,19 @@ export interface RunnerSessionArchive {
   readonly entries: readonly RunnerArchiveEntry[];
 }
 
+export interface RunnerReadSessionFilesRequest {
+  readonly tenantId?: string;
+  readonly sessionId: string;
+  readonly claimEpoch: number;
+  readonly paths: readonly string[];
+  readonly maxBytesPerFile?: number;
+}
+
 export interface RunnerEngine extends EngineInstance {
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
   openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
   execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
+  readSessionFiles?(request: RunnerReadSessionFilesRequest): Promise<Readonly<Record<string, string>>>;
   exportSessionArchive?(request: {
     tenantId?: string;
     sessionId: string;
