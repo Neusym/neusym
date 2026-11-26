@@ -183,6 +183,32 @@
                 "type": "object"
               }
             },
+            "versionedConstraintSetFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "versionedConstraintSets": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
+            "reversibilityPolicyFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "reversibilityPolicies": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
+            },
             "budgetScopeFiles": {
               "type": "array",
               "items": {
