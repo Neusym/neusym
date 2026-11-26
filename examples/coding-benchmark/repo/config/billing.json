@@ -1,0 +1,10 @@
+{
+  "supportedCurrencies": ["USD", "EUR", "GBP"],
+  "maxCombinedDiscountPct": 50,
+  "taxRatesByRegion": {
+    "US-CA": 0.0825,
+    "US-NY": 0.08875,
+    "US-OR": 0,
+    "EU-DE": 0.19
+  }
+}

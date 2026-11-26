@@ -1,0 +1,9 @@
+{
+  "name": "order-billing-service",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/pricing.test.js test/checkout.test.js test/api.test.js"
+  }
+}
