@@ -114,6 +114,13 @@
           "baseDir": {
             "type": "string",
             "minLength": 1
+          },
+          "archiveConflictStrategy": {
+            "type": "string",
+            "enum": [
+              "fail",
+              "text-merge-3way"
+            ]
           }
         }
       },

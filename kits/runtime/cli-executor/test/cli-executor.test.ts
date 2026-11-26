@@ -1603,4 +1603,84 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       ws.cleanup();
     }
   });
+
+  it('requeues instead of failing with CLI_LEASE_INVALID when blackboard.acquireLease throws transient CAS_CONFLICT', async () => {
+    const ws = createTempWorkspace();
+    let failNextWithCas = true;
+    let harnessCalls = 0;
+
+    const flakyBlackboardKit: KitDefinition = {
+      ...blackboardKit,
+      async create(handles, config) {
+        const inner = await blackboardKit.create(handles, config);
+        const port = inner.ports?.[BLACKBOARD_PORT] as BlackboardPort;
+        return {
+          ...inner,
+          ports: {
+            ...inner.ports,
+            [BLACKBOARD_PORT]: {
+              ...port,
+              async acquireLease(ctx, input) {
+                if (failNextWithCas) {
+                  failNextWithCas = false;
+                  throw Object.assign(new Error('concurrent blackboard lock update'), { code: 'CAS_CONFLICT' });
+                }
+                return port.acquireLease(ctx, input);
+              },
+            } satisfies BlackboardPort,
+          },
+        };
+      },
+    };
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async () => {
+            harnessCalls += 1;
+            return { result: { status: 'ok', output: 'recovered-after-cas', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, flakyBlackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'repo' },
+          requireBlackboardLease: true,
+          leaseConflictBehavior: 'requeue',
+          maxLeaseRequeues: 3,
+          watchdogIntervalMs: 500,
+          leaseTtlMs: 5_000,
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'user-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const task = await tasks.createTask(ctx, {
+        prompt: 'Recover from transient CAS conflict',
+        procedureInput: { lease: { resourceScope: 'ws:repo', paths: ['docs'] } },
+      });
+
+      const first = await tasks.runTask(ctx, task.id);
+      assert.equal(first.status, 'queued');
+      assert.equal(first.haltCode, 'CAS_CONFLICT');
+      assert.notEqual(first.haltCode, CODE_CLI_LEASE_INVALID);
+      assert.equal(harnessCalls, 0);
+
+      const second = await tasks.runTask(ctx, task.id);
+      assert.equal(second.status, 'completed', second.haltReason ?? '');
+      assert.equal(second.output, 'recovered-after-cas');
+      assert.equal(harnessCalls, 1);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
 });

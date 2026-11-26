@@ -11,6 +11,7 @@ import {
 import {
   BUDGET_CONTRACT,
   BUDGET_PORT,
+  HALT_BUDGET_DURATION_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   budgetScopeFor,
@@ -66,6 +67,7 @@ import {
   RUNNER_CONTRACT,
   RUNNER_PORT,
   validateSessionArchive,
+  type ArchiveConflictStrategy,
   type RunnerArchiveEntry,
   type RunnerEngine,
   type RunnerOpenSessionRequest,
@@ -261,6 +263,7 @@ interface SessionSourceSpec {
   readonly exportIgnoreDirs?: readonly string[];
   readonly applyArchiveArtifactId?: string;
   readonly applyArchiveArtifactIds?: readonly string[];
+  readonly archiveConflictStrategy?: ArchiveConflictStrategy;
 }
 
 /**
@@ -309,7 +312,22 @@ function parseSessionSource(raw: unknown): { readonly spec?: SessionSourceSpec; 
     }
     applyArchiveArtifactIds = (obj.applyArchiveArtifactIds as readonly string[]).map((x) => x.trim());
   }
-  if (workspace === undefined && baseDir === undefined && applyArchiveArtifactId === undefined && applyArchiveArtifactIds === undefined) {
+  let archiveConflictStrategy: ArchiveConflictStrategy | undefined;
+  if (obj.archiveConflictStrategy !== undefined) {
+    if (obj.archiveConflictStrategy !== 'fail' && obj.archiveConflictStrategy !== 'text-merge-3way') {
+      return {
+        error: 'procedureInput.session.archiveConflictStrategy must be "fail" or "text-merge-3way".',
+      };
+    }
+    archiveConflictStrategy = obj.archiveConflictStrategy;
+  }
+  if (
+    workspace === undefined &&
+    baseDir === undefined &&
+    applyArchiveArtifactId === undefined &&
+    applyArchiveArtifactIds === undefined &&
+    archiveConflictStrategy === undefined
+  ) {
     return {};
   }
   const stringArray = (v: unknown): readonly string[] | undefined =>
@@ -326,6 +344,7 @@ function parseSessionSource(raw: unknown): { readonly spec?: SessionSourceSpec; 
       ...(stringArray(obj.exportIgnoreDirs) !== undefined ? { exportIgnoreDirs: stringArray(obj.exportIgnoreDirs) } : {}),
       ...(applyArchiveArtifactId !== undefined ? { applyArchiveArtifactId } : {}),
       ...(applyArchiveArtifactIds !== undefined ? { applyArchiveArtifactIds } : {}),
+      ...(archiveConflictStrategy !== undefined ? { archiveConflictStrategy } : {}),
     },
   };
 }
@@ -1015,8 +1034,28 @@ export const cliExecutorKit: KitDefinition = {
         } catch (err) {
           // A coded refusal (a TTL over the blackboard's maximum, too many leases on the scope, a bad
           // path) repeats on every retry: fail the task with it instead of throwing into the worker.
+          // Transient concurrency errors (`FENCE_STALE`, `CAS_CONFLICT`) are retried/requeued instead.
           const code = errorCodeOf(err);
           if (code === undefined || code === 'FENCE_STALE') throw err;
+          if (code === 'CAS_CONFLICT') {
+            if (leaseConflictBehavior === 'requeue') {
+              const requeues = (leaseRequeues?.step === step ? leaseRequeues.count : 0) + 1;
+              if (requeues > maxLeaseRequeues) {
+                return tasks.transitionTask(ctx, task.id, 'halted', {
+                  haltCode: HALT_REQUEUE_LIMIT_EXCEEDED,
+                  haltReason: `Step ${step} hit transient blackboard CAS conflict ${requeues} times in a row (limit ${maxLeaseRequeues}).`,
+                });
+              }
+              leaseRequeues = { step, count: requeues };
+              await tasks.saveCheckpoint(ctx, run.id, snapshot());
+              return tasks.transitionTask(ctx, task.id, 'queued', {
+                haltCode: 'CAS_CONFLICT',
+                haltReason: err instanceof Error ? err.message : String(err),
+                requeues,
+              });
+            }
+            throw err;
+          }
           return tasks.transitionTask(ctx, task.id, 'failed', {
             haltCode: CODE_CLI_LEASE_INVALID,
             haltReason: `The blackboard refused the path lease (${code}): ${err instanceof Error ? err.message : String(err)}`,
@@ -1081,6 +1120,9 @@ export const cliExecutorKit: KitDefinition = {
           : preApplyArchives.length > 1
             ? { applyArchives: preApplyArchives }
             : {}),
+        ...(sessionSource.archiveConflictStrategy !== undefined
+          ? { archiveConflictStrategy: sessionSource.archiveConflictStrategy }
+          : {}),
         ...(configuredImage !== undefined ? { image: configuredImage } : {}),
         onTakeover: 'reset',
         ...(baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: baseDigestSha256 } : {}),
@@ -1131,6 +1173,24 @@ export const cliExecutorKit: KitDefinition = {
         if (baseDigestSha256 === undefined) {
           baseDigestSha256 = session.baseDigestSha256;
           await tasks.saveCheckpoint(ctx, run.id, snapshot());
+        }
+
+        if (
+          preApplyArchives.length > 1 &&
+          sessionSource.archiveConflictStrategy === 'text-merge-3way' &&
+          heldLease !== undefined &&
+          enforceLeasePaths
+        ) {
+          // Snapshot the post-merge starting tree so lease checks judge only this run's own mutations.
+          const preRunArchive = await runner.exportSessionArchive(ctx, {
+            sessionId: session.sessionId,
+            claimEpoch,
+          });
+          preAppliedEntries.clear();
+          preAppliedMayBeAbsent.clear();
+          for (const entry of preRunArchive.entries) {
+            preAppliedEntries.set(entry.path, entry);
+          }
         }
 
         // 6 & 7. Run CLI harness with periodic watchdog + event handling
@@ -1184,6 +1244,18 @@ export const cliExecutorKit: KitDefinition = {
                     kind: 'budget',
                     code: 'BUDGET_STEPS_EXCEEDED',
                     reason: `Step budget exceeded on scope "${budgetScopeId}" (${ledger.usedSteps}/${ledger.limits.maxSteps}).`,
+                  });
+                  return;
+                }
+                if (
+                  ledger.limits.maxDurationMs !== undefined &&
+                  ledger.firstActivityAtMs !== undefined &&
+                  ctx.nowMs() - ledger.firstActivityAtMs >= ledger.limits.maxDurationMs
+                ) {
+                  triggerAbort({
+                    kind: 'budget',
+                    code: HALT_BUDGET_DURATION_EXCEEDED,
+                    reason: `Wall-clock duration budget exhausted on scope "${budgetScopeId}" (${ctx.nowMs() - ledger.firstActivityAtMs}ms >= ${ledger.limits.maxDurationMs}ms).`,
                   });
                   return;
                 }
