@@ -54,6 +54,7 @@ import {
 import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_EXPIRED,
@@ -64,8 +65,11 @@ import {
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   RUNNER_CONTRACT,
   RUNNER_PORT,
+  validateSessionArchive,
+  type RunnerArchiveEntry,
   type RunnerEngine,
   type RunnerOpenSessionRequest,
+  type RunnerSessionArchive,
   type RunnerSessionHandle,
 } from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
@@ -123,6 +127,8 @@ export const CODE_CLI_SESSION_IMAGE_NOT_ALLOWED = 'CLI_SESSION_IMAGE_NOT_ALLOWED
 export const CODE_CLI_LEASE_REQUIRED = 'CLI_LEASE_REQUIRED' as const;
 export const CODE_CLI_LEASE_INVALID = 'CLI_LEASE_INVALID' as const;
 export const CODE_CLI_LEASE_SCOPE_VIOLATION = 'CLI_LEASE_SCOPE_VIOLATION' as const;
+export const CODE_ARCHIVE_ARTIFACT_NOT_FOUND = 'ARCHIVE_ARTIFACT_NOT_FOUND' as const;
+export const CODE_INVALID_ARCHIVE_ARTIFACT = 'INVALID_ARCHIVE_ARTIFACT' as const;
 
 /**
  * Whether an archive entry path lies inside one of the leased paths (already normalized by the
@@ -154,6 +160,7 @@ export function isPathCoveredByLeases(entryPath: string, leasedPaths: readonly s
  * is left out on purpose, so it is retried.
  */
 const DETERMINISTIC_SESSION_CODES: ReadonlySet<string> = new Set([
+  CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_UNREPRESENTABLE_ENTRY,
   CODE_SESSION_UNSAFE_SYMLINK,
@@ -252,6 +259,8 @@ interface SessionSourceSpec {
   readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
   readonly exportIgnoreDirs?: readonly string[];
+  readonly applyArchiveArtifactId?: string;
+  readonly applyArchiveArtifactIds?: readonly string[];
 }
 
 /**
@@ -263,23 +272,61 @@ function sessionSourceNamesImage(raw: unknown): boolean {
   return raw !== null && typeof raw === 'object' && !Array.isArray(raw) && 'image' in raw;
 }
 
-function parseSessionSource(raw: unknown): SessionSourceSpec | undefined {
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+function sameArchiveEntry(a: RunnerArchiveEntry, b: RunnerArchiveEntry): boolean {
+  return (
+    a.path === b.path &&
+    a.kind === b.kind &&
+    a.mode === b.mode &&
+    a.sha256 === b.sha256 &&
+    a.symlinkTarget === b.symlinkTarget
+  );
+}
+
+function parseSessionSource(raw: unknown): { readonly spec?: SessionSourceSpec; readonly error?: string } {
+  if (raw === undefined) return {};
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const obj = raw as Record<string, unknown>;
   const workspace = typeof obj.workspace === 'string' && obj.workspace.trim().length > 0 ? obj.workspace.trim() : undefined;
   const baseDir = typeof obj.baseDir === 'string' && obj.baseDir.trim().length > 0 ? obj.baseDir.trim() : undefined;
-  if (workspace === undefined && baseDir === undefined) return undefined;
+  let applyArchiveArtifactId: string | undefined;
+  let applyArchiveArtifactIds: readonly string[] | undefined;
+  if (obj.applyArchiveArtifactId !== undefined && obj.applyArchiveArtifactIds !== undefined) {
+    return { error: 'procedureInput.session cannot specify both applyArchiveArtifactId and applyArchiveArtifactIds.' };
+  }
+  if (obj.applyArchiveArtifactId !== undefined) {
+    if (typeof obj.applyArchiveArtifactId !== 'string' || obj.applyArchiveArtifactId.trim().length === 0) {
+      return { error: 'procedureInput.session.applyArchiveArtifactId must be a non-empty string.' };
+    }
+    applyArchiveArtifactId = obj.applyArchiveArtifactId.trim();
+  }
+  if (obj.applyArchiveArtifactIds !== undefined) {
+    if (
+      !Array.isArray(obj.applyArchiveArtifactIds) ||
+      obj.applyArchiveArtifactIds.length === 0 ||
+      obj.applyArchiveArtifactIds.some((x) => typeof x !== 'string' || x.trim().length === 0)
+    ) {
+      return { error: 'procedureInput.session.applyArchiveArtifactIds must be a non-empty array of non-empty strings.' };
+    }
+    applyArchiveArtifactIds = (obj.applyArchiveArtifactIds as readonly string[]).map((x) => x.trim());
+  }
+  if (workspace === undefined && baseDir === undefined && applyArchiveArtifactId === undefined && applyArchiveArtifactIds === undefined) {
+    return {};
+  }
   const stringArray = (v: unknown): readonly string[] | undefined =>
     Array.isArray(v) && v.every((x) => typeof x === 'string') ? (v as readonly string[]) : undefined;
   return {
-    ...(workspace !== undefined ? { workspace } : {}),
-    ...(baseDir !== undefined ? { baseDir } : {}),
-    ...(stringArray(obj.excludeDirs) !== undefined ? { excludeDirs: stringArray(obj.excludeDirs) } : {}),
-    ...(typeof obj.replaceDefaultExcludes === 'boolean'
-      ? { replaceDefaultExcludes: obj.replaceDefaultExcludes }
-      : {}),
-    ...(stringArray(obj.excludePatterns) !== undefined ? { excludePatterns: stringArray(obj.excludePatterns) } : {}),
-    ...(stringArray(obj.exportIgnoreDirs) !== undefined ? { exportIgnoreDirs: stringArray(obj.exportIgnoreDirs) } : {}),
+    spec: {
+      ...(workspace !== undefined ? { workspace } : {}),
+      ...(baseDir !== undefined ? { baseDir } : {}),
+      ...(stringArray(obj.excludeDirs) !== undefined ? { excludeDirs: stringArray(obj.excludeDirs) } : {}),
+      ...(typeof obj.replaceDefaultExcludes === 'boolean'
+        ? { replaceDefaultExcludes: obj.replaceDefaultExcludes }
+        : {}),
+      ...(stringArray(obj.excludePatterns) !== undefined ? { excludePatterns: stringArray(obj.excludePatterns) } : {}),
+      ...(stringArray(obj.exportIgnoreDirs) !== undefined ? { exportIgnoreDirs: stringArray(obj.exportIgnoreDirs) } : {}),
+      ...(applyArchiveArtifactId !== undefined ? { applyArchiveArtifactId } : {}),
+      ...(applyArchiveArtifactIds !== undefined ? { applyArchiveArtifactIds } : {}),
+    },
   };
 }
 
@@ -356,7 +403,7 @@ export const cliExecutorKit: KitDefinition = {
     const timeoutMs = (config.timeoutMs as number | undefined) ?? 900_000;
     const watchdogIntervalMs = (config.watchdogIntervalMs as number | undefined) ?? 5_000;
     const sessionTtlMs = (config.sessionTtlMs as number | undefined) ?? 3_600_000;
-    const defaultSession = parseSessionSource(config.defaultSession);
+    const defaultSession = parseSessionSource(config.defaultSession).spec;
     const billingMode = (config.billingMode as 'local' | 'external-proxy' | undefined) ?? 'local';
     const externalProxyBilling = billingMode === 'external-proxy';
     const relaySocketPath = config.relaySocketPath as string | undefined;
@@ -722,7 +769,21 @@ export const cliExecutorKit: KitDefinition = {
 
       const instructions = pinnedAgentDef?.instructions ?? '';
       const instructionsSha256 = sha256Hex(instructions);
-      const sessionSource = parseSessionSource(task.procedureInput?.session) ?? defaultSession;
+      const parsedTaskSession = parseSessionSource(task.procedureInput?.session);
+      if (parsedTaskSession.error !== undefined) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: CODE_INVALID_ARCHIVE_ARTIFACT,
+          haltReason: parsedTaskSession.error,
+        });
+      }
+      // Allow a task to supply only `applyArchiveArtifactId(s)` while inheriting defaultSession's workspace/baseDir.
+      const taskSession = parsedTaskSession.spec;
+      const sessionSource: SessionSourceSpec | undefined =
+        taskSession !== undefined
+          ? taskSession.workspace === undefined && taskSession.baseDir === undefined && defaultSession !== undefined
+            ? { ...defaultSession, ...taskSession }
+            : taskSession
+          : defaultSession;
       const manifestId = await pinRunManifest(ctx, task, run, pinnedAgentDef, pinnedReleaseId);
 
       const step = run.checkpoint.step;
@@ -869,8 +930,8 @@ export const cliExecutorKit: KitDefinition = {
         await tasks.saveCheckpoint(ctx, run.id, snapshot());
       }
 
-      // 5. Open runner session (validate config before acquiring blackboard lease)
-      if (!sessionSource) {
+      // 5. Open runner session (validate config & pre-applied archives before acquiring blackboard lease)
+      if (!sessionSource || (sessionSource.workspace === undefined && sessionSource.baseDir === undefined)) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
           haltCode: CODE_CLI_SESSION_SOURCE_MISSING,
           haltReason: `Task "${task.id}" has no procedureInput.session and cli-executor has no defaultSession configured.`,
@@ -881,6 +942,54 @@ export const cliExecutorKit: KitDefinition = {
           haltCode: 'RUNNER_SESSIONS_UNSUPPORTED',
           haltReason: 'Bound runner@1 engine does not support persistent sessions.',
         });
+      }
+
+      const preApplyArchiveIds: readonly string[] =
+        sessionSource.applyArchiveArtifactId !== undefined
+          ? [sessionSource.applyArchiveArtifactId]
+          : (sessionSource.applyArchiveArtifactIds ?? []);
+      const preApplyArchives: RunnerSessionArchive[] = [];
+      const preAppliedEntries = new Map<string, RunnerArchiveEntry>();
+      const preAppliedMayBeAbsent = new Set<string>();
+      for (const archiveArtifactId of preApplyArchiveIds) {
+        const loaded = await artifacts.getArtifactContent(ctx, archiveArtifactId);
+        if (!loaded) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
+            haltReason: `Archive artifact "${archiveArtifactId}" was not found.`,
+          });
+        }
+        const mime = loaded.artifact.contentType.split(';', 1)[0]!.trim().toLowerCase();
+        if (mime !== ARCHIVE_CONTENT_TYPE) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_INVALID_ARCHIVE_ARTIFACT,
+            haltReason: `Artifact "${archiveArtifactId}" has contentType "${loaded.artifact.contentType}", expected "${ARCHIVE_CONTENT_TYPE}".`,
+          });
+        }
+        const rawText =
+          loaded.text !== undefined
+            ? loaded.text
+            : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+        let parsedArchive: RunnerSessionArchive;
+        try {
+          parsedArchive = JSON.parse(rawText) as RunnerSessionArchive;
+          validateSessionArchive(parsedArchive);
+        } catch (err) {
+          return tasks.transitionTask(ctx, task.id, 'failed', {
+            haltCode: CODE_INVALID_ARCHIVE_ARTIFACT,
+            haltReason: `Artifact "${archiveArtifactId}" is not a valid RunnerSessionArchive: ${err instanceof Error ? err.message : String(err)}`,
+          });
+        }
+        preApplyArchives.push(parsedArchive);
+        for (const entry of parsedArchive.entries) {
+          const prev = preAppliedEntries.get(entry.path);
+          if (prev !== undefined && prev.kind !== 'deleted' && entry.kind === 'deleted') {
+            preAppliedMayBeAbsent.add(entry.path);
+          } else {
+            preAppliedMayBeAbsent.delete(entry.path);
+          }
+          preAppliedEntries.set(entry.path, entry);
+        }
       }
 
       // 4.5. Acquire blackboard path lease (when configured or supplied in procedureInput.lease)
@@ -967,6 +1076,11 @@ export const cliExecutorKit: KitDefinition = {
           : {}),
         ...(sessionSource.excludePatterns !== undefined ? { excludePatterns: sessionSource.excludePatterns } : {}),
         ...(sessionSource.exportIgnoreDirs !== undefined ? { exportIgnoreDirs: sessionSource.exportIgnoreDirs } : {}),
+        ...(preApplyArchives.length === 1
+          ? { applyArchive: preApplyArchives[0] }
+          : preApplyArchives.length > 1
+            ? { applyArchives: preApplyArchives }
+            : {}),
         ...(configuredImage !== undefined ? { image: configuredImage } : {}),
         onTakeover: 'reset',
         ...(baseDigestSha256 !== undefined ? { expectedBaseDigestSha256: baseDigestSha256 } : {}),
@@ -1258,8 +1372,23 @@ export const cliExecutorKit: KitDefinition = {
             claimEpoch,
           });
           if (heldLease !== undefined && enforceLeasePaths) {
-            leaseViolations = archive.entries
-              .map((entry) => entry.path)
+            // When the session started from pre-applied archive(s), only paths actually changed or
+            // reverted relative to that pre-applied starting tree count as mutations by this run.
+            const exportedByPath = new Map<string, RunnerArchiveEntry>(archive.entries.map((e) => [e.path, e]));
+            const mutatedPaths = new Set<string>();
+            for (const entry of archive.entries) {
+              const pre = preAppliedEntries.get(entry.path);
+              if (pre === undefined || !sameArchiveEntry(entry, pre)) {
+                mutatedPaths.add(entry.path);
+              }
+            }
+            for (const prePath of preAppliedEntries.keys()) {
+              if (!exportedByPath.has(prePath) && !preAppliedMayBeAbsent.has(prePath)) {
+                mutatedPaths.add(prePath);
+              }
+            }
+            leaseViolations = [...mutatedPaths]
+              .sort(compareText)
               .filter((entryPath) => !isPathCoveredByLeases(entryPath, heldLease!.paths));
           }
           await artifacts.saveArtifact(ctx, {

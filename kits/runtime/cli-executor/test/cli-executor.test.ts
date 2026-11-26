@@ -27,6 +27,7 @@ import {
 } from '@nsym/contract-executor';
 import {
   applyArchiveToTree,
+  CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BUSY,
   computeTreeDigest,
@@ -57,10 +58,12 @@ import tasksKit from '@nsym/kit-tasks';
 import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
 import { createBaseplateHarness } from '@nsym/testkit';
 import cliExecutorKit, {
+  CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
   CODE_CLI_LEASE_INVALID,
   CODE_CLI_LEASE_REQUIRED,
   CODE_CLI_LEASE_SCOPE_VIOLATION,
   CODE_CLI_SESSION_IMAGE_NOT_ALLOWED,
+  CODE_INVALID_ARCHIVE_ARTIFACT,
 } from '../src/index.js';
 
 function createTempWorkspace() {
@@ -1417,6 +1420,184 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       assert.equal(longTtl.status, 'failed');
       assert.equal(longTtl.haltCode, CODE_CLI_LEASE_INVALID);
       assert.match(longTtl.haltReason ?? '', /refused the path lease/);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
+  it('applies prior session archives via applyArchiveArtifactId and applyArchiveArtifactIds fan-in, scopes lease checks to new edits, and refuses conflicts or bad artifact ids', async () => {
+    const ws = createTempWorkspace();
+    fs.mkdirSync(path.join(ws.baseDir, 'clauses'), { recursive: true });
+    fs.writeFileSync(path.join(ws.baseDir, 'clauses/base.txt'), 'base-v0\n');
+
+    let runnerRef!: RunnerEngine;
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ...makeEngines(),
+        [
+          'runner',
+          wrapRunnerEngine((inner) => {
+            runnerRef = inner;
+            return inner;
+          }),
+        ],
+      ]),
+      bindingOverrides: {
+        runner: {
+          config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { dossier: { baseDir: ws.baseDir } } },
+        },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: async (req: { prompt: string; sessionId: string; claimEpoch: number }) => {
+            const runNode = (script: string) =>
+              runnerRef.execInSession!({
+                tenantId: 't1',
+                sessionId: req.sessionId,
+                claimEpoch: req.claimEpoch,
+                command: process.execPath,
+                args: ['-e', script],
+              });
+            if (req.prompt === 'draft-tax') {
+              await runNode('require("fs").writeFileSync("clauses/tax.txt", "tax-v1\\n")');
+              return { result: { status: 'ok', output: 'tax-done', exitCode: 0 } };
+            }
+            if (req.prompt === 'draft-tax-alt') {
+              await runNode('require("fs").writeFileSync("clauses/tax.txt", "tax-alt\\n")');
+              return { result: { status: 'ok', output: 'tax-alt-done', exitCode: 0 } };
+            }
+            if (req.prompt === 'draft-privacy') {
+              await runNode('require("fs").writeFileSync("clauses/privacy.txt", "privacy-v1\\n")');
+              return { result: { status: 'ok', output: 'privacy-done', exitCode: 0 } };
+            }
+            if (req.prompt === 'assemble-summary') {
+              // Must see both pre-applied archives and only write within its own leased summary file.
+              const check = await runNode(
+                'const fs=require("fs");const a=fs.readFileSync("clauses/tax.txt","utf8").trim();const b=fs.readFileSync("clauses/privacy.txt","utf8").trim();fs.writeFileSync("clauses/summary.txt",a+"+"+b+"\\n");'
+              );
+              assert.equal(check.exitCode, 0, check.stderr);
+              return { result: { status: 'ok', output: 'summary-done', exitCode: 0 } };
+            }
+            // tamper-preapplied: modifies pre-applied clauses/tax.txt outside its summary lease
+            await runNode('require("fs").writeFileSync("clauses/tax.txt", "tampered\\n")');
+            return { result: { status: 'ok', output: 'tampered', exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'dossier' },
+          requireBlackboardLease: true,
+          enforceLeasePaths: true,
+        },
+      },
+    });
+
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+      // Two disjoint parallel branches produce two archives against the same base.
+      const taxTask = await tasks.createTask(ctx, {
+        prompt: 'draft-tax',
+        procedureInput: { lease: { resourceScope: 'ws:dossier', paths: ['clauses/tax.txt'] } },
+      });
+      assert.equal((await tasks.runTask(ctx, taxTask.id)).status, 'completed');
+      const taxArt = (await artifacts.listArtifacts(ctx, { taskId: taxTask.id }))[0]!;
+
+      const privacyTask = await tasks.createTask(ctx, {
+        prompt: 'draft-privacy',
+        procedureInput: { lease: { resourceScope: 'ws:dossier', paths: ['clauses/privacy.txt'] } },
+      });
+      assert.equal((await tasks.runTask(ctx, privacyTask.id)).status, 'completed');
+      const privacyArt = (await artifacts.listArtifacts(ctx, { taskId: privacyTask.id }))[0]!;
+
+      // Fan-in step inherits defaultSession workspace, applies BOTH archives, writes only clauses/summary.txt.
+      const summaryTask = await tasks.createTask(ctx, {
+        prompt: 'assemble-summary',
+        procedureInput: {
+          session: { applyArchiveArtifactIds: [taxArt.id, privacyArt.id] },
+          lease: { resourceScope: 'ws:dossier', paths: ['clauses/summary.txt'] },
+        },
+      });
+      const summaryDone = await tasks.runTask(ctx, summaryTask.id);
+      assert.equal(summaryDone.status, 'completed', summaryDone.haltReason ?? '');
+      const summaryArt = (await artifacts.listArtifacts(ctx, { taskId: summaryTask.id }))[0]!;
+      const summaryArchive = JSON.parse((await artifacts.getArtifactContent(ctx, summaryArt.id))!.text!) as RunnerSessionArchive;
+      const summaryPaths = summaryArchive.entries.map((e) => e.path).sort();
+      assert.deepEqual(summaryPaths, ['clauses/privacy.txt', 'clauses/summary.txt', 'clauses/tax.txt']);
+      const summaryEntry = summaryArchive.entries.find((e) => e.path === 'clauses/summary.txt');
+      assert.equal(
+        Buffer.from(summaryEntry?.contentBase64 ?? '', 'base64').toString('utf8'),
+        'tax-v1+privacy-v1\n'
+      );
+
+      // Editing a pre-applied file outside the step's lease MUST still trigger CLI_LEASE_SCOPE_VIOLATION.
+      const tamperTask = await tasks.createTask(ctx, {
+        prompt: 'tamper-preapplied',
+        procedureInput: {
+          session: { applyArchiveArtifactId: taxArt.id },
+          lease: { resourceScope: 'ws:dossier', paths: ['clauses/summary.txt'] },
+        },
+      });
+      const tamperDone = await tasks.runTask(ctx, tamperTask.id);
+      assert.equal(tamperDone.status, 'failed');
+      assert.equal(tamperDone.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
+      const tamperArts = await artifacts.listArtifacts(ctx, { taskId: tamperTask.id });
+      assert.deepEqual(tamperArts[0]?.metadata?.leaseViolationPaths, ['clauses/tax.txt']);
+
+      // Conflicting fan-in archives (both modify clauses/tax.txt) fail deterministically with SESSION_ARCHIVE_CONFLICT.
+      const taxAltTask = await tasks.createTask(ctx, {
+        prompt: 'draft-tax-alt',
+        procedureInput: { lease: { resourceScope: 'ws:dossier', paths: ['clauses/tax.txt'] } },
+      });
+      assert.equal((await tasks.runTask(ctx, taxAltTask.id)).status, 'completed');
+      const taxAltArt = (await artifacts.listArtifacts(ctx, { taskId: taxAltTask.id }))[0]!;
+
+      const conflictTask = await tasks.createTask(ctx, {
+        prompt: 'assemble-summary',
+        procedureInput: {
+          session: { applyArchiveArtifactIds: [taxArt.id, taxAltArt.id] },
+          lease: { resourceScope: 'ws:dossier', paths: ['clauses/summary.txt'] },
+        },
+      });
+      const conflictDone = await tasks.runTask(ctx, conflictTask.id);
+      assert.equal(conflictDone.status, 'failed');
+      assert.equal(conflictDone.haltCode, CODE_SESSION_ARCHIVE_CONFLICT);
+
+      // Missing artifact id -> ARCHIVE_ARTIFACT_NOT_FOUND; non-archive artifact -> INVALID_ARCHIVE_ARTIFACT.
+      const missingArtTask = await tasks.createTask(ctx, {
+        prompt: 'assemble-summary',
+        procedureInput: {
+          session: { applyArchiveArtifactId: 'art_does_not_exist' },
+          lease: { resourceScope: 'ws:dossier', paths: ['clauses/summary.txt'] },
+        },
+      });
+      const missingArtDone = await tasks.runTask(ctx, missingArtTask.id);
+      assert.equal(missingArtDone.status, 'failed');
+      assert.equal(missingArtDone.haltCode, CODE_ARCHIVE_ARTIFACT_NOT_FOUND);
+
+      const plainArt = await artifacts.saveArtifact(ctx, {
+        key: 'notes/plain.txt',
+        kind: 'data',
+        content: 'not an archive',
+        contentType: 'text/plain',
+      });
+      const badArtTask = await tasks.createTask(ctx, {
+        prompt: 'assemble-summary',
+        procedureInput: {
+          session: { applyArchiveArtifactId: plainArt.artifact.id },
+          lease: { resourceScope: 'ws:dossier', paths: ['clauses/summary.txt'] },
+        },
+      });
+      const badArtDone = await tasks.runTask(ctx, badArtTask.id);
+      assert.equal(badArtDone.status, 'failed');
+      assert.equal(badArtDone.haltCode, CODE_INVALID_ARCHIVE_ARTIFACT);
     } finally {
       await h.stop();
       ws.cleanup();
