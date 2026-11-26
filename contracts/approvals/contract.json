@@ -4,5 +4,11 @@
   "rules": [],
   "hasContractSuite": true,
   "description": "Human approval inbox bound to exact parameters, goal revision, and target state.",
-  "capabilities": []
+  "capabilities": [],
+  "events": [
+    {
+      "type": "approval.requested",
+      "description": "Emitted when a human approval request is opened for a commit action. Payload: { approvalId, toolName, paramsHash, bindingHash, policyVersion, opKey?, goalId?, goalRevision?, taskId?, runId? }."
+    }
+  ]
 }

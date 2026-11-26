@@ -1,8 +1,25 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, stableJson, type PortContract, type RuntimeContext } from '@nsym/sdk';
+import { sha256Hex, stableJson, type ActionEffectKind, type EventContract, type PortContract, type RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const APPROVALS_PORT = 'approvals@1' as const;
+
+export const EVENT_APPROVAL_REQUESTED = 'approval.requested' as const;
+
+export interface ApprovalRequestedPayload {
+  readonly approvalId: string;
+  readonly toolName: string;
+  readonly paramsHash: string;
+  readonly bindingHash: string;
+  readonly policyVersion: string;
+  readonly opKey?: string;
+  readonly goalId?: string;
+  readonly goalRevision?: number;
+  readonly taskId?: string;
+  readonly runId?: string;
+}
+
+export const APPROVALS_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
 
 export const APPROVALS_CONTRACT: PortContract = {
   port: APPROVALS_PORT,
@@ -25,6 +42,8 @@ export interface ApprovalRecord {
   readonly tenantId: string;
   readonly status: ApprovalStatus;
   readonly toolName: string;
+  /** Declared effect of the tool when requested (defaults to `'commit'` for legacy records). */
+  readonly effect?: ActionEffectKind;
   readonly args: Readonly<Record<string, unknown>>;
   /** SHA-256 digest of `{ toolName, args }` so approvals bind strictly to exact parameters. */
   readonly paramsHash: string;
@@ -55,6 +74,7 @@ export interface ApprovalRecord {
 export interface RequestApprovalInput {
   id?: string;
   toolName: string;
+  effect?: ActionEffectKind;
   args: Readonly<Record<string, unknown>>;
   opKey?: string;
   goalId?: string;
