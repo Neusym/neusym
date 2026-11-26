@@ -34,6 +34,7 @@ export const CODE_PLAN_TRIAL_DENIED = 'PLAN_TRIAL_DENIED' as const;
 /** Refused when a model tool call supplies `procedureInput` on a plan step without `allowModelProcedureInput: true`. */
 export const CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN = 'PLAN_PROCEDURE_INPUT_FORBIDDEN' as const;
 export const HALT_PLAN_REVISED = 'PLAN_REVISED' as const;
+export const HALT_PLAN_CANCELLED = 'PLAN_CANCELLED' as const;
 export const PLANNER_CREATE_PLAN_TOOL = 'planner.create_plan' as const;
 export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
 
@@ -80,6 +81,8 @@ export interface PlanStepFailure {
   readonly status: string;
   readonly haltCode?: string;
   readonly haltReason?: string;
+  /** Bounded, redacted excerpt of diagnostic output from the failed step (carried as tainted context). */
+  readonly detail?: string;
 }
 
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
