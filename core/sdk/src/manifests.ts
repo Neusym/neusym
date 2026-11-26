@@ -182,6 +182,10 @@ export interface DomainSeedsManifest {
   readonly versionedRuleTables?: readonly Readonly<Record<string, unknown>>[];
   readonly versionedModelRouteFiles?: readonly string[];
   readonly versionedModelRoutes?: readonly Readonly<Record<string, unknown>>[];
+  readonly versionedConstraintSetFiles?: readonly string[];
+  readonly versionedConstraintSets?: readonly Readonly<Record<string, unknown>>[];
+  readonly reversibilityPolicyFiles?: readonly string[];
+  readonly reversibilityPolicies?: readonly Readonly<Record<string, unknown>>[];
   readonly budgetScopeFiles?: readonly string[];
   readonly budgetScopes?: readonly Readonly<Record<string, unknown>>[];
   readonly standingSealFiles?: readonly string[];

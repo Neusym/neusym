@@ -463,6 +463,21 @@ export interface EvidenceFieldCheck {
   readonly equals: string | number | boolean;
 }
 
+export interface ToolObservationRequirement {
+  readonly toolName: string;
+  /** Minimum number of matching `ok` observations required (default 1). */
+  readonly minCount?: number;
+  /** When true, only `untrusted === false` observations count. */
+  readonly trustedOnly?: boolean;
+  /**
+   * When true, matching observations must occur strictly after the last `ok` observation of any
+   * OTHER mutating tool (`effect !== 'read'`, or any tool in `mutatingToolNames` if provided).
+   * Excludes `toolName` itself so a `draft`-effect verifier does not invalidate itself.
+   */
+  readonly afterLastMutatingTool?: boolean;
+  readonly mutatingToolNames?: readonly string[];
+}
+
 /** Walks a dotted path across own properties only (never prototype properties). */
 export function readOwnDottedPath(
   root: unknown,
