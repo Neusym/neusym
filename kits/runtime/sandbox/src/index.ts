@@ -350,7 +350,7 @@ export const sandboxKit: KitDefinition = {
               properties: {
                 archiveArtifactId: { type: 'string', minLength: 1 },
                 archiveArtifactIds: { type: 'array' },
-                conflictStrategy: { type: 'string', enum: ['fail', 'text-merge-3way'] },
+                conflictStrategy: { type: 'string', enum: ['fail', 'text-merge-3way', 'ast-merge-3way'] },
                 command: { type: 'string', minLength: 1 },
                 args: { type: 'array' },
                 workspace: { type: 'string', minLength: 1 },
@@ -390,9 +390,13 @@ export const sandboxKit: KitDefinition = {
 
               let conflictStrategy: ArchiveConflictStrategy | undefined;
               if (args.conflictStrategy !== undefined) {
-                if (args.conflictStrategy !== 'fail' && args.conflictStrategy !== 'text-merge-3way') {
+                if (
+                  args.conflictStrategy !== 'fail' &&
+                  args.conflictStrategy !== 'text-merge-3way' &&
+                  args.conflictStrategy !== 'ast-merge-3way'
+                ) {
                   throw Object.assign(
-                    new Error('sandbox.verify_archive conflictStrategy must be "fail" or "text-merge-3way".'),
+                    new Error('sandbox.verify_archive conflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".'),
                     { code: CODE_INVALID_ARCHIVE_ARTIFACT }
                   );
                 }
