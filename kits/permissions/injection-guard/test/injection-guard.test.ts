@@ -240,4 +240,46 @@ describe('@nsym/kit-injection-guard (standalone)', () => {
       await strict.stop();
     }
   });
+
+  it('W0.3: taintedDraftAllowlist permits listed draft tools while still blocking execute, commit, and unlisted draft tools', async () => {
+    const h = await bootKitInIsolation(injectionGuardKit, {
+      engineDefinitions: engines(),
+      level: 'commit',
+      kitConfig: { blockTaintedWrites: true, taintedDraftAllowlist: ['sandbox.exec', 'dangerous.exec'] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const allowlistedDraft = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'sandbox.exec',
+        effect: 'draft',
+        args: {},
+        tainted: true,
+      });
+      // Guard abstains (no authority loaded in isolation -> kernel denies NO_AUTHORITY, NOT TAINTED_WRITE_BLOCKED)
+      assert.notEqual(allowlistedDraft.code, 'TAINTED_WRITE_BLOCKED');
+
+      const unlistedDraft = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'notes.write',
+        effect: 'draft',
+        args: {},
+        tainted: true,
+      });
+      assert.equal(unlistedDraft.decision, 'deny');
+      assert.equal(unlistedDraft.code, 'TAINTED_WRITE_BLOCKED');
+
+      // Even if a tool name is in taintedDraftAllowlist, execute and commit are NEVER allowed when tainted.
+      for (const effect of ['execute', 'commit'] as const) {
+        const blocked = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+          toolName: 'dangerous.exec',
+          effect,
+          args: {},
+          tainted: true,
+        });
+        assert.equal(blocked.decision, 'deny');
+        assert.equal(blocked.code, 'TAINTED_WRITE_BLOCKED');
+      }
+    } finally {
+      await h.stop();
+    }
+  });
 });

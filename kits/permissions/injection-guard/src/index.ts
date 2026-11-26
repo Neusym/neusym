@@ -77,6 +77,9 @@ export const injectionGuardKit: KitDefinition = {
   create(handles, config) {
     const blockTaintedWrites = config.blockTaintedWrites as boolean;
     const allowDeclassifiedOutputs = (config.allowDeclassifiedOutputs as boolean | undefined) ?? true;
+    const taintedDraftAllowlist = new Set<string>(
+      (config.taintedDraftAllowlist as readonly string[] | undefined) ?? []
+    );
 
     return {
       filters: {
@@ -122,6 +125,10 @@ export const injectionGuardKit: KitDefinition = {
             }
           }
           if (tainted) {
+            // Hard invariant: execute and commit tools are NEVER allowlisted on taint.
+            if (proposal.effect === 'draft' && taintedDraftAllowlist.has(proposal.toolName)) {
+              return { decision: 'abstain' };
+            }
             return {
               decision: 'deny',
               code: 'TAINTED_WRITE_BLOCKED',

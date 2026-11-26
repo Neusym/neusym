@@ -44,6 +44,15 @@
         "type": "boolean",
         "default": true,
         "description": "Whether tool-gateway-validated declassified read-tool outputs may remain untainted for downstream governed writes."
+      },
+      "taintedDraftAllowlist": {
+        "description": "Exact draft-effect tool names allowed to execute while a run is tainted (e.g. sandbox.exec, working_state.update). Never applies to execute or commit tools.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
       }
     }
   }
