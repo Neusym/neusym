@@ -416,4 +416,55 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
       await procA.stop();
     }
   });
+
+  it('redacts and blocks unleased high-confidence secret patterns and custom redactPatterns', async () => {
+    const pemKey = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----';
+    const awsKey = 'AKIAIOSFODNN7EXAMPLE';
+    const providerKey = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
+    const patToken = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    const customToken = 'ACME_SEC_99887766';
+
+    const h = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: engines(),
+      kitConfig: { redactPatterns: ['\\bACME_SEC_[0-9]{8}\\b'] },
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+
+      assert.equal(secrets.redactText(ctx, `key=${pemKey}`), 'key=[REDACTED]');
+      assert.equal(secrets.redactText(ctx, `aws=${awsKey} api=${providerKey} pat=${patToken}`), 'aws=[REDACTED] api=[REDACTED] pat=[REDACTED]');
+      assert.equal(secrets.redactText(ctx, `custom=${customToken}`), 'custom=[REDACTED]');
+      assert.equal(secrets.containsSecret(ctx, providerKey), true);
+      assert.equal(secrets.containsSecret(ctx, customToken), true);
+
+      const filtered = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, [
+        { id: 'p1', source: 'tool:x', tenantId: 't1', kind: 'tool_output', content: `leaked ${awsKey} and ${customToken}` },
+      ]);
+      assert.equal(filtered[0]?.content, 'leaked [REDACTED] and [REDACTED]');
+
+      const blocked = await h.kernel.runGuards(POINT_OUTPUT_RELEASE, ctx, { text: `token: ${providerKey}` });
+      assert.equal(blocked.decision, 'deny');
+      assert.equal(blocked.code, 'SECRET_LEAK_BLOCKED');
+
+      const clean = await h.kernel.runGuards(POINT_OUTPUT_RELEASE, ctx, { text: 'ordinary response text' });
+      assert.equal(clean.decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+
+    // Opting out via redactBuiltInPatterns: false leaves unleased patterns untouched.
+    const hOff = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: engines(),
+      kitConfig: { redactBuiltInPatterns: false },
+    });
+    try {
+      const secrets = hOff.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const ctx = hOff.kernel.createContext({ tenantId: 't1' });
+      assert.equal(secrets.redactText(ctx, `aws=${awsKey}`), `aws=${awsKey}`);
+      assert.equal(secrets.containsSecret(ctx, awsKey), false);
+    } finally {
+      await hOff.stop();
+    }
+  });
 });
