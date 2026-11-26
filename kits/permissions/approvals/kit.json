@@ -63,6 +63,7 @@
   ],
   "events": {
     "publishes": [
+      "approval.requested",
       "signal.resolved"
     ],
     "listens": [

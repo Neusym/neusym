@@ -1,10 +1,13 @@
 import {
   APPROVAL_SIGNAL_KIND,
   APPROVALS_CONTRACT,
+  APPROVALS_EVENTS,
   APPROVALS_PORT,
+  EVENT_APPROVAL_REQUESTED,
   approvalBindingHash,
   approvalParamsHash,
   type ApprovalRecord,
+  type ApprovalRequestedPayload,
   type ApprovalsPort,
   type DecideApprovalInput,
   type ListApprovalsFilter,
@@ -80,7 +83,7 @@ export const approvalsKit: KitDefinition = {
       SECRETS_CONTRACT,
     ],
     points: [...TOOLS_POINTS],
-    events: [...GOALS_EVENTS, ...TASKS_EVENTS],
+    events: [...APPROVALS_EVENTS, ...GOALS_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, config) {
     const allowSelfApprove = config.allowSelfApprove as boolean;
@@ -225,6 +228,7 @@ export const approvalsKit: KitDefinition = {
           tenantId: ctx.tenantId,
           status: 'pending',
           toolName,
+          ...(input.effect !== undefined ? { effect: input.effect } : {}),
           args: safeArgs,
           paramsHash,
           bindingHash,
@@ -251,6 +255,18 @@ export const approvalsKit: KitDefinition = {
     /** Stores a pending request built by `buildRequest` and tells the inbox about it. */
     const openRequest = async (ctx: RuntimeContext, record: ApprovalRecord): Promise<ApprovalRecord> => {
         const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
+        const requestedPayload: ApprovalRequestedPayload = {
+          approvalId: record.id,
+          toolName: record.toolName,
+          paramsHash: record.paramsHash,
+          bindingHash: record.bindingHash,
+          policyVersion: record.policyVersion,
+          ...(record.opKey !== undefined ? { opKey: record.opKey } : {}),
+          ...(record.goalId !== undefined ? { goalId: record.goalId } : {}),
+          ...(record.goalRevision !== undefined ? { goalRevision: record.goalRevision } : {}),
+          ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+          ...(record.runId !== undefined ? { runId: record.runId } : {}),
+        };
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -259,6 +275,14 @@ export const approvalsKit: KitDefinition = {
               id: record.id,
               data: record as unknown as Record<string, unknown>,
               expectedVersion: 0,
+            },
+          ],
+          events: [
+            {
+              type: EVENT_APPROVAL_REQUESTED,
+              source: APPROVALS_KIT.id,
+              traceId: ctx.traceId,
+              payload: requestedPayload,
             },
           ],
         });
@@ -377,6 +401,7 @@ export const approvalsKit: KitDefinition = {
         });
         const sameCall = (a: ApprovalRecord): boolean =>
           a.toolName === wanted.toolName &&
+          (a.effect ?? 'commit') === (wanted.effect ?? 'commit') &&
           a.opKey === wanted.opKey &&
           a.requestedBy === wanted.requestedBy &&
           a.taskId === wanted.taskId &&
@@ -509,7 +534,7 @@ export const approvalsKit: KitDefinition = {
             ...(existing.opKey !== undefined ? { opKey: existing.opKey } : {}),
             ...(existing.taskId !== undefined ? { taskId: existing.taskId } : {}),
             tools: [existing.toolName],
-            effects: ['commit'],
+            effects: [existing.effect ?? 'commit'],
             maxUses: 1,
             ...(existing.expiresAtMs !== undefined ? { expiresAtMs: existing.expiresAtMs } : {}),
           });
@@ -616,7 +641,7 @@ export const approvalsKit: KitDefinition = {
       },
       guards: {
         'commit-approval': async ({ ctx, store }, proposal: ActionAuthorizeInput) => {
-          if (proposal.effect !== 'commit') {
+          if (proposal.effect === 'read') {
             return { decision: 'abstain' };
           }
 
@@ -631,6 +656,7 @@ export const approvalsKit: KitDefinition = {
           const candidateDocs = docs.filter((d) => {
             const a = d.data;
             if (a.toolName !== proposal.toolName) return false;
+            if ((a.effect ?? 'commit') !== proposal.effect) return false;
             if (a.goalId !== undefined && a.goalId !== proposal.goalId) return false;
             if (a.opKey !== undefined && a.opKey !== proposal.opKey) return false;
             if (a.requestedBy !== undefined && ctx.actorId !== undefined && a.requestedBy !== ctx.actorId) return false;
@@ -749,14 +775,17 @@ export const approvalsKit: KitDefinition = {
             return {
               decision: 'require_approval',
               code: 'APPROVAL_PENDING',
-              reason: `Commit action "${proposal.toolName}" is awaiting decision on approval "${sawPending.id}".`,
+              reason: `Action "${proposal.toolName}" (${proposal.effect}) is awaiting decision on approval "${sawPending.id}".`,
             };
           }
-          return {
-            decision: 'require_approval',
-            code: 'APPROVAL_REQUIRED',
-            reason: `Commit action "${proposal.toolName}" requires explicit human approval.`,
-          };
+          if (proposal.effect === 'commit') {
+            return {
+              decision: 'require_approval',
+              code: 'APPROVAL_REQUIRED',
+              reason: `Commit action "${proposal.toolName}" requires explicit human approval.`,
+            };
+          }
+          return { decision: 'abstain' };
         },
       },
       events: {
