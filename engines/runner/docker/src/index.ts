@@ -52,6 +52,7 @@ import {
 
 export {
   applySessionArchiveToDir,
+  applySessionArchivesToDir,
   diffTrees,
   isRelativeSymlinkWithinTree,
   readSessionFileNoFollow,

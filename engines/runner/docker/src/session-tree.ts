@@ -20,6 +20,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import {
+  applyArchivesToTree,
   assertSafeRelativePath,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BASE_CHANGED,
@@ -549,6 +550,8 @@ export interface ApplySessionArchiveOptions {
   readonly ignoreDirs?: ReadonlySet<string>;
   readonly relativeMountTargets?: ReadonlySet<string>;
   readonly expectedBaseDigestSha256?: string;
+  /** Default true: verifies the post-apply directory digest equals `archive.resultDigestSha256`. */
+  readonly verifyResultDigest?: boolean;
 }
 
 /**
@@ -728,9 +731,60 @@ export function applySessionArchiveToDir(
 
   const finalEntries = scanTree(dir, { ignoreDirs, relativeMountTargets });
   const resultDigestSha256 = computeTreeDigest(finalEntries);
-  if (resultDigestSha256 !== archive.resultDigestSha256) {
+  if (options.verifyResultDigest !== false && resultDigestSha256 !== archive.resultDigestSha256) {
     throw new Error(
       `Applied session archive tree digest mismatch: expected "${archive.resultDigestSha256}", got "${resultDigestSha256}".`
+    );
+  }
+  return { resultDigestSha256, entries: finalEntries };
+}
+
+/**
+ * Validates and applies an ordered list of `RunnerSessionArchive`s onto a directory on disk.
+ * Supports sequential chains and disjoint parallel fan-in via `applyArchivesToTree`, refusing
+ * base drift (`CODE_SESSION_BASE_CHANGED`) or colliding paths (`CODE_SESSION_ARCHIVE_CONFLICT`)
+ * before mutating any file on disk, and checking the resulting directory tree digest against
+ * the pure merged tree digest.
+ */
+export function applySessionArchivesToDir(
+  dir: string,
+  baseEntries: readonly RunnerTreeEntry[],
+  archives: readonly RunnerSessionArchive[],
+  options: Omit<ApplySessionArchiveOptions, 'expectedBaseDigestSha256' | 'verifyResultDigest'> = {}
+): { readonly resultDigestSha256: string; readonly entries: readonly RunnerTreeEntry[] } {
+  const ignoreDirs = options.ignoreDirs ?? new Set<string>(DEFAULT_PATCH_IGNORE_DIRS);
+  const relativeMountTargets = options.relativeMountTargets ?? new Set<string>();
+  if (archives.length === 0) {
+    const entries = scanTree(dir, { ignoreDirs, relativeMountTargets });
+    return { resultDigestSha256: computeTreeDigest(entries), entries };
+  }
+  const initialBaseDigest = computeTreeDigest(baseEntries);
+  if (archives.length === 1) {
+    return applySessionArchiveToDir(dir, archives[0]!, {
+      ...options,
+      expectedBaseDigestSha256: initialBaseDigest,
+      verifyResultDigest: true,
+    });
+  }
+  const expectedFinalEntries = applyArchivesToTree(baseEntries, archives);
+  const expectedFinalDigest = computeTreeDigest(expectedFinalEntries);
+
+  let currentDigest = initialBaseDigest;
+  for (const archive of archives) {
+    const isSequential = archive.baseDigestSha256 === currentDigest;
+    const applied = applySessionArchiveToDir(dir, archive, {
+      ...options,
+      ...(isSequential ? { expectedBaseDigestSha256: currentDigest } : {}),
+      verifyResultDigest: isSequential,
+    });
+    currentDigest = applied.resultDigestSha256;
+  }
+
+  const finalEntries = scanTree(dir, { ignoreDirs, relativeMountTargets });
+  const resultDigestSha256 = computeTreeDigest(finalEntries);
+  if (resultDigestSha256 !== expectedFinalDigest) {
+    throw new Error(
+      `Applied session archives tree digest mismatch: expected "${expectedFinalDigest}", got "${resultDigestSha256}".`
     );
   }
   return { resultDigestSha256, entries: finalEntries };
