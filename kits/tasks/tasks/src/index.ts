@@ -32,6 +32,7 @@ import {
   MAX_PROCEDURE_INPUT_BYTES,
   POINT_OUTPUT_RELEASE,
   POINT_TASK_COMPLETE,
+  TASK_STATUSES,
   TASK_TRANSITIONS,
   TASKS_CONTRACT,
   TASKS_EVENTS,
@@ -45,6 +46,7 @@ import {
   type CompleteTaskResult,
   type CreateTaskInput,
   type EvalTrialRef,
+  type ListTasksFilter,
   type OutputReleaseInput,
   type PruneTasksOptions,
   type PruneTasksResult,
@@ -1161,6 +1163,33 @@ export const tasksKit: KitDefinition = {
           }
         }
         return halted;
+      },
+
+      async listTasks(ctx, filter: ListTasksFilter = {}): Promise<readonly TaskRecord[]> {
+        const store = handles.storeFor(ctx);
+        const statuses: readonly TaskStatus[] = filter.status !== undefined ? [filter.status] : TASK_STATUSES;
+        const limit =
+          filter.limit !== undefined && Number.isInteger(filter.limit) && filter.limit > 0
+            ? Math.min(filter.limit, 200)
+            : 50;
+        const items: TaskRecord[] = [];
+        const seen = new Set<string>();
+        for (const status of statuses) {
+          const docs = await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] });
+          for (const doc of docs) {
+            if (seen.has(doc.id)) continue;
+            seen.add(doc.id);
+            const t = doc.data;
+            if (!filter.includeTrials && t.evalTrial !== undefined) continue;
+            if (filter.goalId !== undefined && t.goalId !== filter.goalId) continue;
+            if (filter.workerRole !== undefined && t.workerRole !== filter.workerRole) continue;
+            if (filter.actorId !== undefined && t.actorId !== filter.actorId) continue;
+            if (filter.afterId !== undefined && compareText(t.id, filter.afterId) >= 0) continue;
+            items.push(t);
+          }
+        }
+        items.sort((a, b) => compareText(b.id, a.id));
+        return items.slice(0, limit);
       },
     };
 
