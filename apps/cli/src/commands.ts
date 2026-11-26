@@ -66,7 +66,14 @@ import {
   type ReleaseTargetKind,
   type ReleasesPort,
 } from '@nsym/contract-releases';
-import { TASKS_PORT, WORKER_ROLE_RE, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import {
+  isTaskStatus,
+  isTerminalTaskStatus,
+  TASKS_PORT,
+  WORKER_ROLE_RE,
+  type TaskRecord,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
@@ -127,6 +134,8 @@ const SWITCHES = new Set([
   'no-evidence',
   'allow-cost-increase',
   'bootstrap',
+  'continue-on-step-failure',
+  'include-trials',
 ]);
 
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
@@ -146,6 +155,8 @@ async function fireDueTimers(session: WorkspaceSession): Promise<FireReport | un
 /** Allowed value flags and boolean switches per command so misspelled flags fail loudly. */
 const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switches: readonly string[] }>> = {
   run: { values: ['session', 'resume', 'agent-def', 'role', 'goal', 'procedure-input'], switches: ['full', 'json'] },
+  cancel: { values: ['as', 'reason'], switches: ['json'] },
+  tasks: { values: ['status', 'goal', 'role', 'limit'], switches: ['include-trials', 'json'] },
   runs: { values: ['run', 'status', 'category', 'feedback', 'limit'], switches: ['shadow', 'json'] },
   report: { values: ['by', 'release'], switches: ['shadow', 'json'] },
   feedback: { values: ['task', 'comment', 'correction', 'label', 'source'], switches: ['json'] },
@@ -254,7 +265,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'goals:get': { values: [], switches: ['json'] },
   'plans:create': {
     values: ['file', 'goal', 'check-interval-ms', 'check-prompt', 'as'],
-    switches: ['json'],
+    switches: ['continue-on-step-failure', 'json'],
   },
   'plans:list': { values: ['status', 'goal'], switches: ['json'] },
   'plans:get': { values: [], switches: ['json'] },
@@ -2091,6 +2102,7 @@ async function plansCommand(
       input = {
         ...(parsed as unknown as CreatePlanInput),
         ...(goalOverride ? { goalId: goalOverride } : {}),
+        ...(args.switches.has('continue-on-step-failure') ? { continueOnStepFailure: true } : {}),
       };
     } else {
       const goalId = one(args, 'goal')?.trim();
@@ -2105,6 +2117,7 @@ async function plansCommand(
         goalId,
         ...(checkIntervalMs !== undefined ? { checkIntervalMs } : {}),
         ...(checkPrompt !== undefined ? { checkPrompt } : {}),
+        ...(args.switches.has('continue-on-step-failure') ? { continueOnStepFailure: true } : {}),
       };
     }
     const plan = await planner.createPlan(ctx, input);
@@ -2162,6 +2175,67 @@ async function plansCommand(
   throw new Error('Usage: nsym plans create|list|get|status <dir> ...');
 }
 
+async function cancelTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const tasks = requirePort<TasksPort>(session, TASKS_PORT);
+  const [taskId, ...extra] = args.positionals;
+  if (!taskId || extra.length > 0) {
+    throw new Error('Usage: nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]');
+  }
+  const actorId = one(args, 'as')?.trim() || undefined;
+  const reason = one(args, 'reason')?.trim() || undefined;
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  const existing = await tasks.getTask(ctx, taskId);
+  if (!existing) return { exitCode: 1, stdout: `No task "${taskId}".` };
+  if (isTerminalTaskStatus(existing.status)) {
+    throw new Error(`Task "${taskId}" is already in terminal status "${existing.status}".`);
+  }
+  const task = await tasks.transitionTask(ctx, taskId, 'halted', {
+    haltCode: 'TASK_CANCELLED',
+    haltReason: reason ?? `Cancelled by ${ctx.actorId ?? 'cli'}.`,
+  });
+  await session.flushEvents();
+  if (args.switches.has('json')) return json(task);
+  return { exitCode: 0, stdout: `task ${task.id}: ${task.status} (${task.haltCode})` };
+}
+
+async function listTasksCommand(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
+  const tasks = requirePort<TasksPort>(session, TASKS_PORT);
+  if (!tasks.listTasks) throw new Error(`This workspace's ${TASKS_PORT} provider does not support listing tasks.`);
+  if (args.positionals.length > 0) {
+    throw new Error('Usage: nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]');
+  }
+  const status = one(args, 'status')?.trim();
+  if (status !== undefined && !isTaskStatus(status)) {
+    throw new Error(`Invalid --status "${status}".`);
+  }
+  const goalId = one(args, 'goal')?.trim() || undefined;
+  const workerRole = one(args, 'role')?.trim() || undefined;
+  if (workerRole !== undefined && !WORKER_ROLE_RE.test(workerRole)) {
+    throw new Error(`Invalid --role "${workerRole}".`);
+  }
+  const limit = positiveInt(args, 'limit');
+  const list = await tasks.listTasks(session.newContext(), {
+    ...(status !== undefined ? { status } : {}),
+    ...(goalId !== undefined ? { goalId } : {}),
+    ...(workerRole !== undefined ? { workerRole } : {}),
+    ...(args.switches.has('include-trials') ? { includeTrials: true } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  });
+  if (args.switches.has('json')) return json(list);
+  return {
+    exitCode: 0,
+    stdout:
+      list.length === 0
+        ? 'No tasks recorded.'
+        : list
+            .map(
+              (t) =>
+                `${t.id}  [${t.status}]${t.workerRole ? `  role=${t.workerRole}` : ''}${t.goalId ? `  goal=${t.goalId}` : ''}  ${t.prompt.slice(0, 60)}`
+            )
+            .join('\n'),
+  };
+}
+
 /** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
@@ -2182,6 +2256,8 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
 /** Commands that open a workspace session. */
 export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'run',
+  'cancel',
+  'tasks',
   'runs',
   'report',
   'feedback',
@@ -2226,6 +2302,10 @@ export async function executeCommand(
   switch (command) {
     case 'run':
       return runTask(session, args);
+    case 'cancel':
+      return cancelTask(session, args);
+    case 'tasks':
+      return listTasksCommand(session, args);
     case 'runs':
       return listRuns(session, args);
     case 'report':

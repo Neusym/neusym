@@ -772,12 +772,44 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
           await executeCommand(
             session,
             'plans',
-            ['--file', planFile, '--goal', createdGoal.id, '--json'],
+            ['--file', planFile, '--goal', createdGoal.id, '--continue-on-step-failure', '--json'],
             'create'
           )
         ).stdout
-      ) as { id: string; steps: { procedureInput?: Record<string, unknown> }[] };
+      ) as { id: string; continueOnStepFailure?: boolean; activeTaskId?: string; steps: { procedureInput?: Record<string, unknown> }[] };
       assert.deepEqual(createdPlan.steps[0]?.procedureInput, { shardId: 's-99' });
+      assert.equal(createdPlan.continueOnStepFailure, true);
+
+      // nsym cancel halts an active/queued task with TASK_CANCELLED and refuses already-terminal tasks.
+      assert.ok(createdPlan.activeTaskId);
+      const cancelledTask = JSON.parse(
+        (
+          await executeCommand(session, 'cancel', [
+            createdPlan.activeTaskId,
+            '--reason',
+            'Superseded by new filing',
+            '--as',
+            'ops-1',
+            '--json',
+          ])
+        ).stdout
+      ) as { status: string; haltCode?: string; haltReason?: string };
+      assert.equal(cancelledTask.status, 'halted');
+      assert.equal(cancelledTask.haltCode, 'TASK_CANCELLED');
+      assert.equal(cancelledTask.haltReason, 'Superseded by new filing');
+      await assert.rejects(
+        () => executeCommand(session, 'cancel', [createdPlan.activeTaskId!]),
+        /already in terminal status/
+      );
+
+      // nsym tasks lists tasks filtered by status and goal.
+      const listedHalted = JSON.parse(
+        (await executeCommand(session, 'tasks', ['--status', 'halted', '--goal', createdGoal.id, '--json'])).stdout
+      ) as Array<{ id: string; status: string }>;
+      assert.deepEqual(
+        listedHalted.map((t) => [t.id, t.status]),
+        [[createdPlan.activeTaskId, 'halted']]
+      );
       assert.equal(
         (JSON.parse((await executeCommand(session, 'plans', ['--goal', createdGoal.id, '--json'], 'list')).stdout) as unknown[])
           .length,

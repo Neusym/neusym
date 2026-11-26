@@ -204,6 +204,8 @@ export const USAGE = [
   '  nsym plan <dir>',
   '  nsym lock <dir> [--write]',
   '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]',
+  '  nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]',
+  '  nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]',
   '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
   '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]',
   '  nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',

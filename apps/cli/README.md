@@ -32,6 +32,8 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
 | `nsym lock <dir> [--write]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--write` saves `<dir>/nsym.lock.json`. |
 | `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json\|@file>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. `--procedure-input` passes the task's procedure input (inline JSON, or `@path` to a JSON/YAML file). Interrupted runs resume via `--resume`. |
+| `nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]` | Halts an open task with `TASK_CANCELLED` (refuses tasks already in a terminal status). |
+| `nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]` | Lists tenant tasks with optional status, goal, role, and limit filters. |
 | `nsym work <dir> [--watch] [--interval ms] [--json]` | Fires due timers (`timers@1`) and processes queued tasks across all tenants until quiet (or continuously with `--watch`). |
 | `nsym status <dir> [--role r]... [--json]` | Reports queue depths (`ready`, `leased`, `dead`) for the default `tasks` queue, configured `allowedRoles` / `allowedCreateRoles`, and any `--role`. |
 | `nsym waiting <dir> [--json]` | Lists everything waiting on a person: pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and failed event deliveries, with copy-paste commands to settle each. |
@@ -81,7 +83,7 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
 | `nsym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
 | `nsym blackboard leases <dir> [--scope s] [--task id] [--limit n]` | Lists active path leases. |
-| `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file` takes steps with `procedureInput`). |
+| `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `nsym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
 **Global Options (all commands except `plan` and `lock`):**
