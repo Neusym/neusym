@@ -417,7 +417,17 @@ export function applyArchiveToTree(
   return result;
 }
 
-export type ArchiveConflictStrategy = 'fail' | 'text-merge-3way';
+export type ArchiveConflictStrategy = 'fail' | 'text-merge-3way' | 'ast-merge-3way';
+
+export {
+  diffExportedSymbols,
+  extractExportedSymbols,
+  mergeStructured3Way,
+  type ExportedSymbolDescriptor,
+  type StructuredMerge3WayResult,
+  type StructuredMergeConflict,
+  type SymbolDiffEntry,
+} from './structured-merge.js';
 
 export interface TextMergeConflict {
   /** 1-based starting line number in `base` for the conflicting region. */
@@ -1640,6 +1650,155 @@ export function buildRunnerSessionContractCases(
                 ...(f.image !== undefined ? { image: f.image } : {}),
               }),
             (err: unknown) => codeOf(err) === CODE_SESSION_SOURCE_INVALID
+          );
+        }),
+    },
+    {
+      name: 'sessions: openSession with archiveConflictStrategy ast-merge-3way merges parallel same-file JS/JSON additions and fails closed on same-symbol conflicts',
+      run: () =>
+        withFixture(async (f) => {
+          const nodeCmd = f.nodeCommand ?? process.execPath;
+          const baseJs = 'export function baseFn(x) {\n  return x + 1;\n}\n';
+          const baseJson = JSON.stringify({ list: ['a'], rates: { US: 0.05 } }, null, 2) + '\n';
+
+          // Seed mod.js and cfg.json via a real session so we have their exact base digest & tree entries
+          const seedSession = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'ast-seed',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const seedRes = await f.runner.execInSession!({
+            tenantId: 't1',
+            sessionId: seedSession.sessionId,
+            claimEpoch: 1,
+            command: nodeCmd,
+            args: [
+              '-e',
+              `const fs=require('fs');fs.writeFileSync('mod.js',${JSON.stringify(baseJs)},'utf8');fs.writeFileSync('cfg.json',${JSON.stringify(baseJson)},'utf8');`,
+            ],
+          });
+          assert.equal(seedRes.exitCode, 0, seedRes.stderr);
+          const seedArchive = await f.runner.exportSessionArchive!({
+            tenantId: 't1',
+            sessionId: seedSession.sessionId,
+            claimEpoch: 1,
+          });
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: seedSession.sessionId, claimEpoch: 1 });
+
+          // Reconstruct seed tree entries by applying seedArchive to a clean tree snapshot from a probe session
+          const modJsEntry = seedArchive.entries.find((e) => e.path === 'mod.js')!;
+          const cfgJsonEntry = seedArchive.entries.find((e) => e.path === 'cfg.json')!;
+          const makeFollowOnArchive = async (
+            key: string,
+            nextJs: string,
+            nextJson: string
+          ): Promise<RunnerSessionArchive> => {
+            const h = await f.runner.openSession!({
+              tenantId: 't1',
+              sessionKey: key,
+              claimEpoch: 1,
+              baseDir: f.baseDir,
+              applyArchive: seedArchive,
+              ...(f.image !== undefined ? { image: f.image } : {}),
+            });
+            const r = await f.runner.execInSession!({
+              tenantId: 't1',
+              sessionId: h.sessionId,
+              claimEpoch: 1,
+              command: nodeCmd,
+              args: [
+                '-e',
+                `const fs=require('fs');fs.writeFileSync('mod.js',${JSON.stringify(nextJs)},'utf8');fs.writeFileSync('cfg.json',${JSON.stringify(nextJson)},'utf8');`,
+              ],
+            });
+            assert.equal(r.exitCode, 0, r.stderr);
+            const fullFromBase = await f.runner.exportSessionArchive!({
+              tenantId: 't1',
+              sessionId: h.sessionId,
+              claimEpoch: 1,
+            });
+            await f.runner.closeSession!({ tenantId: 't1', sessionId: h.sessionId, claimEpoch: 1 });
+            // Re-root delta onto seedArchive.resultDigestSha256 (only mod.js and cfg.json changed relative to seed)
+            return {
+              format: RUNNER_SESSION_ARCHIVE_FORMAT,
+              sessionId: fullFromBase.sessionId,
+              claimEpoch: 1,
+              baseDigestSha256: seedArchive.resultDigestSha256,
+              resultDigestSha256: fullFromBase.resultDigestSha256,
+              entries: [
+                {
+                  path: 'cfg.json',
+                  kind: 'file',
+                  mode: cfgJsonEntry.mode ?? 0o644,
+                  sha256: sha256Hex(nextJson),
+                  contentBase64: Buffer.from(nextJson, 'utf8').toString('base64'),
+                },
+                {
+                  path: 'mod.js',
+                  kind: 'file',
+                  mode: modJsEntry.mode ?? 0o644,
+                  sha256: sha256Hex(nextJs),
+                  contentBase64: Buffer.from(nextJs, 'utf8').toString('base64'),
+                },
+              ],
+            };
+          };
+
+          const jsA = baseJs + '\nexport function fnA(x) {\n  return x * 2;\n}\n';
+          const jsonA = JSON.stringify({ list: ['a', 'b'], rates: { US: 0.05, CA: 0.13 } }, null, 2) + '\n';
+          const jsB = baseJs + '\nexport function fnB(x) {\n  return x * 3;\n}\n';
+          const jsonB = JSON.stringify({ list: ['a', 'c'], rates: { US: 0.05, AU: 0.1 } }, null, 2) + '\n';
+          const jsConflictA = 'export function baseFn(x) {\n  return x + 10;\n}\n';
+          const jsConflictB = 'export function baseFn(x) {\n  return x + 20;\n}\n';
+
+          const archA = await makeFollowOnArchive('ast-worker-a', jsA, jsonA);
+          const archB = await makeFollowOnArchive('ast-worker-b', jsB, jsonB);
+          const archConfA = await makeFollowOnArchive('ast-conf-a', jsConflictA, baseJson);
+          const archConfB = await makeFollowOnArchive('ast-conf-b', jsConflictB, baseJson);
+
+          // 1. Clean ast-merge-3way merges both JS EOF function additions and JSON keys/arrays
+          const mergedSession = await f.runner.openSession!({
+            tenantId: 't1',
+            sessionKey: 'ast-merged',
+            claimEpoch: 1,
+            baseDir: f.baseDir,
+            applyArchives: [seedArchive, archA, archB],
+            archiveConflictStrategy: 'ast-merge-3way',
+            ...(f.image !== undefined ? { image: f.image } : {}),
+          });
+          const verifyRes = await f.runner.execInSession!({
+            tenantId: 't1',
+            sessionId: mergedSession.sessionId,
+            claimEpoch: 1,
+            command: nodeCmd,
+            args: [
+              '-e',
+              "const fs=require('fs');console.log(JSON.stringify({js:fs.readFileSync('mod.js','utf8'),json:JSON.parse(fs.readFileSync('cfg.json','utf8'))}));",
+            ],
+          });
+          assert.equal(verifyRes.exitCode, 0, verifyRes.stderr);
+          const out = JSON.parse(verifyRes.stdout.trim()) as { js: string; json: { list: string[]; rates: Record<string, number> } };
+          assert.ok(out.js.includes('export function fnA(x)'));
+          assert.ok(out.js.includes('export function fnB(x)'));
+          assert.deepEqual(out.json.list, ['a', 'b', 'c']);
+          assert.deepEqual(out.json.rates, { US: 0.05, CA: 0.13, AU: 0.1 });
+          await f.runner.closeSession!({ tenantId: 't1', sessionId: mergedSession.sessionId, claimEpoch: 1 });
+
+          // 2. Same-symbol body conflict fails closed with CODE_SESSION_ARCHIVE_CONFLICT
+          await assert.rejects(
+            () =>
+              f.runner.openSession!({
+                tenantId: 't1',
+                sessionKey: 'ast-conflict',
+                claimEpoch: 1,
+                baseDir: f.baseDir,
+                applyArchives: [seedArchive, archConfA, archConfB],
+                archiveConflictStrategy: 'ast-merge-3way',
+                ...(f.image !== undefined ? { image: f.image } : {}),
+              }),
+            (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
           );
         }),
     },
