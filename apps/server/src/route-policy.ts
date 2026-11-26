@@ -103,6 +103,19 @@ export interface ServerRoutePolicy {
     | 'rules.register'
     | 'model_routes.list'
     | 'model_routes.register'
+    | 'working_states.get'
+    | 'working_states.update'
+    | 'convergence.get'
+    | 'convergence.reset'
+    | 'reviews.list'
+    | 'reviews.request'
+    | 'reviews.get'
+    | 'reviews.resolve'
+    | 'reversibility.policies.list'
+    | 'reversibility.policies.upsert'
+    | 'constraints.list'
+    | 'constraints.register'
+    | 'constraints.activate'
     | 'retention.prune';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
@@ -988,6 +1001,128 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'model-router@1',
   },
+  // working-state@1
+  {
+    id: 'working_states.get',
+    method: 'GET',
+    segments: ['working-states', ':scopeId'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'working-state@1',
+  },
+  {
+    id: 'working_states.update',
+    method: 'POST',
+    segments: ['working-states', ':scopeId'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'working-state@1',
+  },
+  // convergence@1
+  {
+    id: 'convergence.get',
+    method: 'GET',
+    segments: ['convergence', ':scopeId'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'convergence@1',
+  },
+  {
+    id: 'convergence.reset',
+    method: 'POST',
+    segments: ['convergence', ':scopeId', 'reset'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'convergence@1',
+  },
+  // review@1
+  {
+    id: 'reviews.list',
+    method: 'GET',
+    segments: ['reviews'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'review@1',
+  },
+  {
+    id: 'reviews.request',
+    method: 'POST',
+    segments: ['reviews'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'review@1',
+  },
+  {
+    id: 'reviews.get',
+    method: 'GET',
+    segments: ['reviews', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'review@1',
+  },
+  {
+    id: 'reviews.resolve',
+    method: 'POST',
+    segments: ['reviews', ':id', 'resolve'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'write',
+    port: 'review@1',
+  },
+  // reversibility@1
+  {
+    id: 'reversibility.policies.list',
+    method: 'GET',
+    segments: ['reversibility', 'policies'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'reversibility@1',
+  },
+  {
+    id: 'reversibility.policies.upsert',
+    method: 'POST',
+    segments: ['reversibility', 'policies'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'reversibility@1',
+  },
+  // constraints@1
+  {
+    id: 'constraints.list',
+    method: 'GET',
+    segments: ['constraints'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'constraints@1',
+  },
+  {
+    id: 'constraints.register',
+    method: 'POST',
+    segments: ['constraints'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'constraints@1',
+  },
+  {
+    id: 'constraints.activate',
+    method: 'POST',
+    segments: ['constraints', 'activate'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'constraints@1',
+  },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {
     id: 'retention.prune',
@@ -1014,11 +1149,13 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'AUDIT_CHAIN_INVALID',
   'BUDGET_COST_EXCEEDED',
   'BUDGET_COST_UNPRICED',
+  'BUDGET_DURATION_EXCEEDED',
   'BUDGET_RESERVATION_REFUSED',
   'BUDGET_SCOPE_NOT_FOUND',
   'BUDGET_TOKENS_EXCEEDED',
   'CAPTURE_NOT_ALLOWED',
   'CAS_CONFLICT',
+  'CONVERGENCE_NOT_FOUND',
   'DEFECT_NOT_DEFINED',
   'DELEGATION_DENIED',
   'DISPUTE_ALREADY_RESOLVED',
@@ -1048,6 +1185,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_APPROVAL_REQUEST',
   'INVALID_BUDGET',
   'INVALID_CAPTURE',
+  'INVALID_CONSTRAINT_SET',
   'INVALID_CURSOR',
   'INVALID_DECISION',
   'INVALID_DEFECT',
@@ -1074,11 +1212,14 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_RELEASE',
   'INVALID_REPORT_GROUPING',
   'INVALID_RETENTION',
+  'INVALID_REVERSIBILITY_POLICY',
+  'INVALID_REVIEW',
   'INVALID_RULE_TABLE',
   'INVALID_SCOPE',
   'INVALID_SESSION_ID',
   'INVALID_SKILL',
   'INVALID_STANDING_SEAL',
+  'INVALID_STEP_CONDITION',
   'INVALID_STEP_REFERENCE',
   'INVALID_STEP_RETRY',
   'INVALID_TASK',
@@ -1086,6 +1227,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_URL',
   'INVALID_WEBHOOK_EVENT_ID',
   'INVALID_WORKER_ROLE',
+  'INVALID_WORKING_STATE',
   'KILL_SWITCH_ACTIVE',
   'MAX_SUBTASKS_EXCEEDED',
   'MEMORY_CLAIM_NOT_FOUND',
@@ -1098,8 +1240,10 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'PLAN_ALREADY_EXISTS',
   'PLAN_BUDGET_LIMIT_EXCEEDED',
   'PLAN_CLOSED',
+  'PLAN_MANDATORY_STEP_DROPPED',
   'PLAN_NOT_FOUND',
   'PLAN_PROCEDURE_INPUT_FORBIDDEN',
+  'PLAN_SPLIT_RULE_VIOLATION',
   'PLAN_STALE_GOAL_REVISION',
   'PLAN_TRIAL_DENIED',
   'PORT_UNAVAILABLE',
@@ -1123,8 +1267,11 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'PROPOSAL_TARGET_UNSUPPORTED',
   'RATE_LIMITED',
   'RELEASE_GATE_BLOCKED',
+  'RELEASE_GATE_REQUIRED',
   'RELEASE_NOT_FOUND',
   'RESTORE_MODE_BLOCKED',
+  'REVIEW_ALREADY_SETTLED',
+  'REVIEW_NOT_FOUND',
   'ROLLBACK_TARGET_INELIGIBLE',
   'RUN_NOT_FOUND',
   'SCOPE_ID_IN_USE',
@@ -1151,6 +1298,8 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'WEBHOOK_TIMESTAMP_EXPIRED',
   'WEBHOOK_TIMESTAMP_INVALID',
   'WORKER_ROLE_NOT_CREATABLE',
+  'WORKING_STATE_INVALID',
+  'WORKING_STATE_NOT_FOUND',
 ]);
 
 /**

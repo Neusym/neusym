@@ -17,18 +17,26 @@ import {
   type ReserveAttemptInput,
 } from '@nsym/contract-budget';
 import {
+  CONSTRAINTS_PORT,
+  type ConstraintEntry,
+  type ConstraintsPort,
+} from '@nsym/contract-constraints';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+import {
   DELEGATION_PORT,
   type DelegationPort,
   type DisputeStatus,
   type SpawnBatchInput,
 } from '@nsym/contract-delegation';
 import {
+  DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
   DIAGNOSTICS_PORT,
   FEEDBACK_SOURCES,
   REPORT_GROUPINGS,
   RUN_CATEGORIES,
   RUN_DEFECT_SOURCES,
+  type DefectOwnerLayer,
   type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
@@ -85,6 +93,22 @@ import {
   type RevisePlanInput,
   type PlannerPort,
 } from '@nsym/contract-planner';
+import {
+  REVERSIBILITY_PORT,
+  type ReversibilityPort,
+  type ReversibilityRule,
+  type UndoTier,
+} from '@nsym/contract-reversibility';
+import {
+  REVIEW_PORT,
+  type ReviewPort,
+  type ReviewStatus,
+  type ReviewSubjectKind,
+} from '@nsym/contract-review';
+import {
+  WORKING_STATE_PORT,
+  type WorkingStatePort,
+} from '@nsym/contract-working-state';
 import {
   PROPOSALS_PORT,
   PROPOSAL_STATES,
@@ -301,7 +325,13 @@ const VALID_ARTIFACT_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evide
 const VALID_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
 const VALID_PLAN_STATUSES: ReadonlySet<PlanStatus> = new Set(['active', 'paused', 'completed', 'cancelled']);
 const VALID_ACTION_EFFECTS: ReadonlySet<ActionEffectKind> = new Set(['read', 'draft', 'execute', 'commit']);
-const VALID_TARGET_KINDS: ReadonlySet<EvalTargetRef['kind']> = new Set(['agent_def', 'skill', 'rule_table', 'model_route']);
+const VALID_TARGET_KINDS: ReadonlySet<EvalTargetRef['kind']> = new Set([
+  'agent_def',
+  'skill',
+  'rule_table',
+  'model_route',
+  'constraint_set',
+]);
 
 function parseOptionalTargetRef(raw: unknown, errorCode: string, label: string): EvalTargetRef | undefined {
   if (raw === undefined) return undefined;
@@ -310,7 +340,7 @@ function parseOptionalTargetRef(raw: unknown, errorCode: string, label: string):
   }
   const obj = raw as Record<string, unknown>;
   if (typeof obj.kind !== 'string' || !VALID_TARGET_KINDS.has(obj.kind as EvalTargetRef['kind'])) {
-    throw new HttpError(400, errorCode, `${label}.kind must be agent_def, skill, rule_table, or model_route.`);
+    throw new HttpError(400, errorCode, `${label}.kind must be agent_def, skill, rule_table, model_route, or constraint_set.`);
   }
   if (typeof obj.id !== 'string' || obj.id.trim().length === 0) {
     throw new HttpError(400, errorCode, `${label}.id must be a non-empty string.`);
@@ -574,6 +604,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'APPROVAL_TARGET_STATE_CHANGED':
     case 'APPROVAL_NOT_PENDING':
     case 'APPROVAL_EXPIRED':
+    case 'BUDGET_DURATION_EXCEEDED':
     case 'CAS_CONFLICT':
     case 'DISPUTE_ALREADY_RESOLVED':
     case 'EVAL_GATE_REQUIRED':
@@ -587,6 +618,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PLAN_ALREADY_EXISTS':
     case 'PLAN_BUDGET_LIMIT_EXCEEDED':
     case 'PLAN_CLOSED':
+    case 'PLAN_MANDATORY_STEP_DROPPED':
+    case 'PLAN_SPLIT_RULE_VIOLATION':
     case 'PLAN_STALE_GOAL_REVISION':
     case 'PROPOSAL_CLAIM_LOST':
     case 'PROPOSAL_CLOSED':
@@ -594,6 +627,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PROPOSAL_SUPERSEDED':
     case 'RELEASE_GATE_BLOCKED':
     case 'RESTORE_MODE_BLOCKED':
+    case 'REVIEW_ALREADY_SETTLED':
     case 'ROLLBACK_TARGET_INELIGIBLE':
     case 'SCOPE_ID_IN_USE':
     case 'SCOPE_REVOKED':
@@ -619,8 +653,10 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_RECONCILE_STATUS':
     case 'INVALID_RULE_TABLE':
     case 'INVALID_SKILL':
+    case 'INVALID_STEP_CONDITION':
     case 'INVALID_STEP_REFERENCE':
     case 'INVALID_STEP_RETRY':
+    case 'WORKING_STATE_INVALID':
     case 'INVALID_TASK_INPUT':
     case 'PLAN_PROCEDURE_INPUT_FORBIDDEN':
     case 'STEP_REFERENCE_UNRESOLVED':
@@ -1539,7 +1575,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           return { tenantId: principal.tenantId, seq: Number(match[1]), hash: match[2]! };
         });
         const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
-        sendJson(res, 200, { verification });
+        sendJson(res, 200, { verification, auditChainVerified: verification.valid });
         return;
       }
 
@@ -2125,11 +2161,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           body.targetKind === 'agent_def' ||
           body.targetKind === 'skill' ||
           body.targetKind === 'rule_table' ||
-          body.targetKind === 'model_route'
+          body.targetKind === 'model_route' ||
+          body.targetKind === 'constraint_set'
             ? body.targetKind
             : undefined;
         if (body.targetKind !== undefined && targetKind === undefined) {
-          throw new HttpError(400, 'INVALID_PROPOSAL', 'targetKind must be agent_def, skill, rule_table, or model_route.');
+          throw new HttpError(
+            400,
+            'INVALID_PROPOSAL',
+            'targetKind must be agent_def, skill, rule_table, model_route, or constraint_set.'
+          );
         }
         const targetName =
           typeof body.targetName === 'string' && body.targetName.trim().length > 0
@@ -2213,7 +2254,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (!releases) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${RELEASES_PORT}" is not loaded.`);
         const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
         let target:
-          | { readonly kind: 'agent_def' | 'skill' | 'rule_table' | 'model_route'; readonly id: string; readonly name?: string }
+          | {
+              readonly kind: 'agent_def' | 'skill' | 'rule_table' | 'model_route' | 'constraint_set';
+              readonly id: string;
+              readonly name?: string;
+            }
           | undefined;
         if (body.target !== undefined) {
           if (body.target === null || typeof body.target !== 'object' || Array.isArray(body.target)) {
@@ -2224,9 +2269,14 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             t.kind !== 'agent_def' &&
             t.kind !== 'skill' &&
             t.kind !== 'rule_table' &&
-            t.kind !== 'model_route'
+            t.kind !== 'model_route' &&
+            t.kind !== 'constraint_set'
           ) {
-            throw new HttpError(400, 'INVALID_RELEASE', 'target.kind must be agent_def, skill, rule_table, or model_route.');
+            throw new HttpError(
+              400,
+              'INVALID_RELEASE',
+              'target.kind must be agent_def, skill, rule_table, model_route, or constraint_set.'
+            );
           }
           if (typeof t.id !== 'string' || t.id.trim().length === 0) {
             throw new HttpError(400, 'INVALID_RELEASE', 'target.id must be a non-empty string.');
@@ -2727,6 +2777,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             `Defect severity must be one of ${DEFECT_SEVERITIES.join(', ')}.`
           );
         }
+        if (
+          body.ownerLayer !== undefined &&
+          (typeof body.ownerLayer !== 'string' || !DEFECT_OWNER_LAYERS.includes(body.ownerLayer as DefectOwnerLayer))
+        ) {
+          throw new HttpError(
+            400,
+            'INVALID_DEFECT_DEFINITION',
+            `Defect ownerLayer must be one of ${DEFECT_OWNER_LAYERS.join(', ')}.`
+          );
+        }
         if (body.remediationTarget !== undefined && typeof body.remediationTarget !== 'string') {
           throw new HttpError(400, 'INVALID_DEFECT_DEFINITION', 'remediationTarget must be a string when provided.');
         }
@@ -2737,6 +2797,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           id: body.id.trim(),
           title: body.title.trim(),
           severity: body.severity as DefectSeverity,
+          ...(typeof body.ownerLayer === 'string' ? { ownerLayer: body.ownerLayer as DefectOwnerLayer } : {}),
           ...(typeof body.remediationTarget === 'string' ? { remediationTarget: body.remediationTarget } : {}),
           ...(typeof body.description === 'string' ? { description: body.description } : {}),
         });
@@ -2933,7 +2994,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             : body;
         // setScopeBudget replaces every limit, so an empty or misspelled body would leave the scope
         // unlimited: refuse unknown keys and require at least one limit.
-        const knownLimitKeys = new Set(['maxSteps', 'maxActions', 'maxTokens', 'maxCostUsd']);
+        const knownLimitKeys = new Set(['maxSteps', 'maxActions', 'maxTokens', 'maxCostUsd', 'maxDurationMs']);
         const unknownKeys = Object.keys(source).filter((k) => !knownLimitKeys.has(k) && !(source === body && k === 'limits'));
         if (unknownKeys.length > 0) {
           throw new HttpError(400, 'INVALID_BUDGET', `Unknown budget field(s): ${unknownKeys.join(', ')}.`);
@@ -2947,6 +3008,12 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             limits[key] = source[key] as number;
           }
         }
+        if (source.maxDurationMs !== undefined) {
+          if (typeof source.maxDurationMs !== 'number' || !Number.isInteger(source.maxDurationMs) || source.maxDurationMs < 1) {
+            throw new HttpError(400, 'INVALID_BUDGET', 'Budget "maxDurationMs" must be a positive integer.');
+          }
+          limits.maxDurationMs = source.maxDurationMs;
+        }
         if (source.maxCostUsd !== undefined) {
           if (typeof source.maxCostUsd !== 'number' || !Number.isFinite(source.maxCostUsd) || source.maxCostUsd < 0) {
             throw new HttpError(400, 'INVALID_BUDGET', 'Budget "maxCostUsd" must be a non-negative finite number.');
@@ -2957,7 +3024,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           throw new HttpError(
             400,
             'INVALID_BUDGET',
-            'A scope budget needs at least one of maxSteps, maxActions, maxTokens or maxCostUsd.'
+            'A scope budget needs at least one of maxSteps, maxActions, maxTokens, maxCostUsd or maxDurationMs.'
           );
         }
         const ledger = await budget.setScopeBudget(makeContext(principal, req), params.scopeId!, limits);
@@ -3564,6 +3631,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         if (body.temperature !== undefined && (typeof body.temperature !== 'number' || !Number.isFinite(body.temperature) || body.temperature < 0 || body.temperature > 2)) {
           throw new HttpError(400, 'INVALID_AGENT_DEF', 'Field "temperature" must be a finite number in [0, 2].');
         }
+        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
+          );
+        }
         const ctx = makeContext(principal, req);
         const agentDef = await executor.registerAgentDef(ctx, {
           ...(typeof body.name === 'string' && body.name.trim().length > 0 ? { name: body.name.trim() } : {}),
@@ -3625,6 +3699,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           }
           script = body.script as SkillScriptSpec;
         }
+        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
+          );
+        }
         const ctx = makeContext(principal, req);
         const skill = await skills.registerSkill(ctx, {
           name: (body.name as string).trim(),
@@ -3663,6 +3744,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         }
         if (!Array.isArray(body.rules) || body.rules.some((r) => r === null || typeof r !== 'object' || Array.isArray(r))) {
           throw new HttpError(400, 'INVALID_RULE_TABLE', 'Field "rules" must be an array of rule objects.');
+        }
+        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
+          );
         }
         const ctx = makeContext(principal, req);
         // The kit's coded INVALID_RULE_TABLE refusal maps to 400; anything else stays an internal error.
@@ -3720,6 +3808,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             throw new HttpError(400, 'INVALID_MODEL_ROUTE', `Field "${key}" must be a positive finite number.`);
           }
         }
+        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
+          );
+        }
         const ctx = makeContext(principal, req);
         const routeVersion = await router.registerRouteVersion(ctx, {
           name: body.name.trim(),
@@ -3739,6 +3834,266 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             : undefined;
         await kernel.settleEvents();
         sendJson(res, 201, { routeVersion, ...(active ? { active } : {}) });
+        return;
+      }
+
+      case 'working_states.get': {
+        const ws = kernel.getPort<WorkingStatePort>(WORKING_STATE_PORT);
+        if (!ws) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKING_STATE_PORT}" is not loaded.`);
+        const scopeId = params.scopeId!;
+        const state = await ws.getState(makeContext(principal, req), scopeId);
+        if (!state) {
+          throw new HttpError(404, 'WORKING_STATE_NOT_FOUND', `Working state "${scopeId}" was not found.`);
+        }
+        sendJson(res, 200, { workingState: state });
+        return;
+      }
+
+      case 'working_states.update': {
+        const ws = kernel.getPort<WorkingStatePort>(WORKING_STATE_PORT);
+        if (!ws) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKING_STATE_PORT}" is not loaded.`);
+        const scopeId = params.scopeId!;
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const ctx = makeContext(principal, req);
+        let state;
+        if (body.fence !== undefined || body.setFrame === true) {
+          if (body.fence !== undefined && (!Array.isArray(body.fence) || body.fence.some((f) => typeof f !== 'string'))) {
+            throw new HttpError(400, 'INVALID_WORKING_STATE', 'Field "fence" must be an array of strings.');
+          }
+          state = await ws.setFrame(ctx, {
+            scopeId,
+            ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+            ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+            ...(typeof body.goalSummary === 'string' ? { goalSummary: body.goalSummary } : {}),
+            ...(Array.isArray(body.fence) ? { fence: body.fence as readonly string[] } : {}),
+          });
+        } else {
+          state = await ws.updateState(ctx, {
+            scopeId,
+            ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+            ...(typeof body.taskId === 'string' ? { taskId: body.taskId } : {}),
+            ...(typeof body.goalSummary === 'string' ? { goalSummary: body.goalSummary } : {}),
+            ...(Array.isArray(body.known) ? { known: body.known as readonly string[] } : {}),
+            ...(Array.isArray(body.addKnown) ? { addKnown: body.addKnown as readonly string[] } : {}),
+            ...(Array.isArray(body.next) ? { next: body.next as readonly string[] } : {}),
+            ...(Array.isArray(body.appendNever) ? { appendNever: body.appendNever as readonly string[] } : {}),
+            fromModel: false,
+          });
+        }
+        await kernel.settleEvents();
+        sendJson(res, 200, { workingState: state });
+        return;
+      }
+
+      case 'convergence.get': {
+        const conv = kernel.getPort<ConvergencePort>(CONVERGENCE_PORT);
+        if (!conv) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONVERGENCE_PORT}" is not loaded.`);
+        const scopeId = params.scopeId!;
+        const ledger = await conv.getLedger(makeContext(principal, req), scopeId);
+        if (!ledger) {
+          throw new HttpError(404, 'CONVERGENCE_NOT_FOUND', `Convergence ledger "${scopeId}" was not found.`);
+        }
+        sendJson(res, 200, { ledger });
+        return;
+      }
+
+      case 'convergence.reset': {
+        const conv = kernel.getPort<ConvergencePort>(CONVERGENCE_PORT);
+        if (!conv) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONVERGENCE_PORT}" is not loaded.`);
+        const scopeId = params.scopeId!;
+        const ledger = await conv.resetScope(makeContext(principal, req), scopeId);
+        if (!ledger) {
+          throw new HttpError(404, 'CONVERGENCE_NOT_FOUND', `Convergence ledger "${scopeId}" was not found.`);
+        }
+        await kernel.settleEvents();
+        sendJson(res, 200, { ledger });
+        return;
+      }
+
+      case 'reviews.list': {
+        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
+        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
+        const statusRaw = parsedUrl.searchParams.get('status')?.trim() || undefined;
+        const subjectId = parsedUrl.searchParams.get('subjectId')?.trim() || undefined;
+        if (
+          statusRaw !== undefined &&
+          statusRaw !== 'pending' &&
+          statusRaw !== 'approved' &&
+          statusRaw !== 'rejected' &&
+          statusRaw !== 'disagreed'
+        ) {
+          throw new HttpError(400, 'INVALID_REVIEW', `Invalid review status "${statusRaw}".`);
+        }
+        const reviews = await review.listReviews(makeContext(principal, req), {
+          ...(statusRaw !== undefined ? { status: statusRaw as ReviewStatus } : {}),
+          ...(subjectId !== undefined ? { subjectId } : {}),
+        });
+        sendJson(res, 200, { reviews });
+        return;
+      }
+
+      case 'reviews.request': {
+        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
+        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.subjectKind !== 'task' && body.subjectKind !== 'action' && body.subjectKind !== 'artifact') {
+          throw new HttpError(400, 'INVALID_REVIEW', 'Field "subjectKind" must be task, action, or artifact.');
+        }
+        if (typeof body.subjectId !== 'string' || body.subjectId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_REVIEW', 'Field "subjectId" must be a non-empty string.');
+        }
+        const created = await review.requestReview(makeContext(principal, req), {
+          subjectKind: body.subjectKind as ReviewSubjectKind,
+          subjectId: body.subjectId.trim(),
+          ...(Array.isArray(body.artifactIds) ? { artifactIds: body.artifactIds as readonly string[] } : {}),
+          ...(Array.isArray(body.evidenceArtifactIds)
+            ? { evidenceArtifactIds: body.evidenceArtifactIds as readonly string[] }
+            : {}),
+          ...(typeof body.argsHash === 'string' ? { argsHash: body.argsHash } : {}),
+          ...(typeof body.parentTaskId === 'string' ? { parentTaskId: body.parentTaskId } : {}),
+          ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+          ...(typeof body.instructions === 'string' ? { instructions: body.instructions } : {}),
+          ...(typeof body.reviewerCount === 'number' ? { reviewerCount: body.reviewerCount } : {}),
+          ...(typeof body.arbiterId === 'string' ? { arbiterId: body.arbiterId } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { review: created });
+        return;
+      }
+
+      case 'reviews.get': {
+        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
+        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
+        const found = await review.getReview(makeContext(principal, req), params.id!);
+        if (!found) throw new HttpError(404, 'REVIEW_NOT_FOUND', `Review "${params.id}" was not found.`);
+        sendJson(res, 200, { review: found });
+        return;
+      }
+
+      case 'reviews.resolve': {
+        const review = kernel.getPort<ReviewPort>(REVIEW_PORT);
+        if (!review) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVIEW_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (body.decision !== 'approved' && body.decision !== 'rejected') {
+          throw new HttpError(400, 'INVALID_REVIEW', 'Field "decision" must be "approved" or "rejected".');
+        }
+        const resolved = await review.resolveDisagreement(makeContext(principal, req), params.id!, {
+          decision: body.decision,
+          ...(typeof body.note === 'string' ? { note: body.note } : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { review: resolved });
+        return;
+      }
+
+      case 'reversibility.policies.list': {
+        const rev = kernel.getPort<ReversibilityPort>(REVERSIBILITY_PORT);
+        if (!rev) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVERSIBILITY_PORT}" is not loaded.`);
+        const activeOnly = parsedUrl.searchParams.get('activeOnly') === 'true';
+        const policies = await rev.listPolicies(makeContext(principal, req), activeOnly ? { activeOnly: true } : {});
+        sendJson(res, 200, { policies });
+        return;
+      }
+
+      case 'reversibility.policies.upsert': {
+        const rev = kernel.getPort<ReversibilityPort>(REVERSIBILITY_PORT);
+        if (!rev) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${REVERSIBILITY_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_REVERSIBILITY_POLICY', 'Field "name" must be a non-empty string.');
+        }
+        if (!Array.isArray(body.rules)) {
+          throw new HttpError(400, 'INVALID_REVERSIBILITY_POLICY', 'Field "rules" must be an array.');
+        }
+        const policy = await rev.upsertPolicy(makeContext(principal, req), {
+          name: body.name.trim(),
+          ...(typeof body.active === 'boolean' ? { active: body.active } : {}),
+          ...(body.defaultTierByEffect !== undefined
+            ? { defaultTierByEffect: body.defaultTierByEffect as Readonly<Partial<Record<ActionEffectKind, UndoTier>>> }
+            : {}),
+          rules: body.rules as readonly ReversibilityRule[],
+          ...(body.labelTierMap !== undefined
+            ? { labelTierMap: body.labelTierMap as Readonly<Record<string, UndoTier>> }
+            : {}),
+          ...(typeof body.unknownLabelTier === 'string' ? { unknownLabelTier: body.unknownLabelTier as UndoTier } : {}),
+          ...(Array.isArray(body.requireTrustedEvidenceTiers)
+            ? { requireTrustedEvidenceTiers: body.requireTrustedEvidenceTiers as readonly UndoTier[] }
+            : {}),
+          ...(Array.isArray(body.requiredTraceToolsForCleanup)
+            ? { requiredTraceToolsForCleanup: body.requiredTraceToolsForCleanup as readonly string[] }
+            : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 201, { policy });
+        return;
+      }
+
+      case 'constraints.list': {
+        const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+        if (!constraints) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONSTRAINTS_PORT}" is not loaded.`);
+        const name = parsedUrl.searchParams.get('name')?.trim() || undefined;
+        const ctx = makeContext(principal, req);
+        const constraintSets = await constraints.listConstraintSets(ctx, name);
+        const active =
+          name !== undefined ? await constraints.getActiveConstraintSet(ctx, name) : await constraints.listActiveConstraintSets(ctx);
+        sendJson(res, 200, { constraintSets, active: active ?? null });
+        return;
+      }
+
+      case 'constraints.register': {
+        const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+        if (!constraints) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONSTRAINTS_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.name !== 'string' || body.name.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_CONSTRAINT_SET', 'Field "name" must be a non-empty string.');
+        }
+        if (!Array.isArray(body.entries) || body.entries.length === 0) {
+          throw new HttpError(400, 'INVALID_CONSTRAINT_SET', 'Field "entries" must be a non-empty array.');
+        }
+        if (body.activate === true && kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; create a release candidate and promote it through /releases/:id/promote.'
+          );
+        }
+        const ctx = makeContext(principal, req);
+        const constraintSet = await constraints.registerConstraintSet(ctx, {
+          name: body.name.trim(),
+          ...(typeof body.domain === 'string' && body.domain.trim().length > 0 ? { domain: body.domain.trim() } : {}),
+          entries: body.entries as readonly ConstraintEntry[],
+        });
+        const active =
+          body.activate === true
+            ? await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: constraintSet.id })
+            : undefined;
+        await kernel.settleEvents();
+        sendJson(res, 201, { constraintSet, ...(active ? { active } : {}) });
+        return;
+      }
+
+      case 'constraints.activate': {
+        const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+        if (!constraints) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${CONSTRAINTS_PORT}" is not loaded.`);
+        if (kernel.getPort(RELEASES_PORT)) {
+          throw new HttpError(
+            409,
+            'RELEASE_GATE_REQUIRED',
+            'Direct activation is blocked while release-manager is loaded; promote through /releases/:id/promote.'
+          );
+        }
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (typeof body.constraintSetVersionId !== 'string' || body.constraintSetVersionId.trim().length === 0) {
+          throw new HttpError(400, 'INVALID_CONSTRAINT_SET', 'Field "constraintSetVersionId" must be a non-empty string.');
+        }
+        const active = await constraints.setActiveConstraintSet(makeContext(principal, req), {
+          constraintSetVersionId: body.constraintSetVersionId.trim(),
+          ...(typeof body.releaseId === 'string' && body.releaseId.trim().length > 0
+            ? { releaseId: body.releaseId.trim() }
+            : {}),
+        });
+        await kernel.settleEvents();
+        sendJson(res, 200, { active });
         return;
       }
 

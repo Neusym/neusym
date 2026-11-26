@@ -51,6 +51,12 @@
       "path": "../../contracts/budget"
     },
     {
+      "path": "../../contracts/constraints"
+    },
+    {
+      "path": "../../contracts/convergence"
+    },
+    {
       "path": "../../contracts/delegation"
     },
     {
@@ -90,6 +96,12 @@
       "path": "../../contracts/releases"
     },
     {
+      "path": "../../contracts/reversibility"
+    },
+    {
+      "path": "../../contracts/review"
+    },
+    {
       "path": "../../contracts/rules"
     },
     {
@@ -112,6 +124,9 @@
     },
     {
       "path": "../../contracts/workers"
+    },
+    {
+      "path": "../../contracts/working-state"
     },
     {
       "path": "../../contracts/workspace-ui"

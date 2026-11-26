@@ -157,6 +157,23 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       assert.equal(activeRes.status, 200);
       assert.equal((activeRes.body.release as { id: string }).id, rel1Id);
 
+      // Direct HTTP activation bypass is blocked with 409 RELEASE_GATE_REQUIRED while release-manager is loaded;
+      // registering an inactive candidate version remains allowed.
+      const bypassAttempt = await reqJson(url, 'POST', '/agent-defs', opToken, {
+        name: 'assistant',
+        instructions: 'Bypass release gate directly.',
+        activate: true,
+      });
+      assert.equal(bypassAttempt.status, 409);
+      assert.equal(bypassAttempt.body.error, 'RELEASE_GATE_REQUIRED');
+
+      const candidateRegister = await reqJson(url, 'POST', '/agent-defs', opToken, {
+        name: 'assistant',
+        instructions: 'Registered candidate awaiting release evaluation.',
+      });
+      assert.equal(candidateRegister.status, 201);
+      assert.equal(candidateRegister.body.active, undefined);
+
       // 2. diagnostics@1: run 2 tasks, enforce client RBAC & ownership, inspect runs/sessions/reports, record feedback
       const t1 = await reqJson(url, 'POST', '/tasks', opToken, { prompt: 'Check status 1', run: true });
       assert.equal(t1.status, 201);
@@ -488,6 +505,7 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       const auditVerify = await reqJson(url, 'GET', '/audit/verify', opT1);
       assert.equal(auditVerify.status, 200);
       assert.equal((auditVerify.body.verification as { valid: boolean }).valid, true);
+      assert.equal(auditVerify.body.auditChainVerified, true);
     } finally {
       await handle.close();
       await booted.close();
@@ -1099,6 +1117,123 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       });
       assert.equal(goodPlan.status, 201);
       assert.equal((goodPlan.body.plan as { continueOnStepFailure?: boolean }).continueOnStepFailure, true);
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('serves closed-policy routes for working-state, convergence, reviews, reversibility, and constraints with role checks', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-waves-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'execute',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-observability@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-action-gate@0.1.0',
+          '@nsym/kit-operation-journal@0.1.0',
+          '@nsym/kit-audit-ledger@0.1.0',
+          '@nsym/kit-working-state@0.1.0',
+          '@nsym/kit-convergence@0.1.0',
+          '@nsym/kit-independent-review@0.1.0',
+          '@nsym/kit-reversibility-gate@0.1.0',
+          '@nsym/kit-constraints@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+      })
+    );
+    const booted = await openServerWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: { model: { turns: [] } },
+    });
+    const opToken = 'tok-op';
+    const clientToken = 'tok-client';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator', 'approver'] },
+        [clientToken]: { tenantId: 't1', actorId: 'user-1', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // Role checks: client is forbidden from operator/approver routes
+      for (const path of ['/working-states/s1', '/convergence/s1', '/reviews', '/reversibility/policies', '/constraints']) {
+        const denied = await reqJson(url, 'GET', path, clientToken);
+        assert.equal(denied.status, 403, `expected 403 for client on ${path}`);
+        assert.equal(denied.body.error, 'FORBIDDEN');
+      }
+
+      // working-state round trip
+      const wsUpd = await reqJson(url, 'POST', '/working-states/scope-1', opToken, {
+        setFrame: true,
+        goalSummary: 'Keep changes scoped',
+        fence: ['src/billing/'],
+      });
+      assert.equal(wsUpd.status, 200);
+      const wsGet = await reqJson(url, 'GET', '/working-states/scope-1', opToken);
+      assert.equal(wsGet.status, 200);
+      assert.equal((wsGet.body.workingState as { operatorGoalSummary?: string }).operatorGoalSummary, 'Keep changes scoped');
+
+      // convergence 404 when empty
+      const convMissing = await reqJson(url, 'GET', '/convergence/scope-1', opToken);
+      assert.equal(convMissing.status, 404);
+      assert.equal(convMissing.body.error, 'CONVERGENCE_NOT_FOUND');
+
+      // reviews request + get + list
+      const revReq = await reqJson(url, 'POST', '/reviews', opToken, {
+        subjectKind: 'task',
+        subjectId: 'task-1',
+        reviewerCount: 1,
+      });
+      assert.equal(revReq.status, 201);
+      const revId = (revReq.body.review as { id: string }).id;
+      const revGet = await reqJson(url, 'GET', `/reviews/${revId}`, opToken);
+      assert.equal(revGet.status, 200);
+      const revList = await reqJson(url, 'GET', '/reviews', opToken);
+      assert.equal(revList.status, 200);
+      assert.equal((revList.body.reviews as unknown[]).length, 1);
+
+      // reversibility policy upsert + list
+      const polRes = await reqJson(url, 'POST', '/reversibility/policies', opToken, {
+        name: 'default',
+        rules: [{ id: 'r1', tier: 'no_undo', toolNames: ['wire_transfer'] }],
+      });
+      assert.equal(polRes.status, 201);
+      const polList = await reqJson(url, 'GET', '/reversibility/policies?activeOnly=true', opToken);
+      assert.equal(polList.status, 200);
+      assert.equal((polList.body.policies as unknown[]).length, 1);
+
+      // constraints register + activate + list
+      const cReg = await reqJson(url, 'POST', '/constraints', opToken, {
+        name: 'core',
+        entries: [{ id: 'c1', kind: 'never', rule: 'Never skip validation.' }],
+      });
+      assert.equal(cReg.status, 201);
+      const versionId = (cReg.body.constraintSet as { id: string }).id;
+      const cAct = await reqJson(url, 'POST', '/constraints/activate', opToken, {
+        constraintSetVersionId: versionId,
+      });
+      assert.equal(cAct.status, 200);
+      const cList = await reqJson(url, 'GET', '/constraints?name=core', opToken);
+      assert.equal(cList.status, 200);
+      assert.equal((cList.body.active as { constraintSetVersionId: string }).constraintSetVersionId, versionId);
     } finally {
       await handle.close();
       await booted.close();
