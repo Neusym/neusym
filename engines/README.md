@@ -1,6 +1,6 @@
 # Neusym Engines Catalog
 
-> **Inventory:** **33** built engine drivers + **1** optional scaffold (`runner-firecracker`) = **34** drivers across **14** unified engine ports. Profiles bind drivers declaratively (`@nsym/profiles` for `test` / `local`, `@nsym-ee/profiles` for `self-host`).
+> **Inventory:** **34** built engine drivers across **14** unified engine ports. Profiles bind drivers declaratively (`@nsym/profiles` for `test` / `local`, `@nsym-ee/profiles` for `self-host`).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|
@@ -28,7 +28,7 @@
 | `queue@1` | [`queue-postgres`](./queue/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `lease`, `fencing` |
 | `queue@1` | [`queue-sqlite`](./queue/sqlite/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `lease`, `fencing` |
 | `runner@1` | [`runner-docker`](./runner/docker/README.md) | Built | Apache-2.0 | `local` | No | `offline-container`, `sessions` |
-| `runner@1` | [`runner-firecracker`](./runner/firecracker/README.md) | Optional | Enterprise | `self-host` | No | `microvm` |
+| `runner@1` | [`runner-firecracker`](./runner/firecracker/README.md) | Built | Enterprise | `self-host` | No | `microvm`, `sessions` |
 | `runner@1` | [`runner-process`](./runner/process/README.md) | Built | Apache-2.0 | `test-only` | No | `test-only`, `sessions` |
 | `store@1` | [`store-memory`](./store/memory/README.md) | Built | Apache-2.0 | `test` | No | `fencing` |
 | `store@1` | [`store-postgres`](./store/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `fencing`, `dialect:postgres` |

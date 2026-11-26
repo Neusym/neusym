@@ -173,6 +173,14 @@
                   "readOnly": {
                     "type": "boolean",
                     "default": true
+                  },
+                  "strategy": {
+                    "type": "string",
+                    "enum": [
+                      "copy",
+                      "link"
+                    ],
+                    "default": "copy"
                   }
                 }
               }

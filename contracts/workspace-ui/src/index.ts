@@ -69,6 +69,8 @@ export interface WorkspaceAuditStatus {
   readonly verified: boolean;
   /** Present when `verified === true`; omitted on default O(1) anchor-only snapshots. */
   readonly chainValid?: boolean;
+  /** Alias of `chainValid` exposed when `verified === true`. */
+  readonly auditChainVerified?: boolean;
   readonly latestAnchor?: AuditAnchor;
   readonly brokenAtSeq?: number;
   readonly reason?: string;

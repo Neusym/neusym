@@ -1,0 +1,16 @@
+{
+  "port": "reversibility@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "capabilities": [
+    "undo-tier-classification"
+  ],
+  "description": "Deterministic 3-tier reversibility classification and evidence/review/approval ladder (one_click, cleanup, no_undo).",
+  "events": [
+    {
+      "type": "reversibility.evaluated",
+      "description": "Emitted when an authorized action passes undo-tier evaluation. Payload carries toolName, effect, tiers, and matched rule ids only."
+    }
+  ]
+}

@@ -312,4 +312,111 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
       await h.stop();
     }
   });
+
+  it('hashes spend metrics, approval requests/resolutions, and release metrics into payloadSummary', async () => {
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: 'model.called',
+            source: 'harness',
+            traceId: ctx.traceId,
+            payload: {
+              taskId: 't-1',
+              runId: 'r-1',
+              modelId: 'm-1',
+              inputTokens: 120,
+              outputTokens: 45,
+              costUsd: 0.0025,
+              secretPromptText: 'must-not-enter-summary',
+            },
+          },
+          {
+            type: 'approval.requested',
+            source: 'approvals',
+            traceId: ctx.traceId,
+            payload: {
+              taskId: 't-1',
+              approvalId: 'ap-1',
+              toolName: 'billing.charge',
+              paramsHash: 'a'.repeat(64),
+              bindingHash: 'b'.repeat(64),
+            },
+          },
+          {
+            type: 'signal.resolved',
+            source: 'approvals',
+            traceId: ctx.traceId,
+            payload: {
+              signalId: 'sig-1',
+              kind: 'approval',
+              ref: 'ap-1',
+              outcome: 'approved',
+            },
+          },
+          {
+            type: 'release.changed',
+            source: 'release-manager',
+            traceId: ctx.traceId,
+            payload: {
+              releaseId: 'rel-2',
+              state: 'active',
+              evalRunId: 'ev-1',
+              passRate: 1,
+              regressed: 0,
+            },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+
+      assert.equal((await audit.verifyChain(ctx)).valid, true);
+      const entries = await audit.listEntries(ctx);
+      assert.equal(entries.length, 4);
+      assert.deepEqual(entries[0]?.payloadSummary, {
+        taskId: 't-1',
+        runId: 'r-1',
+        modelId: 'm-1',
+        inputTokens: 120,
+        outputTokens: 45,
+        costUsd: 0.0025,
+      });
+      assert.equal('secretPromptText' in (entries[0]?.payloadSummary ?? {}), false);
+      assert.equal(entries[1]?.payloadSummary.approvalId, 'ap-1');
+      assert.equal(entries[1]?.payloadSummary.bindingHash, 'b'.repeat(64));
+      assert.equal(entries[2]?.payloadSummary.outcome, 'approved');
+      assert.equal(entries[2]?.payloadSummary.ref, 'ap-1');
+      assert.equal(entries[3]?.payloadSummary.releaseId, 'rel-2');
+      assert.equal(entries[3]?.payloadSummary.passRate, 1);
+
+      // Tampering with spend costUsd breaks chain verification.
+      const first = entries[0]!;
+      const rawDoc = await h.store.get<Record<string, unknown>>('tenant-a', 'audit_entries', first.id);
+      assert.ok(rawDoc);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'audit_entries',
+            id: first.id,
+            data: {
+              ...rawDoc.data,
+              payloadSummary: { ...first.payloadSummary, costUsd: 0 },
+            },
+            expectedVersion: rawDoc.version,
+          },
+        ],
+      });
+      const tampered = await audit.verifyChain(ctx);
+      assert.equal(tampered.valid, false);
+      assert.equal(tampered.brokenAtSeq, 1);
+    } finally {
+      await h.stop();
+    }
+  });
 });

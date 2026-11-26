@@ -1,0 +1,20 @@
+{
+  "port": "review@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "capabilities": [
+    "independent-quorum-review"
+  ],
+  "description": "Independent context-isolated review quorum with cryptographic artifact/args binding and disagreement-only escalation.",
+  "events": [
+    {
+      "type": "review.completed",
+      "description": "Emitted when an independent review settles to approved or rejected. Payload carries ids, status, bindingHash, and counts only."
+    },
+    {
+      "type": "review.disagreed",
+      "description": "Emitted when independent reviewers disagree or request escalation, requiring human arbitration."
+    }
+  ]
+}

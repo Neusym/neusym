@@ -26,11 +26,13 @@ import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RELAY_SOCKET_UNAVAILABLE,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_SOURCE_INVALID,
   CODE_SESSION_UNSAFE_SYMLINK,
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   computeTreeDigest,
+  mergeText3Way,
   RUNNER_RELAY_SOCKET_TARGET,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
@@ -40,6 +42,7 @@ import {
 } from '@nsym/contract-runner';
 import { sha256Hex } from '@nsym/sdk';
 import {
+  applySessionArchivesToDir,
   applySessionArchiveToDir,
   diffTrees,
   isRelativeSymlinkWithinTree,
@@ -811,6 +814,131 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       for (const srv of servers) {
         await new Promise<void>((res) => srv.close(() => res()));
       }
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('supports domain-agnostic 3-way text merge on parallel archives while failing closed on real conflicts, binary files, and deletions', () => {
+    // 1. Direct unit checks on mergeText3Way
+    const baseDoc = ['Section 1', 'line a', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e', ''].join('\n');
+    const oursDoc = ['Section 1', 'line a (edited)', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e', ''].join('\n');
+    const theirsDoc = ['Section 1', 'line a', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e (edited)', ''].join('\n');
+    const clean = mergeText3Way(baseDoc, oursDoc, theirsDoc);
+    assert.equal(clean.ok, true);
+    if (clean.ok) {
+      assert.equal(
+        clean.merged,
+        ['Section 1', 'line a (edited)', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e (edited)', ''].join('\n')
+      );
+    }
+    // Identical edits converge cleanly
+    assert.deepEqual(mergeText3Way(baseDoc, oursDoc, oursDoc), { ok: true, merged: oursDoc });
+    // Adjacent or overlapping edits fail closed
+    const adjOurs = ['Section 1', 'line a (v1)', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e', ''].join('\n');
+    const adjTheirs = ['Section 1', 'line a', 'line b (v2)', 'Section 2', 'line c', 'line d', 'Section 3', 'line e', ''].join('\n');
+    const adjRes = mergeText3Way(baseDoc, adjOurs, adjTheirs);
+    assert.equal(adjRes.ok, false);
+    if (!adjRes.ok) {
+      assert.ok(adjRes.conflicts.length >= 1);
+    }
+
+    // 2. Disk-level applySessionArchivesToDir tests
+    const root = mkdtempSync(join(tmpdir(), 'nsym-3way-merge-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'document.md'), baseDoc, 'utf8');
+      writeFileSync(join(baseDir, 'other.txt'), 'untouched\n', 'utf8');
+      writeFileSync(join(baseDir, 'blob.bin'), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+      const baseEntries = scanTree(baseDir);
+
+      const makeArchive = (name: string, mutate: (d: string) => void): RunnerSessionArchive => {
+        const work = join(root, name);
+        cpSync(baseDir, work, { recursive: true });
+        mutate(work);
+        return archiveBetween(baseDir, work).archive;
+      };
+
+      const archTop = makeArchive('w-top', (d) => {
+        writeFileSync(join(d, 'document.md'), oursDoc, 'utf8');
+        writeFileSync(join(d, 'from-top.txt'), 'top\n', 'utf8');
+      });
+      const archBottom = makeArchive('w-bottom', (d) => {
+        writeFileSync(join(d, 'document.md'), theirsDoc, 'utf8');
+        writeFileSync(join(d, 'from-bottom.txt'), 'bottom\n', 'utf8');
+      });
+
+      // Default strategy ('fail') rejects overlapping paths unchanged
+      const targetFail = join(root, 'target-fail');
+      cpSync(baseDir, targetFail, { recursive: true });
+      assert.throws(
+        () => applySessionArchivesToDir(targetFail, baseEntries, [archTop, archBottom]),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+      assert.equal(readFileSync(join(targetFail, 'document.md'), 'utf8'), baseDoc);
+      assert.equal(existsSync(join(targetFail, 'from-top.txt')), false);
+
+      // 'text-merge-3way' merges non-overlapping top + bottom edits cleanly and verifies tree digest
+      const targetOk = join(root, 'target-ok');
+      cpSync(baseDir, targetOk, { recursive: true });
+      const applied = applySessionArchivesToDir(targetOk, baseEntries, [archTop, archBottom], {
+        conflictStrategy: 'text-merge-3way',
+      });
+      assert.equal(
+        readFileSync(join(targetOk, 'document.md'), 'utf8'),
+        ['Section 1', 'line a (edited)', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e (edited)', ''].join('\n')
+      );
+      assert.equal(readFileSync(join(targetOk, 'from-top.txt'), 'utf8'), 'top\n');
+      assert.equal(readFileSync(join(targetOk, 'from-bottom.txt'), 'utf8'), 'bottom\n');
+      assert.equal(applied.resultDigestSha256, computeTreeDigest(scanTree(targetOk)));
+
+      // Same-line conflict -> fail-closed with zero disk mutations
+      const archSameLine = makeArchive('w-same-line', (d) => {
+        writeFileSync(
+          join(d, 'document.md'),
+          ['Section 1', 'line a (different)', 'line b', 'Section 2', 'line c', 'line d', 'Section 3', 'line e', ''].join('\n'),
+          'utf8'
+        );
+      });
+      const targetConflict = join(root, 'target-conflict');
+      cpSync(baseDir, targetConflict, { recursive: true });
+      assert.throws(
+        () =>
+          applySessionArchivesToDir(targetConflict, baseEntries, [archTop, archSameLine], {
+            conflictStrategy: 'text-merge-3way',
+          }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+      assert.equal(readFileSync(join(targetConflict, 'document.md'), 'utf8'), baseDoc);
+      assert.equal(existsSync(join(targetConflict, 'from-top.txt')), false);
+
+      // Binary (NUL-byte) conflict -> fail-closed
+      const archBinA = makeArchive('w-bin-a', (d) => writeFileSync(join(d, 'blob.bin'), Buffer.from([0x00, 0x09, 0x02, 0x03])));
+      const archBinB = makeArchive('w-bin-b', (d) => writeFileSync(join(d, 'blob.bin'), Buffer.from([0x00, 0x01, 0x02, 0x08])));
+      const targetBin = join(root, 'target-bin');
+      cpSync(baseDir, targetBin, { recursive: true });
+      assert.throws(
+        () =>
+          applySessionArchivesToDir(targetBin, baseEntries, [archBinA, archBinB], {
+            conflictStrategy: 'text-merge-3way',
+          }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+      assert.deepEqual(readFileSync(join(targetBin, 'blob.bin')), Buffer.from([0x00, 0x01, 0x02, 0x03]));
+
+      // Delete vs edit conflict -> fail-closed
+      const archDel = makeArchive('w-del', (d) => rmSync(join(d, 'document.md')));
+      const targetDel = join(root, 'target-del');
+      cpSync(baseDir, targetDel, { recursive: true });
+      assert.throws(
+        () =>
+          applySessionArchivesToDir(targetDel, baseEntries, [archTop, archDel], {
+            conflictStrategy: 'text-merge-3way',
+          }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+      assert.equal(readFileSync(join(targetDel, 'document.md'), 'utf8'), baseDoc);
+    } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });

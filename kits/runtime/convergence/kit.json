@@ -1,0 +1,110 @@
+{
+  "id": "convergence",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "convergence@1"
+  ],
+  "requires": [
+    "tasks@1"
+  ],
+  "optional": [
+    "artifacts@1",
+    "secrets@1",
+    "notifier@1",
+    "working-state@1"
+  ],
+  "owns": [
+    "convergence_ledger"
+  ],
+  "collections": [
+    {
+      "name": "convergence_ledgers",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "scopeId"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "harness.step",
+      "kind": "guard",
+      "stage": "stagnation-check",
+      "phase": "plan",
+      "optional": true
+    },
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "convergence-feedback",
+      "phase": "plan",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "convergence.stalled"
+    ],
+    "listens": [
+      "task.changed",
+      "action.completed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxSameSawRepeats": {
+        "description": "Number of identical SAW fingerprints in a scope that triggers stagnation halt.",
+        "type": "integer",
+        "minimum": 2,
+        "maximum": 20,
+        "default": 2
+      },
+      "maxDeadEnds": {
+        "description": "Maximum dead-end attempts retained per scope ledger.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 50,
+        "default": 12
+      },
+      "maxSawChars": {
+        "description": "Maximum characters retained per redacted SAW summary.",
+        "type": "integer",
+        "minimum": 64,
+        "maximum": 4000,
+        "default": 1000
+      },
+      "autoTrackTaskFailures": {
+        "description": "When true, terminal task failures automatically record a convergence attempt for the task scope.",
+        "type": "boolean",
+        "default": false
+      },
+      "autoTrackToolFailures": {
+        "description": "When true, failed action.completed events automatically record a convergence attempt.",
+        "type": "boolean",
+        "default": false
+      }
+    }
+  }
+}

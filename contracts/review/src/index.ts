@@ -1,0 +1,265 @@
+import assert from 'node:assert/strict';
+import {
+  compareText,
+  sha256Hex,
+  stableJson,
+  type EventContract,
+  type JsonSchema,
+  type PortContract,
+  type RuntimeContext,
+} from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const REVIEW_PORT = 'review@1' as const;
+
+export const REVIEW_CONTRACT: PortContract = {
+  port: REVIEW_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+export const EVENT_REVIEW_COMPLETED = 'review.completed' as const;
+export const EVENT_REVIEW_DISAGREED = 'review.disagreed' as const;
+export const REVIEW_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+export const REVIEW_SIGNAL_KIND = 'review' as const;
+export const REVIEW_REQUEST_TOOL = 'review.request' as const;
+
+export const CODE_INDEPENDENT_REVIEW_REQUIRED = 'INDEPENDENT_REVIEW_REQUIRED' as const;
+export const CODE_INDEPENDENT_REVIEW_REJECTED = 'INDEPENDENT_REVIEW_REJECTED' as const;
+export const CODE_INDEPENDENT_REVIEW_DISAGREED = 'INDEPENDENT_REVIEW_DISAGREED' as const;
+export const CODE_REVIEW_NOT_FOUND = 'REVIEW_NOT_FOUND' as const;
+export const CODE_REVIEW_ALREADY_SETTLED = 'REVIEW_ALREADY_SETTLED' as const;
+
+export type ReviewSubjectKind = 'task' | 'action' | 'artifact';
+export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'disagreed';
+export type ReviewVerdictValue = 'approve' | 'reject' | 'escalate';
+export type ReviewFindingSeverity = 'low' | 'medium' | 'high' | 'critical';
+
+export interface ReviewFinding {
+  readonly severity: ReviewFindingSeverity;
+  readonly summary: string;
+  readonly ref?: string;
+}
+
+export interface ReviewVerdictOutput {
+  readonly verdict: ReviewVerdictValue;
+  readonly findings: readonly ReviewFinding[];
+}
+
+export const REVIEW_VERDICT_OUTPUT_SCHEMA: JsonSchema = {
+  type: 'object',
+  required: ['verdict', 'findings'],
+  additionalProperties: false,
+  properties: {
+    verdict: { type: 'string', enum: ['approve', 'reject', 'escalate'] },
+    findings: {
+      type: 'array',
+      maxItems: 32,
+      items: {
+        type: 'object',
+        required: ['severity', 'summary'],
+        additionalProperties: false,
+        properties: {
+          severity: { type: 'string', enum: ['low', 'medium', 'high', 'critical'] },
+          summary: { type: 'string', minLength: 1, maxLength: 500 },
+          ref: { type: 'string', maxLength: 200 },
+        },
+      },
+    },
+  },
+};
+
+export interface ReviewArtifactDigest {
+  readonly artifactId: string;
+  readonly sha256: string;
+}
+
+export function computeReviewBindingHash(input: {
+  readonly subjectKind: ReviewSubjectKind;
+  readonly subjectId: string;
+  readonly artifactDigests?: readonly ReviewArtifactDigest[];
+  readonly argsHash?: string;
+}): string {
+  const sortedDigests = [...(input.artifactDigests ?? [])]
+    .map((d) => ({ artifactId: d.artifactId, sha256: d.sha256 }))
+    .sort((a, b) => compareText(a.artifactId, b.artifactId) || compareText(a.sha256, b.sha256));
+  return sha256Hex(
+    stableJson({
+      subjectKind: input.subjectKind,
+      subjectId: input.subjectId.trim(),
+      artifactDigests: sortedDigests,
+      argsHash: input.argsHash ?? null,
+    })
+  );
+}
+
+export interface ReviewerVerdictRecord {
+  readonly reviewerIndex: number;
+  readonly taskId: string;
+  readonly verdict: ReviewVerdictValue;
+  readonly findings: readonly ReviewFinding[];
+  readonly recordedAt: string;
+}
+
+export interface ReviewRequestRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly subjectKind: ReviewSubjectKind;
+  readonly subjectId: string;
+  readonly bindingHash: string;
+  readonly artifactDigests: readonly ReviewArtifactDigest[];
+  readonly evidenceArtifactIds?: readonly string[];
+  readonly argsHash?: string;
+  readonly parentTaskId?: string;
+  readonly goalId?: string;
+  readonly instructions?: string;
+  readonly reviewerCount: number;
+  readonly reviewerTaskIds: readonly string[];
+  readonly reviewerVerdicts: readonly ReviewerVerdictRecord[];
+  readonly status: ReviewStatus;
+  readonly arbiterId?: string;
+  readonly disputeId?: string;
+  readonly resolvedBy?: string;
+  readonly resolutionNote?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly settledAt?: string;
+}
+
+export interface RequestReviewInput {
+  readonly subjectKind: ReviewSubjectKind;
+  readonly subjectId: string;
+  readonly artifactIds?: readonly string[];
+  readonly evidenceArtifactIds?: readonly string[];
+  readonly args?: Readonly<Record<string, unknown>>;
+  readonly argsHash?: string;
+  readonly parentTaskId?: string;
+  readonly goalId?: string;
+  readonly instructions?: string;
+  readonly reviewerCount?: number;
+  readonly arbiterId?: string;
+}
+
+export interface ResolveReviewDisagreementInput {
+  readonly decision: 'approved' | 'rejected';
+  readonly note?: string;
+}
+
+export interface ReviewCompletedPayload {
+  readonly reviewId: string;
+  readonly subjectKind: ReviewSubjectKind;
+  readonly subjectId: string;
+  readonly bindingHash: string;
+  readonly status: 'approved' | 'rejected';
+  readonly reviewerCount: number;
+  readonly resolvedByHuman: boolean;
+}
+
+export interface ReviewDisagreedPayload {
+  readonly reviewId: string;
+  readonly subjectKind: ReviewSubjectKind;
+  readonly subjectId: string;
+  readonly bindingHash: string;
+  readonly reviewerCount: number;
+  readonly disputeId?: string;
+}
+
+export interface ReviewPort {
+  requestReview(ctx: RuntimeContext, input: RequestReviewInput): Promise<ReviewRequestRecord>;
+  getReview(ctx: RuntimeContext, reviewId: string): Promise<ReviewRequestRecord | undefined>;
+  getLatestForBinding(ctx: RuntimeContext, bindingHash: string): Promise<ReviewRequestRecord | undefined>;
+  listReviews(
+    ctx: RuntimeContext,
+    filter?: { readonly status?: ReviewStatus; readonly subjectId?: string }
+  ): Promise<readonly ReviewRequestRecord[]>;
+  resolveDisagreement(
+    ctx: RuntimeContext,
+    reviewId: string,
+    input: ResolveReviewDisagreementInput
+  ): Promise<ReviewRequestRecord>;
+}
+
+export interface ReviewContractFixture {
+  review: ReviewPort;
+  ctx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  completeReviewerTask: (
+    taskId: string,
+    verdict: ReviewVerdictOutput
+  ) => Promise<void>;
+  drainEvents: (tenantId: string) => Promise<unknown>;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type ReviewContractFixtureBuilder = () => Promise<ReviewContractFixture> | ReviewContractFixture;
+
+export interface ReviewContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildReviewContractCases(
+  createFixture: ReviewContractFixtureBuilder
+): readonly ReviewContractCase[] {
+  const withFixture = async (body: (f: ReviewContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'approves unanimously, rejects unanimously, escalates only on disagreement, and isolates tenants',
+      run: () =>
+        withFixture(async ({ review, ctx, otherTenantCtx, completeReviewerTask, drainEvents }) => {
+          const req1 = await review.requestReview(ctx, {
+            subjectKind: 'action',
+            subjectId: 'release.ship',
+            args: { version: '1.0.0' },
+            reviewerCount: 2,
+          });
+          assert.equal(req1.status, 'pending');
+          assert.equal(req1.reviewerTaskIds.length, 2);
+          assert.equal(await review.getReview(otherTenantCtx, req1.id), undefined);
+          assert.deepEqual(await review.listReviews(otherTenantCtx), []);
+
+          await completeReviewerTask(req1.reviewerTaskIds[0]!, { verdict: 'approve', findings: [] });
+          await completeReviewerTask(req1.reviewerTaskIds[1]!, { verdict: 'approve', findings: [] });
+          await drainEvents(ctx.tenantId);
+
+          const approved = (await review.getReview(ctx, req1.id))!;
+          assert.equal(approved.status, 'approved');
+          assert.equal((await review.getLatestForBinding(ctx, req1.bindingHash))?.id, req1.id);
+
+          // Split verdict -> disagreed -> resolved by human
+          const req2 = await review.requestReview(ctx, {
+            subjectKind: 'action',
+            subjectId: 'release.ship',
+            args: { version: '2.0.0' },
+            reviewerCount: 2,
+          });
+          await completeReviewerTask(req2.reviewerTaskIds[0]!, { verdict: 'approve', findings: [] });
+          await completeReviewerTask(req2.reviewerTaskIds[1]!, {
+            verdict: 'reject',
+            findings: [{ severity: 'high', summary: 'Missing rollback check' }],
+          });
+          await drainEvents(ctx.tenantId);
+
+          const disagreed = (await review.getReview(ctx, req2.id))!;
+          assert.equal(disagreed.status, 'disagreed');
+
+          const resolved = await review.resolveDisagreement(ctx, req2.id, {
+            decision: 'approved',
+            note: 'Verified rollback manually',
+          });
+          assert.equal(resolved.status, 'approved');
+          assert.equal(resolved.resolutionNote, 'Verified rollback manually');
+        }),
+    },
+  ];
+}

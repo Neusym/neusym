@@ -9,6 +9,8 @@
     { "path": "../../../core/testkit" },
     { "path": "../../../contracts/artifacts" },
     { "path": "../../../contracts/budget" },
+    { "path": "../../../contracts/constraints" },
+    { "path": "../../../contracts/convergence" },
     { "path": "../../../contracts/executor" },
     { "path": "../../../contracts/goals" },
     { "path": "../../../contracts/planner" },

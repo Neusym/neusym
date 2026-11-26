@@ -39,13 +39,14 @@ export const RELEASE_STATES: readonly ReleaseState[] = [
   'revoked',
 ];
 
-export type ReleaseTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+export type ReleaseTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route' | 'constraint_set';
 
 export const RELEASE_TARGET_KINDS: readonly ReleaseTargetKind[] = [
   'agent_def',
   'skill',
   'rule_table',
   'model_route',
+  'constraint_set',
 ];
 
 export interface ReleaseTargetRef {
@@ -66,6 +67,7 @@ export interface ReleaseGateCriteria {
   readonly minScoredPassRate?: number;
   readonly minPassAllRate?: number;
   readonly maxRegressed?: number;
+  readonly minFixed?: number;
   readonly maxCostRatio?: number;
   readonly maxTokenRatio?: number;
   readonly maxDurationRatio?: number;
@@ -115,6 +117,7 @@ export function tightenGateCriteria(
     minScoredPassRate: higher(floor?.minScoredPassRate, adjust?.minScoredPassRate),
     minPassAllRate: higher(floor?.minPassAllRate, adjust?.minPassAllRate),
     maxRegressed: lower(floor?.maxRegressed, adjust?.maxRegressed),
+    minFixed: higher(floor?.minFixed, adjust?.minFixed),
     maxCostRatio: lower(floor?.maxCostRatio, adjust?.maxCostRatio),
     maxTokenRatio: lower(floor?.maxTokenRatio, adjust?.maxTokenRatio),
     maxDurationRatio: lower(floor?.maxDurationRatio, adjust?.maxDurationRatio),

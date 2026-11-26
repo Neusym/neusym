@@ -7,6 +7,7 @@ import {
   countableModelUsage,
   EVENT_BUDGET_EXCEEDED,
   EVENT_KILL_SWITCH_CHANGED,
+  HALT_BUDGET_DURATION_EXCEEDED,
   HALT_TOKENS_RESERVED,
   HALT_KILL_SWITCH_ACTIVE,
   type AttemptReservation,
@@ -38,7 +39,7 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
-import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { stableHash, StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const BUDGET_KIT: KitManifest = kitJson as KitManifest;
@@ -62,7 +63,34 @@ const KILL_SWITCH_DOC_ID = '__kill_switch__';
 /** How long a counted model call is remembered, so a repeat (or its event) is not counted twice. */
 const USAGE_DEDUPE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 /** Ledger updates are optimistic: a concurrent writer causes a re-read and retry, this many times. */
-const MAX_LEDGER_WRITE_ATTEMPTS = 5;
+const MAX_LEDGER_WRITE_ATTEMPTS = 24;
+
+async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(Math.max(0, attempt - 1), 6)));
+  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
+
+function hasAnyLimit(limits: BudgetLimits): boolean {
+  return (
+    limits.maxSteps !== undefined ||
+    limits.maxActions !== undefined ||
+    limits.maxTokens !== undefined ||
+    limits.maxCostUsd !== undefined ||
+    limits.maxDurationMs !== undefined
+  );
+}
+
+function isDurationExceeded(l: BudgetLedger, nowMs: number): boolean {
+  return (
+    l.limits.maxDurationMs !== undefined &&
+    l.firstActivityAtMs !== undefined &&
+    nowMs - l.firstActivityAtMs >= l.limits.maxDurationMs
+  );
+}
 
 interface KillSwitchDoc {
   scopeId: string;
@@ -83,6 +111,7 @@ export const budgetKit: KitDefinition = {
     const attemptReservationTtlMs = ((config.attemptReservationTtlSeconds as number | undefined) ?? 900) * 1000;
     const maxTokensPerCall = (config.maxTokensPerCall as number) ?? 0;
     const defaultLimits = config.defaultLimits as BudgetLimits | undefined;
+    const trackUnbudgetedScopes = (config.trackUnbudgetedScopes as boolean | undefined) ?? true;
 
     /**
      * A scope's ledger. review #13: with `defaultLimits` configured, a scope nobody set a budget
@@ -108,6 +137,9 @@ export const budgetKit: KitDefinition = {
         if (value === undefined) continue;
         if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
           throw new Error(`Budget limit "${name}" must be a finite non-negative number, got ${value}.`);
+        }
+        if (name === 'maxDurationMs' && value <= 0) {
+          throw new Error(`Budget limit "maxDurationMs" must be a positive finite number, got ${value}.`);
         }
       }
     };
@@ -255,6 +287,7 @@ export const budgetKit: KitDefinition = {
         } catch (err) {
           const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
           if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+          await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
         }
       }
     };
@@ -289,6 +322,7 @@ export const budgetKit: KitDefinition = {
         } catch (err) {
           const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
           if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+          await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
         }
       }
     };
@@ -310,14 +344,43 @@ export const budgetKit: KitDefinition = {
       // contract review #2: only finite non-negative usage counts, so no figure lowers the ledger.
       const counted = countableModelUsage(usage);
       for (let attempt = 1; ; attempt++) {
-        const doc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+        const existingDoc = await store.get<BudgetLedger>('budget_ledgers', scopeId);
+        const doc =
+          existingDoc ??
+          (defaultLimits
+            ? {
+                data: {
+                  scopeId,
+                  limits: { ...defaultLimits },
+                  usedSteps: 0,
+                  usedActions: 0,
+                  usedTokens: 0,
+                  usedCostUsd: 0,
+                },
+                version: 0,
+              }
+            : trackUnbudgetedScopes
+              ? {
+                  data: {
+                    scopeId,
+                    limits: {},
+                    usedSteps: 0,
+                    usedActions: 0,
+                    usedTokens: 0,
+                    usedCostUsd: 0,
+                  },
+                  version: 0,
+                }
+              : undefined);
         if (!doc) return undefined;
-        const swept = sweepAttempts(doc.data, ctx.nowMs());
+        const nowMs = ctx.nowMs();
+        const swept = sweepAttempts(doc.data, nowMs);
         let next: BudgetLedger = withReservations(
           {
             ...swept,
             usedTokens: swept.usedTokens + counted.inputTokens + counted.outputTokens,
             usedCostUsd: swept.usedCostUsd + counted.costUsd,
+            firstActivityAtMs: swept.firstActivityAtMs ?? nowMs,
           },
           withoutReservation(swept.reservations, settleRunId)
         );
@@ -366,6 +429,7 @@ export const budgetKit: KitDefinition = {
         } catch (err) {
           const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
           if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+          await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
         }
       }
     };
@@ -407,6 +471,7 @@ export const budgetKit: KitDefinition = {
           } catch (err) {
             const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
             if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
       },
@@ -447,6 +512,7 @@ export const budgetKit: KitDefinition = {
           } catch (err) {
             const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
             if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
       },
@@ -543,6 +609,13 @@ export const budgetKit: KitDefinition = {
           if (swept.attemptReservations && Object.hasOwn(swept.attemptReservations, input.attemptId)) {
             return { ok: true, ledger: swept };
           }
+          if (isDurationExceeded(swept, nowMs)) {
+            return {
+              ok: false,
+              code: HALT_BUDGET_DURATION_EXCEEDED,
+              reason: `Scope "${input.scopeId}" exceeded maxDurationMs (${swept.limits.maxDurationMs}ms).`,
+            };
+          }
           if (swept.limits.maxCostUsd !== undefined && (input.maxCostUsd === undefined || input.maxCostUsd <= 0)) {
             return {
               ok: false,
@@ -601,10 +674,13 @@ export const budgetKit: KitDefinition = {
             reservedAtMs: nowMs,
             expiresAtMs: nowMs + reqTtlMs,
           };
-          const updated = withAttemptReservations(swept, {
-            ...(swept.attemptReservations ?? {}),
-            [input.attemptId]: reservation,
-          });
+          const updated = withAttemptReservations(
+            { ...swept, firstActivityAtMs: swept.firstActivityAtMs ?? nowMs },
+            {
+              ...(swept.attemptReservations ?? {}),
+              [input.attemptId]: reservation,
+            }
+          );
           try {
             await store.commit({
               writes: [
@@ -621,6 +697,7 @@ export const budgetKit: KitDefinition = {
           } catch (err) {
             const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
             if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
       },
@@ -658,6 +735,7 @@ export const budgetKit: KitDefinition = {
           } catch (err) {
             const conflict = err instanceof StoreError && err.code === 'CAS_CONFLICT';
             if (!conflict || attempt >= MAX_LEDGER_WRITE_ATTEMPTS) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
       },
@@ -688,6 +766,7 @@ export const budgetKit: KitDefinition = {
           const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'abstain' };
           const l = ledgerDoc.data;
+          if (!hasAnyLimit(l.limits)) return { decision: 'abstain' };
 
           if (l.limits.maxSteps !== undefined && l.usedSteps >= l.limits.maxSteps) {
             return {
@@ -708,6 +787,13 @@ export const budgetKit: KitDefinition = {
               decision: 'deny',
               code: 'BUDGET_COST_EXCEEDED',
               reason: `Scope "${scopeId}" reached maxCostUsd (${l.limits.maxCostUsd}).`,
+            };
+          }
+          if (isDurationExceeded(l, ctx.nowMs())) {
+            return {
+              decision: 'deny',
+              code: HALT_BUDGET_DURATION_EXCEEDED,
+              reason: `Scope "${scopeId}" reached maxDurationMs (${l.limits.maxDurationMs}).`,
             };
           }
 
@@ -784,7 +870,10 @@ export const budgetKit: KitDefinition = {
             }
           }
 
-          const updated: BudgetLedger = withReservations({ ...swept, usedSteps: swept.usedSteps + 1 }, reservations);
+          const updated: BudgetLedger = withReservations(
+            { ...swept, usedSteps: swept.usedSteps + 1, firstActivityAtMs: swept.firstActivityAtMs ?? nowMs },
+            reservations
+          );
           const stepsHitLimit = l.limits.maxSteps !== undefined && l.usedSteps < l.limits.maxSteps && updated.usedSteps >= l.limits.maxSteps;
           return {
             decision: 'abstain',
@@ -834,6 +923,7 @@ export const budgetKit: KitDefinition = {
           const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'abstain' };
           const l = ledgerDoc.data;
+          if (!hasAnyLimit(l.limits)) return { decision: 'abstain' };
 
           if (l.limits.maxActions !== undefined && l.usedActions >= l.limits.maxActions) {
             return {
@@ -842,12 +932,24 @@ export const budgetKit: KitDefinition = {
               reason: `Scope "${scopeId}" reached maxActions (${l.limits.maxActions}).`,
             };
           }
+          if (isDurationExceeded(l, ctx.nowMs())) {
+            return {
+              decision: 'deny',
+              code: HALT_BUDGET_DURATION_EXCEEDED,
+              reason: `Scope "${scopeId}" reached maxDurationMs (${l.limits.maxDurationMs}).`,
+            };
+          }
 
           if ((ctx.mode ?? 'live') !== 'live') {
             return { decision: 'abstain' };
           }
 
-          const updated: BudgetLedger = { ...l, usedActions: l.usedActions + 1 };
+          const nowMs = ctx.nowMs();
+          const updated: BudgetLedger = {
+            ...l,
+            usedActions: l.usedActions + 1,
+            firstActivityAtMs: l.firstActivityAtMs ?? nowMs,
+          };
           const actionsHitLimit =
             l.limits.maxActions !== undefined && l.usedActions < l.limits.maxActions && updated.usedActions >= l.limits.maxActions;
           return {
@@ -895,6 +997,13 @@ export const budgetKit: KitDefinition = {
           const ledgerDoc = await ledgerFor(store, scopeId);
           if (!ledgerDoc) return { decision: 'allow' };
           const l = ledgerDoc.data;
+          if (isDurationExceeded(l, ctx.nowMs())) {
+            return {
+              decision: 'deny',
+              code: HALT_BUDGET_DURATION_EXCEEDED,
+              reason: `Parent scope "${scopeId}" wall-clock duration budget exhausted; sub-task admission blocked.`,
+            };
+          }
           if (
             (l.limits.maxSteps !== undefined && l.usedSteps >= l.limits.maxSteps) ||
             (l.limits.maxActions !== undefined && l.usedActions >= l.limits.maxActions) ||

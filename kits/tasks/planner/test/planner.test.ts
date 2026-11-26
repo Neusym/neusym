@@ -936,9 +936,10 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       await h.kernel.drainEvents('t1');
       assert.equal((await planner.getPlan(ctx, okPlan.id))?.status, 'completed');
 
-      // Revising the refused step away resumes nothing by itself (the plan stays paused), and the
-      // revised step starts once a person resumes it.
+      // Revising the refused step away resumes nothing by itself (the plan stays paused), and with
+      // preserveFrozen: false the full step list resets and starts once a person resumes it.
       await planner.revisePlan(ctx, legacy.id, {
+        preserveFrozen: false,
         steps: [
           { id: 'draft', title: 'Draft', prompt: 'Write it' },
           { id: 'publish', title: 'Publish', prompt: 'Hand it to a person to publish', dependsOn: ['draft'] },
@@ -1199,6 +1200,44 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       const createdPlanId = (toolRes.data as { planId: string }).planId;
       const fetched = (await planner.getPlan(ctx, createdPlanId))!;
       assert.equal(fetched.continueOnStepFailure, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('composes cleanly in a pure control-plane workspace without any harness.step executor kit (no Z3 error)', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [plannerKit, goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      engineDefinitions: engines(),
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfigs: {
+        planner: { maxParallelSteps: 4, maxSubtasksPerGoal: 20 },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'control-plane' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+
+      const goal = await goals.createGoal(ctx, {
+        title: 'Pure control plane dispatch',
+        kind: 'finite',
+        requireEvidence: false,
+      });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 's1', title: 'Step 1', prompt: 'Dispatch work 1', dependsOn: [] },
+          { id: 's2', title: 'Step 2', prompt: 'Dispatch work 2', dependsOn: [] },
+        ],
+      });
+      assert.equal(plan.status, 'active');
+      assert.equal(plan.activeTaskIds?.length, 2);
+      const task1 = await tasks.getTask(ctx, plan.activeTaskIds![0]!);
+      assert.equal(task1?.status, 'queued');
     } finally {
       await h.stop();
     }

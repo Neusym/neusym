@@ -909,4 +909,60 @@ describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
       await withDefault.stop();
     }
   });
+
+  it('tracks unbudgeted scope tokens and cost across 10 concurrent usage writes by default without imposing caps', async () => {
+    const h = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { maxTokensPerCall: 500 },
+    });
+    try {
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const base = h.kernel.createContext({ tenantId: 't1', actorId: 'worker' });
+
+      // 10 parallel usage writes on a goal with no explicit budget must all succeed and sum cleanly.
+      const results = await Promise.all(
+        Array.from({ length: 10 }, (_, i) => {
+          const runCtx = { ...base, runId: `run-${i}`, taskId: `task-${i}` };
+          return budget.recordModelUsage(
+            runCtx,
+            'goal-unbudgeted',
+            { inputTokens: 100 + i, outputTokens: 50, costUsd: 0.01 },
+            `usage-par-${i}`
+          );
+        })
+      );
+      assert.equal(results.every((r) => r !== undefined), true);
+      const ledger = await budget.getScopeBudget(base, 'goal-unbudgeted');
+      assert.ok(ledger, 'metering ledger should be created automatically');
+      assert.deepEqual(ledger.limits, {});
+      // Sum of (100+i + 50) for i=0..9 = 150*10 + 45 = 1545
+      assert.equal(ledger.usedTokens, 1545);
+      assert.ok(Math.abs(ledger.usedCostUsd - 0.1) < 1e-9);
+
+      // Step guard must remain uncapped even with maxTokensPerCall configured on an unbudgeted metering scope.
+      const stepRes = await h.kernel.runGuards(
+        POINT_HARNESS_STEP,
+        { ...base, runId: 'run-after', taskId: 'task-after' },
+        { taskId: 'task-after', goalId: 'goal-unbudgeted', step: 0 }
+      );
+      assert.equal(stepRes.decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+
+    // Opting out with trackUnbudgetedScopes: false preserves the legacy silent drop behavior.
+    const disabled = await bootKitInIsolation(budgetKit, {
+      engineDefinitions: engines(),
+      kitConfig: { trackUnbudgetedScopes: false },
+    });
+    try {
+      const budget = disabled.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ctx = disabled.kernel.createContext({ tenantId: 't1', runId: 'r-off' });
+      const res = await budget.recordModelUsage(ctx, 'goal-untracked', { inputTokens: 100, outputTokens: 20, costUsd: 0.02 }, 'u-off');
+      assert.equal(res, undefined);
+      assert.equal(await budget.getScopeBudget(ctx, 'goal-untracked'), undefined);
+    } finally {
+      await disabled.stop();
+    }
+  });
 });

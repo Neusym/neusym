@@ -27,6 +27,25 @@ export const DIAGNOSTICS_EVENTS: readonly EventContract[] = contractJson.events 
 export type DefectSeverity = 'low' | 'medium' | 'high' | 'critical';
 export const DEFECT_SEVERITIES: readonly DefectSeverity[] = ['low', 'medium', 'high', 'critical'];
 
+export type DefectOwnerLayer =
+  | 'harness_tool'
+  | 'harness_memory'
+  | 'loop_check'
+  | 'graph_split'
+  | 'policy_rule'
+  | 'model_route'
+  | 'prompt';
+
+export const DEFECT_OWNER_LAYERS: readonly DefectOwnerLayer[] = [
+  'harness_tool',
+  'harness_memory',
+  'loop_check',
+  'graph_split',
+  'policy_rule',
+  'model_route',
+  'prompt',
+];
+
 export type RunDefectSource = 'validator' | 'verifier' | 'tool' | 'person';
 export const RUN_DEFECT_SOURCES: readonly RunDefectSource[] = ['validator', 'verifier', 'tool', 'person'];
 
@@ -34,6 +53,7 @@ export interface DefectDefinition {
   readonly id: string;
   readonly title: string;
   readonly severity: DefectSeverity;
+  readonly ownerLayer?: DefectOwnerLayer;
   readonly remediationTarget?: string;
   readonly description?: string;
   readonly createdAt: string;
@@ -269,7 +289,15 @@ export interface RunFilter {
   limit?: number;
 }
 
-export type ReportGrouping = 'category' | 'haltCode' | 'tool' | 'refusal' | 'manifest' | 'model' | 'defect';
+export type ReportGrouping =
+  | 'category'
+  | 'haltCode'
+  | 'tool'
+  | 'refusal'
+  | 'manifest'
+  | 'model'
+  | 'defect'
+  | 'capability_gap';
 
 export const REPORT_GROUPINGS: readonly ReportGrouping[] = [
   'category',
@@ -279,6 +307,7 @@ export const REPORT_GROUPINGS: readonly ReportGrouping[] = [
   'manifest',
   'model',
   'defect',
+  'capability_gap',
 ];
 
 /**

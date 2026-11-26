@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import type { ActionEffectKind, EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import contractJson from '../contract.json' with { type: 'json' };
+
+export const REVERSIBILITY_PORT = 'reversibility@1' as const;
+
+export const REVERSIBILITY_CONTRACT: PortContract = {
+  port: REVERSIBILITY_PORT,
+  kind: 'kit',
+  capabilities: contractJson.capabilities,
+  description: contractJson.description,
+};
+
+export const EVENT_REVERSIBILITY_EVALUATED = 'reversibility.evaluated' as const;
+export const REVERSIBILITY_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+export const UNDO_TIERS = ['one_click', 'cleanup', 'no_undo'] as const;
+export type UndoTier = (typeof UNDO_TIERS)[number];
+
+const TIER_RANK: Readonly<Record<UndoTier, number>> = {
+  one_click: 0,
+  cleanup: 1,
+  no_undo: 2,
+};
+
+export function isUndoTier(value: unknown): value is UndoTier {
+  return typeof value === 'string' && Object.hasOwn(TIER_RANK, value);
+}
+
+export function compareUndoTier(a: UndoTier, b: UndoTier): number {
+  return TIER_RANK[a] - TIER_RANK[b];
+}
+
+export function maxUndoTier(a: UndoTier, b: UndoTier): UndoTier {
+  return TIER_RANK[a] >= TIER_RANK[b] ? a : b;
+}
+
+export const CODE_UNDO_TIER_NO_UNDO = 'UNDO_TIER_NO_UNDO' as const;
+export const CODE_UNDO_TIER_REVIEW_REQUIRED = 'UNDO_TIER_REVIEW_REQUIRED' as const;
+export const CODE_UNDO_TIER_EVIDENCE_REQUIRED = 'UNDO_TIER_EVIDENCE_REQUIRED' as const;
+export const CODE_UNDO_TIER_TRACE_REQUIRED = 'UNDO_TIER_TRACE_REQUIRED' as const;
+
+export interface ReversibilityRule {
+  readonly id: string;
+  readonly tier: UndoTier;
+  readonly toolNames?: readonly string[];
+  readonly effects?: readonly ActionEffectKind[];
+  readonly argEquals?: Readonly<Record<string, string | number | boolean>>;
+  readonly argNumericMin?: Readonly<Record<string, number>>;
+  readonly mutatedPathPrefixes?: readonly string[];
+  readonly reason?: string;
+}
+
+export interface ReversibilityPolicyRecord {
+  readonly id: string;
+  readonly name: string;
+  readonly tenantId: string;
+  readonly active: boolean;
+  readonly defaultTierByEffect?: Readonly<Partial<Record<ActionEffectKind, UndoTier>>>;
+  readonly rules: readonly ReversibilityRule[];
+  readonly labelTierMap?: Readonly<Record<string, UndoTier>>;
+  /** Tier assigned when a model supplies a changeLabel not present in `labelTierMap` (default `'cleanup'` when `labelTierMap` is set). */
+  readonly unknownLabelTier?: UndoTier;
+  /** Tiers requiring at least one trusted JSON evidence artifact with `passed === true`. */
+  readonly requireTrustedEvidenceTiers?: readonly UndoTier[];
+  /** Tool names required in `run.checkpoint.observations` (`status === 'ok'`) for `cleanup` tier. */
+  readonly requiredTraceToolsForCleanup?: readonly string[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface UpsertReversibilityPolicyInput {
+  readonly name: string;
+  readonly active?: boolean;
+  readonly defaultTierByEffect?: Readonly<Partial<Record<ActionEffectKind, UndoTier>>>;
+  readonly rules: readonly ReversibilityRule[];
+  readonly labelTierMap?: Readonly<Record<string, UndoTier>>;
+  readonly unknownLabelTier?: UndoTier;
+  readonly requireTrustedEvidenceTiers?: readonly UndoTier[];
+  readonly requiredTraceToolsForCleanup?: readonly string[];
+}
+
+export interface EvaluateReversibilityInput {
+  readonly toolName: string;
+  readonly effect: ActionEffectKind;
+  readonly args?: Readonly<Record<string, unknown>>;
+  readonly mutatedPaths?: readonly string[];
+  readonly changeLabels?: readonly string[];
+}
+
+export interface ReversibilityEvaluation {
+  readonly baseTier: UndoTier;
+  readonly labelTier?: UndoTier;
+  readonly effectiveTier: UndoTier;
+  readonly matchedRuleIds: readonly string[];
+  readonly labels: readonly string[];
+  readonly policyNames: readonly string[];
+}
+
+export interface ReversibilityEvaluatedPayload {
+  readonly toolName: string;
+  readonly effect: ActionEffectKind;
+  readonly baseTier: UndoTier;
+  readonly effectiveTier: UndoTier;
+  readonly matchedRuleIds: readonly string[];
+  readonly policyNames: readonly string[];
+}
+
+export interface ReversibilityPort {
+  upsertPolicy(ctx: RuntimeContext, input: UpsertReversibilityPolicyInput): Promise<ReversibilityPolicyRecord>;
+  getPolicy(ctx: RuntimeContext, name: string): Promise<ReversibilityPolicyRecord | undefined>;
+  listPolicies(ctx: RuntimeContext, filter?: { readonly activeOnly?: boolean }): Promise<readonly ReversibilityPolicyRecord[]>;
+  setPolicyActive(ctx: RuntimeContext, name: string, active: boolean): Promise<ReversibilityPolicyRecord>;
+  evaluateAction(ctx: RuntimeContext, input: EvaluateReversibilityInput): Promise<ReversibilityEvaluation>;
+}
+
+export interface ReversibilityContractFixture {
+  reversibility: ReversibilityPort;
+  ctx: RuntimeContext;
+  otherTenantCtx: RuntimeContext;
+  cleanup?: () => Promise<void> | void;
+}
+
+export type ReversibilityContractFixtureBuilder = () =>
+  | Promise<ReversibilityContractFixture>
+  | ReversibilityContractFixture;
+
+export interface ReversibilityContractCase {
+  name: string;
+  run(): Promise<void>;
+}
+
+export function buildReversibilityContractCases(
+  createFixture: ReversibilityContractFixtureBuilder
+): readonly ReversibilityContractCase[] {
+  const withFixture = async (body: (f: ReversibilityContractFixture) => Promise<void>): Promise<void> => {
+    const fixture = await createFixture();
+    try {
+      await body(fixture);
+    } finally {
+      await fixture.cleanup?.();
+    }
+  };
+
+  return [
+    {
+      name: 'classifies deterministically, escalates monotonically on labels (never downgrades), and isolates tenants',
+      run: () =>
+        withFixture(async ({ reversibility, ctx, otherTenantCtx }) => {
+          await reversibility.upsertPolicy(ctx, {
+            name: 'default-ladder',
+            active: true,
+            rules: [
+              { id: 'migration-no-undo', tier: 'no_undo', mutatedPathPrefixes: ['db/migrations/'] },
+              { id: 'high-value', tier: 'no_undo', toolNames: ['billing.transfer'], argNumericMin: { amount: 1000 } },
+              { id: 'api-cleanup', tier: 'cleanup', mutatedPathPrefixes: ['src/api/'] },
+            ],
+            labelTierMap: {
+              cosmetic: 'one_click',
+              schema_change: 'no_undo',
+            },
+            unknownLabelTier: 'cleanup',
+          });
+
+          // Tenant isolation
+          assert.equal(await reversibility.getPolicy(otherTenantCtx, 'default-ladder'), undefined);
+          assert.deepEqual(await reversibility.listPolicies(otherTenantCtx), []);
+
+          // Base tier = no_undo from mutatedPathPrefixes; model label "cosmetic" (one_click) MUST NOT downgrade!
+          const noDowngrade = await reversibility.evaluateAction(ctx, {
+            toolName: 'deploy.apply',
+            effect: 'execute',
+            mutatedPaths: ['db/migrations/001.sql'],
+            changeLabels: ['cosmetic'],
+          });
+          assert.equal(noDowngrade.baseTier, 'no_undo');
+          assert.equal(noDowngrade.labelTier, 'one_click');
+          assert.equal(noDowngrade.effectiveTier, 'no_undo');
+          assert.deepEqual(noDowngrade.matchedRuleIds, ['migration-no-undo']);
+
+          // Model label CAN escalate from one_click to no_undo
+          const escalated = await reversibility.evaluateAction(ctx, {
+            toolName: 'deploy.apply',
+            effect: 'execute',
+            mutatedPaths: ['docs/readme.md'],
+            changeLabels: ['schema_change'],
+          });
+          assert.equal(escalated.baseTier, 'one_click');
+          assert.equal(escalated.effectiveTier, 'no_undo');
+
+          // Unknown label escalates to unknownLabelTier ('cleanup')
+          const unknownLabel = await reversibility.evaluateAction(ctx, {
+            toolName: 'deploy.apply',
+            effect: 'execute',
+            mutatedPaths: ['docs/readme.md'],
+            changeLabels: ['novel_risk'],
+          });
+          assert.equal(unknownLabel.effectiveTier, 'cleanup');
+
+          // Numeric min rule
+          const bigTransfer = await reversibility.evaluateAction(ctx, {
+            toolName: 'billing.transfer',
+            effect: 'execute',
+            args: { amount: 2500 },
+          });
+          assert.equal(bigTransfer.effectiveTier, 'no_undo');
+        }),
+    },
+  ];
+}

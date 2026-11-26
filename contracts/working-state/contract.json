@@ -1,0 +1,10 @@
+{
+  "port": "working-state@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "capabilities": [
+    "monotonic-ledger"
+  ],
+  "description": "Structured external working-state ledger (known, tried, next, never) that survives crashes and context compaction."
+}

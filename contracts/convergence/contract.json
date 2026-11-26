@@ -1,0 +1,16 @@
+{
+  "port": "convergence@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "capabilities": [
+    "stagnation-detection"
+  ],
+  "description": "Stage-aware convergence ledger, structured EXPECTED/SAW/FENCE/DEAD ENDS feedback, and identical-SAW stagnation exit.",
+  "events": [
+    {
+      "type": "convergence.stalled",
+      "description": "Emitted when a scope repeats an identical SAW fingerprint at or above maxSameSawRepeats. Payload carries ids, hashes, and counts only."
+    }
+  ]
+}

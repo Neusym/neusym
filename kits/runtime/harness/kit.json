@@ -127,6 +127,18 @@
         "type": "integer",
         "minimum": 1,
         "default": 2
+      },
+      "watchdogIntervalMs": {
+        "description": "How often (ms) an in-flight model call polls the kill switch, shared budget scope, and run claim epoch to abort mid-flight via AbortSignal (0 disables polling).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 5000
+      },
+      "maxCompletionRetries": {
+        "description": "How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail).",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     }
   }

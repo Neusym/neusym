@@ -16,7 +16,9 @@
   "optional": [
     "tools@1",
     "artifacts@1",
-    "secrets@1"
+    "secrets@1",
+    "convergence@1",
+    "constraints@1"
   ],
   "owns": [
     "plan"
@@ -53,7 +55,8 @@
       "point": "harness.step",
       "kind": "guard",
       "stage": "plan-progress",
-      "phase": "plan"
+      "phase": "plan",
+      "optional": true
     }
   ],
   "events": {

@@ -10,7 +10,8 @@
   ],
   "optional": [
     "artifacts@1",
-    "operations@1"
+    "operations@1",
+    "constraints@1"
   ],
   "owns": [],
   "collections": [],
@@ -37,6 +38,11 @@
       "requireEvidenceArtifacts": {
         "type": "boolean",
         "default": true
+      },
+      "requireTrustedEvidence": {
+        "description": "When true, only platform-vouched artifacts (trusted === true) satisfy requireEvidenceArtifacts, minEvidenceCount, and requiredEvidenceKinds for kind 'evidence'.",
+        "type": "boolean",
+        "default": false
       }
     }
   }

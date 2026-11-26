@@ -59,6 +59,7 @@ export {
   scanTree,
   snapshotTree,
   type ApplySessionArchiveOptions,
+  type ApplySessionArchivesOptions,
   type ScanTreeOptions,
   type SnapshotTreeOptions,
 } from './session-tree.js';
@@ -89,10 +90,17 @@ const DEFAULT_MEMORY = '256m';
 const DEFAULT_CPUS = 1;
 const DEFAULT_PIDS_LIMIT = 128;
 const DEFAULT_TMPFS_SIZE = '64m';
+/** Non-root fallback UID:GID used when `user: "auto"` runs on a rootful daemon from a UID 0 host process. */
+export const DEFAULT_NON_ROOT_USER = '65534:65534';
 /** How long a timed-out run waits for `docker rm -f` before it returns anyway. */
 const CONTAINER_REMOVAL_WAIT_MS = 30_000;
 const SIZE_SPEC_RE = /^[1-9][0-9]*[bBkKmMgG]?$/;
 let containerSeq = 0;
+
+export function isRootUserSpec(user: string): boolean {
+  const trimmed = user.trim();
+  return trimmed === '0' || trimmed === 'root' || trimmed.startsWith('0:') || trimmed.startsWith('root:');
+}
 
 /**
  * A container name no other runner on the daemon picks. Workers in separate containers sharing one
@@ -152,6 +160,8 @@ export interface DockerRunnerOptions {
   /** Optional host-side cleanup hook invoked after a session is closed or reaped. */
   onSessionClosed?: RelaySocketCleanupFn;
   clock?: Clock;
+  /** Test seam overriding the detected host `uid:gid` string used by `user: "auto"` / `"host"`. */
+  hostUser?: string;
   /**
    * Who the command runs as (review #40):
    * - "auto" (default): the host's uid:gid on a rootful daemon, so files the command writes into the
@@ -813,9 +823,11 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
   const execFn = options.execFn ?? defaultDockerExec;
   const userOption = options.user ?? 'auto';
   const hostUser =
-    typeof process.getuid === 'function' && typeof process.getgid === 'function'
-      ? `${process.getuid()}:${process.getgid()}`
-      : undefined;
+    options.hostUser !== undefined
+      ? options.hostUser
+      : typeof process.getuid === 'function' && typeof process.getgid === 'function'
+        ? `${process.getuid()}:${process.getgid()}`
+        : undefined;
   const detectRootless = options.detectRootless ?? (options.execFn !== undefined ? async () => false : probeDockerRootless);
   let rootless: Promise<boolean> | undefined;
   /** The `--user` value for a run, or `undefined` for the image's user. */
@@ -825,7 +837,8 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
     if (userOption !== 'auto') return userOption;
     if (hostUser === undefined) return undefined;
     rootless ??= detectRootless().catch(() => false);
-    return (await rootless) ? undefined : hostUser;
+    if (await rootless) return undefined;
+    return isRootUserSpec(hostUser) ? DEFAULT_NON_ROOT_USER : hostUser;
   };
 
   const sessionClock: Clock = options.clock ?? {
@@ -974,6 +987,12 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           }
           seenTargets.add(containerTarget);
           const readOnly = m.readOnly !== false;
+          if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
+            throw new Error(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
+          }
+          if (m.strategy === 'link' && !readOnly) {
+            throw new Error('Sandbox mount strategy "link" requires readOnly: true.');
+          }
           if (!readOnly && !allowWritableMounts) {
             throw new Error('Writable sandbox mounts require allowWritableMounts: true.');
           }

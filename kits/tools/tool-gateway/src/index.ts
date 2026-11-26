@@ -308,7 +308,11 @@ export const toolGatewayKit: KitDefinition = {
       args: Record<string, unknown>,
       callId?: string
     ): Promise<{ state: unknown; hash: string } | undefined> => {
-      if (!registered.readTargetState || registered.descriptor.effect !== 'commit' || (ctx.mode ?? 'live') !== 'live') {
+      if (
+        !registered.readTargetState ||
+        (registered.descriptor.effect !== 'commit' && registered.descriptor.effect !== 'execute') ||
+        (ctx.mode ?? 'live') !== 'live'
+      ) {
         return undefined;
       }
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
@@ -339,10 +343,11 @@ export const toolGatewayKit: KitDefinition = {
       targetStateHash?: string
     ): Promise<ToolInvocationResult> => {
       const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
-      if (!approvals || tool.effect !== 'commit' || (ctx.mode ?? 'live') !== 'live') return refused;
+      if (!approvals || tool.effect === 'read' || (ctx.mode ?? 'live') !== 'live') return refused;
       try {
         const approval = await approvals.ensureApproval(ctx, {
           toolName: tool.name,
+          effect: tool.effect,
           args: request.args,
           ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
           ...(request.goalId !== undefined ? { goalId: request.goalId } : {}),
@@ -408,7 +413,11 @@ export const toolGatewayKit: KitDefinition = {
         // so level ceilings, kill switches, taint guards, revoked grants, budgets, and policy denials
         // block the call BEFORE any credential is leased or live external target read occurs.
         let targetStateHash: string | undefined;
-        if (registered.readTargetState && tool.effect === 'commit' && (ctx.mode ?? 'live') === 'live') {
+        if (
+          registered.readTargetState &&
+          (tool.effect === 'commit' || tool.effect === 'execute') &&
+          (ctx.mode ?? 'live') === 'live'
+        ) {
           const precheck = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, baseProposal, {
             dryRun: true,
             recordDeny: true,

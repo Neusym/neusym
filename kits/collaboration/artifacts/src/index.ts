@@ -26,7 +26,16 @@ export const ARTIFACTS_KIT: KitManifest = kitJson as KitManifest;
 const ARTIFACTS_COLLECTION = 'artifacts' as const;
 const ARTIFACT_HEADS_COLLECTION = 'artifact_heads' as const;
 const VALID_KINDS: ReadonlySet<ArtifactKind> = new Set(['draft', 'evidence', 'report', 'data']);
-const MAX_CAS_RETRIES = 6;
+const MAX_CAS_RETRIES = 24;
+
+async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
+  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
 
 interface ArtifactHead {
   readonly key: string;
@@ -170,7 +179,11 @@ export const artifactsKit: KitDefinition = {
             });
             return { artifact: record, deduplicated: false };
           } catch (err) {
-            if (isCasConflict(err)) continue;
+            if (isCasConflict(err) && attempt + 1 < MAX_CAS_RETRIES) {
+              await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${hId}`);
+              continue;
+            }
+            if (isCasConflict(err)) break;
             throw err;
           }
         }

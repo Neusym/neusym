@@ -1,4 +1,5 @@
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@nsym/contract-constraints';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
@@ -8,6 +9,11 @@ import {
 } from '@nsym/contract-grants';
 import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
 import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
+import {
+  REVERSIBILITY_PORT,
+  type ReversibilityPort,
+  type ReversibilityRule,
+} from '@nsym/contract-reversibility';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
@@ -26,6 +32,9 @@ export interface AppliedDomainSeeds {
   readonly versionedRuleTablesActivated: number;
   readonly versionedModelRoutesRegistered: number;
   readonly versionedModelRoutesActivated: number;
+  readonly versionedConstraintSetsRegistered: number;
+  readonly versionedConstraintSetsActivated: number;
+  readonly reversibilityPoliciesCreated: number;
   readonly budgetScopesCreated: number;
   readonly standingSealsIssued: number;
   readonly grantsIssued: number;
@@ -40,6 +49,8 @@ export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
     seeds.versionedSkills.length > 0 ||
     seeds.versionedRuleTables.length > 0 ||
     seeds.versionedModelRoutes.length > 0 ||
+    seeds.versionedConstraintSets.length > 0 ||
+    seeds.reversibilityPolicies.length > 0 ||
     seeds.budgetScopes.length > 0 ||
     seeds.standingSeals.length > 0 ||
     seeds.grants.length > 0 ||
@@ -78,6 +89,16 @@ export function assertSeedPortsAvailable(
   if (seeds.versionedModelRoutes.length > 0 && !hasPort(MODEL_ROUTER_PORT)) {
     throw new Error(
       `Declarative domain.seeds.versionedModelRoutes requires port "${MODEL_ROUTER_PORT}", which has no provider.`
+    );
+  }
+  if (seeds.versionedConstraintSets.length > 0 && !hasPort(CONSTRAINTS_PORT)) {
+    throw new Error(
+      `Declarative domain.seeds.versionedConstraintSets requires port "${CONSTRAINTS_PORT}", which has no provider.`
+    );
+  }
+  if (seeds.reversibilityPolicies.length > 0 && !hasPort(REVERSIBILITY_PORT)) {
+    throw new Error(
+      `Declarative domain.seeds.reversibilityPolicies requires port "${REVERSIBILITY_PORT}", which has no provider.`
     );
   }
   if (seeds.budgetScopes.length > 0 && !hasPort(BUDGET_PORT)) {
@@ -119,6 +140,9 @@ export async function applyDomainSeeds(
   let versionedRuleTablesActivated = 0;
   let versionedModelRoutesRegistered = 0;
   let versionedModelRoutesActivated = 0;
+  let versionedConstraintSetsRegistered = 0;
+  let versionedConstraintSetsActivated = 0;
+  let reversibilityPoliciesCreated = 0;
   let budgetScopesCreated = 0;
   let standingSealsIssued = 0;
   let grantsIssued = 0;
@@ -186,6 +210,7 @@ export async function applyDomainSeeds(
         id: seed.id,
         title: seed.title,
         severity: seed.severity,
+        ...(seed.ownerLayer !== undefined ? { ownerLayer: seed.ownerLayer } : {}),
         ...(seed.remediationTarget !== undefined ? { remediationTarget: seed.remediationTarget } : {}),
         ...(seed.description !== undefined ? { description: seed.description } : {}),
       });
@@ -336,6 +361,60 @@ export async function applyDomainSeeds(
     }
   }
 
+  if (seeds.versionedConstraintSets.length > 0) {
+    const constraints = kernel.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+    if (!constraints) {
+      throw new Error(`Declarative domain.seeds.versionedConstraintSets requires a "${CONSTRAINTS_PORT}" provider.`);
+    }
+    for (const seed of seeds.versionedConstraintSets) {
+      const existing = await constraints.listConstraintSets(ctx, seed.name);
+      let match = existing.find(
+        (c) => (c.domain ?? undefined) === seed.domain && stableJson(c.entries) === stableJson(seed.entries)
+      );
+      if (!match) {
+        match = await constraints.registerConstraintSet(ctx, {
+          name: seed.name,
+          ...(seed.domain !== undefined ? { domain: seed.domain } : {}),
+          entries: seed.entries as unknown as readonly ConstraintEntry[],
+        });
+        versionedConstraintSetsRegistered++;
+      }
+      if (seed.activate !== false) {
+        const active = await constraints.getActiveConstraintSet(ctx, seed.name);
+        if (!active) {
+          await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: match.id });
+          versionedConstraintSetsActivated++;
+        }
+      }
+    }
+  }
+
+  if (seeds.reversibilityPolicies.length > 0) {
+    const reversibility = kernel.getPort<ReversibilityPort>(REVERSIBILITY_PORT);
+    if (!reversibility) {
+      throw new Error(`Declarative domain.seeds.reversibilityPolicies requires a "${REVERSIBILITY_PORT}" provider.`);
+    }
+    for (const seed of seeds.reversibilityPolicies) {
+      const existing = await reversibility.getPolicy(ctx, seed.name);
+      if (existing !== undefined) continue;
+      await reversibility.upsertPolicy(ctx, {
+        name: seed.name,
+        ...(seed.active !== undefined ? { active: seed.active } : {}),
+        ...(seed.defaultTierByEffect !== undefined ? { defaultTierByEffect: seed.defaultTierByEffect } : {}),
+        rules: seed.rules as unknown as readonly ReversibilityRule[],
+        ...(seed.labelTierMap !== undefined ? { labelTierMap: seed.labelTierMap } : {}),
+        ...(seed.unknownLabelTier !== undefined ? { unknownLabelTier: seed.unknownLabelTier } : {}),
+        ...(seed.requireTrustedEvidenceTiers !== undefined
+          ? { requireTrustedEvidenceTiers: seed.requireTrustedEvidenceTiers }
+          : {}),
+        ...(seed.requiredTraceToolsForCleanup !== undefined
+          ? { requiredTraceToolsForCleanup: seed.requiredTraceToolsForCleanup }
+          : {}),
+      });
+      reversibilityPoliciesCreated++;
+    }
+  }
+
   if (seeds.budgetScopes.length > 0) {
     const budget = kernel.getPort<BudgetPort>(BUDGET_PORT);
     if (!budget) {
@@ -349,6 +428,7 @@ export async function applyDomainSeeds(
         ...(seed.maxActions !== undefined ? { maxActions: seed.maxActions } : {}),
         ...(seed.maxCostUsd !== undefined ? { maxCostUsd: seed.maxCostUsd } : {}),
         ...(seed.maxTokens !== undefined ? { maxTokens: seed.maxTokens } : {}),
+        ...(seed.maxDurationMs !== undefined ? { maxDurationMs: seed.maxDurationMs } : {}),
       });
       budgetScopesCreated++;
     }
@@ -444,6 +524,9 @@ export async function applyDomainSeeds(
     versionedRuleTablesActivated,
     versionedModelRoutesRegistered,
     versionedModelRoutesActivated,
+    versionedConstraintSetsRegistered,
+    versionedConstraintSetsActivated,
+    reversibilityPoliciesCreated,
     budgetScopesCreated,
     standingSealsIssued,
     grantsIssued,

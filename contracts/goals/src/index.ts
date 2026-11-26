@@ -6,10 +6,11 @@ import {
   type EventContract,
   type PortContract,
   type RuntimeContext,
+  type ToolObservationRequirement,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
-export { EVIDENCE_FIELD_PATH_RE, readOwnDottedPath, type EvidenceFieldCheck };
+export { EVIDENCE_FIELD_PATH_RE, readOwnDottedPath, type EvidenceFieldCheck, type ToolObservationRequirement };
 
 export const GOALS_PORT = 'goals@1' as const;
 
@@ -40,6 +41,8 @@ export interface GoalCriterion {
   readonly requiredEvidenceFields?: readonly EvidenceFieldCheck[];
   /** A dotted own-property path that must hold the goal's current `revision`. */
   readonly evidenceGoalRevisionPath?: string;
+  /** Tool-observation trace checks enforced against persisted run observations. */
+  readonly requiredToolObservations?: readonly ToolObservationRequirement[];
 }
 
 export interface GoalRecord {

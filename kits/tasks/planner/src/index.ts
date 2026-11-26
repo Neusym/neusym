@@ -14,22 +14,29 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { CONSTRAINTS_CONTRACT, CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
+import { CONVERGENCE_CONTRACT, CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
+  CODE_INVALID_STEP_CONDITION,
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
+  CODE_PLAN_MANDATORY_STEP_DROPPED,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
+  CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_PLAN_TRIAL_DENIED,
   CODE_STEP_REFERENCE_UNRESOLVED,
   HALT_PLAN_CANCELLED,
   HALT_PLAN_REVISED,
   PLAN_RETRY_CONTEXT_KIND,
+  PLAN_STEP_CONTEXT_KIND,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
   PLAN_STEP_FAILED,
+  PLAN_STEP_STALLED,
   PLANNER_CONTRACT,
   PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
@@ -44,6 +51,8 @@ import {
   type PlanStepInput,
   type PlanStepRetry,
   type RevisePlanInput,
+  type StepCondition,
+  type StepContextRef,
 } from '@nsym/contract-planner';
 import { SCHEDULER_CONTRACT, SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
@@ -65,6 +74,9 @@ import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools
 import {
   captureAllows,
   compareText,
+  EVIDENCE_FIELD_PATH_RE,
+  readOwnDottedPath,
+  sha256Hex,
   StoreError,
   type ContextItem,
   type KitDefinition,
@@ -103,6 +115,26 @@ function boundRetryDetail(text: string, maxChars: number): string {
   const tail = keep - head;
   return `${trimmed.slice(0, head)}${marker}${trimmed.slice(trimmed.length - tail)}`;
 }
+
+function boundRetryPayload(text: string, contentType: string, maxChars: number): string {
+  const mime = contentType.split(';', 1)[0]!.trim().toLowerCase();
+  const isJson = mime === 'application/json' || mime.endsWith('+json');
+  const trimmed = text.trim();
+  if (!isJson) return boundRetryDetail(trimmed, maxChars);
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    const compact = JSON.stringify(parsed);
+    if (compact.length <= maxChars) return compact;
+    const wrapperBudget = Math.max(64, maxChars - 96);
+    return JSON.stringify({
+      _truncated: true,
+      originalChars: compact.length,
+      preview: boundRetryDetail(compact, wrapperBudget),
+    });
+  } catch {
+    return boundRetryDetail(trimmed, maxChars);
+  }
+}
 const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed', 'paused', 'cancelled'];
 const POLICY_SOURCE = 'policy' as const;
 const PLAN_CONTEXT_KIND = 'plan' as const;
@@ -132,7 +164,7 @@ function withActiveIds(plan: PlanRecord, ids: readonly string[]): PlanRecord {
 }
 
 function resetStepToPending(step: PlanStep, decrementAttempt = false): PlanStep {
-  const { taskId: _t, completedAt: _c, failureCode: _f, attempt, ...rest } = step;
+  const { taskId: _t, completedAt: _c, skippedAt: _sk, frozen: _fr, failureCode: _f, attempt, ...rest } = step;
   const nextAttempt =
     decrementAttempt && attempt !== undefined ? (attempt > 1 ? attempt - 1 : undefined) : attempt;
   return {
@@ -140,6 +172,27 @@ function resetStepToPending(step: PlanStep, decrementAttempt = false): PlanStep 
     ...(nextAttempt !== undefined ? { attempt: nextAttempt } : {}),
     status: 'pending',
   };
+}
+
+function causalRerunSet(
+  steps: readonly PlanStep[],
+  failedStepId: string,
+  explicitRerun: readonly string[]
+): Set<string> {
+  const result = new Set<string>([failedStepId]);
+  if (explicitRerun.length === 0) return result;
+  const ancestors = ancestorIds(steps);
+  const failedAncestors = ancestors.get(failedStepId) ?? new Set<string>();
+  for (const rootId of explicitRerun) {
+    result.add(rootId);
+    // Every intermediate step B on any directed path rootId -> ... -> B -> ... -> failedStepId
+    for (const candidateId of failedAncestors) {
+      if (ancestors.get(candidateId)?.has(rootId)) {
+        result.add(candidateId);
+      }
+    }
+  }
+  return result;
 }
 
 /** The highest attempt number used per step id, over the current steps and every earlier revision. */
@@ -244,6 +297,141 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       retry = { maxAttempts: max as number, ...(rerun !== undefined ? { rerun } : {}) };
     }
 
+    if (s.mandatory !== undefined && typeof s.mandatory !== 'boolean') {
+      throw codedError('INVALID_PLAN', `Plan step "${id}" mandatory must be a boolean.`);
+    }
+
+    let when: StepCondition | undefined;
+    if (s.when !== undefined) {
+      const w = s.when as unknown as Record<string, unknown> | null;
+      if (w === null || typeof w !== 'object' || Array.isArray(w)) {
+        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when must be an object.`);
+      }
+      for (const k of Object.keys(w)) {
+        if (!['$fromStep', 'path', 'equals', 'notEquals', 'exists'].includes(k)) {
+          throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when has unknown field "${k}".`);
+        }
+      }
+      if (typeof w.$fromStep !== 'string' || w.$fromStep.trim().length === 0) {
+        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.$fromStep must be a non-empty string.`);
+      }
+      if (typeof w.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(w.path)) {
+        throw codedError(
+          CODE_INVALID_STEP_CONDITION,
+          `Plan step "${id}" when.path "${String(w.path)}" must match ${EVIDENCE_FIELD_PATH_RE}.`
+        );
+      }
+      const isPrimitiveOrNull = (v: unknown): v is string | number | boolean | null =>
+        v === null || typeof v === 'string' || typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v));
+      if (w.equals !== undefined && !isPrimitiveOrNull(w.equals)) {
+        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.equals must be a primitive or null.`);
+      }
+      if (w.notEquals !== undefined && !isPrimitiveOrNull(w.notEquals)) {
+        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.notEquals must be a primitive or null.`);
+      }
+      if (w.exists !== undefined && typeof w.exists !== 'boolean') {
+        throw codedError(CODE_INVALID_STEP_CONDITION, `Plan step "${id}" when.exists must be a boolean.`);
+      }
+      if (w.equals === undefined && w.notEquals === undefined && w.exists === undefined) {
+        throw codedError(
+          CODE_INVALID_STEP_CONDITION,
+          `Plan step "${id}" when must define at least one of equals, notEquals, or exists.`
+        );
+      }
+      when = {
+        $fromStep: w.$fromStep.trim(),
+        path: w.path,
+        ...(w.equals !== undefined ? { equals: w.equals as string | number | boolean | null } : {}),
+        ...(w.notEquals !== undefined ? { notEquals: w.notEquals as string | number | boolean | null } : {}),
+        ...(w.exists !== undefined ? { exists: w.exists as boolean } : {}),
+      };
+    }
+
+    let contextFromSteps: StepContextRef[] | undefined;
+    if (s.contextFromSteps !== undefined) {
+      if (!Array.isArray(s.contextFromSteps)) {
+        throw codedError(CODE_INVALID_STEP_REFERENCE, `Plan step "${id}" contextFromSteps must be an array.`);
+      }
+      contextFromSteps = s.contextFromSteps.map((raw, cIdx) => {
+        const r = raw as unknown as Record<string, unknown> | null;
+        if (r === null || typeof r !== 'object' || Array.isArray(r)) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}] must be an object.`
+          );
+        }
+        for (const k of Object.keys(r)) {
+          if (!['$fromStep', 'select', 'path', 'label', 'contentType', 'kind', 'key'].includes(k)) {
+            throw codedError(
+              CODE_INVALID_STEP_REFERENCE,
+              `Plan step "${id}" contextFromSteps[${cIdx}] has unknown field "${k}".`
+            );
+          }
+        }
+        if (typeof r.$fromStep !== 'string' || r.$fromStep.trim().length === 0) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].$fromStep must be a non-empty string.`
+          );
+        }
+        if (
+          r.select !== 'output' &&
+          r.select !== 'structuredOutput' &&
+          r.select !== 'structuredField' &&
+          r.select !== 'artifactId'
+        ) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].select must be output, structuredOutput, structuredField, or artifactId.`
+          );
+        }
+        if (r.select === 'structuredField') {
+          if (typeof r.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(r.path)) {
+            throw codedError(
+              CODE_INVALID_STEP_REFERENCE,
+              `Plan step "${id}" contextFromSteps[${cIdx}].path must match ${EVIDENCE_FIELD_PATH_RE}.`
+            );
+          }
+        } else if (r.path !== undefined) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].path only applies to select "structuredField".`
+          );
+        }
+        for (const fk of ['contentType', 'kind', 'key'] as const) {
+          if (r[fk] !== undefined) {
+            if (r.select !== 'artifactId') {
+              throw codedError(
+                CODE_INVALID_STEP_REFERENCE,
+                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} only applies to select "artifactId".`
+              );
+            }
+            if (typeof r[fk] !== 'string' || (r[fk] as string).length === 0) {
+              throw codedError(
+                CODE_INVALID_STEP_REFERENCE,
+                `Plan step "${id}" contextFromSteps[${cIdx}].${fk} must be a non-empty string.`
+              );
+            }
+          }
+        }
+        if (r.label !== undefined && (typeof r.label !== 'string' || r.label.trim().length === 0)) {
+          throw codedError(
+            CODE_INVALID_STEP_REFERENCE,
+            `Plan step "${id}" contextFromSteps[${cIdx}].label must be a non-empty string.`
+          );
+        }
+        return {
+          $fromStep: r.$fromStep.trim(),
+          select: r.select,
+          ...(typeof r.path === 'string' ? { path: r.path } : {}),
+          ...(typeof r.label === 'string' ? { label: r.label.trim() } : {}),
+          ...(typeof r.contentType === 'string' ? { contentType: r.contentType } : {}),
+          ...(typeof r.kind === 'string' ? { kind: r.kind } : {}),
+          ...(typeof r.key === 'string' ? { key: r.key } : {}),
+        };
+      });
+    }
+
     return {
       id,
       title,
@@ -253,6 +441,9 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
       ...(procedureInput !== undefined ? { procedureInput } : {}),
+      ...(s.mandatory === true ? { mandatory: true } : {}),
+      ...(when !== undefined ? { when } : {}),
+      ...(contextFromSteps !== undefined ? { contextFromSteps } : {}),
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
       ...(retry !== undefined ? { retry } : {}),
     };
@@ -315,6 +506,20 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
         throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${step.id}" retry.rerun names "${rerunId}", which it does not depend on.`);
       }
     }
+    if (step.when !== undefined && !mine.has(step.when.$fromStep)) {
+      throw codedError(
+        CODE_INVALID_STEP_CONDITION,
+        `Plan step "${step.id}" when refers to step "${step.when.$fromStep}", which it does not depend on.`
+      );
+    }
+    for (const ctxRef of step.contextFromSteps ?? []) {
+      if (!mine.has(ctxRef.$fromStep)) {
+        throw codedError(
+          CODE_INVALID_STEP_REFERENCE,
+          `Plan step "${step.id}" contextFromSteps refers to step "${ctxRef.$fromStep}", which it does not depend on.`
+        );
+      }
+    }
   }
 
   return steps;
@@ -340,7 +545,7 @@ function ancestorIds(steps: readonly PlanStep[]): Map<string, Set<string>> {
   return memo;
 }
 
-const STEP_OUTPUT_REF_FIELDS = new Set([STEP_OUTPUT_REF_KEY, 'select', 'contentType', 'kind', 'key']);
+const STEP_OUTPUT_REF_FIELDS = new Set([STEP_OUTPUT_REF_KEY, 'select', 'contentType', 'kind', 'key', 'path']);
 
 /** Every `StepOutputRef` object inside a procedureInput, with its dotted path. */
 function collectStepOutputRefs(
@@ -358,8 +563,13 @@ function describeInvalidStepOutputRef(ref: Record<string, unknown>): string | un
   for (const key of Object.keys(ref)) {
     if (!STEP_OUTPUT_REF_FIELDS.has(key)) return `unknown reference field "${key}".`;
   }
-  if (ref.select !== 'taskId' && ref.select !== 'runId' && ref.select !== 'artifactId') {
-    return 'select must be "taskId", "runId" or "artifactId".';
+  if (
+    ref.select !== 'taskId' &&
+    ref.select !== 'runId' &&
+    ref.select !== 'artifactId' &&
+    ref.select !== 'structuredField'
+  ) {
+    return 'select must be "taskId", "runId", "artifactId" or "structuredField".';
   }
   for (const key of ['contentType', 'kind', 'key'] as const) {
     if (ref[key] !== undefined && (typeof ref[key] !== 'string' || (ref[key] as string).length === 0)) {
@@ -368,6 +578,13 @@ function describeInvalidStepOutputRef(ref: Record<string, unknown>): string | un
   }
   if (ref.select !== 'artifactId' && (ref.contentType !== undefined || ref.kind !== undefined || ref.key !== undefined)) {
     return 'contentType, kind and key only apply to select "artifactId".';
+  }
+  if (ref.select === 'structuredField') {
+    if (typeof ref.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(ref.path)) {
+      return `select "structuredField" requires a valid dotted path matching ${EVIDENCE_FIELD_PATH_RE}.`;
+    }
+  } else if (ref.path !== undefined) {
+    return 'path only applies to select "structuredField".';
   }
   return undefined;
 }
@@ -439,6 +656,8 @@ export const plannerKit: KitDefinition = {
       SECRETS_CONTRACT,
       TOOLS_CONTRACT,
       ARTIFACTS_CONTRACT,
+      CONVERGENCE_CONTRACT,
+      CONSTRAINTS_CONTRACT,
     ],
     points: [...EXECUTOR_POINTS],
     events: [...GOALS_EVENTS, ...TASKS_EVENTS],
@@ -466,6 +685,13 @@ export const plannerKit: KitDefinition = {
       if (l.maxActions !== undefined && ledger.usedActions >= l.maxActions) return false;
       if (l.maxTokens !== undefined && ledger.usedTokens >= l.maxTokens) return false;
       if (l.maxCostUsd !== undefined && ledger.usedCostUsd >= l.maxCostUsd) return false;
+      if (
+        l.maxDurationMs !== undefined &&
+        ledger.firstActivityAtMs !== undefined &&
+        ctx.nowMs() - ledger.firstActivityAtMs >= l.maxDurationMs
+      ) {
+        return false;
+      }
       return true;
     };
 
@@ -538,7 +764,11 @@ export const plannerKit: KitDefinition = {
         const byNewest = (a: { createdAt: string; version: number; id: string }, b: { createdAt: string; version: number; id: string }) =>
           compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id);
         const readable = list.filter(
-          (a) => a.sizeBytes > 0 && a.sizeBytes <= MAX_RETRY_ARTIFACT_BYTES && isReadableTextContentType(a.contentType)
+          (a) =>
+            a.metadata?.retryVisible !== false &&
+            a.sizeBytes > 0 &&
+            a.sizeBytes <= MAX_RETRY_ARTIFACT_BYTES &&
+            isReadableTextContentType(a.contentType)
         );
         const candidate =
           readable.filter((a) => a.kind === 'data').sort(byNewest)[0] ??
@@ -553,7 +783,7 @@ export const plannerKit: KitDefinition = {
         if (rawText.trim().length === 0) return undefined;
         const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
         const safeText = secrets ? secrets.redactText(ctx, rawText) : rawText;
-        return boundRetryDetail(safeText, MAX_RETRY_DETAIL_CHARS);
+        return boundRetryPayload(safeText, candidate.contentType, MAX_RETRY_DETAIL_CHARS);
       } catch {
         return undefined;
       }
@@ -563,7 +793,38 @@ export const plannerKit: KitDefinition = {
      * Refuses steps the tasks kit would refuse, before the plan is written: a refusal found only when
      * the step's turn comes would pause the plan halfway through.
      */
+    const checkSplitRules = async (ctx: RuntimeContext, steps: readonly PlanStep[]): Promise<void> => {
+      const constraintsPort = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+      if (!constraintsPort) return;
+      for (const step of steps) {
+        const leaseObj = step.procedureInput?.lease as { paths?: unknown } | undefined;
+        const leasePaths = Array.isArray(leaseObj?.paths)
+          ? (leaseObj.paths as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+          : [];
+        if (leasePaths.length === 0) continue;
+        const matched = await constraintsPort.resolveMatchingConstraints(ctx, {
+          ...(step.workerRole !== undefined ? { workerRole: step.workerRole } : {}),
+          paths: leasePaths,
+        });
+        for (const c of matched) {
+          if (c.kind !== 'split_rule' || !c.splitSpec?.disjointPathPrefixes || c.splitSpec.disjointPathPrefixes.length < 2) {
+            continue;
+          }
+          const hitPrefixes = c.splitSpec.disjointPathPrefixes.filter((pfx) =>
+            leasePaths.some((p) => p.startsWith(pfx))
+          );
+          if (hitPrefixes.length >= 2) {
+            throw codedError(
+              CODE_PLAN_SPLIT_RULE_VIOLATION,
+              `Plan step "${step.id}" spans disjoint prefixes (${hitPrefixes.join(', ')}) forbidden by split_rule "${c.id}".`
+            );
+          }
+        }
+      }
+    };
+
     const checkStepsCreatable = async (ctx: RuntimeContext, goalId: string, steps: readonly PlanStep[]): Promise<void> => {
+      await checkSplitRules(ctx, steps);
       for (const s of steps) {
         await tasks.checkCreateTask(ctx, {
           prompt: s.prompt,
@@ -582,6 +843,7 @@ export const plannerKit: KitDefinition = {
       readonly workerRole?: string;
       readonly agentDefId?: string;
       readonly procedureInput?: Readonly<Record<string, unknown>>;
+      readonly contextFromSteps?: readonly StepContextRef[];
       readonly acceptanceCriteria?: PlanStep['acceptanceCriteria'];
       readonly lastFailure?: PlanStepFailure;
     }
@@ -599,7 +861,7 @@ export const plannerKit: KitDefinition = {
       const unresolved = (detail: string): never => {
         throw codedError(CODE_STEP_REFERENCE_UNRESOLVED, `Plan step "${stepId}": ${detail}`);
       };
-      const resolveOne = async (ref: Record<string, unknown>): Promise<string> => {
+      const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
         const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
         const from = plan.steps.find((s) => s.id === fromId);
         if (!from || from.status !== 'completed' || from.taskId === undefined) {
@@ -610,6 +872,16 @@ export const plannerKit: KitDefinition = {
           const run = await tasks.getLatestRunForTask(ctx, from.taskId);
           return run?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no run.`);
         }
+        if (ref.select === 'structuredField') {
+          const fromTask = await tasks.getTask(ctx, from.taskId);
+          const found = readOwnDottedPath(fromTask?.structuredOutput, ref.path as string);
+          if (!found.found) {
+            return unresolved(
+              `step "${fromId}" task "${from.taskId}" structuredOutput has no field "${String(ref.path)}".`
+            );
+          }
+          return structuredClone(found.value);
+        }
         const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
         if (!artifacts) return unresolved('an artifactId reference needs artifacts@1, which is not loaded.');
         const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
@@ -619,7 +891,7 @@ export const plannerKit: KitDefinition = {
               (ref.kind === undefined || a.kind === ref.kind) &&
               (ref.key === undefined || a.key === ref.key)
           )
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.version - a.version || b.id.localeCompare(a.id));
+          .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
         return matches[0]?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no matching artifact.`);
       };
       const walk = async (value: unknown): Promise<unknown> => {
@@ -632,6 +904,146 @@ export const plannerKit: KitDefinition = {
         return out;
       };
       return (await walk(input)) as Readonly<Record<string, unknown>>;
+    };
+
+    const resolveStepContextItems = async (
+      ctx: RuntimeContext,
+      plan: PlanRecord,
+      stepId: string,
+      refs: readonly StepContextRef[]
+    ): Promise<ContextItem[]> => {
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
+      const items: ContextItem[] = [];
+      for (let idx = 0; idx < refs.length; idx++) {
+        const ref = refs[idx]!;
+        const from = plan.steps.find((s) => s.id === ref.$fromStep);
+        if (!from || from.status !== 'completed' || !from.taskId) {
+          throw codedError(
+            CODE_STEP_REFERENCE_UNRESOLVED,
+            `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no completed task.`
+          );
+        }
+        let rawText = '';
+        let contentType = 'text/plain';
+        if (ref.select === 'output') {
+          const fromTask = await tasks.getTask(ctx, from.taskId);
+          rawText = fromTask?.output ?? '';
+        } else if (ref.select === 'structuredOutput') {
+          const fromTask = await tasks.getTask(ctx, from.taskId);
+          rawText = fromTask?.structuredOutput !== undefined ? JSON.stringify(fromTask.structuredOutput) : '';
+          contentType = 'application/json';
+        } else if (ref.select === 'structuredField') {
+          const fromTask = await tasks.getTask(ctx, from.taskId);
+          const found = readOwnDottedPath(fromTask?.structuredOutput, ref.path!);
+          if (!found.found) {
+            throw codedError(
+              CODE_STEP_REFERENCE_UNRESOLVED,
+              `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" structuredOutput has no field "${ref.path}".`
+            );
+          }
+          rawText = typeof found.value === 'string' ? found.value : JSON.stringify(found.value);
+          if (typeof found.value !== 'string') contentType = 'application/json';
+        } else {
+          const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+          if (!artifacts) {
+            throw codedError(
+              CODE_STEP_REFERENCE_UNRESOLVED,
+              `Plan step "${stepId}" contextFromSteps[${idx}]: artifactId requires artifacts@1.`
+            );
+          }
+          const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
+            .filter(
+              (a) =>
+                (ref.contentType === undefined || a.contentType === ref.contentType) &&
+                (ref.kind === undefined || a.kind === ref.kind) &&
+                (ref.key === undefined || a.key === ref.key)
+            )
+            .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
+          if (!matches[0]) {
+            throw codedError(
+              CODE_STEP_REFERENCE_UNRESOLVED,
+              `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no matching artifact.`
+            );
+          }
+          rawText = matches[0].id;
+        }
+        const bounded = boundRetryPayload(redact(rawText), contentType, MAX_RETRY_DETAIL_CHARS);
+        items.push({
+          id: `plan-ctx:${stepId}:${ref.$fromStep}:${idx}`,
+          source: PLANNER_KIT.id,
+          tenantId: ctx.tenantId,
+          kind: PLAN_STEP_CONTEXT_KIND,
+          tainted: true,
+          content: {
+            fromStep: ref.$fromStep,
+            select: ref.select,
+            ...(ref.label !== undefined ? { label: ref.label } : {}),
+            ...(ref.path !== undefined ? { path: ref.path } : {}),
+            value: bounded,
+          },
+        });
+      }
+      return items;
+    };
+
+    const evaluateConditionalSkips = async (ctx: RuntimeContext, plan: PlanRecord): Promise<PlanRecord> => {
+      if (plan.goalKind !== 'finite' || plan.status !== 'active' || plan.stale) return plan;
+      let current = plan;
+      const isGraph = current.steps.some((s) => s.dependsOn !== undefined);
+      for (;;) {
+        const statusById = new Map(current.steps.map((s) => [s.id, s.status]));
+        const toSkip = new Set<string>();
+        for (let i = 0; i < current.steps.length; i++) {
+          const step = current.steps[i]!;
+          if (step.status !== 'pending') continue;
+          const deps = effectiveDependencies(current.steps, i, isGraph);
+          if (!deps.every((d) => statusById.get(d) === 'completed' || statusById.get(d) === 'skipped')) continue;
+          if (deps.some((d) => statusById.get(d) === 'skipped')) {
+            toSkip.add(step.id);
+            continue;
+          }
+          if (step.when !== undefined) {
+            const srcStep = current.steps.find((s) => s.id === step.when!.$fromStep);
+            if (!srcStep || srcStep.status !== 'completed' || !srcStep.taskId) {
+              toSkip.add(step.id);
+              continue;
+            }
+            const srcTask = await tasks.getTask(ctx, srcStep.taskId);
+            const res = readOwnDottedPath(srcTask?.structuredOutput, step.when.path);
+            let ok = true;
+            if (step.when.exists !== undefined && res.found !== step.when.exists) ok = false;
+            if (step.when.equals !== undefined && (!res.found || res.value !== step.when.equals)) ok = false;
+            if (step.when.notEquals !== undefined && res.found && res.value === step.when.notEquals) ok = false;
+            if (!ok) toSkip.add(step.id);
+          }
+        }
+        if (toSkip.size === 0) return current;
+        const now = ctx.nowIso();
+        const updated = await mutatePlan(ctx, current.id, (curr) => {
+          if (curr.status !== 'active' || curr.stale) return undefined;
+          let changed = false;
+          const nextSteps = curr.steps.map((s): PlanStep => {
+            if (s.status === 'pending' && toSkip.has(s.id)) {
+              changed = true;
+              return { ...s, status: 'skipped', skippedAt: now };
+            }
+            return s;
+          });
+          if (!changed) return undefined;
+          const remainingActive = activeIdsOf(curr);
+          const allSettled = nextSteps.every((s) => s.status === 'completed' || s.status === 'skipped');
+          return {
+            ...curr,
+            steps: nextSteps,
+            ...(allSettled && remainingActive.length === 0 ? { status: 'completed' as const } : {}),
+            updatedAt: now,
+          };
+        });
+        if (!updated) return current;
+        current = updated;
+        if (current.status !== 'active') return current;
+      }
     };
 
     /** The untrusted context item a retried step's next task gets: what failed, and why. */
@@ -654,12 +1066,14 @@ export const plannerKit: KitDefinition = {
       plan: PlanRecord,
       goal: GoalRecord
     ): Promise<PlanRecord> => {
-      if (
-        plan.status !== 'active' ||
-        plan.stale ||
-        goal.status !== 'active' ||
-        plan.subtasksCreated >= maxSubtasksPerGoal
-      ) {
+      if (plan.status !== 'active' || plan.stale || goal.status !== 'active') {
+        return plan;
+      }
+      if (plan.goalKind === 'finite') {
+        plan = await evaluateConditionalSkips(ctx, plan);
+        if (plan.status !== 'active') return plan;
+      }
+      if (plan.subtasksCreated >= maxSubtasksPerGoal) {
         return plan;
       }
       if (!(await hasBudgetCapacity(ctx, goal.id))) {
@@ -701,6 +1115,7 @@ export const plannerKit: KitDefinition = {
               ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
               ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
               ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
+              ...(s.contextFromSteps !== undefined ? { contextFromSteps: s.contextFromSteps } : {}),
               ...(s.acceptanceCriteria !== undefined ? { acceptanceCriteria: s.acceptanceCriteria } : {}),
               ...(s.lastFailure !== undefined ? { lastFailure: s.lastFailure } : {}),
             });
@@ -734,6 +1149,38 @@ export const plannerKit: KitDefinition = {
               spec.procedureInput !== undefined
                 ? await resolveStepOutputRefs(ctx, claimed, spec.stepId, spec.procedureInput)
                 : undefined;
+            const stepContextItems: ContextItem[] = [];
+            if (spec.contextFromSteps !== undefined && spec.contextFromSteps.length > 0) {
+              stepContextItems.push(...(await resolveStepContextItems(ctx, claimed, spec.stepId, spec.contextFromSteps)));
+            }
+            if (spec.lastFailure !== undefined) {
+              stepContextItems.push(retryContextItem(ctx, spec.stepId, spec.lastFailure));
+            }
+            let mergedCriteria = spec.acceptanceCriteria ? [...spec.acceptanceCriteria] : undefined;
+            const constraintsPort = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+            if (constraintsPort) {
+              const leaseObj = procedureInput?.lease as { paths?: unknown } | undefined;
+              const leasePaths = Array.isArray(leaseObj?.paths)
+                ? (leaseObj.paths as unknown[]).filter((p): p is string => typeof p === 'string')
+                : undefined;
+              const matched = await constraintsPort.resolveMatchingConstraints(ctx, {
+                ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
+                ...(leasePaths && leasePaths.length > 0 ? { paths: leasePaths } : {}),
+              });
+              const extras = matched
+                .filter((c) => c.kind === 'required_check' && c.checkSpec !== undefined)
+                .map((c) => c.checkSpec!);
+              if (extras.length > 0) {
+                mergedCriteria = mergedCriteria ?? [];
+                const seen = new Set(mergedCriteria.map((c) => c.id));
+                for (const ex of extras) {
+                  if (!seen.has(ex.id)) {
+                    seen.add(ex.id);
+                    mergedCriteria.push(ex);
+                  }
+                }
+              }
+            }
             await tasks.createTask(ctx, {
               id: spec.taskId,
               prompt: spec.prompt,
@@ -741,8 +1188,8 @@ export const plannerKit: KitDefinition = {
               ...(spec.workerRole !== undefined ? { workerRole: spec.workerRole } : {}),
               ...(spec.agentDefId !== undefined ? { agentDefId: spec.agentDefId } : {}),
               ...(procedureInput !== undefined ? { procedureInput } : {}),
-              ...(spec.acceptanceCriteria !== undefined ? { acceptanceCriteria: spec.acceptanceCriteria } : {}),
-              ...(spec.lastFailure !== undefined ? { contextItems: [retryContextItem(ctx, spec.stepId, spec.lastFailure)] } : {}),
+              ...(mergedCriteria !== undefined && mergedCriteria.length > 0 ? { acceptanceCriteria: mergedCriteria } : {}),
+              ...(stepContextItems.length > 0 ? { contextItems: stepContextItems } : {}),
             });
           } catch (err) {
             if (isCasConflict(err) && (await tasks.getTask(ctx, spec.taskId).catch(() => undefined)) !== undefined) {
@@ -877,17 +1324,37 @@ export const plannerKit: KitDefinition = {
         task?.haltReason !== undefined
           ? (secrets ? secrets.redactText(ctx, task.haltReason) : task.haltReason).slice(0, MAX_RETRY_REASON_CHARS)
           : undefined;
-      // Load bounded failure diagnostic detail once before the CAS loop if this step will retry.
-      const mayRetry =
-        matched.goalKind === 'finite' &&
-        payload.status !== 'completed' &&
-        matched.steps.some(
-          (s) =>
-            s.taskId === payload.taskId &&
-            s.retry !== undefined &&
-            (s.attempt ?? 1) < s.retry.maxAttempts
-        );
+      const failedStepForRetry =
+        matched.goalKind === 'finite' && payload.status !== 'completed'
+          ? matched.steps.find(
+              (s) => s.taskId === payload.taskId && s.retry !== undefined && (s.attempt ?? 1) < s.retry.maxAttempts
+            )
+          : undefined;
+      const mayRetry = failedStepForRetry !== undefined;
       const failureDetail = mayRetry ? await loadRetryFailureDetail(ctx, payload.taskId) : undefined;
+      let stalledByConvergence = false;
+      if (mayRetry && failedStepForRetry !== undefined) {
+        const convergence = handles.getPort<ConvergencePort>(CONVERGENCE_PORT);
+        if (convergence) {
+          const conv = await convergence.recordAttempt(ctx, {
+            scopeId: matched.goalId,
+            attemptKey: `task:${payload.taskId}`,
+            taskId: payload.taskId,
+            stepId: failedStepForRetry.id,
+            expected: failedStepForRetry.title,
+            saw: safeHaltReason ?? task?.haltCode ?? payload.status,
+            stageReached: failedStepForRetry.id,
+            failureSignatures: [
+              task?.haltCode ?? payload.status,
+              ...(failureDetail !== undefined ? [sha256Hex(failureDetail).slice(0, 16)] : []),
+            ],
+            ...(task?.haltCode !== undefined ? { haltCode: task.haltCode } : {}),
+          });
+          if (conv.status === 'stalled') {
+            stalledByConvergence = true;
+          }
+        }
+      }
 
       let transitioned: PlanRecord | undefined;
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
@@ -911,7 +1378,10 @@ export const plannerKit: KitDefinition = {
           // reruns (a verification reruns the build it judged); each carries the failure along.
           const attemptNo = step.attempt ?? 1;
           const retrying =
-            payload.status !== 'completed' && step.retry !== undefined && attemptNo < step.retry.maxAttempts;
+            !stalledByConvergence &&
+            payload.status !== 'completed' &&
+            step.retry !== undefined &&
+            attemptNo < step.retry.maxAttempts;
           const failure: PlanStepFailure | undefined = retrying
             ? {
                 stepId: step.id,
@@ -923,22 +1393,23 @@ export const plannerKit: KitDefinition = {
                 ...(failureDetail !== undefined ? { detail: failureDetail } : {}),
               }
             : undefined;
-          const rerun = new Set(failure !== undefined ? (step.retry?.rerun ?? []) : []);
+          const toReset =
+            failure !== undefined ? causalRerunSet(curr.steps, step.id, step.retry?.rerun ?? []) : new Set<string>();
           const nextSteps = curr.steps.map((s, i): PlanStep => {
-            if (failure !== undefined && (i === stepIdx || rerun.has(s.id))) {
+            if (failure !== undefined && toReset.has(s.id)) {
               return { ...resetStepToPending(s), lastFailure: failure };
             }
             return i === stepIdx
               ? {
                   ...s,
                   status: (payload.status === 'completed' ? 'completed' : 'failed') as 'completed' | 'failed',
-                  ...(payload.status === 'completed' ? { completedAt: now } : {}),
+                  ...(payload.status === 'completed' ? { completedAt: now, frozen: true } : {}),
                 }
               : s;
           });
           const remainingActive = currActive.filter((id) => id !== payload.taskId);
           const anyFailed = nextSteps.some((s) => s.status === 'failed');
-          const allCompleted = nextSteps.every((s) => s.status === 'completed');
+          const allCompleted = nextSteps.every((s) => s.status === 'completed' || s.status === 'skipped');
 
           let nextStatus: PlanStatus = curr.status;
           let haltCode = curr.haltCode;
@@ -947,7 +1418,7 @@ export const plannerKit: KitDefinition = {
           const moreCanRun = curr.continueOnStepFailure === true && readyStepIndices(nextSteps).length > 0;
           if (anyFailed && remainingActive.length === 0 && !moreCanRun) {
             nextStatus = 'paused';
-            haltCode = PLAN_STEP_FAILED;
+            haltCode = stalledByConvergence ? PLAN_STEP_STALLED : PLAN_STEP_FAILED;
           } else if (allCompleted && remainingActive.length === 0) {
             nextStatus = 'completed';
           }
@@ -1235,6 +1706,7 @@ export const plannerKit: KitDefinition = {
           throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
         }
 
+        const preserveFrozen = patch.preserveFrozen !== false;
         const nextSteps = patch.steps !== undefined ? normalizeSteps(patch.steps) : undefined;
         if (nextSteps !== undefined) await checkStepsCreatable(ctx, goal.id, nextSteps);
         await cancelPendingTimer(ctx, existing.nextTimerId);
@@ -1256,16 +1728,39 @@ export const plannerKit: KitDefinition = {
             updatedAt: now,
           };
           if (nextSteps === undefined) return base;
+          if (preserveFrozen) {
+            const nextIds = new Set(nextSteps.map((s) => s.id));
+            for (const old of curr.steps) {
+              if (old.mandatory === true && !nextIds.has(old.id)) {
+                throw codedError(
+                  CODE_PLAN_MANDATORY_STEP_DROPPED,
+                  `Plan "${planId}" cannot drop mandatory step "${old.id}".`
+                );
+              }
+            }
+          }
+          const frozenById = preserveFrozen
+            ? new Map(
+                curr.steps
+                  .filter((s) => s.status === 'completed' && s.frozen === true)
+                  .map((s) => [s.id, s] as const)
+              )
+            : new Map<string, PlanStep>();
           const halt = new Set<string>(activeIdsOf(curr));
           for (const s of curr.steps) {
             if (s.status === 'running' && s.taskId !== undefined) halt.add(s.taskId);
           }
           toHalt = [...halt];
           const used = usedStepAttempts(curr);
+          const mergedSteps = nextSteps.map((s) => {
+            const frozenStep = frozenById.get(s.id);
+            if (frozenStep) return frozenStep;
+            return used[s.id] !== undefined ? { ...s, attempt: used[s.id] } : s;
+          });
           return withActiveIds(
             {
               ...base,
-              steps: nextSteps.map((s) => (used[s.id] !== undefined ? { ...s, attempt: used[s.id] } : s)),
+              steps: mergedSteps,
               ...(Object.keys(used).length > 0 ? { stepAttempts: used } : {}),
             },
             []
@@ -1472,25 +1967,34 @@ export const plannerKit: KitDefinition = {
                 };
               }
               let revisedSteps = args.steps !== undefined ? parseStepsFromToolArg(args.steps, allowModelProcedureInput) : undefined;
-              if (revisedSteps !== undefined && !allowModelProcedureInput) {
-                // The model may not write procedureInput, so a revision keeps what the operator gave each
-                // step id; otherwise every model revision would silently strip the steps' inputs.
+              if (revisedSteps !== undefined) {
                 const current = await plannerPort.getPlan(env.ctx, args.planId as string);
-                const inputsById = new Map(
-                  (current?.steps ?? [])
-                    .filter((st) => st.procedureInput !== undefined)
-                    .map((st) => [st.id, st.procedureInput!] as const)
+                const inputsById = !allowModelProcedureInput
+                  ? new Map(
+                      (current?.steps ?? [])
+                        .filter((st) => st.procedureInput !== undefined)
+                        .map((st) => [st.id, st.procedureInput!] as const)
+                    )
+                  : undefined;
+                const mandatoryIds = new Set(
+                  (current?.steps ?? []).filter((st) => st.mandatory === true).map((st) => st.id)
                 );
                 revisedSteps = revisedSteps.map((st) => {
                   const id = typeof st?.id === 'string' ? st.id.trim() : undefined;
-                  const carried = id !== undefined ? inputsById.get(id) : undefined;
-                  return carried !== undefined ? { ...st, procedureInput: carried } : st;
+                  const carriedInput = id !== undefined ? inputsById?.get(id) : undefined;
+                  const carriedMandatory = id !== undefined && mandatoryIds.has(id);
+                  return {
+                    ...st,
+                    ...(carriedInput !== undefined ? { procedureInput: carriedInput } : {}),
+                    ...(carriedMandatory ? { mandatory: true } : {}),
+                  };
                 });
               }
               const plan = await plannerPort.revisePlan(env.ctx, args.planId as string, {
                 ...(revisedSteps !== undefined ? { steps: revisedSteps } : {}),
                 ...(typeof args.checkIntervalMs === 'number' ? { checkIntervalMs: args.checkIntervalMs } : {}),
                 ...(typeof args.checkPrompt === 'string' ? { checkPrompt: args.checkPrompt } : {}),
+                preserveFrozen: true,
               });
               return {
                 untrusted: false,

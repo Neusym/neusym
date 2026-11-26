@@ -1,0 +1,86 @@
+{
+  "id": "working-state",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "review"
+  },
+  "provides": [
+    "working-state@1"
+  ],
+  "requires": [
+    "tasks@1"
+  ],
+  "optional": [
+    "tools@1",
+    "secrets@1"
+  ],
+  "owns": [
+    "working_state"
+  ],
+  "collections": [
+    {
+      "name": "working_states",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "scopeId"
+          ]
+        },
+        {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "working-state",
+      "phase": "plan",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [],
+    "listens": [
+      "task.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "maxEntries": {
+        "description": "Maximum entries retained per working-state list (known, next, never, tried).",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 200,
+        "default": 32
+      },
+      "maxCharsPerEntry": {
+        "description": "Maximum characters kept per working-state entry string after redaction.",
+        "type": "integer",
+        "minimum": 32,
+        "maximum": 2000,
+        "default": 300
+      },
+      "autoRecordTaskFailures": {
+        "description": "When true, terminal task failures/halts automatically append a tried entry if a working-state ledger exists for the scope.",
+        "type": "boolean",
+        "default": true
+      }
+    }
+  }
+}

@@ -76,6 +76,39 @@ function validateCriteria(criteria: readonly GoalCriterion[] | undefined): void 
         );
       }
     }
+    if (c.requiredToolObservations !== undefined) {
+      if (!Array.isArray(c.requiredToolObservations) || c.requiredToolObservations.length > MAX_EVIDENCE_FIELD_CHECKS) {
+        throw new Error(
+          `Goal criterion "${c.id}" requiredToolObservations must be an array of at most ${MAX_EVIDENCE_FIELD_CHECKS} entries.`
+        );
+      }
+      for (const req of c.requiredToolObservations) {
+        if (req === null || typeof req !== 'object' || Array.isArray(req)) {
+          throw new Error(`Goal criterion "${c.id}" requiredToolObservations entries must be objects.`);
+        }
+        if (typeof req.toolName !== 'string' || req.toolName.trim().length === 0) {
+          throw new Error(`Goal criterion "${c.id}" requiredToolObservations toolName must be a non-empty string.`);
+        }
+        if (req.minCount !== undefined && (!Number.isInteger(req.minCount) || req.minCount < 1)) {
+          throw new Error(`Goal criterion "${c.id}" requiredToolObservations minCount must be a positive integer.`);
+        }
+        if (req.trustedOnly !== undefined && typeof req.trustedOnly !== 'boolean') {
+          throw new Error(`Goal criterion "${c.id}" requiredToolObservations trustedOnly must be a boolean.`);
+        }
+        if (req.afterLastMutatingTool !== undefined && typeof req.afterLastMutatingTool !== 'boolean') {
+          throw new Error(`Goal criterion "${c.id}" requiredToolObservations afterLastMutatingTool must be a boolean.`);
+        }
+        if (
+          req.mutatingToolNames !== undefined &&
+          (!Array.isArray(req.mutatingToolNames) ||
+            req.mutatingToolNames.some((n: unknown) => typeof n !== 'string' || n.trim().length === 0))
+        ) {
+          throw new Error(
+            `Goal criterion "${c.id}" requiredToolObservations mutatingToolNames must be an array of non-empty strings.`
+          );
+        }
+      }
+    }
   }
 }
 
@@ -89,6 +122,17 @@ function cloneCriterion(c: GoalCriterion): GoalCriterion {
       ? { requiredEvidenceFields: c.requiredEvidenceFields.map((f) => ({ path: f.path, equals: f.equals })) }
       : {}),
     ...(c.evidenceGoalRevisionPath !== undefined ? { evidenceGoalRevisionPath: c.evidenceGoalRevisionPath } : {}),
+    ...(c.requiredToolObservations !== undefined
+      ? {
+          requiredToolObservations: c.requiredToolObservations.map((r) => ({
+            toolName: r.toolName,
+            ...(r.minCount !== undefined ? { minCount: r.minCount } : {}),
+            ...(r.trustedOnly !== undefined ? { trustedOnly: r.trustedOnly } : {}),
+            ...(r.afterLastMutatingTool !== undefined ? { afterLastMutatingTool: r.afterLastMutatingTool } : {}),
+            ...(r.mutatingToolNames !== undefined ? { mutatingToolNames: [...r.mutatingToolNames] } : {}),
+          })),
+        }
+      : {}),
   };
 }
 

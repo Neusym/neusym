@@ -791,4 +791,65 @@ describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', ()
       await h.stop();
     }
   });
+
+  it('persists defect ownerLayer and groups missing/disallowed tools and loops under capability_gap report', async () => {
+    const { h, store, diagnostics, ctx } = await bootWithRun();
+    try {
+      const def = await diagnostics.registerDefectDefinition!(ctx, {
+        id: 'missing_billing_tool',
+        title: 'Missing billing connector tool',
+        severity: 'high',
+        ownerLayer: 'harness_tool',
+      });
+      assert.equal(def.ownerLayer, 'harness_tool');
+      await assert.rejects(
+        () =>
+          diagnostics.registerDefectDefinition!(ctx, {
+            id: 'bad_layer',
+            title: 'Bad',
+            severity: 'low',
+            ownerLayer: 'invalid_layer' as unknown as 'prompt',
+          }),
+        /ownerLayer/
+      );
+
+      const failCtx = { ...ctx, runId: 'run-gap', taskId: 'task-gap' };
+      await store.commit({
+        tenantId: 't1',
+        events: [
+          {
+            type: EVENT_ACTION_COMPLETED,
+            source: 'tool-gateway',
+            traceId: failCtx.traceId,
+            payload: {
+              runId: 'run-gap',
+              taskId: 'task-gap',
+              toolName: 'billing.refund',
+              effect: 'execute',
+              status: 'denied',
+              code: 'UNKNOWN_TOOL',
+            },
+          },
+          {
+            type: EVENT_TASK_CHANGED,
+            source: 'tasks',
+            traceId: failCtx.traceId,
+            payload: { taskId: 'task-gap', runId: 'run-gap', status: 'halted', haltCode: 'LOOP_DETECTED' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('t1');
+
+      const report = await diagnostics.report(ctx, 'capability_gap');
+      assert.equal(report.groupBy, 'capability_gap');
+      const toolRow = report.rows.find((r) => r.key === 'tool:billing.refund');
+      const loopRow = report.rows.find((r) => r.key === 'gap:LOOP_DETECTED');
+      assert.equal(toolRow?.failed, 1);
+      assert.equal(toolRow?.codes.UNKNOWN_TOOL, 1);
+      assert.equal(loopRow?.failed, 1);
+      assert.equal(loopRow?.codes.LOOP_DETECTED, 1);
+    } finally {
+      await h.stop();
+    }
+  });
 });

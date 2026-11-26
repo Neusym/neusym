@@ -549,4 +549,104 @@ describe('@nsym/kit-completion-gate (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('W0.1: enforces requireTrustedEvidence, aggregates all unmet criteria, and checks requiredToolObservations', async () => {
+    const arts: ArtifactRecord[] = [
+      {
+        id: 'art-untrusted',
+        tenantId: 'tenant-a',
+        key: 'claim',
+        version: 1,
+        kind: 'evidence',
+        taskId: 't-1',
+        contentType: 'application/json',
+        sha256: 'a'.repeat(64),
+        sizeBytes: 15,
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+    ];
+    const contents = new Map<string, string>([['art-untrusted', '{"passed":true}']]);
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      kitConfig: { requireEvidenceArtifacts: true, requireTrustedEvidence: true },
+      stubPorts: {
+        [GOALS_PORT]: stubGoals(new Map()),
+        [ARTIFACTS_PORT]: stubArtifacts(arts, contents),
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      // Untrusted evidence artifact rejected when requireTrustedEvidence: true
+      const deniedUntrusted = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 't-1',
+        output: 'done',
+        evidenceIds: [],
+      });
+      assert.equal(deniedUntrusted.decision, 'deny');
+      assert.equal(deniedUntrusted.code, 'MISSING_COMPUTED_EVIDENCE');
+      assert.match(String(deniedUntrusted.reason), /trusted evidence artifact/);
+
+      // Add a trusted evidence artifact
+      arts.push({
+        id: 'art-trusted',
+        tenantId: 'tenant-a',
+        key: 'verify',
+        version: 1,
+        kind: 'evidence',
+        taskId: 't-1',
+        contentType: 'application/json',
+        sha256: 'b'.repeat(64),
+        sizeBytes: 15,
+        trusted: true,
+        createdAt: '2026-01-01T00:00:01.000Z',
+      });
+      contents.set('art-trusted', '{"passed":true}');
+
+      // Multiple unmet criteria are all reported in a single refusal (no short-circuit)
+      const multi = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 't-1',
+        output: 'done',
+        evidenceIds: [],
+        observations: [
+          { id: 'c1', toolName: 'verifier.run', effect: 'draft', status: 'ok', untrusted: false, step: 0 },
+          { id: 'c2', toolName: 'editor.write', effect: 'draft', status: 'ok', untrusted: false, step: 1 },
+        ],
+        acceptanceCriteria: [
+          { id: 'crit-a', description: 'need report kind', requiredEvidenceKinds: ['report'] },
+          {
+            id: 'crit-b',
+            description: 'verify after last edit',
+            requiredToolObservations: [{ toolName: 'verifier.run', trustedOnly: true, afterLastMutatingTool: true }],
+          },
+        ],
+      });
+      assert.equal(multi.decision, 'deny');
+      assert.equal(multi.code, TASK_CRITERIA_UNMET);
+      assert.match(String(multi.reason), /crit-a/);
+      assert.match(String(multi.reason), /crit-b/);
+
+      // Re-running verifier.run after editor.write satisfies afterLastMutatingTool without invalidating itself
+      const ok = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+        taskId: 't-1',
+        output: 'done',
+        evidenceIds: [],
+        observations: [
+          { id: 'c1', toolName: 'verifier.run', effect: 'draft', status: 'ok', untrusted: false, step: 0 },
+          { id: 'c2', toolName: 'editor.write', effect: 'draft', status: 'ok', untrusted: false, step: 1 },
+          { id: 'c3', toolName: 'verifier.run', effect: 'draft', status: 'ok', untrusted: false, step: 2 },
+        ],
+        acceptanceCriteria: [
+          {
+            id: 'crit-b',
+            description: 'verify after last edit',
+            requiredToolObservations: [{ toolName: 'verifier.run', trustedOnly: true, afterLastMutatingTool: true }],
+          },
+        ],
+      });
+      assert.equal(ok.decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
 });

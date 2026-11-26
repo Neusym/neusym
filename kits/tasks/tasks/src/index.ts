@@ -312,14 +312,15 @@ export const tasksKit: KitDefinition = {
             (rt.kind !== 'agent_def' &&
               rt.kind !== 'skill' &&
               rt.kind !== 'rule_table' &&
-              rt.kind !== 'model_route') ||
+              rt.kind !== 'model_route' &&
+              rt.kind !== 'constraint_set') ||
             typeof rt.id !== 'string' ||
             rt.id.trim().length === 0 ||
             rt.id.length > MAX_AGENT_DEF_ID_LENGTH
           ) {
             throw Object.assign(
               new Error(
-                `Task evalTrial.target must carry a valid kind ("agent_def" | "skill" | "rule_table" | "model_route") and non-empty id up to ${MAX_AGENT_DEF_ID_LENGTH} characters.`
+                `Task evalTrial.target must carry a valid kind ("agent_def" | "skill" | "rule_table" | "model_route" | "constraint_set") and non-empty id up to ${MAX_AGENT_DEF_ID_LENGTH} characters.`
               ),
               { code: CODE_INVALID_TASK_INPUT }
             );
@@ -1023,12 +1024,14 @@ export const tasksKit: KitDefinition = {
         }
 
         // 5. Completion guards (authority, validators).
+        const persistedObservations = runDoc?.data.checkpoint.observations ?? [];
         const completeInput: TaskCompleteInput = {
           taskId,
           goalId: existing.goalId,
           output,
           structuredOutput,
           evidenceIds,
+          observations: persistedObservations,
           ...(existing.acceptanceCriteria !== undefined ? { acceptanceCriteria: existing.acceptanceCriteria } : {}),
         };
         const guardRes = await handles.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);

@@ -489,6 +489,15 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     if (request.applyArchives !== undefined && !Array.isArray(request.applyArchives)) {
       throw sourceInvalid('openSession applyArchives must be an array of RunnerSessionArchive objects.');
     }
+    if (
+      request.archiveConflictStrategy !== undefined &&
+      request.archiveConflictStrategy !== 'fail' &&
+      request.archiveConflictStrategy !== 'text-merge-3way'
+    ) {
+      throw sourceInvalid(
+        `openSession archiveConflictStrategy must be "fail" or "text-merge-3way" (got "${String(request.archiveConflictStrategy)}").`
+      );
+    }
     const archivesToApply: readonly RunnerSessionArchive[] =
       request.applyArchive !== undefined
         ? [request.applyArchive]
@@ -558,11 +567,22 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         }
         seenTargets.add(containerTarget);
         const readOnly = m.readOnly !== false;
+        if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
+          throw sourceInvalid(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
+        }
+        if (m.strategy === 'link' && !readOnly) {
+          throw sourceInvalid('Sandbox mount strategy "link" requires readOnly: true.');
+        }
         if (!readOnly && !config.allowWritableMounts) {
           throw sourceInvalid('Writable sandbox mounts require allowWritableMounts: true.');
         }
         const realHost = resolveAllowedDir(m.hostPath, allowedRealRoots, requireRootCheck);
-        validatedMounts.push({ hostPath: realHost, target: m.target, readOnly });
+        validatedMounts.push({
+          hostPath: realHost,
+          target: m.target,
+          readOnly,
+          ...(m.strategy !== undefined ? { strategy: m.strategy } : {}),
+        });
         if (!m.target.startsWith('/')) {
           relativeMountTargets.add(m.target);
         }
@@ -784,6 +804,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
             { code: CODE_SESSION_BASE_CHANGED }
           );
         }
+        let appliedResultDigestSha256: string | undefined;
         if (archivesToApply.length > 0) {
           try {
             withCode(CODE_SESSION_SOURCE_INVALID, () => {
@@ -797,11 +818,16 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
                 { code: CODE_SESSION_BASE_CHANGED }
               );
             }
-            withCode(CODE_SESSION_SOURCE_INVALID, () =>
-              applySessionArchivesToDir(paths.workDir, baseEntries, archivesToApply, {
-                ignoreDirs: new Set(exportIgnoreDirs),
-                relativeMountTargets,
-              })
+            appliedResultDigestSha256 = withCode(
+              CODE_SESSION_SOURCE_INVALID,
+              () =>
+                applySessionArchivesToDir(paths.workDir, baseEntries, archivesToApply, {
+                  ignoreDirs: new Set(exportIgnoreDirs),
+                  relativeMountTargets,
+                  ...(request.archiveConflictStrategy !== undefined
+                    ? { conflictStrategy: request.archiveConflictStrategy }
+                    : {}),
+                }).resultDigestSha256
             );
           } catch (err) {
             // A refused or half-applied archive must not leave a session tree behind.
@@ -838,6 +864,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           sessionKey: meta.sessionKey,
           claimEpoch: meta.claimEpoch,
           baseDigestSha256,
+          ...(appliedResultDigestSha256 !== undefined ? { appliedResultDigestSha256 } : {}),
           expiresAtMs,
         };
       };

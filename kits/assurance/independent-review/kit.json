@@ -1,0 +1,128 @@
+{
+  "id": "independent-review",
+  "version": "0.1.0",
+  "needs": {
+    "minLevel": "draft"
+  },
+  "provides": [
+    "review@1"
+  ],
+  "requires": [
+    "tasks@1",
+    "artifacts@1"
+  ],
+  "optional": [
+    "delegation@1",
+    "notifier@1",
+    "tools@1",
+    "diagnostics@1",
+    "convergence@1",
+    "goals@1"
+  ],
+  "owns": [
+    "review_request"
+  ],
+  "collections": [
+    {
+      "name": "review_requests",
+      "indexes": [
+        {
+          "name": "by_subject",
+          "fields": [
+            "subjectId"
+          ]
+        },
+        {
+          "name": "by_status",
+          "fields": [
+            "status"
+          ]
+        },
+        {
+          "name": "by_binding",
+          "fields": [
+            "bindingHash"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    }
+  ],
+  "runs": [],
+  "contributes": [
+    {
+      "point": "task.complete",
+      "kind": "guard",
+      "stage": "independent-review-gate",
+      "phase": "policy",
+      "optional": true
+    },
+    {
+      "point": "action.authorize",
+      "kind": "guard",
+      "stage": "independent-review-gate",
+      "phase": "policy",
+      "optional": true
+    }
+  ],
+  "events": {
+    "publishes": [
+      "review.completed",
+      "review.disagreed",
+      "signal.resolved"
+    ],
+    "listens": [
+      "task.changed"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "defaultReviewerCount": {
+        "description": "Default number of independent reviewer tasks spawned per review request (1-5).",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 5,
+        "default": 2
+      },
+      "reviewerRole": {
+        "description": "Optional workerRole assigned to spawned reviewer tasks.",
+        "type": "string",
+        "minLength": 1
+      },
+      "reviewerAgentDefIds": {
+        "description": "Optional list of agentDefIds assigned round-robin across spawned reviewers.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "defaultArbiterId": {
+        "description": "Optional arbiter actor id passed to delegation.raiseDispute on reviewer disagreement.",
+        "type": "string",
+        "minLength": 1
+      },
+      "enforceOnTaskComplete": {
+        "description": "When true, task.complete requires an approved independent review bound to the task's artifacts.",
+        "type": "boolean",
+        "default": false
+      },
+      "requireReviewForTools": {
+        "description": "Tool names gated on action.authorize until an approved independent review exists for the exact bindingHash.",
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1
+        },
+        "default": []
+      }
+    }
+  }
+}

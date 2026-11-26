@@ -14,6 +14,8 @@
   "dependencies": {
     "@nsym/contract-artifacts": "^0.1.0",
     "@nsym/contract-budget": "^0.1.0",
+    "@nsym/contract-constraints": "^0.1.0",
+    "@nsym/contract-convergence": "^0.1.0",
     "@nsym/contract-executor": "^0.1.0",
     "@nsym/contract-goals": "^0.1.0",
     "@nsym/contract-planner": "^0.1.0",

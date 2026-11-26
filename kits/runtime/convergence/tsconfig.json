@@ -1,0 +1,34 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    { "path": "../../../core/sdk" },
+    { "path": "../../../contracts/convergence" },
+    { "path": "../../../contracts/tasks" },
+    { "path": "../../../contracts/executor" },
+    { "path": "../../../contracts/tools" },
+    { "path": "../../../contracts/artifacts" },
+    { "path": "../../../contracts/secrets" },
+    { "path": "../../../contracts/notifier" },
+    { "path": "../../../contracts/working-state" },
+    { "path": "../../../core/testkit" },
+    { "path": "../../../engines/store/memory" },
+    { "path": "../../../engines/bus/inproc" },
+    { "path": "../../../engines/queue/memory" },
+    { "path": "../../tasks/tasks" },
+    { "path": "../../tasks/goals" },
+    { "path": "../../permissions/budget" },
+    { "path": "../scheduler" },
+    { "path": "../../tasks/planner" },
+    { "path": "../../tools/tool-gateway" },
+    { "path": "../working-state" }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

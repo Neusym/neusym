@@ -21,7 +21,9 @@ import {
 import { dirname, join } from 'node:path';
 import {
   applyArchivesToTree,
+  applyArchiveToTree,
   assertSafeRelativePath,
+  CODE_SESSION_ARCHIVE_CONFLICT,
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_UNREPRESENTABLE_ENTRY,
@@ -30,7 +32,10 @@ import {
   DEFAULT_PATCH_IGNORE_DIRS,
   isExcludedSecretFileName,
   matchesSimplePattern,
+  mergeText3Way,
+  RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
+  type ArchiveConflictStrategy,
   type RunnerArchiveEntry,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
@@ -151,12 +156,17 @@ function diskTreeNode(rootDir: string, relPath: string): TreeNode {
   return { kind: 'dir' };
 }
 
-/** Relative paths of the symlinks under `rootDir`, not descending into `ignoreDirs`. */
-function listSymlinks(rootDir: string, ignoreDirs: ReadonlySet<string>): readonly string[] {
+/** Relative paths of the symlinks under `rootDir`, not descending into `ignoreDirs` or relative mounts. */
+function listSymlinks(
+  rootDir: string,
+  ignoreDirs: ReadonlySet<string>,
+  relativeMountTargets: ReadonlySet<string> = new Set()
+): readonly string[] {
   const out: string[] = [];
   const walk = (dir: string, prefix: string): void => {
     for (const name of readdirSync(dir)) {
       const rel = prefix ? `${prefix}/${name}` : name;
+      if (relativeMountTargets.has(rel)) continue;
       const st = lstatSync(join(dir, name));
       if (st.isSymbolicLink()) out.push(rel);
       else if (st.isDirectory() && !ignoreDirs.has(name)) walk(join(dir, name), rel);
@@ -647,7 +657,7 @@ export function applySessionArchiveToDir(
     }
     // A link already in `dir` must not be sent out of it by what the archive changes (a directory
     // it passes through turned into a link, say).
-    for (const relPath of listSymlinks(dir, ignoreDirs)) {
+    for (const relPath of listSymlinks(dir, ignoreDirs, relativeMountTargets)) {
       if (byPath.has(relPath)) continue;
       const node = after(relPath);
       if (node.kind !== 'symlink') continue;
@@ -739,21 +749,281 @@ export function applySessionArchiveToDir(
   return { resultDigestSha256, entries: finalEntries };
 }
 
+export interface ApplySessionArchivesOptions
+  extends Omit<ApplySessionArchiveOptions, 'expectedBaseDigestSha256' | 'verifyResultDigest'> {
+  /** Conflict handling for parallel archives touching the same file path (default `'fail'`). */
+  readonly conflictStrategy?: ArchiveConflictStrategy;
+}
+
+const MAX_MERGE_FILE_BYTES = 64 * 1024 * 1024;
+
+function pathsCollide(a: string, b: string): boolean {
+  return a === b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`);
+}
+
+function archiveConflictError(message: string, conflictPath?: string): Error & { code: string } {
+  return Object.assign(new Error(message), {
+    code: CODE_SESSION_ARCHIVE_CONFLICT,
+    ...(conflictPath !== undefined ? { conflictPath } : {}),
+  });
+}
+
+function decodeStrictUtf8Text(buf: Buffer, entryPath: string, label: string): string {
+  if (buf.includes(0)) {
+    throw archiveConflictError(
+      `Parallel archive conflict at "${entryPath}": binary content (${label}) cannot be 3-way text merged.`,
+      entryPath
+    );
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf);
+  } catch {
+    throw archiveConflictError(
+      `Parallel archive conflict at "${entryPath}": non-UTF-8 content (${label}) cannot be 3-way text merged.`,
+      entryPath
+    );
+  }
+}
+
+function decodeArchiveFileBytes(entry: RunnerArchiveEntry): Buffer {
+  const buf = Buffer.from(entry.contentBase64!, 'base64');
+  const actualHash = sha256Buffer(buf);
+  if (actualHash !== entry.sha256) {
+    throw new Error(`Archive file "${entry.path}" sha256 mismatch: expected "${entry.sha256}", got "${actualHash}".`);
+  }
+  return buf;
+}
+
+function planArchivesWithTextMerge(
+  dir: string,
+  baseEntries: readonly RunnerTreeEntry[],
+  archives: readonly RunnerSessionArchive[]
+): { readonly steps: readonly RunnerSessionArchive[]; readonly expectedFinalDigest: string } {
+  const virtualFileBytes = new Map<string, Buffer>();
+  const plannedSteps: RunnerSessionArchive[] = [];
+  let currentEntries: readonly RunnerTreeEntry[] = [...baseEntries];
+  let currentDigest = computeTreeDigest(currentEntries);
+
+  let i = 0;
+  while (i < archives.length) {
+    const first = archives[i]!;
+    validateSessionArchive(first);
+    if (first.baseDigestSha256 !== currentDigest) {
+      throw Object.assign(
+        new Error(
+          `Archive base digest mismatch at index ${i}: expected "${currentDigest}", got "${first.baseDigestSha256}".`
+        ),
+        { code: CODE_SESSION_BASE_CHANGED }
+      );
+    }
+
+    const batchBaseEntries = currentEntries;
+    const batchBaseDigest = currentDigest;
+    const batch: RunnerSessionArchive[] = [first];
+    i++;
+    while (i < archives.length) {
+      const candidate = archives[i]!;
+      validateSessionArchive(candidate);
+      if (candidate.baseDigestSha256 !== batchBaseDigest) break;
+      batch.push(candidate);
+      i++;
+    }
+
+    if (batch.length === 1) {
+      const nextEntries = applyArchiveToTree(batchBaseEntries, first);
+      for (const entry of first.entries) {
+        if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
+          virtualFileBytes.set(entry.path, decodeArchiveFileBytes(entry));
+        } else if (entry.kind !== 'file') {
+          virtualFileBytes.delete(entry.path);
+        }
+      }
+      plannedSteps.push(first);
+      currentEntries = nextEntries;
+      currentDigest = first.resultDigestSha256;
+      continue;
+    }
+
+    // Parallel fan-in batch rooted at `batchBaseDigest`: validate every archive against the batch
+    // base first, then merge non-overlapping UTF-8 text edits in memory before touching disk.
+    for (const archive of batch) {
+      applyArchiveToTree(batchBaseEntries, archive);
+    }
+    const batchBaseMap = new Map<string, RunnerTreeEntry>(batchBaseEntries.map((e) => [e.path, e]));
+    const mergedEntries = new Map<string, RunnerArchiveEntry>();
+    const mergedBuffers = new Map<string, Buffer>();
+    const touchedPaths: string[] = [];
+
+    for (const archive of batch) {
+      for (const entry of archive.entries) {
+        const clash = touchedPaths.find((prev) => pathsCollide(prev, entry.path));
+        if (clash === undefined) {
+          mergedEntries.set(entry.path, entry);
+          touchedPaths.push(entry.path);
+          if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
+            mergedBuffers.set(entry.path, decodeArchiveFileBytes(entry));
+          }
+          continue;
+        }
+        if (clash !== entry.path) {
+          throw archiveConflictError(
+            `Parallel archive conflict at "${entry.path}" (collides with "${clash}" from an earlier archive).`,
+            entry.path
+          );
+        }
+
+        const baseTreeEntry = batchBaseMap.get(entry.path);
+        const prevEntry = mergedEntries.get(entry.path);
+        if (
+          baseTreeEntry === undefined ||
+          baseTreeEntry.kind !== 'file' ||
+          prevEntry === undefined ||
+          prevEntry.kind !== 'file' ||
+          entry.kind !== 'file'
+        ) {
+          throw archiveConflictError(
+            `Parallel archive conflict at "${entry.path}": 3-way text merge requires compatible regular file edits on an existing file.`,
+            entry.path
+          );
+        }
+        const prevMode = (prevEntry.mode ?? 0o644) & 0o777;
+        const nextMode = (entry.mode ?? 0o644) & 0o777;
+        if (prevMode !== nextMode) {
+          throw archiveConflictError(
+            `Parallel archive conflict at "${entry.path}": incompatible file modes (${prevMode.toString(8)} vs ${nextMode.toString(8)}).`,
+            entry.path
+          );
+        }
+
+        const baseBuf =
+          virtualFileBytes.get(entry.path) ?? readSessionFileNoFollow(join(dir, entry.path), MAX_MERGE_FILE_BYTES);
+        if (sha256Buffer(baseBuf) !== baseTreeEntry.sha256) {
+          throw Object.assign(
+            new Error(
+              `Base file "${entry.path}" changed on disk before 3-way merge (expected sha256 "${baseTreeEntry.sha256}").`
+            ),
+            { code: CODE_SESSION_BASE_CHANGED }
+          );
+        }
+        const oursBuf = prevEntry.contentBase64 !== undefined ? mergedBuffers.get(entry.path)! : baseBuf;
+        const theirsBuf = entry.contentBase64 !== undefined ? decodeArchiveFileBytes(entry) : baseBuf;
+
+        const baseText = decodeStrictUtf8Text(baseBuf, entry.path, 'base');
+        const oursText = decodeStrictUtf8Text(oursBuf, entry.path, 'ours');
+        const theirsText = decodeStrictUtf8Text(theirsBuf, entry.path, 'theirs');
+
+        const merged = mergeText3Way(baseText, oursText, theirsText);
+        if (!merged.ok) {
+          const ranges = merged.conflicts
+            .map((c) => (c.baseEndLine >= c.baseStartLine ? `L${c.baseStartLine}-L${c.baseEndLine}` : `L${c.baseStartLine}`))
+            .join(', ');
+          throw Object.assign(
+            new Error(`Parallel archive 3-way text merge conflict at "${entry.path}" (${ranges}).`),
+            {
+              code: CODE_SESSION_ARCHIVE_CONFLICT,
+              conflictPath: entry.path,
+              conflicts: merged.conflicts,
+            }
+          );
+        }
+
+        const mergedBuf = Buffer.from(merged.merged, 'utf8');
+        const mergedSha = sha256Buffer(mergedBuf);
+        mergedBuffers.set(entry.path, mergedBuf);
+        const baseMode = (baseTreeEntry.mode ?? 0o644) & 0o777;
+        if (mergedSha === baseTreeEntry.sha256 && nextMode === baseMode) {
+          mergedEntries.delete(entry.path);
+        } else if (mergedSha === baseTreeEntry.sha256) {
+          mergedEntries.set(entry.path, {
+            path: entry.path,
+            kind: 'file',
+            mode: nextMode,
+            sha256: mergedSha,
+          });
+        } else {
+          mergedEntries.set(entry.path, {
+            path: entry.path,
+            kind: 'file',
+            mode: nextMode,
+            sha256: mergedSha,
+            contentBase64: mergedBuf.toString('base64'),
+          });
+        }
+      }
+    }
+
+    const nextMap = new Map<string, RunnerTreeEntry>(batchBaseEntries.map((e) => [e.path, e]));
+    const sortedMergedEntries = [...mergedEntries.values()].sort((a, b) =>
+      a.path < b.path ? -1 : a.path > b.path ? 1 : 0
+    );
+    for (const entry of sortedMergedEntries) {
+      if (entry.kind === 'deleted') {
+        nextMap.delete(entry.path);
+        virtualFileBytes.delete(entry.path);
+      } else if (entry.kind === 'symlink') {
+        nextMap.set(entry.path, {
+          path: entry.path,
+          kind: 'symlink',
+          sha256: entry.sha256!,
+          symlinkTarget: entry.symlinkTarget!,
+        });
+        virtualFileBytes.delete(entry.path);
+      } else if (entry.contentBase64 === undefined) {
+        const existing = nextMap.get(entry.path)!;
+        nextMap.set(entry.path, {
+          path: entry.path,
+          kind: 'file',
+          mode: entry.mode! & 0o777,
+          sha256: existing.sha256,
+        });
+      } else {
+        nextMap.set(entry.path, {
+          path: entry.path,
+          kind: 'file',
+          mode: entry.mode! & 0o777,
+          sha256: entry.sha256!,
+        });
+        virtualFileBytes.set(entry.path, mergedBuffers.get(entry.path) ?? decodeArchiveFileBytes(entry));
+      }
+    }
+    const nextEntries = [...nextMap.values()].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    const nextDigest = computeTreeDigest(nextEntries);
+    plannedSteps.push({
+      format: RUNNER_SESSION_ARCHIVE_FORMAT,
+      sessionId: first.sessionId,
+      claimEpoch: first.claimEpoch,
+      baseDigestSha256: batchBaseDigest,
+      resultDigestSha256: nextDigest,
+      entries: sortedMergedEntries,
+    });
+    currentEntries = nextEntries;
+    currentDigest = nextDigest;
+  }
+
+  return { steps: plannedSteps, expectedFinalDigest: currentDigest };
+}
+
 /**
  * Validates and applies an ordered list of `RunnerSessionArchive`s onto a directory on disk.
- * Supports sequential chains and disjoint parallel fan-in via `applyArchivesToTree`, refusing
- * base drift (`CODE_SESSION_BASE_CHANGED`) or colliding paths (`CODE_SESSION_ARCHIVE_CONFLICT`)
- * before mutating any file on disk, and checking the resulting directory tree digest against
- * the pure merged tree digest.
+ * Supports sequential chains and parallel fan-in, refusing base drift (`CODE_SESSION_BASE_CHANGED`)
+ * or colliding paths (`CODE_SESSION_ARCHIVE_CONFLICT`) before mutating any file on disk, and
+ * checking the resulting directory tree digest against the expected merged tree digest.
+ *
+ * When `options.conflictStrategy` is `'text-merge-3way'`, non-overlapping edits to the same
+ * existing UTF-8 text file from parallel archives rooted at the same base are merged in memory
+ * before writing atomically; overlapping/adjacent edits, binary files, mode mismatches, or
+ * deletion/symlink conflicts fail closed with `CODE_SESSION_ARCHIVE_CONFLICT` without modifying
+ * any file on disk.
  */
 export function applySessionArchivesToDir(
   dir: string,
   baseEntries: readonly RunnerTreeEntry[],
   archives: readonly RunnerSessionArchive[],
-  options: Omit<ApplySessionArchiveOptions, 'expectedBaseDigestSha256' | 'verifyResultDigest'> = {}
+  options: ApplySessionArchivesOptions = {}
 ): { readonly resultDigestSha256: string; readonly entries: readonly RunnerTreeEntry[] } {
   const ignoreDirs = options.ignoreDirs ?? new Set<string>(DEFAULT_PATCH_IGNORE_DIRS);
   const relativeMountTargets = options.relativeMountTargets ?? new Set<string>();
+  const conflictStrategy: ArchiveConflictStrategy = options.conflictStrategy ?? 'fail';
   if (archives.length === 0) {
     const entries = scanTree(dir, { ignoreDirs, relativeMountTargets });
     return { resultDigestSha256: computeTreeDigest(entries), entries };
@@ -766,6 +1036,28 @@ export function applySessionArchivesToDir(
       verifyResultDigest: true,
     });
   }
+
+  if (conflictStrategy === 'text-merge-3way') {
+    const { steps, expectedFinalDigest } = planArchivesWithTextMerge(dir, baseEntries, archives);
+    let currentDigest = initialBaseDigest;
+    for (const step of steps) {
+      const applied = applySessionArchiveToDir(dir, step, {
+        ...options,
+        expectedBaseDigestSha256: currentDigest,
+        verifyResultDigest: true,
+      });
+      currentDigest = applied.resultDigestSha256;
+    }
+    const finalEntries = scanTree(dir, { ignoreDirs, relativeMountTargets });
+    const resultDigestSha256 = computeTreeDigest(finalEntries);
+    if (resultDigestSha256 !== expectedFinalDigest) {
+      throw new Error(
+        `Applied session archives tree digest mismatch: expected "${expectedFinalDigest}", got "${resultDigestSha256}".`
+      );
+    }
+    return { resultDigestSha256, entries: finalEntries };
+  }
+
   const expectedFinalEntries = applyArchivesToTree(baseEntries, archives);
   const expectedFinalDigest = computeTreeDigest(expectedFinalEntries);
 

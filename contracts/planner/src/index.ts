@@ -25,10 +25,18 @@ export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
  * (the step's `failureCode` says why). The plan is paused with this `haltCode`.
  */
 export const PLAN_STEP_FAILED = 'PLAN_STEP_FAILED' as const;
+/** A finite plan's retried step stalled with identical failure fingerprints (`convergence@1`). */
+export const PLAN_STEP_STALLED = 'PLAN_STEP_STALLED' as const;
 /** `setPlanStatus` on a completed or cancelled plan: a closed plan is never reopened. */
 export const PLAN_CLOSED = 'PLAN_CLOSED' as const;
 export const CODE_INVALID_PLAN_CYCLE = 'INVALID_PLAN_CYCLE' as const;
 export const CODE_INVALID_PLAN_DEPENDENCY = 'INVALID_PLAN_DEPENDENCY' as const;
+/** Refused when `revisePlan` drops a `mandatory: true` step while `preserveFrozen` is enabled. */
+export const CODE_PLAN_MANDATORY_STEP_DROPPED = 'PLAN_MANDATORY_STEP_DROPPED' as const;
+/** Refused when a step's `when` condition is malformed or references a non-ancestor step. */
+export const CODE_INVALID_STEP_CONDITION = 'INVALID_STEP_CONDITION' as const;
+/** Refused when a plan step violates an active `constraints@1` `split_rule` (disjointPathPrefixes). */
+export const CODE_PLAN_SPLIT_RULE_VIOLATION = 'PLAN_SPLIT_RULE_VIOLATION' as const;
 /** Refused when a live sandbox evaluation trial task tries to create, revise, or change a production goal plan. */
 export const CODE_PLAN_TRIAL_DENIED = 'PLAN_TRIAL_DENIED' as const;
 /** Refused when a model tool call supplies `procedureInput` on a plan step without `allowModelProcedureInput: true`. */
@@ -43,23 +51,48 @@ export const PLANNER_REVISE_PLAN_TOOL = 'planner.revise_plan' as const;
  * step when it starts this step: `{ "$fromStep": "build", "select": "artifactId", "contentType": "…" }`.
  * The named step must be one this step depends on (directly or through other steps), so it has
  * completed by then. `taskId` and `runId` are those of its latest task; `artifactId` is that task's
- * newest artifact matching `contentType` / `kind` / `key` (the ones given). A reference that names
- * no dependency is refused when the plan is made (`CODE_INVALID_STEP_REFERENCE`); one that finds
- * nothing when the step starts fails the step (`CODE_STEP_REFERENCE_UNRESOLVED`).
+ * newest artifact matching `contentType` / `kind` / `key` (the ones given); `structuredField` reads
+ * a dotted own-property path from that task's `structuredOutput`. A reference that names no dependency
+ * is refused when the plan is made (`CODE_INVALID_STEP_REFERENCE`); one that finds nothing when the
+ * step starts fails the step (`CODE_STEP_REFERENCE_UNRESOLVED`).
  */
 export interface StepOutputRef {
   readonly $fromStep: string;
-  readonly select: 'taskId' | 'runId' | 'artifactId';
+  readonly select: 'taskId' | 'runId' | 'artifactId' | 'structuredField';
+  readonly contentType?: string;
+  readonly kind?: string;
+  readonly key?: string;
+  /** Dotted own-property path inside the referenced step task's `structuredOutput` (only for `select: 'structuredField'`). */
+  readonly path?: string;
+}
+
+export interface StepCondition {
+  readonly $fromStep: string;
+  /** Dotted own-property path inside the ancestor task's `structuredOutput` (`EVIDENCE_FIELD_PATH_RE`). */
+  readonly path: string;
+  readonly equals?: string | number | boolean | null;
+  readonly notEquals?: string | number | boolean | null;
+  readonly exists?: boolean;
+}
+
+export interface StepContextRef {
+  readonly $fromStep: string;
+  readonly select: 'output' | 'structuredOutput' | 'structuredField' | 'artifactId';
+  readonly path?: string;
+  readonly label?: string;
   readonly contentType?: string;
   readonly kind?: string;
   readonly key?: string;
 }
+
 export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
 export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
 export const CODE_STEP_REFERENCE_UNRESOLVED = 'STEP_REFERENCE_UNRESOLVED' as const;
 export const CODE_INVALID_STEP_RETRY = 'INVALID_STEP_RETRY' as const;
 /** The `kind` of the context item a retried step's next task gets, describing the failure. */
 export const PLAN_RETRY_CONTEXT_KIND = 'plan.retry' as const;
+/** The `kind` of context items projected from ancestor steps via `contextFromSteps`. */
+export const PLAN_STEP_CONTEXT_KIND = 'plan.step_context' as const;
 
 /**
  * What a step does when its task does not complete (it fails, halts or is blocked): while it has
@@ -86,7 +119,7 @@ export interface PlanStepFailure {
 }
 
 export type PlanStatus = 'active' | 'completed' | 'paused' | 'cancelled';
-export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed';
+export type PlanStepStatus = 'pending' | 'running' | 'completed' | 'failed' | 'skipped';
 
 export interface PlanStep {
   readonly id: string;
@@ -105,6 +138,15 @@ export interface PlanStep {
   readonly attempt?: number;
   readonly taskId?: string;
   readonly completedAt?: string;
+  readonly skippedAt?: string;
+  /** When true, `revisePlan` with `preserveFrozen !== false` refuses to drop this step. */
+  readonly mandatory?: boolean;
+  /** Stamped `true` upon completion; preserved across revisions when `preserveFrozen !== false`. */
+  readonly frozen?: boolean;
+  /** Optional branch condition evaluated against a completed ancestor's `structuredOutput`. */
+  readonly when?: StepCondition;
+  /** Optional bounded context items projected from completed ancestor steps. */
+  readonly contextFromSteps?: readonly StepContextRef[];
   /**
    * Why a `failed` step has no task: the code `createTask` refused it with (a
    * `TASK_CREATE_REFUSAL_CODES` code such as `WORKER_ROLE_NOT_CREATABLE`). Retrying the same step
@@ -127,6 +169,9 @@ export interface PlanStepInput {
   readonly agentDefId?: string;
   /** Plain JSON for the step's task; may hold `StepOutputRef` values, resolved when the step starts. */
   readonly procedureInput?: Readonly<Record<string, unknown>>;
+  readonly mandatory?: boolean;
+  readonly when?: StepCondition;
+  readonly contextFromSteps?: readonly StepContextRef[];
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
 }
@@ -196,6 +241,8 @@ export interface RevisePlanInput {
   readonly steps?: readonly PlanStepInput[];
   readonly checkIntervalMs?: number;
   readonly checkPrompt?: string;
+  /** When true (default), completed frozen steps are preserved intact and mandatory steps cannot be dropped. */
+  readonly preserveFrozen?: boolean;
 }
 
 export interface PlannerPort {

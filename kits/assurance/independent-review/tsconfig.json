@@ -1,0 +1,34 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    { "path": "../../../core/sdk" },
+    { "path": "../../../contracts/review" },
+    { "path": "../../../contracts/tasks" },
+    { "path": "../../../contracts/artifacts" },
+    { "path": "../../../contracts/tools" },
+    { "path": "../../../contracts/delegation" },
+    { "path": "../../../contracts/notifier" },
+    { "path": "../../../contracts/diagnostics" },
+    { "path": "../../../contracts/convergence" },
+    { "path": "../../../contracts/goals" },
+    { "path": "../../../core/testkit" },
+    { "path": "../../../engines/store/memory" },
+    { "path": "../../../engines/bus/inproc" },
+    { "path": "../../../engines/blobs/memory" },
+    { "path": "../../tasks/tasks" },
+    { "path": "../../tasks/goals" },
+    { "path": "../../collaboration/artifacts" },
+    { "path": "../../tasks/completion-gate" },
+    { "path": "../../tools/tool-gateway" },
+    { "path": "../../runtime/convergence" }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "kit.json"
+  ]
+}

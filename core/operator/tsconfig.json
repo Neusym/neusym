@@ -21,6 +21,9 @@
       "path": "../../contracts/budget"
     },
     {
+      "path": "../../contracts/constraints"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {
@@ -40,6 +43,9 @@
     },
     {
       "path": "../../contracts/policy"
+    },
+    {
+      "path": "../../contracts/reversibility"
     },
     {
       "path": "../../contracts/rules"

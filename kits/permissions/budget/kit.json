@@ -89,6 +89,11 @@
         "minimum": 0,
         "default": 0
       },
+      "trackUnbudgetedScopes": {
+        "description": "When true (default), usage observations for scopes without an explicit budget or defaultLimits automatically materialize a metering-only ledger (limits: {}) so total tokens and cost are tracked without imposing caps.",
+        "type": "boolean",
+        "default": true
+      },
       "defaultLimits": {
         "description": "Limits for a scope nobody set a budget for: its first live step or action creates its ledger with these. Without it, a scope with no ledger is not limited (Z10 then only proves a budget provider is bound).",
         "type": "object",
@@ -109,6 +114,10 @@
           "maxCostUsd": {
             "type": "number",
             "minimum": 0
+          },
+          "maxDurationMs": {
+            "type": "integer",
+            "minimum": 1
           }
         }
       }

@@ -15,6 +15,7 @@ import {
   realpathSync,
   rmSync,
   statSync,
+  symlinkSync,
   writeFileSync,
   type Stats,
 } from 'node:fs';
@@ -35,6 +36,7 @@ import {
   type RunnerExecResult,
   type RunnerFilePatch,
   type RunnerMountSpec,
+  type RunnerMountStrategy,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import {
@@ -361,6 +363,9 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         clock: sessionClock,
         validateMounts: (mounts) => {
           for (const m of mounts) {
+            if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
+              throw new Error(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
+            }
             if (m.readOnly === false) {
               throw new Error('runner-process does not support writable mounts.');
             }
@@ -386,11 +391,16 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
             if (mount.target.startsWith('/')) continue;
             const destRoot = join(workDir, mount.target);
             rmSync(destRoot, { recursive: true, force: true });
-            mkdirSync(destRoot, { recursive: true });
-            snapshotTree(mount.hostPath, destRoot, {
-              excludeDirs: new Set(),
-              excludePatterns: [],
-            });
+            if (mount.strategy === 'link') {
+              mkdirSync(dirname(destRoot), { recursive: true });
+              symlinkSync(mount.hostPath, destRoot);
+            } else {
+              mkdirSync(destRoot, { recursive: true });
+              snapshotTree(mount.hostPath, destRoot, {
+                excludeDirs: new Set(),
+                excludePatterns: [],
+              });
+            }
           }
         },
         execCommand: async (meta, workDir, request, assertStillHeld) => {
@@ -585,11 +595,14 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         effectiveBaseDir = resolveAllowedHostDir(request.baseDir, allowedRealRoots, true);
       }
 
-      const validatedMounts: { realHost: string; target: string }[] = [];
+      const validatedMounts: { realHost: string; target: string; strategy: RunnerMountStrategy }[] = [];
       const relativeMountTargets = new Set<string>();
       const registerMounts = (list: readonly RunnerMountSpec[] | undefined, requireRootCheck: boolean): void => {
         for (const m of list ?? []) {
           assertSafeMountTarget(m.target);
+          if (m.strategy !== undefined && m.strategy !== 'copy' && m.strategy !== 'link') {
+            throw new Error(`Invalid sandbox mount strategy "${String(m.strategy)}".`);
+          }
           if (m.readOnly === false) {
             throw new Error('runner-process does not support writable mounts.');
           }
@@ -600,7 +613,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
             throw new Error(`Duplicate sandbox mount target "${m.target}".`);
           }
           const realHost = resolveAllowedHostDir(m.hostPath, allowedRealRoots, requireRootCheck);
-          validatedMounts.push({ realHost, target: m.target });
+          validatedMounts.push({ realHost, target: m.target, strategy: m.strategy ?? 'copy' });
           relativeMountTargets.add(m.target);
         }
       };
@@ -647,18 +660,23 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           }
         }
 
-        // Materialize read-only relative mounts into isolated copies (never mutating host dirs)
+        // Materialize read-only relative mounts (either isolated copies or zero-copy links)
         for (const mount of validatedMounts) {
           const destRoot = join(workDir, mount.target);
           rmSync(destRoot, { recursive: true, force: true });
-          mkdirSync(destRoot, { recursive: true });
-          snapshotDirectory({
-            srcRoot: mount.realHost,
-            destRoot,
-            excludeDirs: new Set(),
-            excludePatterns: [],
-            relativeMountTargets: new Set(),
-          });
+          if (mount.strategy === 'link') {
+            mkdirSync(dirname(destRoot), { recursive: true });
+            symlinkSync(mount.realHost, destRoot);
+          } else {
+            mkdirSync(destRoot, { recursive: true });
+            snapshotDirectory({
+              srcRoot: mount.realHost,
+              destRoot,
+              excludeDirs: new Set(),
+              excludePatterns: [],
+              relativeMountTargets: new Set(),
+            });
+          }
         }
 
         const execCwd = request.cwd !== undefined ? join(workDir, request.cwd) : workDir;

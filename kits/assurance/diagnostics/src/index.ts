@@ -1,5 +1,6 @@
 import {
   CODE_DEFECT_NOT_DEFINED,
+  DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
@@ -574,6 +575,68 @@ export const diagnosticsKit: KitDefinition = {
               }
               break;
             }
+            case 'capability_gap': {
+              for (const [tool, stats] of Object.entries(run.tools)) {
+                let gapCalls = 0;
+                for (const [code, n] of Object.entries(stats.outcomes)) {
+                  if (
+                    code === 'UNKNOWN_TOOL' ||
+                    code === 'TOOL_NOT_IN_ALLOWLIST' ||
+                    code === 'TOOL_NOT_REGISTERED' ||
+                    code === 'TOOL_DISABLED' ||
+                    code === 'TOOL_DENIED'
+                  ) {
+                    gapCalls += n;
+                    const row = rowFor(`tool:${tool}`);
+                    row.total += n;
+                    row.failed += n;
+                    increment(row.codes, code, n);
+                    addExample(row, run.runId);
+                  }
+                }
+                if (gapCalls === 0 && stats.failed > 0 && failed) {
+                  for (const [code, n] of Object.entries(stats.outcomes)) {
+                    if (code !== 'ok') {
+                      const row = rowFor(`tool:${tool}`);
+                      row.total += n;
+                      row.failed += n;
+                      increment(row.codes, code, n);
+                      addExample(row, run.runId);
+                    }
+                  }
+                }
+              }
+              for (const stats of Object.values(run.refusedBy ?? {})) {
+                for (const [code, n] of Object.entries(stats.codes)) {
+                  if (
+                    code === 'UNKNOWN_TOOL' ||
+                    code === 'TOOL_NOT_IN_ALLOWLIST' ||
+                    code === HALT_LOOP_DETECTED ||
+                    code === 'CONVERGENCE_STALLED' ||
+                    code === 'PLAN_STEP_STALLED'
+                  ) {
+                    const row = rowFor(`gap:${code}`);
+                    row.total += n;
+                    if (failed) row.failed += n;
+                    increment(row.codes, code, n);
+                    addExample(row, run.runId);
+                  }
+                }
+              }
+              if (
+                run.haltCode === HALT_LOOP_DETECTED ||
+                run.haltCode === HALT_MAX_STEPS_EXCEEDED ||
+                run.haltCode === 'CONVERGENCE_STALLED' ||
+                run.haltCode === 'PLAN_STEP_STALLED'
+              ) {
+                const row = rowFor(`gap:${run.haltCode}`);
+                row.total += 1;
+                if (failed) row.failed += 1;
+                increment(row.codes, run.haltCode, 1);
+                addExample(row, run.runId);
+              }
+              break;
+            }
             case 'category':
             case 'haltCode':
             case 'manifest':
@@ -833,6 +896,11 @@ export const diagnosticsKit: KitDefinition = {
             `Defect severity must be one of ${DEFECT_SEVERITIES.join(', ')}, got "${String(input.severity)}".`
           );
         }
+        if (input.ownerLayer !== undefined && !DEFECT_OWNER_LAYERS.includes(input.ownerLayer)) {
+          throw new Error(
+            `Defect ownerLayer must be one of ${DEFECT_OWNER_LAYERS.join(', ')}, got "${String(input.ownerLayer)}".`
+          );
+        }
         const store = handles.storeFor(ctx);
         for (let attempt = 1; ; attempt++) {
           const existing = await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, id);
@@ -841,6 +909,7 @@ export const diagnosticsKit: KitDefinition = {
             id,
             title,
             severity: input.severity,
+            ...(input.ownerLayer !== undefined ? { ownerLayer: input.ownerLayer } : {}),
             ...(input.remediationTarget !== undefined ? { remediationTarget: input.remediationTarget } : {}),
             ...(input.description !== undefined ? { description: input.description } : {}),
             createdAt: existing?.data.createdAt ?? ctx.nowIso(),

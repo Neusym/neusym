@@ -5,6 +5,11 @@ import {
   type ArtifactsPort,
 } from '@nsym/contract-artifacts';
 import {
+  CONSTRAINTS_CONTRACT,
+  CONSTRAINTS_PORT,
+  type ConstraintsPort,
+} from '@nsym/contract-constraints';
+import {
   GOALS_CONTRACT,
   GOALS_PORT,
   readOwnDottedPath,
@@ -40,11 +45,12 @@ function isJsonContentType(contentType: string): boolean {
 export const completionGateKit: KitDefinition = {
   manifest: COMPLETION_GATE_KIT,
   contracts: {
-    ports: [GOALS_CONTRACT, ARTIFACTS_CONTRACT, OPERATIONS_CONTRACT],
+    ports: [GOALS_CONTRACT, ARTIFACTS_CONTRACT, OPERATIONS_CONTRACT, CONSTRAINTS_CONTRACT],
     points: [...TASKS_POINTS],
   },
   create(handles, config) {
     const requireEvidenceArtifacts = config.requireEvidenceArtifacts as boolean;
+    const requireTrustedEvidence = config.requireTrustedEvidence === true;
 
     return {
       guards: {
@@ -91,6 +97,9 @@ export const completionGateKit: KitDefinition = {
             ? await artifacts.listArtifacts(ctx, { taskId: input.taskId })
             : [];
           const evidenceArtifacts = taskArtifacts.filter((a) => a.kind === 'evidence');
+          const eligibleEvidenceArtifacts = requireTrustedEvidence
+            ? evidenceArtifacts.filter((a) => a.trusted === true)
+            : evidenceArtifacts;
           // review #50: distinct observations, so citing one id three times is one piece of evidence.
           const citedObservations = new Set(input.evidenceIds).size;
 
@@ -98,18 +107,18 @@ export const completionGateKit: KitDefinition = {
           const mustProveEvidence = goal ? goal.requireEvidence !== false : true;
           if (mustProveEvidence) {
             if (requireEvidenceArtifacts && artifacts !== undefined) {
-              if (evidenceArtifacts.length === 0) {
+              if (eligibleEvidenceArtifacts.length === 0) {
                 return {
                   decision: 'deny',
                   code: 'MISSING_COMPUTED_EVIDENCE',
-                  reason: `Task "${input.taskId}" cannot close without a persisted evidence artifact.`,
+                  reason: `Task "${input.taskId}" cannot close without a persisted ${requireTrustedEvidence ? 'trusted ' : ''}evidence artifact.`,
                 };
               }
-            } else if (citedObservations === 0 && evidenceArtifacts.length === 0) {
+            } else if (citedObservations === 0 && eligibleEvidenceArtifacts.length === 0) {
               return {
                 decision: 'deny',
                 code: 'MISSING_COMPUTED_EVIDENCE',
-                reason: `Task "${input.taskId}" cannot close without computed evidence (verified tool observations or evidence artifacts).`,
+                reason: `Task "${input.taskId}" cannot close without computed evidence (verified tool observations or ${requireTrustedEvidence ? 'trusted ' : ''}evidence artifacts).`,
               };
             }
           }
@@ -117,9 +126,13 @@ export const completionGateKit: KitDefinition = {
           // 4. Enforce acceptance criteria: the goal's (shared by all its tasks), then the task's own.
           const availableEvidenceCount =
             requireEvidenceArtifacts && artifacts !== undefined
-              ? evidenceArtifacts.length
-              : Math.max(citedObservations, evidenceArtifacts.length);
-          const presentKinds = new Set<string>(taskArtifacts.map((a) => a.kind));
+              ? eligibleEvidenceArtifacts.length
+              : Math.max(citedObservations, eligibleEvidenceArtifacts.length);
+          const presentKinds = new Set<string>(
+            taskArtifacts
+              .filter((a) => a.kind !== 'evidence' || !requireTrustedEvidence || a.trusted === true)
+              .map((a) => a.kind)
+          );
 
           // Lazily load trusted JSON evidence artifacts only when at least one criterion checks fields/revision.
           let parsedTrustedEvidence: unknown[] | undefined;
@@ -155,20 +168,27 @@ export const completionGateKit: KitDefinition = {
             return parsedTrustedEvidence;
           };
 
-          /** Why `criteria` is unmet (named after `owner`), or `undefined` when every criterion holds. */
-          const unmetReason = async (
+          const persistedObservations = input.observations ?? [];
+
+          /** Collects every unmet clause across `criteria` without short-circuiting. */
+          const collectUnmetReasons = async (
             criteria: readonly (GoalCriterion | TaskAcceptanceCriterion)[],
             owner: string,
             goalRevision: number | undefined
-          ): Promise<string | undefined> => {
+          ): Promise<string[]> => {
+            const reasons: string[] = [];
             for (const criterion of criteria) {
               if (criterion.minEvidenceCount !== undefined && availableEvidenceCount < criterion.minEvidenceCount) {
-                return `${owner} criterion "${criterion.id}" requires at least ${criterion.minEvidenceCount} evidence item(s); found ${availableEvidenceCount}.`;
+                reasons.push(
+                  `${owner} criterion "${criterion.id}" requires at least ${criterion.minEvidenceCount} ${requireTrustedEvidence ? 'trusted ' : ''}evidence item(s); found ${availableEvidenceCount}.`
+                );
               }
               if (criterion.requiredEvidenceKinds && criterion.requiredEvidenceKinds.length > 0) {
                 const missingKinds = criterion.requiredEvidenceKinds.filter((k) => !presentKinds.has(k));
                 if (missingKinds.length > 0) {
-                  return `${owner} criterion "${criterion.id}" requires artifact kind(s): ${missingKinds.join(', ')}.`;
+                  reasons.push(
+                    `${owner} criterion "${criterion.id}" requires artifact kind(s): ${missingKinds.join(', ')}.`
+                  );
                 }
               }
               const fieldChecks = criterion.requiredEvidenceFields;
@@ -191,20 +211,79 @@ export const completionGateKit: KitDefinition = {
                   return true;
                 });
                 if (!satisfied) {
-                  return `${owner} criterion "${criterion.id}" was not satisfied by any trusted JSON evidence artifact.`;
+                  reasons.push(
+                    `${owner} criterion "${criterion.id}" was not satisfied by any trusted JSON evidence artifact.`
+                  );
+                }
+              }
+              if (criterion.requiredToolObservations && criterion.requiredToolObservations.length > 0) {
+                for (const req of criterion.requiredToolObservations) {
+                  let lastMutIdx = -1;
+                  if (req.afterLastMutatingTool === true) {
+                    const explicitMutators = req.mutatingToolNames ? new Set(req.mutatingToolNames) : undefined;
+                    for (let i = 0; i < persistedObservations.length; i++) {
+                      const o = persistedObservations[i]!;
+                      if (o.status !== 'ok' || o.toolName === req.toolName) continue;
+                      const isMutating = explicitMutators
+                        ? explicitMutators.has(o.toolName)
+                        : o.effect !== undefined && o.effect !== 'read';
+                      if (isMutating) lastMutIdx = i;
+                    }
+                  }
+                  const matching = persistedObservations.filter((o, idx) => {
+                    if (o.status !== 'ok' || o.toolName !== req.toolName) return false;
+                    if (req.trustedOnly === true && o.untrusted !== false) return false;
+                    if (req.afterLastMutatingTool === true && idx <= lastMutIdx) return false;
+                    return true;
+                  });
+                  const minCount = req.minCount ?? 1;
+                  if (matching.length < minCount) {
+                    reasons.push(
+                      `${owner} criterion "${criterion.id}" requires at least ${minCount} ok observation(s) of "${req.toolName}"` +
+                        `${req.trustedOnly ? ' (trusted)' : ''}${req.afterLastMutatingTool ? ' after last mutating tool' : ''}; found ${matching.length}.`
+                    );
+                  }
                 }
               }
             }
-            return undefined;
+            return reasons;
           };
 
-          if (goal && goal.acceptanceCriteria.length > 0) {
-            const reason = await unmetReason(goal.acceptanceCriteria, `Goal "${goal.id}"`, goal.revision);
-            if (reason !== undefined) return { decision: 'deny', code: 'GOAL_CRITERIA_UNMET', reason };
+          const constraintsPort = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+          const constraintCriteria: TaskAcceptanceCriterion[] = [];
+          if (constraintsPort) {
+            const matched = await constraintsPort.resolveMatchingConstraints({ ...ctx, taskId: input.taskId });
+            for (const entry of matched) {
+              if (entry.kind === 'required_check' && entry.checkSpec !== undefined) {
+                constraintCriteria.push(entry.checkSpec);
+              }
+            }
           }
-          if (input.acceptanceCriteria && input.acceptanceCriteria.length > 0) {
-            const reason = await unmetReason(input.acceptanceCriteria, `Task "${input.taskId}"`, undefined);
-            if (reason !== undefined) return { decision: 'deny', code: TASK_CRITERIA_UNMET, reason };
+          const combinedTaskCriteria: TaskAcceptanceCriterion[] = [...(input.acceptanceCriteria ?? [])];
+          const seenTaskCritIds = new Set(combinedTaskCriteria.map((c) => c.id));
+          for (const cc of constraintCriteria) {
+            if (!seenTaskCritIds.has(cc.id)) {
+              seenTaskCritIds.add(cc.id);
+              combinedTaskCriteria.push(cc);
+            }
+          }
+
+          const goalReasons =
+            goal && goal.acceptanceCriteria.length > 0
+              ? await collectUnmetReasons(goal.acceptanceCriteria, `Goal "${goal.id}"`, goal.revision)
+              : [];
+          const taskReasons =
+            combinedTaskCriteria.length > 0
+              ? await collectUnmetReasons(combinedTaskCriteria, `Task "${input.taskId}"`, undefined)
+              : [];
+          if (goalReasons.length > 0 || taskReasons.length > 0) {
+            const allReasons = [...goalReasons, ...taskReasons];
+            return {
+              decision: 'deny',
+              code: goalReasons.length > 0 ? 'GOAL_CRITERIA_UNMET' : TASK_CRITERIA_UNMET,
+              reason: allReasons.join(' | '),
+              meta: { unmetReasons: allReasons },
+            };
           }
 
           // Explicit allow as authority for `task.complete`

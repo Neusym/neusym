@@ -310,6 +310,105 @@ describe('@nsym/engine-runner-process (session takeover)', () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('supports zero-copy read-only link mount strategy preserving internal symlinks without leaking into archives or patches', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-link-mount-'));
+    try {
+      const baseDir = join(root, 'base');
+      const sharedRefDir = join(root, 'shared-assets');
+      mkdirSync(baseDir, { recursive: true });
+      mkdirSync(join(sharedRefDir, 'real'), { recursive: true });
+      writeFileSync(join(baseDir, 'doc.txt'), 'initial\n', 'utf8');
+      writeFileSync(join(sharedRefDir, 'real/clause.txt'), 'linked-clause-v1', 'utf8');
+      symlinkSync('./real/clause.txt', join(sharedRefDir, 'alias.txt'));
+
+      const runner = createProcessRunnerEngine({
+        testOnly: true,
+        allowedMountRoots: [root],
+        sessionRootDir: join(root, 'sessions'),
+        workspaces: {
+          dossier: {
+            baseDir,
+            mounts: [{ hostPath: sharedRefDir, target: 'assets', readOnly: true, strategy: 'link' }],
+          },
+        },
+      });
+
+      try {
+        // 1. Session with workspace link mount reads through internal symlinks and never exports the mount
+        const handle = await runner.openSession!({
+          tenantId: 't1',
+          sessionKey: 'link-session',
+          claimEpoch: 1,
+          workspace: 'dossier',
+        });
+        const res = await runner.execInSession!({
+          tenantId: 't1',
+          sessionId: handle.sessionId,
+          claimEpoch: 1,
+          command: process.execPath,
+          args: [
+            '-e',
+            "const fs=require('fs');const isLink=fs.lstatSync('assets').isSymbolicLink();const txt=fs.readFileSync('assets/alias.txt','utf8');fs.writeFileSync('out.txt',txt);console.log(JSON.stringify({isLink,txt}));",
+          ],
+        });
+        assert.equal(res.exitCode, 0, res.stderr);
+        assert.deepEqual(JSON.parse(res.stdout.trim()), { isLink: true, txt: 'linked-clause-v1' });
+
+        const archive = await runner.exportSessionArchive!({
+          tenantId: 't1',
+          sessionId: handle.sessionId,
+          claimEpoch: 1,
+        });
+        assert.deepEqual(archive.entries.map((e) => e.path), ['out.txt']);
+        await runner.closeSession!({ tenantId: 't1', sessionId: handle.sessionId, claimEpoch: 1 });
+        // Closing the session must not touch the host directory
+        assert.equal(readFileSync(join(sharedRefDir, 'real/clause.txt'), 'utf8'), 'linked-clause-v1');
+
+        // 2. exec with ad-hoc link mount also preserves internal symlinks and excludes mount from patches
+        const execRes = await runner.exec({
+          command: process.execPath,
+          args: [
+            '-e',
+            "const fs=require('fs');console.log(fs.readFileSync('ref/alias.txt','utf8'));fs.writeFileSync('note.txt','ok');",
+          ],
+          baseDir,
+          mounts: [{ hostPath: sharedRefDir, target: 'ref', readOnly: true, strategy: 'link' }],
+          extractPatch: true,
+        });
+        assert.equal(execRes.exitCode, 0, execRes.stderr);
+        assert.equal(execRes.stdout.trim(), 'linked-clause-v1');
+        assert.deepEqual(execRes.patches?.map((p) => p.path), ['note.txt']);
+
+        // 3. Writable link mount is rejected in both openSession and exec
+        await assert.rejects(
+          () =>
+            runner.openSession!({
+              tenantId: 't1',
+              sessionKey: 'bad-link',
+              claimEpoch: 1,
+              baseDir,
+              mounts: [{ hostPath: sharedRefDir, target: 'ref', readOnly: false, strategy: 'link' }],
+            }),
+          /writable|readOnly/i
+        );
+        await assert.rejects(
+          () =>
+            runner.exec({
+              command: process.execPath,
+              args: ['-e', 'console.log(1)'],
+              baseDir,
+              mounts: [{ hostPath: sharedRefDir, target: 'ref', readOnly: false, strategy: 'link' }],
+            }),
+          /writable|readOnly/i
+        );
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('@nsym/engine-runner-process (sessions contract suite)', () => {

@@ -1,5 +1,6 @@
 import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_CONTRACT, BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import { CONSTRAINTS_CONTRACT, CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
@@ -356,6 +357,7 @@ export const evalsKit: KitDefinition = {
       SKILLS_CONTRACT,
       RULES_CONTRACT,
       MODEL_ROUTER_CONTRACT,
+      CONSTRAINTS_CONTRACT,
     ],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
     events: [...EVALS_EVENTS, ...DIAGNOSTICS_EVENTS, ...TASKS_EVENTS],
@@ -1485,6 +1487,8 @@ export const evalsKit: KitDefinition = {
             await handles.getPort<RulesPort>(RULES_PORT)?.setShadowRuleTableOverride?.(shadow, id);
           } else if (target.kind === 'model_route') {
             await handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT)?.setShadowRouteOverride?.(shadow, id);
+          } else if (target.kind === 'constraint_set') {
+            await handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT)?.setShadowConstraintSetOverride?.(shadow, id);
           }
         };
 
@@ -1717,7 +1721,8 @@ export const evalsKit: KitDefinition = {
             (ref.kind !== 'agent_def' &&
               ref.kind !== 'skill' &&
               ref.kind !== 'rule_table' &&
-              ref.kind !== 'model_route') ||
+              ref.kind !== 'model_route' &&
+              ref.kind !== 'constraint_set') ||
             typeof ref.id !== 'string' ||
             ref.id.trim().length === 0
           ) {
@@ -1743,6 +1748,13 @@ export const evalsKit: KitDefinition = {
             const router = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
             if (!router?.getRouteVersion) return undefined;
             const found = await router.getRouteVersion(ctx, ref.id);
+            if (!found) throw notFound();
+            return found.name;
+          }
+          if (ref.kind === 'constraint_set') {
+            const constraints = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+            if (!constraints) return undefined;
+            const found = await constraints.getConstraintSet(ctx, ref.id);
             if (!found) throw notFound();
             return found.name;
           }

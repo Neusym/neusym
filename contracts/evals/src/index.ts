@@ -28,7 +28,7 @@ export const CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE = 'EVAL_TRIAL_EVIDENCE_UNAVAIL
 export type EvalSuiteKind = 'replay' | 'trial';
 export type EvalRunState = 'running' | 'completed' | 'cancelled';
 export type TrialArm = 'candidate' | 'baseline';
-export type EvalTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route';
+export type EvalTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route' | 'constraint_set';
 
 export interface EvalTargetRef {
   readonly kind: EvalTargetKind;

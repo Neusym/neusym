@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { FeedbackSource } from '@nsym/contract-diagnostics';
+import type { DefectOwnerLayer, FeedbackSource } from '@nsym/contract-diagnostics';
 import type { ReleaseGateVerdict, ReleaseState, ReleaseTargetKind } from '@nsym/contract-releases';
 import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
@@ -234,6 +234,15 @@ export interface RejectProposalInput {
   readonly reason: string;
 }
 
+export interface DefectRoutingRecommendation {
+  readonly defectId: string;
+  readonly ownerLayer: DefectOwnerLayer;
+  readonly targetKind?: ReleaseTargetKind;
+  readonly operatorAction?: string;
+  readonly count: number;
+  readonly reason: string;
+}
+
 export interface ProposalsPort {
   /**
    * Drafts (or continues) the open proposal for `agentDefName`'s active definition: gathers its
@@ -255,6 +264,14 @@ export interface ProposalsPort {
    * can no longer be promoted. Adoption is the operator's `releases@1` `promote` of the candidate.
    */
   rejectProposal(ctx: RuntimeContext, input: RejectProposalInput): Promise<ProposalRecord>;
+  /**
+   * Maps recurring tagged defects to the owning platform layer and target kind (or operator
+   * capability-gap action when `ownerLayer === 'harness_tool'`).
+   */
+  routeDefectsToTargets?(
+    ctx: RuntimeContext,
+    input?: { readonly limit?: number }
+  ): Promise<readonly DefectRoutingRecommendation[]>;
 }
 
 export interface ProposalsContractFixture {

@@ -466,9 +466,11 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
       typeof process.getuid === 'function' && typeof process.getgid === 'function'
         ? `${process.getuid()}:${process.getgid()}`
         : undefined;
-    // auto: the host's user unless the daemon is rootless (asked once per engine).
-    assert.equal(await argsFor(), hostUser);
-    assert.equal(await argsFor(undefined, false), hostUser);
+    const expectedAutoUser =
+      hostUser !== undefined && (hostUser === '0' || hostUser.startsWith('0:')) ? '65534:65534' : hostUser;
+    // auto: the host's non-root user unless the daemon is rootless (asked once per engine).
+    assert.equal(await argsFor(), expectedAutoUser);
+    assert.equal(await argsFor(undefined, false), expectedAutoUser);
     assert.equal(await argsFor('auto', true), undefined);
     assert.equal(probes, hostUser === undefined ? 0 : 2);
     // Explicit choices never ask.
@@ -477,5 +479,35 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
     assert.equal(await argsFor('1234:5678', true), '1234:5678');
     assert.equal(probes, hostUser === undefined ? 0 : 2);
     await assert.rejects(argsFor('root; rm -rf /'), /Invalid Docker user/);
+  });
+
+  it('falls back to non-root 65534:65534 under user: "auto" when host process runs as UID 0 on a rootful daemon', async () => {
+    let rootfulArgs: readonly string[] = [];
+    const rootful = createDockerRunnerEngine({
+      user: 'auto',
+      hostUser: '0:0',
+      detectRootless: async () => false,
+      execFn: async (dockerArgs) => {
+        rootfulArgs = dockerArgs;
+        return ok();
+      },
+    });
+    await rootful.exec({ command: 'node' });
+    const rootfulIdx = rootfulArgs.indexOf('--user');
+    assert.ok(rootfulIdx >= 0, 'rootful UID 0 host must still pass --user');
+    assert.equal(rootfulArgs[rootfulIdx + 1], '65534:65534');
+
+    let rootlessArgs: readonly string[] = [];
+    const rootless = createDockerRunnerEngine({
+      user: 'auto',
+      hostUser: '0:0',
+      detectRootless: async () => true,
+      execFn: async (dockerArgs) => {
+        rootlessArgs = dockerArgs;
+        return ok();
+      },
+    });
+    await rootless.exec({ command: 'node' });
+    assert.equal(rootlessArgs.includes('--user'), false, 'rootless daemon delegates to mapped image user');
   });
 });

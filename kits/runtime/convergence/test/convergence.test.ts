@@ -1,0 +1,181 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import {
+  CONVERGENCE_FEEDBACK_CONTEXT_KIND,
+  CONVERGENCE_PORT,
+  HALT_SAME_SAW_REPEATED,
+  buildConvergenceContractCases,
+  type ConvergencePort,
+} from '@nsym/contract-convergence';
+import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
+import { PLANNER_PORT, PLAN_STEP_STALLED, type PlannerPort } from '@nsym/contract-planner';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { WORKING_STATE_PORT, type WorkingStatePort } from '@nsym/contract-working-state';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryQueueEngine from '@nsym/engine-queue-memory';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import budgetKit from '@nsym/kit-budget';
+import goalsKit from '@nsym/kit-goals';
+import plannerKit from '@nsym/kit-planner';
+import schedulerKit from '@nsym/kit-scheduler';
+import tasksKit from '@nsym/kit-tasks';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import workingStateKit from '@nsym/kit-working-state';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+import convergenceKit from '../src/index.js';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+
+const allowCompleteKit: KitDefinition = {
+  manifest: {
+    id: 'test-conv-allow-complete',
+    version: '0.1.0',
+    needs: { minLevel: 'review' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow-all', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    authorityFor: [POINT_TASK_COMPLETE],
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  contracts: { points: [...TASKS_POINTS] },
+  create() {
+    return { guards: { 'allow-all': () => ({ decision: 'allow' }) } };
+  },
+};
+
+describe('@nsym/kit-convergence (contract suite + guards + planner integration)', () => {
+  const cases = buildConvergenceContractCases(async () => {
+    const h = await bootKitInIsolation(convergenceKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: {} },
+    });
+    return {
+      convergence: h.kernel.requirePort<ConvergencePort>(CONVERGENCE_PORT),
+      ctx: h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' }),
+      otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b', actorId: 'op-2' }),
+      cleanup: () => h.stop(),
+    };
+  });
+
+  for (const c of cases) {
+    it(`contract: ${c.name}`, () => c.run());
+  }
+
+  it('denies harness.step with HALT_SAME_SAW_REPEATED when stalled, mirrors dead-end into working-state, and collects feedback', async () => {
+    const h = await bootKitInIsolation(convergenceKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [workingStateKit],
+      stubPorts: { [TASKS_PORT]: {} },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const conv = h.kernel.requirePort<ConvergencePort>(CONVERGENCE_PORT);
+      const ws = h.kernel.requirePort<WorkingStatePort>(WORKING_STATE_PORT);
+
+      await conv.recordAttempt(ctx, {
+        scopeId: 'goal-stagnant',
+        attemptKey: 'k1',
+        expected: 'Check green',
+        stageReached: 'verify',
+        failureSignatures: ['ERR_TIMEOUT'],
+        saw: 'Timed out waiting for socket',
+      });
+      // Still active after 1 attempt
+      const stepOk = await h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'goal-stagnant', step: 1 });
+      assert.equal(stepOk.decision, 'allow');
+
+      // Second identical SAW -> stalls
+      await conv.recordAttempt(ctx, {
+        scopeId: 'goal-stagnant',
+        attemptKey: 'k2',
+        stageReached: 'verify',
+        failureSignatures: ['ERR_TIMEOUT'],
+        saw: 'Timed out waiting for socket again',
+      });
+      const stepDenied = await h.kernel.runGuards(POINT_HARNESS_STEP, ctx, { goalId: 'goal-stagnant', step: 2 });
+      assert.equal(stepDenied.decision, 'deny');
+      assert.equal(stepDenied.code, HALT_SAME_SAW_REPEATED);
+
+      // Dead-ends mirrored into working-state
+      const ledger = await ws.getState(ctx, 'goal-stagnant');
+      assert.equal(ledger?.tried.length, 2);
+
+      // Context collector emits structured feedback
+      const ctxItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, { goalId: 'goal-stagnant' }, []);
+      const fb = ctxItems.find((i) => i.kind === CONVERGENCE_FEEDBACK_CONTEXT_KIND);
+      assert.ok(fb);
+      assert.equal(fb.tainted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('pauses planner with PLAN_STEP_STALLED when a retried step repeats an identical failure fingerprint', async () => {
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, budgetKit, schedulerKit, plannerKit, toolGatewayKit, convergenceKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+
+      tasks.registerExecutor(async (runCtx, task) =>
+        tasks.transitionTask(runCtx, task.id, 'failed', {
+          haltCode: 'VERIFY_RED',
+          haltReason: 'Assertion failed identically',
+        })
+      );
+
+      const goal = await goals.createGoal(ctx, { title: 'Stall test', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          {
+            id: 'verify',
+            title: 'Verify build',
+            prompt: 'Run verification',
+            retry: { maxAttempts: 5 },
+          },
+        ],
+      });
+
+      // Attempt 1 fails -> retries (attempt 2)
+      await tasks.runTask(ctx, plan.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      const mid = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(mid.status, 'active');
+      assert.equal(mid.steps[0]!.attempt, 2);
+
+      // Attempt 2 fails with the exact same signature -> stalls instead of wasting attempts 3..5!
+      await tasks.runTask(ctx, mid.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      const stalled = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(stalled.status, 'paused');
+      assert.equal(stalled.haltCode, PLAN_STEP_STALLED);
+    } finally {
+      await h.stop();
+    }
+  });
+});

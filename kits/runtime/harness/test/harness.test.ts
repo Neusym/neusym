@@ -1431,4 +1431,158 @@ describe('@nsym/kit-harness (standalone)', () => {
 
     await h.stop();
   });
+
+  it('watchdog aborts an in-flight model.propose call mid-flight on kill-switch, budget exhaustion, and stale claimEpoch', async () => {
+    let killSwitchOn = false;
+    let usedCostUsd = 0;
+    let releaseCalls = 0;
+    let modelSignalAborted = false;
+
+    const budgetKitStub: KitDefinition = {
+      manifest: {
+        id: 'budget-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [BUDGET_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      create() {
+        const port: BudgetPort = {
+          async setScopeBudget(_c, scopeId, limits) {
+            return { scopeId, limits, usedSteps: 0, usedActions: 0, usedTokens: 0, usedCostUsd };
+          },
+          async getScopeBudget(_c, scopeId) {
+            return {
+              scopeId,
+              limits: { maxCostUsd: 1 },
+              usedSteps: 0,
+              usedActions: 0,
+              usedTokens: 0,
+              usedCostUsd,
+            };
+          },
+          async setKillSwitch(_c, enabled) {
+            killSwitchOn = enabled;
+          },
+          async isKillSwitchEnabled() {
+            return killSwitchOn;
+          },
+          async recordModelUsage() {
+            return undefined;
+          },
+          async releaseTokenReservation() {
+            releaseCalls++;
+          },
+        };
+        return { ports: { [BUDGET_PORT]: port } };
+      },
+    };
+
+    let releaseHang: (() => void) | undefined;
+    const hangingModel: EngineDefinition = {
+      ...scriptedModelEngine,
+      create() {
+        return {
+          id: 'hanging-model',
+          propose(req: { signal?: AbortSignal }) {
+            modelSignalAborted = false;
+            return new Promise<ModelResponse>((resolve, reject) => {
+              const onAbort = () => {
+                modelSignalAborted = true;
+                reject(Object.assign(new Error('Aborted by watchdog'), { code: 'MODEL_ABORTED', retryable: false }));
+              };
+              if (req.signal?.aborted) {
+                onAbort();
+                return;
+              }
+              req.signal?.addEventListener('abort', onAbort, { once: true });
+              releaseHang = () => {
+                req.signal?.removeEventListener('abort', onAbort);
+                resolve({
+                  modelId: 'hanging-model',
+                  text: 'too late',
+                  toolCalls: [],
+                  usage: { inputTokens: 1, outputTokens: 1, costUsd: 0 },
+                  finishReason: 'stop',
+                });
+              };
+            });
+          },
+        };
+      },
+    };
+
+    const stubs = createStubs();
+    const h = await bootKitInIsolation(harnessKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['model', hangingModel],
+      ]),
+      kitConfig: { watchdogIntervalMs: 15 },
+      stubPorts: {
+        [TASKS_PORT]: stubs.tasksPort,
+        [TOOLS_PORT]: stubs.toolsPort,
+      },
+      extraKits: [budgetKitStub],
+    });
+    stubs.bind(h);
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const exec = h.kernel.requirePort<Executor>(EXECUTOR_PORT);
+
+      // 1. Kill switch flips ON while model call is in flight -> aborts signal, releases reservation, halts task.
+      const t1 = await stubs.tasksPort.createTask(ctx, { prompt: 'Slow call 1', goalId: 'g-watch' });
+      const p1 = stubs.tasksPort.runTask(ctx, t1.id);
+      await new Promise((r) => setTimeout(r, 10));
+      killSwitchOn = true;
+      const done1 = await p1;
+      assert.equal(modelSignalAborted, true);
+      assert.equal(done1.status, 'halted');
+      assert.equal(done1.haltCode, 'KILL_SWITCH_ACTIVE');
+      assert.ok(releaseCalls >= 1);
+
+      // 2. Shared goal budget hits maxCostUsd mid-flight -> aborts signal and halts with BUDGET_COST_EXCEEDED.
+      killSwitchOn = false;
+      usedCostUsd = 0;
+      const t2 = await stubs.tasksPort.createTask(ctx, { prompt: 'Slow call 2', goalId: 'g-watch' });
+      const p2 = stubs.tasksPort.runTask(ctx, t2.id);
+      await new Promise((r) => setTimeout(r, 10));
+      usedCostUsd = 1.0;
+      const done2 = await p2;
+      assert.equal(modelSignalAborted, true);
+      assert.equal(done2.status, 'halted');
+      assert.equal(done2.haltCode, 'BUDGET_COST_EXCEEDED');
+
+      // 3. Run claimEpoch superseded mid-flight -> aborts signal and throws LEASE_LOST without halting the task.
+      usedCostUsd = 0;
+      const t3 = await stubs.tasksPort.createTask(ctx, { prompt: 'Slow call 3', goalId: 'g-watch' });
+      const run3: RunRecord = {
+        id: `run-${t3.id}`,
+        taskId: t3.id,
+        tenantId: ctx.tenantId,
+        status: 'running',
+        claimEpoch: 1,
+        checkpoint: { step: 0, tainted: false },
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+      stubs.runsMap.set(run3.id, run3);
+      const p3 = exec.executeTask({ ...ctx, taskId: t3.id, runId: run3.id }, { ...t3, status: 'running' }, run3);
+      await new Promise((r) => setTimeout(r, 10));
+      stubs.runsMap.set(run3.id, { ...run3, claimEpoch: 2 });
+      await assert.rejects(p3, (err: unknown) => (err as { code?: unknown }).code === 'LEASE_LOST');
+      assert.equal(modelSignalAborted, true);
+      releaseHang?.();
+    } finally {
+      await h.stop();
+    }
+  });
 });
