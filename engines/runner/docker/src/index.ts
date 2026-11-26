@@ -933,6 +933,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
     limits: () => ({ maxTimeoutMs }),
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
+    readSessionFiles: sessions.readSessionFiles,
     exportSessionArchive: sessions.exportSessionArchive,
     closeSession: sessions.closeSession,
     reapExpiredSessions: sessions.reapExpiredSessions,

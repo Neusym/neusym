@@ -1010,9 +1010,36 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     }
   };
 
+  const readSessionFiles = async (request: {
+    tenantId?: string;
+    sessionId: string;
+    claimEpoch: number;
+    paths: readonly string[];
+    maxBytesPerFile?: number;
+  }): Promise<Readonly<Record<string, string>>> => {
+    const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
+    const maxBytes = Math.max(1, Math.min(finiteOr(request.maxBytesPerFile, 1_048_576), 16 * 1024 * 1024));
+    const result: Record<string, string> = {};
+    const decoder = new TextDecoder('utf-8', { fatal: true });
+    for (const relPath of request.paths) {
+      assertSafeRelativePath(relPath);
+      const fullPath = join(paths.workDir, relPath);
+      try {
+        const buf = readSessionFileNoFollow(fullPath, maxBytes);
+        if (buf.includes(0)) continue;
+        result[relPath] = decoder.decode(buf);
+      } catch {
+        // Missing, symlink, binary, or oversized files are safely omitted
+      }
+    }
+    assertStillHeld(paths, meta.sessionId, meta.claimEpoch);
+    return result;
+  };
+
   return {
     openSession,
     execInSession,
+    readSessionFiles,
     exportSessionArchive,
     closeSession,
     reapExpiredSessions,
