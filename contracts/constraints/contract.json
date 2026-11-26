@@ -1,0 +1,16 @@
+{
+  "port": "constraints@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "capabilities": [
+    "versioned-constraints"
+  ],
+  "description": "Versioned, scope-matched deterministic constraint sets (never, always, required_check, split_rule) with trial and shadow isolation.",
+  "events": [
+    {
+      "type": "constraints.changed",
+      "description": "Emitted when a constraint set version is registered or activated. Payload carries name, versionId, version, and action only."
+    }
+  ]
+}

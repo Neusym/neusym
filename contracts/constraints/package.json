@@ -1,0 +1,25 @@
+{
+  "name": "@nsym/contract-constraints",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Versioned, scope-matched deterministic constraint sets (never, always, required_check, split_rule) with trial and shadow isolation.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
+}
