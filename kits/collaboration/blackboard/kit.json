@@ -69,6 +69,11 @@
         "type": "integer",
         "minimum": 1000,
         "default": 300000
+      },
+      "maxCasRetries": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 32
       }
     }
   }

@@ -45,7 +45,7 @@ const DEFAULT_MAX_LEASE_TTL_MS = 1_800_000;
 const DEFAULT_LEASE_TTL_MS = 300_000;
 const MAX_LEASES_PER_SCOPE = 256;
 const MAX_PATHS_PER_LEASE = 64;
-const MAX_CAS_RETRIES = 6;
+const DEFAULT_MAX_CAS_RETRIES = 32;
 const DEFAULT_LIST_LIMIT = 200;
 const MAX_LIST_LIMIT = 1_000;
 
@@ -61,10 +61,20 @@ interface LockDoc {
 export interface BlackboardKitConfig {
   maxLeaseTtlMs?: number;
   defaultLeaseTtlMs?: number;
+  maxCasRetries?: number;
 }
 
 function isCasConflict(err: unknown): boolean {
   return (err as { code?: unknown } | null | undefined)?.code === 'CAS_CONFLICT';
+}
+
+async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
+  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
 }
 
 function codedError(code: string, message: string): Error & { code: string } {
@@ -181,11 +191,15 @@ export const blackboardKit: KitDefinition = {
     const config = (rawConfig ?? {}) as BlackboardKitConfig;
     const maxLeaseTtlMs = config.maxLeaseTtlMs ?? DEFAULT_MAX_LEASE_TTL_MS;
     const defaultLeaseTtlMs = Math.min(config.defaultLeaseTtlMs ?? DEFAULT_LEASE_TTL_MS, maxLeaseTtlMs);
+    const maxCasRetries = config.maxCasRetries ?? DEFAULT_MAX_CAS_RETRIES;
     if (!Number.isInteger(maxLeaseTtlMs) || maxLeaseTtlMs < MIN_LEASE_TTL_MS) {
       throw new Error(`blackboard.maxLeaseTtlMs must be an integer >= ${MIN_LEASE_TTL_MS}.`);
     }
     if (!Number.isInteger(defaultLeaseTtlMs) || defaultLeaseTtlMs < MIN_LEASE_TTL_MS) {
       throw new Error(`blackboard.defaultLeaseTtlMs must be an integer >= ${MIN_LEASE_TTL_MS}.`);
+    }
+    if (!Number.isInteger(maxCasRetries) || maxCasRetries < 1) {
+      throw new Error('blackboard.maxCasRetries must be an integer >= 1.');
     }
 
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -230,7 +244,7 @@ export const blackboardKit: KitDefinition = {
       const scope = targetLease.resourceScope;
       const lockId = lockDocId(scope);
 
-      for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+      for (let attempt = 0; attempt < maxCasRetries; attempt++) {
         const now = ctx.nowMs();
         const lockDoc = await store.get<LockDoc>(LOCKS_COLLECTION, lockId);
         const existingLeases = lockDoc ? lockDoc.data.leases.map(toPublicLease) : [];
@@ -295,7 +309,10 @@ export const blackboardKit: KitDefinition = {
           });
           return wasLive;
         } catch (err) {
-          if (isCasConflict(err) && attempt + 1 < MAX_CAS_RETRIES) continue;
+          if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${lockId}`);
+            continue;
+          }
           throw err;
         }
       }
@@ -320,7 +337,7 @@ export const blackboardKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const lockId = lockDocId(resourceScope);
 
-        for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        for (let attempt = 0; attempt < maxCasRetries; attempt++) {
           const now = ctx.nowMs();
           const lockDoc = await store.get<LockDoc>(LOCKS_COLLECTION, lockId);
           const expectedVersion = lockDoc ? lockDoc.version : 0;
@@ -447,12 +464,15 @@ export const blackboardKit: KitDefinition = {
             });
             return { ok: true, lease: resultingLease };
           } catch (err) {
-            if (isCasConflict(err) && attempt + 1 < MAX_CAS_RETRIES) continue;
+            if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+              await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${lockId}`);
+              continue;
+            }
             throw err;
           }
         }
 
-        throw codedError('CAS_CONFLICT', `Unable to acquire lease on scope "${resourceScope}" after ${MAX_CAS_RETRIES} retries.`);
+        throw codedError('CAS_CONFLICT', `Unable to acquire lease on scope "${resourceScope}" after ${maxCasRetries} retries.`);
       },
 
       async renewLease(ctx: RuntimeContext, leaseId: string, ttlMs?: number): Promise<PathLease | undefined> {
@@ -475,7 +495,7 @@ export const blackboardKit: KitDefinition = {
         const scope = storedLease.resourceScope;
         const lockId = lockDocId(scope);
 
-        for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+        for (let attempt = 0; attempt < maxCasRetries; attempt++) {
           const now = ctx.nowMs();
           const lockDoc = await store.get<LockDoc>(LOCKS_COLLECTION, lockId);
           if (!lockDoc) return undefined;
@@ -541,7 +561,10 @@ export const blackboardKit: KitDefinition = {
             });
             return renewed;
           } catch (err) {
-            if (isCasConflict(err) && attempt + 1 < MAX_CAS_RETRIES) continue;
+            if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+              await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${lockId}`);
+              continue;
+            }
             throw err;
           }
         }

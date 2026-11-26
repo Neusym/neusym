@@ -324,4 +324,38 @@ describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () =
       await h.stop();
     }
   });
+
+  it('handles 20 concurrent acquireLease calls on the same resourceScope with disjoint paths without CAS_CONFLICT', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const results = await Promise.all(
+        Array.from({ length: 20 }, (_, i) => {
+          const ctx = h.kernel.createContext({
+            tenantId: 't1',
+            actorId: `worker-${i}`,
+            runId: `run-concurrent-${i}`,
+          });
+          return blackboard.acquireLease(ctx, {
+            resourceScope: 'scope:burst',
+            paths: [`part-${i}/doc.txt`],
+            ttlMs: 30_000,
+          });
+        })
+      );
+      assert.equal(results.length, 20);
+      for (const res of results) {
+        assert.equal(res.ok, true);
+      }
+      const listCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'observer' });
+      const active = await blackboard.listLeases(listCtx, { resourceScope: 'scope:burst' });
+      assert.equal(active.length, 20);
+    } finally {
+      await h.stop();
+    }
+  });
 });
