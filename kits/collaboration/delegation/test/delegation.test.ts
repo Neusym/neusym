@@ -637,7 +637,7 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
       assert.equal(anyFailSignals.length, 1);
       assert.equal((anyFailSignals[0]!.payload as SignalResolvedPayload).outcome, 'none_completed');
 
-      // 7. `delegation.start` + `delegation.await` tools mark results untrusted.
+      // 7. `delegation.start` + `delegation.await` tools preserve clean child trust (`untrusted: false`) while tainting tainted children.
       const pTool = await tasks.createTask(ctx, { prompt: 'Tool parent' });
       const pToolCtx = { ...ctx, taskId: pTool.id, runId: 'r-tool' };
       const started = await tools.invoke(pToolCtx, {
@@ -655,7 +655,7 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
         callId: 'c-await',
       });
       assert.equal(awaited.status, 'ok');
-      assert.equal(awaited.untrusted, true);
+      assert.equal(awaited.untrusted, false);
       assert.equal(awaited.data?.status, 'resolved');
 
       // 8. Dispute with expiresAtMs and no decision -> resolved on timer signal with timeoutDecision + byClock: true.

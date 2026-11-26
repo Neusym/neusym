@@ -70,8 +70,17 @@ const DISPUTES_COLLECTION = 'delegation_disputes' as const;
 const BATCHES_COLLECTION = 'delegation_batches' as const;
 const BARRIERS_COLLECTION = 'delegation_barriers' as const;
 const DISPUTE_TIMER_PREFIX = 'dispute:' as const;
-const MAX_CAS_RETRIES = 6;
+const MAX_CAS_RETRIES = 24;
 const SIGNAL_WAITING = 'waiting' as const;
+
+async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
+  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
 
 type BatchItem = Omit<SpawnDelegationInput, 'parentTaskId' | 'batchKey'>;
 
@@ -298,6 +307,7 @@ export const delegationKit: KitDefinition = {
             break;
           } catch (err) {
             if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
       } else {
@@ -682,6 +692,7 @@ export const delegationKit: KitDefinition = {
             break;
           } catch (err) {
             if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
 
@@ -740,6 +751,7 @@ export const delegationKit: KitDefinition = {
           return;
         } catch (err) {
           if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+          await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
         }
       }
     };
@@ -883,6 +895,7 @@ export const delegationKit: KitDefinition = {
               break;
             } catch (err) {
               if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+              await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
             }
           }
           if (flippedJustNow && input.mode === 'any' && outcome === 'first_completed') {
@@ -1125,6 +1138,7 @@ export const delegationKit: KitDefinition = {
             return updated;
           } catch (err) {
             if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}`);
           }
         }
         throw codedError('CAS_CONFLICT', `Could not commit resolution for dispute "${disputeId}".`);
@@ -1444,8 +1458,8 @@ export const delegationKit: KitDefinition = {
                 };
               }
               return {
-                // Child outputs come from delegated agents and are always untrusted.
-                untrusted: true,
+                // Matches formatFinishedDelegation: fail-safe untrusted unless every child finished clean.
+                untrusted: delegations.some((r) => r.childTainted !== false),
                 data: {
                   status: 'resolved',
                   barrierId: barrier.id,
