@@ -492,10 +492,11 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     if (
       request.archiveConflictStrategy !== undefined &&
       request.archiveConflictStrategy !== 'fail' &&
-      request.archiveConflictStrategy !== 'text-merge-3way'
+      request.archiveConflictStrategy !== 'text-merge-3way' &&
+      request.archiveConflictStrategy !== 'ast-merge-3way'
     ) {
       throw sourceInvalid(
-        `openSession archiveConflictStrategy must be "fail" or "text-merge-3way" (got "${String(request.archiveConflictStrategy)}").`
+        `openSession archiveConflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way" (got "${String(request.archiveConflictStrategy)}").`
       );
     }
     const archivesToApply: readonly RunnerSessionArchive[] =

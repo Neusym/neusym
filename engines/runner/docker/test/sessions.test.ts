@@ -942,6 +942,88 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('applySessionArchivesToDir supports ast-merge-3way and optional externalMerger hook', () => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-ast-merge-'));
+    try {
+      const baseDir = join(root, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      const baseJs = 'export function main() {\n  return 1;\n}\n';
+      const baseJson = JSON.stringify({ currencies: ['USD'], rates: { US: 0.08 } }, null, 2) + '\n';
+      writeFileSync(join(baseDir, 'service.js'), baseJs, 'utf8');
+      writeFileSync(join(baseDir, 'billing.json'), baseJson, 'utf8');
+      const baseEntries = scanTree(baseDir);
+
+      const makeArchive = (name: string, mutate: (dir: string) => void): RunnerSessionArchive => {
+        const work = join(root, name);
+        cpSync(baseDir, work, { recursive: true });
+        mutate(work);
+        return archiveBetween(baseDir, work).archive;
+      };
+
+      const archA = makeArchive('w-a', (d) => {
+        writeFileSync(join(d, 'service.js'), baseJs + '\nexport function alpha() {\n  return "a";\n}\n', 'utf8');
+        writeFileSync(
+          join(d, 'billing.json'),
+          JSON.stringify({ currencies: ['USD', 'CAD'], rates: { US: 0.08, CA: 0.13 } }, null, 2) + '\n',
+          'utf8'
+        );
+      });
+      const archB = makeArchive('w-b', (d) => {
+        writeFileSync(join(d, 'service.js'), baseJs + '\nexport function beta() {\n  return "b";\n}\n', 'utf8');
+        writeFileSync(
+          join(d, 'billing.json'),
+          JSON.stringify({ currencies: ['USD', 'AUD'], rates: { US: 0.08, AU: 0.1 } }, null, 2) + '\n',
+          'utf8'
+        );
+      });
+
+      // text-merge-3way fails due to EOF / JSON adjacency conflict
+      const targetText = join(root, 'target-text');
+      cpSync(baseDir, targetText, { recursive: true });
+      assert.throws(
+        () => applySessionArchivesToDir(targetText, baseEntries, [archA, archB], { conflictStrategy: 'text-merge-3way' }),
+        (err: unknown) => codeOf(err) === CODE_SESSION_ARCHIVE_CONFLICT
+      );
+
+      // ast-merge-3way merges both cleanly
+      const targetAst = join(root, 'target-ast');
+      cpSync(baseDir, targetAst, { recursive: true });
+      const applied = applySessionArchivesToDir(targetAst, baseEntries, [archA, archB], {
+        conflictStrategy: 'ast-merge-3way',
+      });
+      const mergedJs = readFileSync(join(targetAst, 'service.js'), 'utf8');
+      assert.ok(mergedJs.includes('export function alpha()'));
+      assert.ok(mergedJs.includes('export function beta()'));
+      const mergedJson = JSON.parse(readFileSync(join(targetAst, 'billing.json'), 'utf8')) as {
+        currencies: string[];
+        rates: Record<string, number>;
+      };
+      assert.deepEqual(mergedJson.currencies, ['USD', 'CAD', 'AUD']);
+      assert.deepEqual(mergedJson.rates, { US: 0.08, CA: 0.13, AU: 0.1 });
+      assert.equal(applied.resultDigestSha256, computeTreeDigest(scanTree(targetAst)));
+
+      // externalMerger hook overrides built-in merger when returning a result
+      const targetExt = join(root, 'target-ext');
+      cpSync(baseDir, targetExt, { recursive: true });
+      const seenPaths: string[] = [];
+      applySessionArchivesToDir(targetExt, baseEntries, [archA, archB], {
+        conflictStrategy: 'ast-merge-3way',
+        externalMerger: (input) => {
+          seenPaths.push(input.path);
+          if (input.path === 'service.js') {
+            return { ok: true, merged: '// custom-external\n' + baseJs, strategyUsed: 'ecmascript-entity-3way' };
+          }
+          return undefined;
+        },
+      });
+      assert.ok(seenPaths.includes('service.js'));
+      assert.ok(seenPaths.includes('billing.json'));
+      assert.ok(readFileSync(join(targetExt, 'service.js'), 'utf8').startsWith('// custom-external\n'));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
 
 describe(

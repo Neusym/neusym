@@ -32,6 +32,7 @@ import {
   DEFAULT_PATCH_IGNORE_DIRS,
   isExcludedSecretFileName,
   matchesSimplePattern,
+  mergeStructured3Way,
   mergeText3Way,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
@@ -39,6 +40,7 @@ import {
   type RunnerArchiveEntry,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
+  type StructuredMerge3WayResult,
 } from '@nsym/contract-runner';
 
 const HASH_CHUNK_BYTES = 1_048_576;
@@ -749,10 +751,19 @@ export function applySessionArchiveToDir(
   return { resultDigestSha256, entries: finalEntries };
 }
 
+export type ExternalStructuredMerger = (input: {
+  readonly path: string;
+  readonly base: string;
+  readonly ours: string;
+  readonly theirs: string;
+}) => StructuredMerge3WayResult | undefined;
+
 export interface ApplySessionArchivesOptions
   extends Omit<ApplySessionArchiveOptions, 'expectedBaseDigestSha256' | 'verifyResultDigest'> {
   /** Conflict handling for parallel archives touching the same file path (default `'fail'`). */
   readonly conflictStrategy?: ArchiveConflictStrategy;
+  /** Optional external structured/AST merger hook invoked before built-in `mergeStructured3Way`. */
+  readonly externalMerger?: ExternalStructuredMerger;
 }
 
 const MAX_MERGE_FILE_BYTES = 64 * 1024 * 1024;
@@ -794,10 +805,12 @@ function decodeArchiveFileBytes(entry: RunnerArchiveEntry): Buffer {
   return buf;
 }
 
-function planArchivesWithTextMerge(
+function planArchivesWithMerge(
   dir: string,
   baseEntries: readonly RunnerTreeEntry[],
-  archives: readonly RunnerSessionArchive[]
+  archives: readonly RunnerSessionArchive[],
+  strategy: 'text-merge-3way' | 'ast-merge-3way',
+  externalMerger?: ExternalStructuredMerger
 ): { readonly steps: readonly RunnerSessionArchive[]; readonly expectedFinalDigest: string } {
   const virtualFileBytes = new Map<string, Buffer>();
   const plannedSteps: RunnerSessionArchive[] = [];
@@ -912,16 +925,25 @@ function planArchivesWithTextMerge(
         const oursText = decodeStrictUtf8Text(oursBuf, entry.path, 'ours');
         const theirsText = decodeStrictUtf8Text(theirsBuf, entry.path, 'theirs');
 
-        const merged = mergeText3Way(baseText, oursText, theirsText);
+        const merged =
+          strategy === 'ast-merge-3way'
+            ? (externalMerger?.({
+                path: entry.path,
+                base: baseText,
+                ours: oursText,
+                theirs: theirsText,
+              }) ?? mergeStructured3Way(entry.path, baseText, oursText, theirsText))
+            : mergeText3Way(baseText, oursText, theirsText);
         if (!merged.ok) {
           const ranges = merged.conflicts
             .map((c) => (c.baseEndLine >= c.baseStartLine ? `L${c.baseStartLine}-L${c.baseEndLine}` : `L${c.baseStartLine}`))
             .join(', ');
           throw Object.assign(
-            new Error(`Parallel archive 3-way text merge conflict at "${entry.path}" (${ranges}).`),
+            new Error(`Parallel archive ${strategy} conflict at "${entry.path}" (${ranges}).`),
             {
               code: CODE_SESSION_ARCHIVE_CONFLICT,
               conflictPath: entry.path,
+              strategy,
               conflicts: merged.conflicts,
             }
           );
@@ -1037,8 +1059,14 @@ export function applySessionArchivesToDir(
     });
   }
 
-  if (conflictStrategy === 'text-merge-3way') {
-    const { steps, expectedFinalDigest } = planArchivesWithTextMerge(dir, baseEntries, archives);
+  if (conflictStrategy === 'text-merge-3way' || conflictStrategy === 'ast-merge-3way') {
+    const { steps, expectedFinalDigest } = planArchivesWithMerge(
+      dir,
+      baseEntries,
+      archives,
+      conflictStrategy,
+      options.externalMerger
+    );
     let currentDigest = initialBaseDigest;
     for (const step of steps) {
       const applied = applySessionArchiveToDir(dir, step, {
