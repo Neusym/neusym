@@ -667,7 +667,7 @@ export const rulesKit: KitDefinition = {
      */
     const isApprovedCall = async (ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
       const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
-      if (!approvals || proposal.effect !== 'commit') return false;
+      if (!approvals || proposal.effect === 'read') return false;
       const paramsHash = approvalParamsHash(proposal.toolName, proposal.args ?? {});
       const nowMs = ctx.nowMs();
       const approved = await approvals.listApprovals(ctx, {
@@ -677,13 +677,15 @@ export const rulesKit: KitDefinition = {
       return approved.some(
         (a) =>
           a.toolName === proposal.toolName &&
+          (a.effect ?? 'commit') === proposal.effect &&
           a.paramsHash === paramsHash &&
           (a.usedCount ?? 0) === 0 &&
           (a.expiresAtMs === undefined || nowMs < a.expiresAtMs) &&
           (a.goalId === undefined || a.goalId === proposal.goalId) &&
           (a.opKey === undefined || a.opKey === proposal.opKey) &&
           (a.taskId === undefined || a.taskId === ctx.taskId) &&
-          (a.requestedBy === undefined || a.requestedBy === ctx.actorId)
+          (a.requestedBy === undefined || a.requestedBy === ctx.actorId) &&
+          (a.targetStateHash === undefined || a.targetStateHash === proposal.targetStateHash)
       );
     };
 
