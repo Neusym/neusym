@@ -1,12 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
+  DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
   DIAGNOSTICS_PORT,
   FEEDBACK_SOURCES,
   REPORT_GROUPINGS,
   RUN_CATEGORIES,
   RUN_DEFECT_SOURCES,
+  type DefectOwnerLayer,
   type DefectSeverity,
   type DiagnosticsPort,
   type FeedbackSource,
@@ -18,6 +20,24 @@ import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/c
 import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
 import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
 import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@nsym/contract-budget';
+import {
+  CONSTRAINTS_PORT,
+  type ConstraintEntry,
+  type ConstraintsPort,
+} from '@nsym/contract-constraints';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+import {
+  REVERSIBILITY_PORT,
+  type ReversibilityPort,
+  type ReversibilityRule,
+  type UndoTier,
+} from '@nsym/contract-reversibility';
+import {
+  REVIEW_PORT,
+  type ReviewPort,
+  type ReviewStatus,
+  type ReviewSubjectKind,
+} from '@nsym/contract-review';
 import {
   EVALS_PORT,
   type CreateTrialCaseInput,
@@ -136,6 +156,9 @@ const SWITCHES = new Set([
   'bootstrap',
   'continue-on-step-failure',
   'include-trials',
+  'auto-route',
+  'activate',
+  'active-only',
 ]);
 
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
@@ -206,7 +229,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'proposals:get': { values: [], switches: ['json'] },
   'proposals:draft': {
     values: ['max-runs', 'as', 'target-kind', 'target-name', 'trial-max-cost'],
-    switches: ['json'],
+    switches: ['auto-route', 'json'],
   },
   'proposals:reject': { values: ['as', 'reason'], switches: ['json'] },
   'releases:list': { values: ['name', 'state'], switches: ['json'] },
@@ -216,7 +239,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'releases:rollback': { values: ['as', 'name', 'to', 'reason'], switches: ['json'] },
   'releases:revoke': { values: ['as', 'reason'], switches: ['json'] },
   'defects:define': {
-    values: ['title', 'severity', 'remediation-target', 'description', 'as'],
+    values: ['title', 'severity', 'owner-layer', 'remediation-target', 'description', 'as'],
     switches: ['json'],
   },
   'defects:tag': {
@@ -253,7 +276,7 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'grants:unseal': { values: ['as'], switches: ['json'] },
   'budget:status': { values: ['scope'], switches: ['json'] },
   'budget:set': {
-    values: ['scope', 'max-cost', 'max-tokens', 'max-steps', 'max-actions', 'as'],
+    values: ['scope', 'max-cost', 'max-tokens', 'max-steps', 'max-actions', 'max-duration-ms', 'as'],
     switches: ['json'],
   },
   'blackboard:leases': { values: ['scope', 'task', 'limit'], switches: ['json'] },
@@ -278,6 +301,19 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   'kill-switch:on': { values: ['as', 'reason'], switches: ['json'] },
   'kill-switch:off': { values: ['as', 'reason'], switches: ['json'] },
   'retention:prune': { values: ['days', 'before', 'target'], switches: ['json'] },
+  'reviews:list': { values: ['status', 'subject'], switches: ['json'] },
+  'reviews:request': {
+    values: ['subject-kind', 'subject-id', 'artifact', 'evidence', 'instructions', 'reviewers', 'arbiter', 'as'],
+    switches: ['json'],
+  },
+  'reviews:resolve': { values: ['decision', 'note', 'as'], switches: ['json'] },
+  'constraints:list': { values: ['name'], switches: ['json'] },
+  'constraints:register': { values: ['name', 'domain', 'file', 'as'], switches: ['activate', 'json'] },
+  'constraints:activate': { values: ['release', 'as'], switches: ['json'] },
+  'convergence:show': { values: [], switches: ['json'] },
+  'convergence:reset': { values: ['as'], switches: ['json'] },
+  'reversibility:list': { values: [], switches: ['active-only', 'json'] },
+  'reversibility:upsert': { values: ['file', 'as'], switches: ['json'] },
   simulate: { values: ['file', 'get', 'id', 'goal', 'goal-revision', 'as'], switches: ['json'] },
   session: { values: ['limit'], switches: ['full', 'json'] },
   sessions: { values: ['limit'], switches: ['json'] },
@@ -898,8 +934,14 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
       const k = one(args, kindFlag);
       const id = one(args, idFlag)?.trim();
       if (k === undefined && id === undefined) return undefined;
-      if (k !== 'agent_def' && k !== 'skill' && k !== 'rule_table' && k !== 'model_route') {
-        throw new Error(`--${kindFlag} must be agent_def, skill, rule_table, or model_route.`);
+      if (
+        k !== 'agent_def' &&
+        k !== 'skill' &&
+        k !== 'rule_table' &&
+        k !== 'model_route' &&
+        k !== 'constraint_set'
+      ) {
+        throw new Error(`--${kindFlag} must be agent_def, skill, rule_table, model_route, or constraint_set.`);
       }
       if (!id) throw new Error(`--${idFlag} is required when --${kindFlag} is set.`);
       return { kind: k, id };
@@ -1172,7 +1214,7 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
     });
     const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
     const exitCode = verification.valid ? 0 : 1;
-    if (args.switches.has('json')) return { ...json({ verification }), exitCode };
+    if (args.switches.has('json')) return { ...json({ verification, auditChainVerified: verification.valid }), exitCode };
     return {
       exitCode,
       stdout: verification.valid
@@ -1229,9 +1271,10 @@ async function proposalsCommand(
       targetKind !== 'agent_def' &&
       targetKind !== 'skill' &&
       targetKind !== 'rule_table' &&
-      targetKind !== 'model_route'
+      targetKind !== 'model_route' &&
+      targetKind !== 'constraint_set'
     ) {
-      throw new Error('--target-kind must be agent_def, skill, rule_table, or model_route.');
+      throw new Error('--target-kind must be agent_def, skill, rule_table, model_route, or constraint_set.');
     }
     const targetName = one(args, 'target-name');
     const state = one(args, 'state');
@@ -1273,19 +1316,20 @@ async function proposalsCommand(
     const [agentDefName, ...extra] = args.positionals;
     if (agentDefName === undefined || extra.length > 0) {
       throw new Error(
-        'Usage: nsym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route] [--target-name name] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]'
+        'Usage: nsym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]'
       );
     }
     const maxRuns = positiveInt(args, 'max-runs');
-    const targetKind = one(args, 'target-kind');
+    let targetKind = one(args, 'target-kind');
     if (
       targetKind !== undefined &&
       targetKind !== 'agent_def' &&
       targetKind !== 'skill' &&
       targetKind !== 'rule_table' &&
-      targetKind !== 'model_route'
+      targetKind !== 'model_route' &&
+      targetKind !== 'constraint_set'
     ) {
-      throw new Error('--target-kind must be agent_def, skill, rule_table, or model_route.');
+      throw new Error('--target-kind must be agent_def, skill, rule_table, model_route, or constraint_set.');
     }
     const targetName = one(args, 'target-name')?.trim();
     const trialCostRaw = one(args, 'trial-max-cost');
@@ -1298,6 +1342,11 @@ async function proposalsCommand(
     }
     const actorId = one(args, 'as')?.trim();
     const ctx = session.newContext(actorId ? { actorId } : {});
+    if (args.switches.has('auto-route') && targetKind === undefined && proposals.routeDefectsToTargets) {
+      const recommendations = await proposals.routeDefectsToTargets(ctx, { limit: 1 });
+      const top = recommendations.find((r) => r.targetKind !== undefined);
+      if (top?.targetKind) targetKind = top.targetKind;
+    }
     const proposal = await proposals.draftProposal(ctx, {
       agentDefName,
       ...(targetKind !== undefined ? { targetKind: targetKind as ReleaseTargetKind } : {}),
@@ -1728,12 +1777,17 @@ async function defectsCommand(
         `Usage: nsym defects define <dir> <defectId> --title <text> --severity ${DEFECT_SEVERITIES.join('|')} [--remediation-target t] [--description text] [--as actorId] [--json]`
       );
     }
+    const ownerLayer = one(args, 'owner-layer')?.trim();
+    if (ownerLayer !== undefined && !DEFECT_OWNER_LAYERS.includes(ownerLayer as DefectOwnerLayer)) {
+      throw new Error(`--owner-layer must be one of ${DEFECT_OWNER_LAYERS.join(', ')}.`);
+    }
     const remediationTarget = one(args, 'remediation-target')?.trim();
     const description = one(args, 'description');
     const definition = await diagnostics.registerDefectDefinition(ctx, {
       id,
       title,
       severity: severity as DefectSeverity,
+      ...(ownerLayer !== undefined ? { ownerLayer: ownerLayer as DefectOwnerLayer } : {}),
       ...(remediationTarget ? { remediationTarget } : {}),
       ...(description !== undefined ? { description } : {}),
     });
@@ -1946,7 +2000,7 @@ async function budgetCommand(
   if (sub === 'set') {
     if (!scopeId) {
       throw new Error(
-        'Usage: nsym budget set <dir> --scope <scopeId> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--as actorId] [--json]'
+        'Usage: nsym budget set <dir> --scope <scopeId> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms] [--as actorId] [--json]'
       );
     }
     const limits: BudgetLimits = {};
@@ -1968,9 +2022,17 @@ async function budgetCommand(
         limits[key] = n;
       }
     }
+    const durRaw = one(args, 'max-duration-ms');
+    if (durRaw !== undefined) {
+      const n = Number(durRaw);
+      if (!Number.isInteger(n) || n < 1) throw new Error(`--max-duration-ms must be a positive integer, got "${durRaw}".`);
+      limits.maxDurationMs = n;
+    }
     // setScopeBudget replaces every limit: with none given the scope would become unlimited.
     if (Object.keys(limits).length === 0) {
-      throw new Error('nsym budget set needs at least one of --max-cost, --max-tokens, --max-steps or --max-actions.');
+      throw new Error(
+        'nsym budget set needs at least one of --max-cost, --max-tokens, --max-steps, --max-actions or --max-duration-ms.'
+      );
     }
     const actor = one(args, 'as')?.trim();
     const ctx = session.newContext(actor ? { actorId: actor } : {});
@@ -2236,6 +2298,235 @@ async function listTasksCommand(session: WorkspaceSession, args: ParsedArgs): Pr
   };
 }
 
+/** `nsym reviews list|request|resolve <dir> ...` */
+async function reviewsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const review = requirePort<ReviewPort>(session, REVIEW_PORT);
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  if (sub === 'list') {
+    const status = one(args, 'status')?.trim();
+    const subjectId = one(args, 'subject')?.trim();
+    if (status !== undefined && status !== 'pending' && status !== 'approved' && status !== 'rejected' && status !== 'disagreed') {
+      throw new Error('--status must be pending, approved, rejected, or disagreed.');
+    }
+    const list = await review.listReviews(ctx, {
+      ...(status !== undefined ? { status: status as ReviewStatus } : {}),
+      ...(subjectId ? { subjectId } : {}),
+    });
+    if (args.switches.has('json')) return json(list);
+    return {
+      exitCode: 0,
+      stdout:
+        list.length === 0
+          ? 'No reviews recorded.'
+          : list.map((r) => `${r.id}  [${r.status}]  ${r.subjectKind}:${r.subjectId}  reviewers=${r.reviewerCount}`).join('\n'),
+    };
+  }
+  if (sub === 'request') {
+    const subjectKind = one(args, 'subject-kind')?.trim();
+    const subjectId = one(args, 'subject-id')?.trim();
+    if (
+      (subjectKind !== 'task' && subjectKind !== 'action' && subjectKind !== 'artifact') ||
+      !subjectId
+    ) {
+      throw new Error(
+        'Usage: nsym reviews request <dir> --subject-kind task|action|artifact --subject-id <id> [--artifact id]... [--evidence id]... [--instructions text] [--reviewers n] [--arbiter actorId] [--as actorId] [--json]'
+      );
+    }
+    const artifactIds = args.values.get('artifact') ?? [];
+    const evidenceArtifactIds = args.values.get('evidence') ?? [];
+    const instructions = one(args, 'instructions');
+    const reviewerCount = positiveInt(args, 'reviewers');
+    const arbiterId = one(args, 'arbiter')?.trim();
+    const created = await review.requestReview(ctx, {
+      subjectKind: subjectKind as ReviewSubjectKind,
+      subjectId,
+      ...(artifactIds.length > 0 ? { artifactIds } : {}),
+      ...(evidenceArtifactIds.length > 0 ? { evidenceArtifactIds } : {}),
+      ...(instructions !== undefined ? { instructions } : {}),
+      ...(reviewerCount !== undefined ? { reviewerCount } : {}),
+      ...(arbiterId ? { arbiterId } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(created);
+    return { exitCode: 0, stdout: `review ${created.id} [${created.status}] ${created.subjectKind}:${created.subjectId}` };
+  }
+  if (sub === 'resolve') {
+    const usage = 'Usage: nsym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId> [--note text] [--json]';
+    const [reviewId, ...extra] = args.positionals;
+    const decision = one(args, 'decision')?.trim();
+    if (!reviewId || extra.length > 0 || (decision !== 'approved' && decision !== 'rejected')) {
+      throw new Error(usage);
+    }
+    const resolveCtx = session.newContext({ actorId: decider(args, usage) });
+    const note = one(args, 'note');
+    const resolved = await review.resolveDisagreement(resolveCtx, reviewId, {
+      decision,
+      ...(note !== undefined ? { note } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(resolved);
+    return { exitCode: 0, stdout: `review ${resolved.id} [${resolved.status}]` };
+  }
+  throw new Error('Usage: nsym reviews list|request|resolve <dir> ...');
+}
+
+/** `nsym constraints list|register|activate <dir> ...` */
+async function constraintsCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const constraints = requirePort<ConstraintsPort>(session, CONSTRAINTS_PORT);
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  if (sub === 'list') {
+    const name = one(args, 'name')?.trim();
+    const list = await constraints.listConstraintSets(ctx, name);
+    const active = name ? await constraints.getActiveConstraintSet(ctx, name) : await constraints.listActiveConstraintSets(ctx);
+    if (args.switches.has('json')) return json({ constraintSets: list, active: active ?? null });
+    return {
+      exitCode: 0,
+      stdout:
+        list.length === 0
+          ? 'No constraint sets recorded.'
+          : list.map((c) => `${c.id}  name=${c.name}  v${c.version}  entries=${c.entries.length}`).join('\n'),
+    };
+  }
+  if (sub === 'register') {
+    const filePath = one(args, 'file')?.trim();
+    if (!filePath) {
+      throw new Error('Usage: nsym constraints register <dir> --file <spec.json|yaml> [--name n] [--domain d] [--activate] [--as actorId] [--json]');
+    }
+    const raw = readConfigFile<Record<string, unknown>>(resolve(filePath));
+    const name = one(args, 'name')?.trim() ?? (typeof raw.name === 'string' ? raw.name.trim() : '');
+    const domain = one(args, 'domain')?.trim() ?? (typeof raw.domain === 'string' ? raw.domain.trim() : undefined);
+    const entries = Array.isArray(raw.entries) ? (raw.entries as readonly ConstraintEntry[]) : undefined;
+    if (!name || !entries || entries.length === 0) {
+      throw new Error('Constraint set registration requires a non-empty name and entries array.');
+    }
+    const created = await constraints.registerConstraintSet(ctx, {
+      name,
+      ...(domain ? { domain } : {}),
+      entries,
+    });
+    const active = args.switches.has('activate')
+      ? await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: created.id })
+      : undefined;
+    await session.flushEvents();
+    if (args.switches.has('json')) return json({ constraintSet: created, ...(active ? { active } : {}) });
+    return { exitCode: 0, stdout: `constraint-set ${created.id} (${created.entries.length} entries)${active ? ' [active]' : ''}` };
+  }
+  if (sub === 'activate') {
+    const [versionId, ...extra] = args.positionals;
+    if (!versionId || extra.length > 0) {
+      throw new Error('Usage: nsym constraints activate <dir> <constraintSetVersionId> [--release id] [--as actorId] [--json]');
+    }
+    const releaseId = one(args, 'release')?.trim();
+    const active = await constraints.setActiveConstraintSet(ctx, {
+      constraintSetVersionId: versionId,
+      ...(releaseId ? { releaseId } : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(active);
+    return { exitCode: 0, stdout: `active constraint-set ${active.name} -> ${active.constraintSetVersionId}` };
+  }
+  throw new Error('Usage: nsym constraints list|register|activate <dir> ...');
+}
+
+/** `nsym convergence show|reset <dir> <scopeId> ...` */
+async function convergenceCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const convergence = requirePort<ConvergencePort>(session, CONVERGENCE_PORT);
+  const [scopeId, ...extra] = args.positionals;
+  if (!scopeId || extra.length > 0) {
+    throw new Error('Usage: nsym convergence show|reset <dir> <scopeId> [--as actorId] [--json]');
+  }
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  if (sub === 'show') {
+    const ledger = await convergence.getLedger(ctx, scopeId);
+    if (!ledger) return { exitCode: 1, stdout: `No convergence ledger for scope "${scopeId}".` };
+    if (args.switches.has('json')) return json(ledger);
+    return {
+      exitCode: 0,
+      stdout: `convergence ${ledger.scopeId} [${ledger.status}] attempts=${ledger.attempts.length}`,
+    };
+  }
+  if (sub === 'reset') {
+    const ledger = await convergence.resetScope(ctx, scopeId);
+    if (!ledger) return { exitCode: 1, stdout: `No convergence ledger for scope "${scopeId}".` };
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(ledger);
+    return {
+      exitCode: 0,
+      stdout: `convergence ${ledger.scopeId} reset [${ledger.status}]`,
+    };
+  }
+  throw new Error('Usage: nsym convergence show|reset <dir> <scopeId> ...');
+}
+
+/** `nsym reversibility list|upsert <dir> ...` */
+async function reversibilityCommand(
+  session: WorkspaceSession,
+  sub: string | undefined,
+  args: ParsedArgs
+): Promise<CommandResult> {
+  const rev = requirePort<ReversibilityPort>(session, REVERSIBILITY_PORT);
+  const actorId = one(args, 'as')?.trim();
+  const ctx = session.newContext(actorId ? { actorId } : {});
+  if (sub === 'list') {
+    const policies = await rev.listPolicies(ctx, args.switches.has('active-only') ? { activeOnly: true } : {});
+    if (args.switches.has('json')) return json(policies);
+    return {
+      exitCode: 0,
+      stdout:
+        policies.length === 0
+          ? 'No reversibility policies recorded.'
+          : policies.map((p) => `${p.name}  [${p.active ? 'active' : 'inactive'}]  rules=${p.rules.length}`).join('\n'),
+    };
+  }
+  if (sub === 'upsert') {
+    const filePath = one(args, 'file')?.trim();
+    if (!filePath) {
+      throw new Error('Usage: nsym reversibility upsert <dir> --file <policy.json|yaml> [--as actorId] [--json]');
+    }
+    const raw = readConfigFile<Record<string, unknown>>(resolve(filePath));
+    if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || !Array.isArray(raw.rules)) {
+      throw new Error('Reversibility policy file requires non-empty "name" and "rules" array.');
+    }
+    const policy = await rev.upsertPolicy(ctx, {
+      name: raw.name.trim(),
+      ...(typeof raw.active === 'boolean' ? { active: raw.active } : {}),
+      ...(raw.defaultTierByEffect !== undefined
+        ? { defaultTierByEffect: raw.defaultTierByEffect as Readonly<Partial<Record<ActionEffectKind, UndoTier>>> }
+        : {}),
+      rules: raw.rules as readonly ReversibilityRule[],
+      ...(raw.labelTierMap !== undefined
+        ? { labelTierMap: raw.labelTierMap as Readonly<Record<string, UndoTier>> }
+        : {}),
+      ...(typeof raw.unknownLabelTier === 'string' ? { unknownLabelTier: raw.unknownLabelTier as UndoTier } : {}),
+      ...(Array.isArray(raw.requireTrustedEvidenceTiers)
+        ? { requireTrustedEvidenceTiers: raw.requireTrustedEvidenceTiers as readonly UndoTier[] }
+        : {}),
+      ...(Array.isArray(raw.requiredTraceToolsForCleanup)
+        ? { requiredTraceToolsForCleanup: raw.requiredTraceToolsForCleanup as readonly string[] }
+        : {}),
+    });
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(policy);
+    return { exitCode: 0, stdout: `reversibility policy ${policy.name} [${policy.active ? 'active' : 'inactive'}] (${policy.rules.length} rules)` };
+  }
+  throw new Error('Usage: nsym reversibility list|upsert <dir> ...');
+}
+
 /** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
@@ -2251,6 +2542,10 @@ export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'reviews',
+  'constraints',
+  'convergence',
+  'reversibility',
 ]);
 
 /** Commands that open a workspace session. */
@@ -2281,6 +2576,10 @@ export const SESSION_COMMANDS: ReadonlySet<string> = new Set([
   'memory',
   'kill-switch',
   'retention',
+  'reviews',
+  'constraints',
+  'convergence',
+  'reversibility',
   'simulate',
   'session',
   'sessions',
@@ -2352,6 +2651,14 @@ export async function executeCommand(
       return killSwitchCommand(session, sub, args);
     case 'retention':
       return retentionCommand(session, sub, args);
+    case 'reviews':
+      return reviewsCommand(session, sub, args);
+    case 'constraints':
+      return constraintsCommand(session, sub, args);
+    case 'convergence':
+      return convergenceCommand(session, sub, args);
+    case 'reversibility':
+      return reversibilityCommand(session, sub, args);
     case 'simulate':
       return simulateCommand(session, args);
     case 'session':

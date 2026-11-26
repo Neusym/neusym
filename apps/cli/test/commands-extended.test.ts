@@ -980,4 +980,136 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('Wave 5C: supports reviews, constraints, convergence, reversibility, budget --max-duration-ms, defects --owner-layer, and report --by capability_gap', async () => {
+    const dir = createWorkspace({
+      level: 'execute',
+      profile: 'test',
+      kits: [
+        '@nsym/kit-tenancy@0.1.0',
+        '@nsym/kit-secrets@0.1.0',
+        '@nsym/kit-injection-guard@0.1.0',
+        '@nsym/kit-budget@0.1.0',
+        '@nsym/kit-tasks@0.1.0',
+        '@nsym/kit-intake@0.1.0',
+        '@nsym/kit-tool-gateway@0.1.0',
+        '@nsym/kit-harness@0.1.0',
+        '@nsym/kit-observability@0.1.0',
+        '@nsym/kit-diagnostics@0.1.0',
+        '@nsym/kit-goals@0.1.0',
+        '@nsym/kit-artifacts@0.1.0',
+        '@nsym/kit-validators@0.1.0',
+        '@nsym/kit-completion-gate@0.1.0',
+        '@nsym/kit-action-gate@0.1.0',
+        '@nsym/kit-operation-journal@0.1.0',
+        '@nsym/kit-audit-ledger@0.1.0',
+        '@nsym/kit-working-state@0.1.0',
+        '@nsym/kit-convergence@0.1.0',
+        '@nsym/kit-independent-review@0.1.0',
+        '@nsym/kit-reversibility-gate@0.1.0',
+        '@nsym/kit-constraints@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'] },
+    });
+    const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, runtimeOverrides: { model: { turns: [] } } });
+    try {
+      // budget set with --max-duration-ms
+      const bud = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'budget',
+            ['--scope', 'dur-scope', '--max-duration-ms', '30000', '--json'],
+            'set'
+          )
+        ).stdout
+      ) as { limits: { maxDurationMs?: number } };
+      assert.equal(bud.limits.maxDurationMs, 30000);
+
+      // defects define with --owner-layer
+      const def = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'defects',
+            ['missing_tool', '--title', 'Missing connector tool', '--severity', 'high', '--owner-layer', 'harness_tool', '--json'],
+            'define'
+          )
+        ).stdout
+      ) as { id: string; ownerLayer?: string };
+      assert.equal(def.ownerLayer, 'harness_tool');
+
+      // report --by capability_gap
+      const rep = JSON.parse(
+        (await executeCommand(session, 'report', ['--by', 'capability_gap', '--json'])).stdout
+      ) as { groupBy: string; rows: unknown[] };
+      assert.equal(rep.groupBy, 'capability_gap');
+
+      // constraints register + activate + list
+      const cFile = join(dir, 'constraints.json');
+      writeFileSync(
+        cFile,
+        JSON.stringify({
+          name: 'cli-core',
+          entries: [{ id: 'c1', kind: 'never', rule: 'Never bypass checks.' }],
+        })
+      );
+      const reg = JSON.parse(
+        (await executeCommand(session, 'constraints', ['--file', cFile, '--json'], 'register')).stdout
+      ) as { constraintSet: { id: string } };
+      assert.equal(reg.constraintSet.id, 'cli-core@v1');
+      const act = JSON.parse(
+        (await executeCommand(session, 'constraints', [reg.constraintSet.id, '--json'], 'activate')).stdout
+      ) as { constraintSetVersionId: string };
+      assert.equal(act.constraintSetVersionId, 'cli-core@v1');
+      const cList = JSON.parse(
+        (await executeCommand(session, 'constraints', ['--name', 'cli-core', '--json'], 'list')).stdout
+      ) as { constraintSets: unknown[]; active: { constraintSetVersionId: string } };
+      assert.equal(cList.constraintSets.length, 1);
+      assert.equal(cList.active.constraintSetVersionId, 'cli-core@v1');
+
+      // reversibility upsert + list
+      const rFile = join(dir, 'rev-policy.json');
+      writeFileSync(
+        rFile,
+        JSON.stringify({
+          name: 'default',
+          rules: [{ id: 'r1', tier: 'no_undo', toolNames: ['wire_transfer'] }],
+        })
+      );
+      const pol = JSON.parse(
+        (await executeCommand(session, 'reversibility', ['--file', rFile, '--json'], 'upsert')).stdout
+      ) as { name: string; active: boolean };
+      assert.equal(pol.name, 'default');
+      assert.equal(pol.active, true);
+      const polList = JSON.parse(
+        (await executeCommand(session, 'reversibility', ['--active-only', '--json'], 'list')).stdout
+      ) as unknown[];
+      assert.equal(polList.length, 1);
+
+      // reviews request + list
+      const rev = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'reviews',
+            ['--subject-kind', 'task', '--subject-id', 'task-1', '--reviewers', '1', '--arbiter', 'human-1', '--json'],
+            'request'
+          )
+        ).stdout
+      ) as { id: string; arbiterId?: string };
+      assert.equal(rev.arbiterId, 'human-1');
+      const revList = JSON.parse(
+        (await executeCommand(session, 'reviews', ['--status', 'pending', '--json'], 'list')).stdout
+      ) as unknown[];
+      assert.equal(revList.length, 1);
+
+      // convergence show (missing -> exitCode 1)
+      const convMiss = await executeCommand(session, 'convergence', ['no-such-scope'], 'show');
+      assert.equal(convMiss.exitCode, 1);
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

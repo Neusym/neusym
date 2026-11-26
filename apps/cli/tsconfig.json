@@ -48,6 +48,12 @@
       "path": "../../contracts/budget"
     },
     {
+      "path": "../../contracts/constraints"
+    },
+    {
+      "path": "../../contracts/convergence"
+    },
+    {
       "path": "../../contracts/diagnostics"
     },
     {
@@ -81,6 +87,12 @@
       "path": "../../contracts/releases"
     },
     {
+      "path": "../../contracts/reversibility"
+    },
+    {
+      "path": "../../contracts/review"
+    },
+    {
       "path": "../../contracts/rules"
     },
     {
@@ -100,6 +112,9 @@
     },
     {
       "path": "../../contracts/workers"
+    },
+    {
+      "path": "../../contracts/working-state"
     },
     {
       "path": "../../contracts/telemetry"
