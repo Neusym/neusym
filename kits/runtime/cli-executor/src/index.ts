@@ -314,9 +314,13 @@ function parseSessionSource(raw: unknown): { readonly spec?: SessionSourceSpec; 
   }
   let archiveConflictStrategy: ArchiveConflictStrategy | undefined;
   if (obj.archiveConflictStrategy !== undefined) {
-    if (obj.archiveConflictStrategy !== 'fail' && obj.archiveConflictStrategy !== 'text-merge-3way') {
+    if (
+      obj.archiveConflictStrategy !== 'fail' &&
+      obj.archiveConflictStrategy !== 'text-merge-3way' &&
+      obj.archiveConflictStrategy !== 'ast-merge-3way'
+    ) {
       return {
-        error: 'procedureInput.session.archiveConflictStrategy must be "fail" or "text-merge-3way".',
+        error: 'procedureInput.session.archiveConflictStrategy must be "fail", "text-merge-3way", or "ast-merge-3way".',
       };
     }
     archiveConflictStrategy = obj.archiveConflictStrategy;
@@ -1177,7 +1181,8 @@ export const cliExecutorKit: KitDefinition = {
 
         if (
           preApplyArchives.length > 1 &&
-          sessionSource.archiveConflictStrategy === 'text-merge-3way' &&
+          (sessionSource.archiveConflictStrategy === 'text-merge-3way' ||
+            sessionSource.archiveConflictStrategy === 'ast-merge-3way') &&
           heldLease !== undefined &&
           enforceLeasePaths
         ) {

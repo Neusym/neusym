@@ -119,7 +119,8 @@
             "type": "string",
             "enum": [
               "fail",
-              "text-merge-3way"
+              "text-merge-3way",
+              "ast-merge-3way"
             ]
           }
         }
