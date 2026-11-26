@@ -192,6 +192,12 @@
         "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
         "default": "eval"
       },
+      "verifyRole": {
+        "description": "Default worker role assigned to post-run verification tasks declared by a trial case's check.verify.",
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+        "default": "verifier"
+      },
       "trialDeadlineMs": {
         "description": "Default deadline in milliseconds for asynchronous trial runs started by startTrialRun.",
         "type": "integer",

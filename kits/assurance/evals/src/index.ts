@@ -116,9 +116,13 @@ import {
   checkTrustedTrialEvidence,
   evalRunIdFromDeadlineTimer,
   finalizeTrialRun,
+  placeholderTrialVerifyInput,
+  resolveTrialVerifyInput,
   stripTrialInternal,
   trialDeadlineTimerId,
+  trialVerifyUsesArtifactRef,
   validateEvidenceFieldChecks,
+  validateTrialVerifySpec,
   type StoredTrialRun,
   type TrialRunInternalState,
   type TrialSlot,
@@ -373,6 +377,10 @@ export const evalsKit: KitDefinition = {
     const trialRole = (config.trialRole as string | undefined) ?? 'eval';
     if (!WORKER_ROLE_RE.test(trialRole)) {
       throw new Error(`evals trialRole "${trialRole}" must match ${WORKER_ROLE_RE}.`);
+    }
+    const verifyRole = (config.verifyRole as string | undefined) ?? 'verifier';
+    if (!WORKER_ROLE_RE.test(verifyRole)) {
+      throw new Error(`evals verifyRole "${verifyRole}" must match ${WORKER_ROLE_RE}.`);
     }
     const trialDeadlineMs = (config.trialDeadlineMs as number | undefined) ?? 3_600_000;
     const judgeCache = new Map<string, { atMs: number; answerHash: string; result: EvalScorerResult }>();
@@ -858,12 +866,15 @@ export const evalsKit: KitDefinition = {
       trialCase: TrialCase,
       slot: TrialSlot,
       task: TaskRecord | undefined,
-      runState: TrialRunInternalState
+      runState: TrialRunInternalState,
+      verifyTask?: TaskRecord,
+      extraFailures: readonly string[] = []
     ): Promise<EvalAttempt> => {
       const armPatch = runState.paired ? { arm: slot.arm } : {};
       if (!task) {
         return {
           taskId: slot.taskId,
+          ...(slot.verifyTaskId !== undefined ? { verifyTaskId: slot.verifyTaskId } : {}),
           ...armPatch,
           outcome: { status: 'failed', haltCode: CODE_EVAL_TRIAL_NOT_STARTED, steps: 0 },
           passed: false,
@@ -897,11 +908,30 @@ export const evalsKit: KitDefinition = {
       if (task.haltCode === CODE_EVAL_TRIAL_PARKED && task.haltReason) {
         failures.push(redact(ctx, task.haltReason));
       }
+      for (const f of extraFailures) failures.push(redact(ctx, f));
+
+      const hasVerifyStage = trialCase.check.verify !== undefined;
+      if (hasVerifyStage) {
+        if (!verifyTask) {
+          if (extraFailures.length === 0) {
+            failures.push('verify: verification task did not run.');
+          }
+        } else if (verifyTask.status !== 'completed') {
+          failures.push(
+            `verify: verification task "${verifyTask.id}" ended "${verifyTask.status}"${verifyTask.haltCode ? ` (${verifyTask.haltCode})` : ''}.`
+          );
+        }
+      }
       const evidenceChecks = trialCase.check.evidence ?? [];
       if (evidenceChecks.length > 0) {
-        const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
-        const evRes = await checkTrustedTrialEvidence(ctx, artifacts, task.id, evidenceChecks);
-        if (!evRes.passed) failures.push(...evRes.failures);
+        const evidenceTaskId = hasVerifyStage ? verifyTask?.id : task.id;
+        if (evidenceTaskId) {
+          const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+          const evRes = await checkTrustedTrialEvidence(ctx, artifacts, evidenceTaskId, evidenceChecks);
+          if (!evRes.passed) failures.push(...evRes.failures);
+        } else if (!hasVerifyStage) {
+          failures.push('evidence: no task available for evidence inspection.');
+        }
       }
       const deterministicPassed = failures.length === 0;
       const scorerResult = await evaluateScorerWithBudget(
@@ -923,6 +953,7 @@ export const evalsKit: KitDefinition = {
       return {
         taskId: task.id,
         ...(run !== undefined ? { runId: run.id } : {}),
+        ...(verifyTask !== undefined ? { verifyTaskId: verifyTask.id } : {}),
         ...armPatch,
         outcome,
         passed,
@@ -985,7 +1016,21 @@ export const evalsKit: KitDefinition = {
               task = await tasks.getTask(ctx, slot.taskId);
             }
           }
-          slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState);
+          let verifyTask: TaskRecord | undefined;
+          if (slot.verifyTaskId !== undefined) {
+            verifyTask = await tasks.getTask(ctx, slot.verifyTaskId);
+            if (verifyTask && !isTerminalTaskStatus(verifyTask.status)) {
+              try {
+                verifyTask = await tasks.transitionTask(ctx, verifyTask.id, 'halted', {
+                  haltCode,
+                  haltReason,
+                });
+              } catch {
+                verifyTask = await tasks.getTask(ctx, slot.verifyTaskId);
+              }
+            }
+          }
+          slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState, verifyTask);
         }
         const finishedAt = ctx.nowIso();
         const { report, payload } = finalizeTrialRun(
@@ -1071,9 +1116,22 @@ export const evalsKit: KitDefinition = {
         if (!input.input || typeof input.input.prompt !== 'string' || input.input.prompt.trim().length === 0) {
           throw new Error('Trial case input.prompt must be a non-empty string.');
         }
-        if (!input.check || (input.check.expect === undefined && (!input.check.evidence || input.check.evidence.length === 0))) {
-          throw new Error('Trial case check must include at least one of expect or evidence.');
+        if (
+          input.input.workerRole !== undefined &&
+          (typeof input.input.workerRole !== 'string' || !WORKER_ROLE_RE.test(input.input.workerRole))
+        ) {
+          throw new Error(`Trial case input.workerRole must match ${WORKER_ROLE_RE.source}.`);
         }
+        if (
+          !input.check ||
+          (input.check.expect === undefined &&
+            (!input.check.evidence || input.check.evidence.length === 0) &&
+            input.check.verify === undefined)
+        ) {
+          throw new Error('Trial case check must include at least one of expect, evidence, or verify.');
+        }
+        const validatedVerify =
+          input.check.verify !== undefined ? validateTrialVerifySpec(input.check.verify) : undefined;
         if (input.check.evidence !== undefined && input.check.evidence.length > 0) {
           validateEvidenceFieldChecks(input.check.evidence);
           if (!handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
@@ -1082,6 +1140,12 @@ export const evalsKit: KitDefinition = {
               'Trial case with evidence checks requires an artifacts provider to be bound.'
             );
           }
+        }
+        if (trialVerifyUsesArtifactRef(validatedVerify) && !handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
+          throw codedError(
+            CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
+            'Trial case with check.verify artifact references requires an artifacts provider to be bound.'
+          );
         }
         if (input.sourceRunId !== undefined && (typeof input.sourceRunId !== 'string' || input.sourceRunId.trim().length === 0)) {
           throw new Error('Trial case sourceRunId must be a non-empty string when provided.');
@@ -1097,11 +1161,21 @@ export const evalsKit: KitDefinition = {
             ? { procedureInput: redactValue(ctx, input.input.procedureInput) }
             : {}),
           ...(input.input.outputSchema !== undefined ? { outputSchema: input.input.outputSchema } : {}),
+          ...(input.input.workerRole !== undefined ? { workerRole: input.input.workerRole } : {}),
         };
         const redactedCheck: TrialCase['check'] = {
           ...(input.check.expect !== undefined ? { expect: redactValue(ctx, input.check.expect) } : {}),
           ...(input.check.evidence !== undefined && input.check.evidence.length > 0
             ? { evidence: input.check.evidence.map((c) => ({ path: c.path, equals: c.equals })) }
+            : {}),
+          ...(validatedVerify !== undefined
+            ? {
+                verify: {
+                  ...(validatedVerify.prompt !== undefined ? { prompt: redactValue(ctx, validatedVerify.prompt) } : {}),
+                  ...(validatedVerify.workerRole !== undefined ? { workerRole: validatedVerify.workerRole } : {}),
+                  procedureInput: redactValue(ctx, validatedVerify.procedureInput),
+                },
+              }
             : {}),
         };
         const redactedName = redactValue(ctx, input.name.trim());
@@ -1615,10 +1689,13 @@ export const evalsKit: KitDefinition = {
         ) {
           throw new Error(`startTrialRun limits.maxSteps must be a positive integer, got ${options.limits.maxSteps}.`);
         }
-        if (cases.some((c) => (c.check.evidence?.length ?? 0) > 0) && !handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
+        if (
+          cases.some((c) => (c.check.evidence?.length ?? 0) > 0 || trialVerifyUsesArtifactRef(c.check.verify)) &&
+          !handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)
+        ) {
           throw codedError(
             CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
-            `Trial suite "${suite}" contains evidence checks, which require a bound artifacts provider.`
+            `Trial suite "${suite}" contains evidence or verification artifact checks, which require a bound artifacts provider.`
           );
         }
         if (options.pairWith === undefined && options.pairWithTarget === undefined) {
@@ -1720,11 +1797,15 @@ export const evalsKit: KitDefinition = {
         const slots: TrialSlot[] = [];
         for (const trialCase of cases) {
           for (let attempt = 1; attempt <= repeats; attempt++) {
+            const hasVerify = trialCase.check.verify !== undefined;
             slots.push({
               caseId: trialCase.id,
               attempt,
               arm: 'candidate',
               taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'candidate'])}`,
+              ...(hasVerify
+                ? { verifyTaskId: `trialv_${stableHash([evalRunId, trialCase.id, attempt, 'candidate'])}` }
+                : {}),
               ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
               ...(options.target !== undefined ? { target: options.target } : {}),
             });
@@ -1734,6 +1815,9 @@ export const evalsKit: KitDefinition = {
                 attempt,
                 arm: 'baseline',
                 taskId: `trial_${stableHash([evalRunId, trialCase.id, attempt, 'baseline'])}`,
+                ...(hasVerify
+                  ? { verifyTaskId: `trialv_${stableHash([evalRunId, trialCase.id, attempt, 'baseline'])}` }
+                  : {}),
                 ...(options.pairWith !== undefined
                   ? { agentDefId: options.pairWith }
                   : options.agentDefId !== undefined
@@ -1747,7 +1831,7 @@ export const evalsKit: KitDefinition = {
 
         const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
         const casesById = new Map(cases.map((c) => [c.id, c]));
-        // Validate every task input before mutating the budget ledger or run document.
+        // Validate every primary and verification task input before mutating the budget ledger or run document.
         for (const slot of slots) {
           const trialCase = casesById.get(slot.caseId)!;
           await tasks.checkCreateTask(ctx, {
@@ -1758,7 +1842,7 @@ export const evalsKit: KitDefinition = {
               ? { procedureInput: trialCase.input.procedureInput }
               : {}),
             ...(trialCase.input.outputSchema !== undefined ? { outputSchema: trialCase.input.outputSchema } : {}),
-            workerRole: trialRole,
+            workerRole: trialCase.input.workerRole ?? trialRole,
             scopeId: budgetScopeId,
             ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
             evalTrial: {
@@ -1769,6 +1853,21 @@ export const evalsKit: KitDefinition = {
               ...(slot.target !== undefined ? { target: slot.target } : {}),
             },
           });
+          if (trialCase.check.verify !== undefined && slot.verifyTaskId !== undefined) {
+            await tasks.checkCreateTask(ctx, {
+              id: slot.verifyTaskId,
+              prompt: trialCase.check.verify.prompt ?? `Verify trial case "${trialCase.name}"`,
+              procedureInput: placeholderTrialVerifyInput(trialCase.check.verify.procedureInput),
+              workerRole: trialCase.check.verify.workerRole ?? verifyRole,
+              scopeId: budgetScopeId,
+              evalTrial: {
+                evalRunId,
+                caseId: trialCase.id,
+                attempt: slot.attempt,
+                ...(paired ? { arm: slot.arm } : {}),
+              },
+            });
+          }
         }
 
         await budget.setScopeBudget(ctx, budgetScopeId, {
@@ -1848,7 +1947,7 @@ export const evalsKit: KitDefinition = {
               ...(trialCase.input.outputSchema !== undefined
                 ? { outputSchema: trialCase.input.outputSchema }
                 : {}),
-              workerRole: trialRole,
+              workerRole: trialCase.input.workerRole ?? trialRole,
               scopeId: budgetScopeId,
               ...(slot.agentDefId !== undefined ? { agentDefId: slot.agentDefId } : {}),
               evalTrial: {
@@ -2184,13 +2283,81 @@ export const evalsKit: KitDefinition = {
               ...runDoc.data._trial,
               slots: runDoc.data._trial.slots.map((s) => ({ ...s })),
             };
-            const slot = trialState.slots.find((s) => s.taskId === p.taskId);
+            const slot = trialState.slots.find((s) => s.taskId === p.taskId || s.verifyTaskId === p.taskId);
             if (!slot || slot.result !== undefined) return;
             const trialCase = trialState.cases.find((c) => c.id === slot.caseId);
             if (!trialCase) return;
 
-            const task = await tasks.getTask(ctx, p.taskId);
-            slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState);
+            const isVerifyEvent = slot.verifyTaskId === p.taskId;
+            if (!isVerifyEvent && trialCase.check.verify !== undefined && slot.verifyTaskId !== undefined) {
+              const primaryTask = await tasks.getTask(ctx, slot.taskId);
+              if (primaryTask?.status === 'completed') {
+                if (slot.verifySpawned) return;
+                const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+                const resolved = await resolveTrialVerifyInput(
+                  ctx,
+                  tasks,
+                  artifacts,
+                  slot.taskId,
+                  trialCase.check.verify.procedureInput
+                );
+                if (!resolved.ok) {
+                  slot.result = await scoreTrialSlot(ctx, trialCase, slot, primaryTask, trialState, undefined, [
+                    `verify: ${resolved.error}`,
+                  ]);
+                } else {
+                  try {
+                    // Strip primary taskId/runId so tasks@1 does not treat the eval-dispatched
+                    // verification stage as a child subtask inheriting the primary's workerRole.
+                    const { taskId: _primaryTaskId, runId: _primaryRunId, ...verifyCtx } = ctx;
+                    await tasks.createTask(verifyCtx, {
+                      id: slot.verifyTaskId,
+                      prompt: trialCase.check.verify.prompt ?? `Verify trial case "${trialCase.name}"`,
+                      procedureInput: resolved.procedureInput,
+                      workerRole: trialCase.check.verify.workerRole ?? verifyRole,
+                      ...(runDoc.data.budgetScopeId !== undefined ? { scopeId: runDoc.data.budgetScopeId } : {}),
+                      evalTrial: {
+                        evalRunId: p.evalRunId,
+                        caseId: trialCase.id,
+                        attempt: slot.attempt,
+                        ...(trialState.paired ? { arm: slot.arm } : {}),
+                      },
+                    });
+                  } catch (err) {
+                    if (!isCasConflict(err)) throw err;
+                  }
+                  slot.verifySpawned = true;
+                  const updated: StoredTrialRun = { ...runDoc.data, _trial: trialState };
+                  try {
+                    await store.commit({
+                      writes: [
+                        {
+                          kind: 'put',
+                          collection: RUNS,
+                          id: p.evalRunId,
+                          data: updated as unknown as Record<string, unknown>,
+                          expectedVersion: runDoc.version,
+                        },
+                      ],
+                    });
+                    return;
+                  } catch (err) {
+                    if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
+                    continue;
+                  }
+                }
+              } else {
+                // Primary attempt did not complete: skip verification and score immediately.
+                slot.result = await scoreTrialSlot(ctx, trialCase, slot, primaryTask, trialState);
+              }
+            } else if (isVerifyEvent) {
+              const primaryTask = await tasks.getTask(ctx, slot.taskId);
+              const verifyTask = await tasks.getTask(ctx, slot.verifyTaskId!);
+              slot.result = await scoreTrialSlot(ctx, trialCase, slot, primaryTask, trialState, verifyTask);
+            } else {
+              const task = await tasks.getTask(ctx, p.taskId);
+              slot.result = await scoreTrialSlot(ctx, trialCase, slot, task, trialState);
+            }
 
             const allDone = trialState.slots.every((s) => s.result !== undefined);
             if (!allDone) {

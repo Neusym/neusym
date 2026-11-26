@@ -1,6 +1,7 @@
 import type { ArtifactRecord, ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_HALT_CODE_PREFIX } from '@nsym/contract-budget';
 import {
+  TRIAL_OUTPUT_REF_KEY,
   type EvalAttempt,
   type EvalCaseResult,
   type EvalCompletedPayload,
@@ -12,7 +13,9 @@ import {
   type EvidenceFieldCheck,
   type TrialArm,
   type TrialCase,
+  type TrialVerifySpec,
 } from '@nsym/contract-evals';
+import { WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
 import {
   compareText,
   EVIDENCE_FIELD_PATH_RE,
@@ -133,11 +136,169 @@ export async function checkTrustedTrialEvidence(
   };
 }
 
+const TRIAL_OUTPUT_REF_FIELDS = new Set([TRIAL_OUTPUT_REF_KEY, 'contentType', 'kind', 'key']);
+
+function walkTrialRefs(
+  value: unknown,
+  visitRef: (ref: Record<string, unknown>, path: string) => void,
+  path = ''
+): void {
+  if (value === null || typeof value !== 'object') return;
+  if (Array.isArray(value)) {
+    value.forEach((v, i) => walkTrialRefs(v, visitRef, `${path}[${i}]`));
+    return;
+  }
+  const obj = value as Record<string, unknown>;
+  if (Object.prototype.hasOwnProperty.call(obj, TRIAL_OUTPUT_REF_KEY)) {
+    visitRef(obj, path || '(root)');
+    return;
+  }
+  for (const [k, v] of Object.entries(obj)) {
+    walkTrialRefs(v, visitRef, path ? `${path}.${k}` : k);
+  }
+}
+
+export function trialVerifyUsesArtifactRef(spec: TrialVerifySpec | undefined): boolean {
+  if (!spec) return false;
+  let uses = false;
+  walkTrialRefs(spec.procedureInput, (ref) => {
+    if (ref[TRIAL_OUTPUT_REF_KEY] === 'artifactId') uses = true;
+  });
+  return uses;
+}
+
+export function validateTrialVerifySpec(raw: unknown): TrialVerifySpec {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new Error('Trial case check.verify must be an object with procedureInput.');
+  }
+  const obj = raw as Record<string, unknown>;
+  let prompt: string | undefined;
+  if (obj.prompt !== undefined) {
+    if (typeof obj.prompt !== 'string' || obj.prompt.trim().length === 0) {
+      throw new Error('Trial case check.verify.prompt must be a non-empty string when provided.');
+    }
+    prompt = obj.prompt.trim();
+  }
+  let workerRole: string | undefined;
+  if (obj.workerRole !== undefined) {
+    if (typeof obj.workerRole !== 'string' || !WORKER_ROLE_RE.test(obj.workerRole)) {
+      throw new Error(`Trial case check.verify.workerRole must match ${WORKER_ROLE_RE.source}.`);
+    }
+    workerRole = obj.workerRole;
+  }
+  if (
+    obj.procedureInput === null ||
+    typeof obj.procedureInput !== 'object' ||
+    Array.isArray(obj.procedureInput)
+  ) {
+    throw new Error('Trial case check.verify.procedureInput must be a plain JSON object.');
+  }
+  let procedureInput: Readonly<Record<string, unknown>>;
+  try {
+    procedureInput = JSON.parse(JSON.stringify(obj.procedureInput)) as Readonly<Record<string, unknown>>;
+  } catch {
+    throw new Error('Trial case check.verify.procedureInput must be plain JSON.');
+  }
+  walkTrialRefs(procedureInput, (ref, path) => {
+    for (const key of Object.keys(ref)) {
+      if (!TRIAL_OUTPUT_REF_FIELDS.has(key)) {
+        throw new Error(`Trial check.verify.procedureInput.${path}: unknown reference field "${key}".`);
+      }
+    }
+    const sel = ref[TRIAL_OUTPUT_REF_KEY];
+    if (sel !== 'taskId' && sel !== 'runId' && sel !== 'artifactId') {
+      throw new Error(`Trial check.verify.procedureInput.${path}: $fromTrial must be "taskId", "runId" or "artifactId".`);
+    }
+    for (const key of ['contentType', 'kind', 'key'] as const) {
+      if (ref[key] !== undefined && (typeof ref[key] !== 'string' || (ref[key] as string).length === 0)) {
+        throw new Error(`Trial check.verify.procedureInput.${path}: ${key} must be a non-empty string.`);
+      }
+    }
+    if (sel !== 'artifactId' && (ref.contentType !== undefined || ref.kind !== undefined || ref.key !== undefined)) {
+      throw new Error(`Trial check.verify.procedureInput.${path}: contentType, kind and key only apply to "artifactId".`);
+    }
+  });
+  return {
+    ...(prompt !== undefined ? { prompt } : {}),
+    ...(workerRole !== undefined ? { workerRole } : {}),
+    procedureInput,
+  };
+}
+
+/** Replaces `$fromTrial` placeholders with deterministic strings for up-front `checkCreateTask` validation. */
+export function placeholderTrialVerifyInput(input: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> {
+  const walk = (value: unknown): unknown => {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(walk);
+    const obj = value as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(obj, TRIAL_OUTPUT_REF_KEY)) {
+      return `trial-placeholder-${String(obj[TRIAL_OUTPUT_REF_KEY])}`;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) out[k] = walk(v);
+    return out;
+  };
+  return walk(input) as Readonly<Record<string, unknown>>;
+}
+
+/** Resolves every `$fromTrial` reference inside `input` against a completed trial attempt task. */
+export async function resolveTrialVerifyInput(
+  ctx: RuntimeContext,
+  tasks: TasksPort,
+  artifacts: ArtifactsPort | undefined,
+  primaryTaskId: string,
+  input: Readonly<Record<string, unknown>>
+): Promise<{ readonly ok: true; readonly procedureInput: Readonly<Record<string, unknown>> } | { readonly ok: false; readonly error: string }> {
+  const resolveOne = async (ref: Record<string, unknown>): Promise<string> => {
+    const sel = ref[TRIAL_OUTPUT_REF_KEY];
+    if (sel === 'taskId') return primaryTaskId;
+    if (sel === 'runId') {
+      const run = await tasks.getLatestRunForTask(ctx, primaryTaskId);
+      if (!run) throw new Error(`trial task "${primaryTaskId}" has no recorded run.`);
+      return run.id;
+    }
+    if (!artifacts) {
+      throw new Error('an artifactId reference requires artifacts@1, which is not bound.');
+    }
+    const matches = (await artifacts.listArtifacts(ctx, { taskId: primaryTaskId }))
+      .filter(
+        (a) =>
+          (ref.contentType === undefined || a.contentType === ref.contentType) &&
+          (ref.kind === undefined || a.kind === ref.kind) &&
+          (ref.key === undefined || a.key === ref.key)
+      )
+      .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
+    if (!matches[0]) {
+      throw new Error(`trial task "${primaryTaskId}" produced no matching artifact.`);
+    }
+    return matches[0].id;
+  };
+  const walk = async (value: unknown): Promise<unknown> => {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return Promise.all(value.map(walk));
+    const obj = value as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(obj, TRIAL_OUTPUT_REF_KEY)) {
+      return resolveOne(obj);
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
+    return out;
+  };
+  try {
+    return { ok: true, procedureInput: (await walk(input)) as Readonly<Record<string, unknown>> };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
 export interface TrialSlot {
   readonly caseId: string;
   readonly attempt: number;
   readonly arm: TrialArm;
   readonly taskId: string;
+  /** Deterministic task id of the post-run verification stage when `trialCase.check.verify` is set. */
+  readonly verifyTaskId?: string;
+  verifySpawned?: boolean;
   readonly agentDefId?: string;
   readonly target?: EvalTargetRef;
   result?: EvalAttempt;
