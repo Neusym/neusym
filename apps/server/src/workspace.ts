@@ -64,6 +64,10 @@ export interface OpenServerWorkspaceOptions {
   supplyChainRegistry?: string;
   /** Tenants to seed with declarative `domain.seeds` at boot (defaults to `[defaultTenant]` when seeds exist). */
   seedTenants?: readonly string[];
+  /** Optional static per-connector runtime overrides keyed by connector manifest id. */
+  connectorRuntimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** Optional builder producing per-connector runtime overrides from the booted kernel (e.g. injecting `artifacts@1`). */
+  createConnectorRuntimes?: (kernel: Kernel) => Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Told about every automatic event delivery that failed, threw, or hit the round limit (see the kernel's `onDeliveryIssue`). */
   onDeliveryIssue?: (issue: DeliveryIssue) => void;
 }
@@ -184,6 +188,14 @@ export async function openServerWorkspace(
         )
       : undefined;
     const connectorVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier, supplyChainVerifier);
+    const dynamicOverrides = options.createConnectorRuntimes?.(kernel);
+    const mergedConnectorOverrides: Record<string, Readonly<Record<string, unknown>>> = {};
+    for (const [id, vals] of Object.entries(options.connectorRuntimeOverrides ?? {})) {
+      mergedConnectorOverrides[id] = { ...vals };
+    }
+    for (const [id, vals] of Object.entries(dynamicOverrides ?? {})) {
+      mergedConnectorOverrides[id] = { ...(mergedConnectorOverrides[id] ?? {}), ...vals };
+    }
     const packTools = await loadWorkspacePackConnectors<ToolDefinition>({
       workspaceDir: wsDir,
       level: kernel.plan.level,
@@ -191,6 +203,9 @@ export async function openServerWorkspace(
       packs: ws.packs,
       connectorConfigs: ws.connectorConfigs,
       fallbackDirs,
+      ...(Object.keys(mergedConnectorOverrides).length > 0
+        ? { connectorRuntimeOverrides: mergedConnectorOverrides }
+        : {}),
       ...(connectorVerifier ? { verifyPackage: connectorVerifier } : {}),
     });
     if (tools) {

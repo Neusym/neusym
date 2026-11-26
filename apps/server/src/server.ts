@@ -102,7 +102,16 @@ import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@nsym/contract-skills';
 import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
+import {
+  isTaskStatus,
+  isTerminalTaskStatus,
+  TASKS_PORT,
+  WORKER_ROLE_RE,
+  type ListTasksFilter,
+  type TaskAcceptanceCriterion,
+  type TaskStatus,
+  type TasksPort,
+} from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
 import { readTaskQueueDepths, WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
@@ -541,6 +550,7 @@ export function mapDomainError(err: unknown): HttpError {
       return new HttpError(503, code, 'Identity provider is temporarily unavailable.');
     case 'ARBITER_MISMATCH':
     case 'DELEGATION_DENIED':
+    case 'PLAN_TRIAL_DENIED':
     case 'SELF_APPROVAL_FORBIDDEN':
     case 'STANDING_SEAL_REQUIRED':
     case 'TASK_ACTOR_MISMATCH':
@@ -609,8 +619,11 @@ export function mapDomainError(err: unknown): HttpError {
     case 'INVALID_RECONCILE_STATUS':
     case 'INVALID_RULE_TABLE':
     case 'INVALID_SKILL':
+    case 'INVALID_STEP_REFERENCE':
+    case 'INVALID_STEP_RETRY':
     case 'INVALID_TASK_INPUT':
     case 'PLAN_PROCEDURE_INPUT_FORBIDDEN':
+    case 'STEP_REFERENCE_UNRESOLVED':
     case 'PROPOSAL_CAPTURE_NOT_ALLOWED':
     case 'PROPOSAL_DRAFT_CONTAINS_SECRET':
     case 'PROPOSAL_DRAFT_INVALID':
@@ -1146,6 +1159,59 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     method: string
   ): Promise<void | typeof RESPONSE_TAKEN> => {
     switch (routeId) {
+      case 'tasks.list': {
+        const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+        if (!tasks?.listTasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" does not support listing tasks.`);
+        const statusRaw = parsedUrl.searchParams.get('status')?.trim();
+        let status: TaskStatus | undefined;
+        if (statusRaw !== undefined && statusRaw.length > 0) {
+          if (!isTaskStatus(statusRaw)) {
+            throw new HttpError(400, 'INVALID_TASK', `Invalid task status "${statusRaw}".`);
+          }
+          status = statusRaw;
+        }
+        const workerRoleParam = parsedUrl.searchParams.get('workerRole')?.trim();
+        if (workerRoleParam !== undefined && workerRoleParam.length > 0 && !WORKER_ROLE_RE.test(workerRoleParam)) {
+          throw new HttpError(
+            400,
+            'INVALID_WORKER_ROLE',
+            `Task workerRole ${JSON.stringify(workerRoleParam)} must match ${WORKER_ROLE_RE.source}.`
+          );
+        }
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        let limit: number | undefined;
+        if (limitRaw !== null && limitRaw.length > 0) {
+          if (!/^\d+$/.test(limitRaw)) {
+            throw new HttpError(400, 'INVALID_URL', 'Query parameter "limit" must be a positive integer.');
+          }
+          const parsedLimit = Number(limitRaw);
+          if (!Number.isSafeInteger(parsedLimit) || parsedLimit < 1 || parsedLimit > 200) {
+            throw new HttpError(400, 'INVALID_URL', 'Query parameter "limit" must be between 1 and 200.');
+          }
+          limit = parsedLimit;
+        }
+        const privileged = isPrivilegedPrincipal(principal);
+        const requestedActorId = parsedUrl.searchParams.get('actorId')?.trim() || undefined;
+        if (!privileged && requestedActorId !== undefined && requestedActorId !== principal.actorId) {
+          throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot list another actor's tasks.`);
+        }
+        const goalId = parsedUrl.searchParams.get('goalId')?.trim() || undefined;
+        const afterId = parsedUrl.searchParams.get('afterId')?.trim() || undefined;
+        const includeTrials = privileged && parsedUrl.searchParams.get('includeTrials') === 'true';
+        const filter: ListTasksFilter = {
+          ...(status !== undefined ? { status } : {}),
+          ...(goalId ? { goalId } : {}),
+          ...(workerRoleParam ? { workerRole: workerRoleParam } : {}),
+          ...(privileged ? (requestedActorId ? { actorId: requestedActorId } : {}) : { actorId: principal.actorId }),
+          ...(includeTrials ? { includeTrials: true } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+          ...(afterId ? { afterId } : {}),
+        };
+        const list = await tasks.listTasks(makeContext(principal, req), filter);
+        sendJson(res, 200, { tasks: list });
+        return;
+      }
+
       case 'tasks.create': {
         const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
         if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
@@ -1185,6 +1251,23 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           }
           procedureInput = body.procedureInput as Record<string, unknown>;
         }
+        let acceptanceCriteria: readonly TaskAcceptanceCriterion[] | undefined;
+        if (body.acceptanceCriteria !== undefined) {
+          if (!Array.isArray(body.acceptanceCriteria)) {
+            throw new HttpError(400, 'INVALID_TASK', 'Task acceptanceCriteria must be an array when provided.');
+          }
+          acceptanceCriteria = body.acceptanceCriteria as readonly TaskAcceptanceCriterion[];
+        }
+        let scopeId: string | undefined;
+        if (body.scopeId !== undefined) {
+          if (!isPrivilegedPrincipal(principal)) {
+            throw new HttpError(403, 'FORBIDDEN', 'Only operators or approvers may specify a custom task scopeId.');
+          }
+          if (typeof body.scopeId !== 'string' || body.scopeId.trim().length === 0) {
+            throw new HttpError(400, 'INVALID_TASK', 'Task scopeId must be a non-empty string when provided.');
+          }
+          scopeId = body.scopeId.trim();
+        }
         const requestedSession =
           (typeof body.sessionId === 'string' ? body.sessionId : undefined) ?? headerValue(req, 'x-session-id');
         const session = await bindSessionId(principal, requestedSession);
@@ -1196,9 +1279,11 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           created = await tasks.createTask(ctx, {
             prompt: body.prompt,
             ...(typeof body.goalId === 'string' ? { goalId: body.goalId } : {}),
+            ...(scopeId !== undefined ? { scopeId } : {}),
             ...(workerRole !== undefined ? { workerRole } : {}),
             ...(agentDefId !== undefined ? { agentDefId } : {}),
             ...(procedureInput !== undefined ? { procedureInput } : {}),
+            ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
           });
         } catch (err) {
           session.release();
@@ -1243,6 +1328,40 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             ? makeContext(principal, req, { actorId: existing.actorId ?? null })
             : lookupCtx;
         const task = await tasks.runTask(runCtx, params.id!);
+        await kernel.settleEvents();
+        sendJson(res, 200, { task });
+        return;
+      }
+
+      case 'tasks.cancel': {
+        const tasks = kernel.getPort<TasksPort>(TASKS_PORT);
+        if (!tasks) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${TASKS_PORT}" is not loaded.`);
+        const rawBody = await readRawBody(req, maxBodyBytes);
+        const body = rawBody.trim().length > 0 ? parseJsonBody(rawBody) : {};
+        if (body.reason !== undefined && typeof body.reason !== 'string') {
+          throw new HttpError(400, 'INVALID_TASK', 'Field "reason" must be a string when provided.');
+        }
+        const ctx = makeContext(principal, req);
+        const existing = await tasks.getTask(ctx, params.id!);
+        if (!existing) throw new HttpError(404, 'TASK_NOT_FOUND', `Task "${params.id}" was not found.`);
+        if (!isPrivilegedPrincipal(principal) && existing.actorId !== principal.actorId) {
+          throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" cannot cancel another actor's task.`);
+        }
+        if (isTerminalTaskStatus(existing.status)) {
+          throw new HttpError(
+            409,
+            'TASK_ALREADY_TERMINAL',
+            `Task "${params.id}" is already in terminal status "${existing.status}".`
+          );
+        }
+        const reason =
+          typeof body.reason === 'string' && body.reason.trim().length > 0
+            ? body.reason.trim().slice(0, 500)
+            : `Cancelled by ${principal.actorId}.`;
+        const task = await tasks.transitionTask(ctx, params.id!, 'halted', {
+          haltCode: 'TASK_CANCELLED',
+          haltReason: reason,
+        });
         await kernel.settleEvents();
         sendJson(res, 200, { task });
         return;
@@ -3227,12 +3346,16 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             'Plans take no id, maxSubtasks or maxParallelSteps; limits are planner kit config.'
           );
         }
+        if (body.continueOnStepFailure !== undefined && typeof body.continueOnStepFailure !== 'boolean') {
+          throw new HttpError(400, 'INVALID_PLAN', 'Field "continueOnStepFailure" must be a boolean when provided.');
+        }
         const input: CreatePlanInput = {
           goalId: body.goalId.trim(),
           ...(Array.isArray(body.steps) ? { steps: body.steps as readonly PlanStepInput[] } : {}),
           ...(typeof body.checkIntervalMs === 'number' ? { checkIntervalMs: body.checkIntervalMs } : {}),
           ...(typeof body.checkPrompt === 'string' ? { checkPrompt: body.checkPrompt } : {}),
           ...(typeof body.startImmediately === 'boolean' ? { startImmediately: body.startImmediately } : {}),
+          ...(body.continueOnStepFailure === true ? { continueOnStepFailure: true } : {}),
         };
         const plan = await planner.createPlan(makeContext(principal, req), input);
         await kernel.settleEvents();

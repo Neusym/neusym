@@ -2,16 +2,16 @@
 
 Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`nsym-server`) for Neusym workspaces.
 
-> **Status: Complete (`98` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, and continuous `--watch` worker loop).**
+> **Status: Complete (`100` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, and continuous `--watch` worker loop).**
 
-## Endpoints (`98` Closed-Policy Routes)
+## Endpoints (`100` Closed-Policy Routes)
 
 ### Health & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Nsym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Nsym-Timestamp`), replay-checked (`X-Nsym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
 
 ### Tasks, Workers & Workspace Views
-- `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` — task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH`) and client ownership checks
+- `GET /tasks` · `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` · `POST /tasks/:id/cancel` — bounded task listing (`?status=&goalId=&workerRole=&actorId=&includeTrials=true&limit=&afterId=`, actor-scoped for clients) and task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH`), client ownership checks, optional `acceptanceCriteria`, privileged `scopeId`, and explicit task cancellation (`409 TASK_ALREADY_TERMINAL` on terminal tasks)
 - `POST /workers/run-pending` · `GET /workers/queues[?role=<role>]...` — operator-only timer/worker tick trigger and per-queue depth inspection (`ready`, `leased`, `dead`) across `tasks` and role queues
 - `GET /waiting` — unified snapshot of pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and event delivery failures
 - `GET /workspace` (`?format=html`) · `GET /workspace/runs/:id` · `GET /workspace/tasks/:id/tree` — operator workspace snapshots, run views, and bounded breadth-first delegation task trees (clients may read status-only trees for their own actor-owned tasks)

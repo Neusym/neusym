@@ -39,9 +39,11 @@ describe('@nsym/server closed-table route & error-code policy', () => {
     // Every write endpoint must require either bearer auth or HMAC webhook signing (never public).
     // Every bearer route except actor-scoped client routes must declare explicit privileged roles.
     const clientCallableRoutes = new Set([
+      'tasks.list',
       'tasks.create',
       'tasks.get',
       'tasks.run',
+      'tasks.cancel',
       'workspace.task_tree',
       'diagnostics.feedback.create',
     ]);

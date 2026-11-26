@@ -6,9 +6,11 @@ export interface ServerRoutePolicy {
   readonly id:
     | 'health'
     | 'webhooks.receive'
+    | 'tasks.list'
     | 'tasks.create'
     | 'tasks.get'
     | 'tasks.run'
+    | 'tasks.cancel'
     | 'workers.run_pending'
     | 'workers.queues'
     | 'approvals.list'
@@ -128,12 +130,21 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'intake@1',
   },
+  { id: 'tasks.list', method: 'GET', segments: ['tasks'], auth: 'bearer', access: 'read', port: 'tasks@1' },
   { id: 'tasks.create', method: 'POST', segments: ['tasks'], auth: 'bearer', access: 'write', port: 'tasks@1' },
   { id: 'tasks.get', method: 'GET', segments: ['tasks', ':id'], auth: 'bearer', access: 'read', port: 'tasks@1' },
   {
     id: 'tasks.run',
     method: 'POST',
     segments: ['tasks', ':id', 'run'],
+    auth: 'bearer',
+    access: 'write',
+    port: 'tasks@1',
+  },
+  {
+    id: 'tasks.cancel',
+    method: 'POST',
+    segments: ['tasks', ':id', 'cancel'],
     auth: 'bearer',
     access: 'write',
     port: 'tasks@1',
@@ -1068,6 +1079,8 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_SESSION_ID',
   'INVALID_SKILL',
   'INVALID_STANDING_SEAL',
+  'INVALID_STEP_REFERENCE',
+  'INVALID_STEP_RETRY',
   'INVALID_TASK',
   'INVALID_TASK_INPUT',
   'INVALID_URL',
@@ -1088,6 +1101,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'PLAN_NOT_FOUND',
   'PLAN_PROCEDURE_INPUT_FORBIDDEN',
   'PLAN_STALE_GOAL_REVISION',
+  'PLAN_TRIAL_DENIED',
   'PORT_UNAVAILABLE',
   'PROPOSAL_CAPTURE_NOT_ALLOWED',
   'PROPOSAL_CLAIM_LOST',
@@ -1122,8 +1136,10 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'STANDING_SEAL_COMMIT_FORBIDDEN',
   'STANDING_SEAL_NOT_FOUND',
   'STANDING_SEAL_REQUIRED',
+  'STEP_REFERENCE_UNRESOLVED',
   'STREAM_LIMIT_REACHED',
   'TASK_ACTOR_MISMATCH',
+  'TASK_ALREADY_TERMINAL',
   'TASK_NOT_FOUND',
   'TOKENS_RESERVED',
   'TRIAL_TARGET_NOT_FOUND',
@@ -1167,6 +1183,57 @@ export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = 
     'status',
     'step',
     'durationMs',
+  ]),
+  'agent.tool_called': Object.freeze([
+    'taskId',
+    'runId',
+    'adapter',
+    'toolName',
+    'status',
+    'exitCode',
+    'durationMs',
+    'step',
+  ]),
+  'action.completed': Object.freeze([
+    'toolName',
+    'effect',
+    'status',
+    'code',
+    'decidedBy',
+    'taskId',
+    'runId',
+    'durationMs',
+    'declassified',
+  ]),
+  'operation.changed': Object.freeze([
+    'opKey',
+    'status',
+    'previousStatus',
+    'toolName',
+    'taskId',
+    'runId',
+  ]),
+  'release.changed': Object.freeze([
+    'releaseId',
+    'name',
+    'version',
+    'agentDefId',
+    'state',
+    'previousReleaseId',
+  ]),
+  'proposal.changed': Object.freeze([
+    'proposalId',
+    'agentDefName',
+    'targetKind',
+    'targetName',
+    'candidateTargetId',
+    'state',
+    'trigger',
+    'tainted',
+    'corrections',
+    'releaseId',
+    'passed',
+    'code',
   ]),
   'blackboard.changed': Object.freeze(['resourceScope', 'holderRunId', 'action']),
 });

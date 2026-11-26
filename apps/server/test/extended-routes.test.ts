@@ -948,4 +948,161 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('supports POST /tasks acceptanceCriteria & privileged scopeId, POST /tasks/:id/cancel ownership/RBAC/409, and POST /plans continueOnStepFailure & 400 step-ref errors', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-cancel-plans-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        name: 'cancel-plans-ws',
+        level: 'draft',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-scheduler@0.1.0',
+          '@nsym/kit-planner@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
+        kitConfigs: {
+          'completion-gate': { requireEvidenceArtifacts: false },
+        },
+      })
+    );
+    const booted = await openServerWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: { model: { turns: [{ text: 'Completed reply.' }] } },
+    });
+    const opToken = 'tok-op';
+    const clientAToken = 'tok-client-a';
+    const clientBToken = 'tok-client-b';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
+        [clientAToken]: { tenantId: 't1', actorId: 'client-a', roles: ['client'] },
+        [clientBToken]: { tenantId: 't1', actorId: 'client-b', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // 1. POST /tasks: custom scopeId is privileged-only; operator can pass both scopeId & acceptanceCriteria.
+      const clientScopeDenied = await reqJson(url, 'POST', '/tasks', clientAToken, {
+        prompt: 'Unauthorized scope override',
+        scopeId: 'scope-custom',
+      });
+      assert.equal(clientScopeDenied.status, 403);
+
+      const criteria = [{ id: 'c-1', description: 'Must confirm filing', requiredEvidenceFields: [{ path: 'passed', equals: true }] }];
+      const opTaskRes = await reqJson(url, 'POST', '/tasks', opToken, {
+        prompt: 'Prepare compliance filing',
+        scopeId: 'scope-legal-q4',
+        acceptanceCriteria: criteria,
+      });
+      assert.equal(opTaskRes.status, 201);
+      const opTask = opTaskRes.body.task as { id: string; scopeId?: string; acceptanceCriteria?: unknown[] };
+      assert.equal(opTask.scopeId, 'scope-legal-q4');
+      assert.deepEqual(opTask.acceptanceCriteria, criteria);
+
+      // 2. POST /tasks/:id/cancel: owner client allowed, foreign client 403, terminal 409, operator allowed on any task.
+      const clientATaskRes = await reqJson(url, 'POST', '/tasks', clientAToken, { prompt: 'Client A queued task' });
+      assert.equal(clientATaskRes.status, 201);
+      const clientATaskId = (clientATaskRes.body.task as { id: string }).id;
+
+      const foreignCancel = await reqJson(url, 'POST', `/tasks/${clientATaskId}/cancel`, clientBToken, { reason: 'hijack' });
+      assert.equal(foreignCancel.status, 403);
+
+      const ownerCancel = await reqJson(url, 'POST', `/tasks/${clientATaskId}/cancel`, clientAToken, {
+        reason: 'User withdrew request',
+      });
+      assert.equal(ownerCancel.status, 200);
+      assert.equal((ownerCancel.body.task as { status: string; haltCode?: string }).status, 'halted');
+      assert.equal((ownerCancel.body.task as { haltCode?: string }).haltCode, 'TASK_CANCELLED');
+
+      const repeatCancel = await reqJson(url, 'POST', `/tasks/${clientATaskId}/cancel`, clientAToken, {});
+      assert.equal(repeatCancel.status, 409);
+      assert.equal(repeatCancel.body.error, 'TASK_ALREADY_TERMINAL');
+
+      const opCancel = await reqJson(url, 'POST', `/tasks/${opTask.id}/cancel`, opToken, { reason: 'Ops stopped it' });
+      assert.equal(opCancel.status, 200);
+      assert.equal((opCancel.body.task as { status: string }).status, 'halted');
+
+      // 2b. GET /tasks: operator filters & pagination, client actor-scoping, and 400 validation.
+      const opTasksAll = await reqJson(url, 'GET', '/tasks?status=halted&limit=1', opToken);
+      assert.equal(opTasksAll.status, 200);
+      const firstPage = opTasksAll.body.tasks as Array<{ id: string }>;
+      assert.equal(firstPage.length, 1);
+      const opTasksNext = await reqJson(
+        url,
+        'GET',
+        `/tasks?status=halted&limit=1&afterId=${encodeURIComponent(firstPage[0]!.id)}`,
+        opToken
+      );
+      assert.equal(opTasksNext.status, 200);
+      assert.equal((opTasksNext.body.tasks as Array<{ id: string }>).length, 1);
+
+      const clientAList = await reqJson(url, 'GET', '/tasks', clientAToken);
+      assert.equal(clientAList.status, 200);
+      assert.deepEqual((clientAList.body.tasks as Array<{ id: string }>).map((t) => t.id), [clientATaskId]);
+      const clientBList = await reqJson(url, 'GET', '/tasks', clientBToken);
+      assert.equal(clientBList.status, 200);
+      assert.equal((clientBList.body.tasks as unknown[]).length, 0);
+      assert.equal((await reqJson(url, 'GET', '/tasks?actorId=client-a', clientBToken)).status, 403);
+      assert.equal((await reqJson(url, 'GET', '/tasks?status=bogus', opToken)).status, 400);
+      assert.equal((await reqJson(url, 'GET', '/tasks?limit=0', opToken)).status, 400);
+
+      const missingCancel = await reqJson(url, 'POST', '/tasks/no-such-task/cancel', opToken, {});
+      assert.equal(missingCancel.status, 404);
+      assert.equal(missingCancel.body.error, 'TASK_NOT_FOUND');
+
+      // 3. POST /plans: continueOnStepFailure + 400 error mapping for INVALID_STEP_REFERENCE & INVALID_STEP_RETRY.
+      const goalRes = await reqJson(url, 'POST', '/goals', opToken, {
+        title: 'Quarterly filing batch',
+        kind: 'finite',
+        requireEvidence: false,
+      });
+      assert.equal(goalRes.status, 201);
+      const goalId = (goalRes.body.goal as { id: string }).id;
+
+      const badRef = await reqJson(url, 'POST', '/plans', opToken, {
+        goalId,
+        steps: [
+          { id: 's1', title: 'S1', prompt: 'p1', dependsOn: [] },
+          { id: 's2', title: 'S2', prompt: 'p2', dependsOn: [], procedureInput: { ref: { $fromStep: 's1', select: 'taskId' } } },
+        ],
+      });
+      assert.equal(badRef.status, 400);
+      assert.equal(badRef.body.error, 'INVALID_STEP_REFERENCE');
+
+      const badRetry = await reqJson(url, 'POST', '/plans', opToken, {
+        goalId,
+        steps: [{ id: 's1', title: 'S1', prompt: 'p1', retry: { maxAttempts: 1 } }],
+      });
+      assert.equal(badRetry.status, 400);
+      assert.equal(badRetry.body.error, 'INVALID_STEP_RETRY');
+
+      const goodPlan = await reqJson(url, 'POST', '/plans', opToken, {
+        goalId,
+        continueOnStepFailure: true,
+        steps: [{ id: 's1', title: 'S1', prompt: 'p1' }],
+      });
+      assert.equal(goodPlan.status, 201);
+      assert.equal((goodPlan.body.plan as { continueOnStepFailure?: boolean }).continueOnStepFailure, true);
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

@@ -721,6 +721,30 @@ describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget sc
       assert.equal(JSON.stringify(ksEv).includes('SENSITIVE_OPERATOR_REASON_DO_NOT_STREAM'), false);
       assert.equal('reason' in ((ksEv.data?.payload ?? {}) as Record<string, unknown>), false);
 
+      // Verify action.completed streams its allowlisted scalar fields without leaking arguments/output
+      const sseToolsPort = ws.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      sseToolsPort.registerTool({
+        name: 'dossier.inspect',
+        description: 'Reads a dossier item',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: { query: { type: 'string' } }, required: ['query'] },
+        async execute() {
+          return { data: { rawOutput: 'SENSITIVE_ACTION_OUTPUT_DO_NOT_STREAM' } };
+        },
+      });
+      await sseToolsPort.invoke(
+        { ...ctxT1, taskId: afterTask.id, runId: 'run-sse-1' },
+        { toolName: 'dossier.inspect', args: { query: 'SENSITIVE_TOOL_ARGS_DO_NOT_STREAM' } }
+      );
+      await ws.kernel.settleEvents();
+      await tailClient.readUntil((evs) => evs.some((e) => e.event === 'action.completed'));
+      const actionEv = tailClient.events.find((e) => e.event === 'action.completed')!;
+      assert.equal((actionEv.data?.payload as { toolName?: string }).toolName, 'dossier.inspect');
+      assert.equal((actionEv.data?.payload as { effect?: string }).effect, 'read');
+      assert.equal((actionEv.data?.payload as { status?: string }).status, 'ok');
+      assert.equal(JSON.stringify(actionEv).includes('SENSITIVE_TOOL_ARGS_DO_NOT_STREAM'), false);
+      assert.equal(JSON.stringify(actionEv).includes('SENSITIVE_ACTION_OUTPUT_DO_NOT_STREAM'), false);
+
       const firstSeq = tailClient.events[0]!.id!;
       await tailClient.close();
 

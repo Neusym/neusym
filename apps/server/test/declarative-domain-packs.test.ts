@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@nsym/contract-executor';
@@ -13,7 +14,7 @@ import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
 import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { computeWorkspaceDigestLock } from '@nsym/loader';
 import {
   createOperatorServer,
@@ -581,6 +582,114 @@ ${
         assert.equal((await budget.getScopeBudget(ctx, 'scope-ops'))?.usedTokens, 150);
         assert.equal((await grants.getStandingSeal!(ctx, 'seal-ops-exec'))?.active, false);
         assert.equal((await scopes.listActorScopes(ctx, 'hook-actor'))[0]?.revoked, true);
+      } finally {
+        await booted.close();
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('passes kernel ports into pack connectors via openServerWorkspace createConnectorRuntimes', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-server-conn-runtime-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      const connDir = join(wsDir, 'connectors', 'dossier-export');
+      mkdirSync(join(connDir, 'src'), { recursive: true });
+      writeFileSync(
+        join(connDir, 'manifest.json'),
+        JSON.stringify({
+          id: 'dossier-export',
+          version: '0.1.0',
+          requires: ['tools@1'],
+          optional: [],
+          network: false,
+          configSchema: { type: 'object', additionalProperties: false, properties: {} },
+        }),
+        'utf8'
+      );
+      writeFileSync(
+        join(connDir, 'src', 'index.js'),
+        `import manifest from '../manifest.json' with { type: 'json' };
+export default {
+  manifest,
+  create(_config, runtime) {
+    return [
+      {
+        name: 'dossier.inspect_artifact',
+        description: 'Reads an artifact via injected kernel port',
+        effect: 'read',
+        inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'] },
+        async execute(args, env) {
+          const loaded = await runtime.artifacts.getArtifactContent(env.ctx, args.artifactId);
+          return { data: { found: Boolean(loaded), text: loaded?.text ?? null, label: runtime.staticLabel } };
+        },
+      },
+    ];
+  },
+};
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'pack.json'),
+        JSON.stringify({
+          id: 'dossier-pack',
+          version: '0.1.0',
+          minLevel: 'draft',
+          needsPorts: ['tools@1'],
+          connectors: { exporter: './connectors/dossier-export/src/index.js' },
+          line: ['inspect'],
+        }),
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.json'),
+        JSON.stringify({
+          level: 'draft',
+          profile: 'test',
+          packs: ['./pack.json'],
+          kits: [
+            '@nsym/kit-tenancy@0.1.0',
+            '@nsym/kit-secrets@0.1.0',
+            '@nsym/kit-injection-guard@0.1.0',
+            '@nsym/kit-budget@0.1.0',
+            '@nsym/kit-tasks@0.1.0',
+            '@nsym/kit-goals@0.1.0',
+            '@nsym/kit-artifacts@0.1.0',
+            '@nsym/kit-validators@0.1.0',
+            '@nsym/kit-completion-gate@0.1.0',
+            '@nsym/kit-tool-gateway@0.1.0',
+            '@nsym/kit-harness@0.1.0',
+          ],
+          grants: { systemStore: ['tenancy'] },
+        }),
+        'utf8'
+      );
+
+      const booted = await openServerWorkspace(wsDir, {
+        fallbackRoot: repoRoot,
+        connectorRuntimeOverrides: { 'dossier-export': { staticLabel: 'ops-v1' } },
+        createConnectorRuntimes: (kernel) => ({
+          'dossier-export': { artifacts: kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT) },
+        }),
+      });
+      try {
+        const ctx = booted.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' });
+        const artifacts = booted.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const tools = booted.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const saved = await artifacts.saveArtifact(ctx, {
+          key: 'filings/q4.txt',
+          kind: 'draft',
+          content: 'Q4 compliance summary',
+          contentType: 'text/plain',
+        });
+        const res = await tools.invoke(ctx, {
+          toolName: 'dossier.inspect_artifact',
+          args: { artifactId: saved.artifact.id },
+        });
+        assert.equal(res.status, 'ok');
+        assert.deepEqual(res.data, { found: true, text: 'Q4 compliance summary', label: 'ops-v1' });
       } finally {
         await booted.close();
       }
