@@ -8,8 +8,10 @@ import {
   assertSafeRelativePath,
   assertSafeWorkspaceName,
   validateSessionArchive,
+  type ArchiveConflictStrategy,
   type RunnerEngine,
   type RunnerMountSpec,
+  type RunnerMountStrategy,
   type RunnerSessionArchive,
 } from '@nsym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
@@ -120,9 +122,14 @@ export const sandboxKit: KitDefinition = {
     const maxVerifyLogBytes =
       typeof config.maxVerifyLogBytes === 'number' ? config.maxVerifyLogBytes : 65_536;
     const verifyMounts: readonly RunnerMountSpec[] = Array.isArray(config.verifyMounts)
-      ? (config.verifyMounts as readonly { hostPath: string; target: string }[]).map((m) => {
+      ? (config.verifyMounts as readonly { hostPath: string; target: string; strategy?: RunnerMountStrategy }[]).map((m) => {
           assertSafeMountTarget(m.target);
-          return { hostPath: m.hostPath, target: m.target, readOnly: true as const };
+          return {
+            hostPath: m.hostPath,
+            target: m.target,
+            readOnly: true as const,
+            ...(m.strategy !== undefined ? { strategy: m.strategy } : {}),
+          };
         })
       : [];
     // Each allowed verification is an exact invocation (command, argv, cwd): a command alone would let
@@ -324,6 +331,8 @@ export const sandboxKit: KitDefinition = {
             dataContract: {
               evidenceFields: [
                 'passed',
+                'baseFailed',
+                'retryVisible',
                 'exitCode',
                 'timedOut',
                 'archiveArtifactId',
@@ -341,6 +350,7 @@ export const sandboxKit: KitDefinition = {
               properties: {
                 archiveArtifactId: { type: 'string', minLength: 1 },
                 archiveArtifactIds: { type: 'array' },
+                conflictStrategy: { type: 'string', enum: ['fail', 'text-merge-3way'] },
                 command: { type: 'string', minLength: 1 },
                 args: { type: 'array' },
                 workspace: { type: 'string', minLength: 1 },
@@ -348,6 +358,8 @@ export const sandboxKit: KitDefinition = {
                 cwd: { type: 'string', minLength: 1 },
                 image: { type: 'string', minLength: 1 },
                 timeoutMs: { type: 'integer', minimum: 1, maximum: maxTimeoutMs },
+                expectBaseFail: { type: 'boolean' },
+                retryVisible: { type: 'boolean' },
               },
             },
             async execute(args, env) {
@@ -376,6 +388,16 @@ export const sandboxKit: KitDefinition = {
                 );
               }
 
+              let conflictStrategy: ArchiveConflictStrategy | undefined;
+              if (args.conflictStrategy !== undefined) {
+                if (args.conflictStrategy !== 'fail' && args.conflictStrategy !== 'text-merge-3way') {
+                  throw Object.assign(
+                    new Error('sandbox.verify_archive conflictStrategy must be "fail" or "text-merge-3way".'),
+                    { code: CODE_INVALID_ARCHIVE_ARTIFACT }
+                  );
+                }
+                conflictStrategy = args.conflictStrategy;
+              }
               const command = args.command as string;
               const baseDir = typeof args.baseDir === 'string' ? args.baseDir.trim() : undefined;
               if (baseDir !== undefined && args.workspace !== undefined) {
@@ -484,6 +506,118 @@ export const sandboxKit: KitDefinition = {
                 });
               }
 
+              const expectBaseFail = args.expectBaseFail === true;
+              const retryVisible = args.retryVisible !== false;
+              let baseExitCode: number | null | undefined;
+              if (expectBaseFail) {
+                const baseSessionKey = `verify-base:${env.ctx.nextId('sbxb')}`;
+                const baseHandle = await runner.openSession!(env.ctx, {
+                  sessionKey: baseSessionKey,
+                  claimEpoch: 1,
+                  ...(workspace !== undefined ? { workspace } : {}),
+                  ...(baseDir !== undefined ? { baseDir } : {}),
+                  ...(verifyMounts.length > 0 ? { mounts: verifyMounts } : {}),
+                  ...(image !== undefined ? { image } : {}),
+                  ttlMs: Math.max(timeoutMs + 5_000, 10_000),
+                  ...(env.ctx.runId !== undefined ? { runId: env.ctx.runId } : {}),
+                  ...(env.ctx.taskId !== undefined ? { taskId: env.ctx.taskId } : {}),
+                  traceId: env.ctx.traceId,
+                });
+                let baseResult: Awaited<ReturnType<NonNullable<typeof runner.execInSession>>>;
+                try {
+                  baseResult = await runner.execInSession!(env.ctx, {
+                    sessionId: baseHandle.sessionId,
+                    claimEpoch: 1,
+                    command,
+                    args: cmdArgs,
+                    ...(cwd !== undefined ? { cwd } : {}),
+                    timeoutMs,
+                  });
+                } finally {
+                  await runner
+                    .closeSession!(env.ctx, { sessionId: baseHandle.sessionId, claimEpoch: 1 })
+                    .catch(() => undefined);
+                }
+                baseExitCode = baseResult.exitCode;
+                const baseTimedOut = baseResult.timedOut;
+                const baseFailed = baseResult.exitCode !== 0 && !baseTimedOut;
+                if (!baseFailed) {
+                  const safeBaseStdout = secrets ? secrets.redactText(env.ctx, baseResult.stdout) : baseResult.stdout;
+                  const safeBaseStderr = secrets ? secrets.redactText(env.ctx, baseResult.stderr) : baseResult.stderr;
+                  const baseStdoutBlobSha256 = (
+                    await blobs.put(env.ctx, env.ctx.tenantId, safeBaseStdout, {
+                      contentType: 'text/plain; charset=utf-8',
+                    })
+                  ).sha256;
+                  const baseStderrBlobSha256 = (
+                    await blobs.put(env.ctx, env.ctx.tenantId, safeBaseStderr, {
+                      contentType: 'text/plain; charset=utf-8',
+                    })
+                  ).sha256;
+                  let baseLogArtifactId: string | undefined;
+                  if (
+                    maxVerifyLogBytes > 0 &&
+                    captureAllows(env.ctx.capture, 'content') &&
+                    (safeBaseStdout.trim().length > 0 || safeBaseStderr.trim().length > 0)
+                  ) {
+                    const sections: string[] = [];
+                    if (safeBaseStdout.trim().length > 0) sections.push(`--- stdout ---\n${safeBaseStdout.trimEnd()}`);
+                    if (safeBaseStderr.trim().length > 0) sections.push(`--- stderr ---\n${safeBaseStderr.trimEnd()}`);
+                    const combinedLog = boundVerifyLogUtf8(sections.join('\n\n'), maxVerifyLogBytes);
+                    const savedLog = await artifacts.saveArtifact(env.ctx, {
+                      key: `verify-base-log/${env.ctx.runId ?? env.ctx.taskId ?? baseSessionKey}`,
+                      kind: 'data',
+                      content: combinedLog,
+                      contentType: 'text/plain; charset=utf-8',
+                      ...(env.ctx.taskId !== undefined ? { taskId: env.ctx.taskId } : {}),
+                      ...(env.ctx.runId !== undefined ? { runId: env.ctx.runId } : {}),
+                      metadata: {
+                        command,
+                        exitCode: baseResult.exitCode,
+                        timedOut: baseTimedOut,
+                        stdoutBlobSha256: baseStdoutBlobSha256,
+                        stderrBlobSha256: baseStderrBlobSha256,
+                        retryVisible,
+                        baseFailed: false,
+                        baseExitCode,
+                      },
+                    });
+                    baseLogArtifactId = savedLog.artifact.id;
+                  }
+                  const primary = loadedArchives[0]!;
+                  return {
+                    untrusted: false,
+                    data: {
+                      passed: false,
+                      baseFailed: false,
+                      baseExitCode,
+                      baseTimedOut,
+                      exitCode: baseExitCode,
+                      timedOut: baseTimedOut,
+                      durationMs: baseResult.durationMs,
+                      archiveArtifactId: primary.artifactId,
+                      ...(loadedArchives.length > 1
+                        ? { archiveArtifactIds: loadedArchives.map((x) => x.artifactId) }
+                        : {}),
+                      ...(loadedArchives.length === 1 && primary.taskId !== undefined
+                        ? { archiveTaskId: primary.taskId }
+                        : {}),
+                      ...(loadedArchives.length === 1 && primary.runId !== undefined
+                        ? { archiveRunId: primary.runId }
+                        : {}),
+                      baseDigestSha256: baseHandle.baseDigestSha256,
+                      command,
+                      args: cmdArgs,
+                      ...(cwd !== undefined ? { cwd } : {}),
+                      stdoutBlobSha256: baseStdoutBlobSha256,
+                      stderrBlobSha256: baseStderrBlobSha256,
+                      retryVisible,
+                      ...(baseLogArtifactId !== undefined ? { logArtifactId: baseLogArtifactId } : {}),
+                    },
+                  };
+                }
+              }
+
               const sessionKey = `verify:${env.ctx.nextId('sbxv')}`;
               const handle = await runner.openSession!(env.ctx, {
                 sessionKey,
@@ -495,6 +629,7 @@ export const sandboxKit: KitDefinition = {
                 ...(loadedArchives.length === 1
                   ? { applyArchive: loadedArchives[0]!.archive }
                   : { applyArchives: loadedArchives.map((x) => x.archive) }),
+                ...(conflictStrategy !== undefined ? { archiveConflictStrategy: conflictStrategy } : {}),
                 ttlMs: Math.max(timeoutMs + 5_000, 10_000),
                 ...(env.ctx.runId !== undefined ? { runId: env.ctx.runId } : {}),
                 ...(env.ctx.taskId !== undefined ? { taskId: env.ctx.taskId } : {}),
@@ -547,6 +682,8 @@ export const sandboxKit: KitDefinition = {
                       timedOut: result.timedOut,
                       stdoutBlobSha256,
                       stderrBlobSha256,
+                      retryVisible,
+                      ...(expectBaseFail ? { baseFailed: true, baseExitCode } : {}),
                     },
                   });
                   logArtifactId = savedLog.artifact.id;
@@ -558,6 +695,8 @@ export const sandboxKit: KitDefinition = {
                   untrusted: false,
                   data: {
                     passed,
+                    ...(expectBaseFail ? { baseFailed: true, baseExitCode } : {}),
+                    retryVisible,
                     exitCode: result.exitCode,
                     timedOut: result.timedOut,
                     durationMs: result.durationMs,
@@ -573,8 +712,8 @@ export const sandboxKit: KitDefinition = {
                       ? { archiveRunId: primary.runId }
                       : {}),
                     baseDigestSha256: handle.baseDigestSha256,
-                    ...(loadedArchives.length === 1
-                      ? { resultDigestSha256: primary.archive.resultDigestSha256 }
+                    ...((handle.appliedResultDigestSha256 ?? (loadedArchives.length === 1 ? primary.archive.resultDigestSha256 : undefined)) !== undefined
+                      ? { resultDigestSha256: handle.appliedResultDigestSha256 ?? primary.archive.resultDigestSha256 }
                       : {}),
                     // The operator-allowlisted invocation that produced the verdict.
                     command,

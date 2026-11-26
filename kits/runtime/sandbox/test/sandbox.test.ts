@@ -471,6 +471,7 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
         assert.equal(parsed.exitCode, 0);
         assert.equal(parsed.timedOut, false);
         assert.equal(parsed.archiveArtifactId, archiveArtifactId);
+        assert.match(String(parsed.resultDigestSha256), /^[0-9a-f]{64}$/);
         assert.equal(typeof parsed.archiveTaskId, 'string', 'verdict names the task that produced the archive');
         assert.equal(parsed.command, process.execPath);
         assert.deepEqual(parsed.args, ['check.cjs']);
@@ -746,6 +747,11 @@ process.exit(1);
         const passData = passed.data as Record<string, unknown>;
         assert.equal(passData.passed, true);
         assert.deepEqual(passData.archiveArtifactIds, [artA, artB]);
+        assert.match(
+          String(passData.resultDigestSha256),
+          /^[0-9a-f]{64}$/,
+          'multi-archive verification must bind evidence to the combined applied tree SHA-256 digest'
+        );
       } finally {
         await hVerify.stop();
       }
