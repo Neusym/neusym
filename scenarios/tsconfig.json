@@ -438,6 +438,12 @@
       "path": "../kits/runtime/saga"
     },
     {
+      "path": "../contracts/event-router"
+    },
+    {
+      "path": "../kits/tasks/event-router"
+    },
+    {
       "path": "../apps/server"
     }
   ],
