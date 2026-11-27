@@ -1,0 +1,110 @@
+# Deterministic Zero-LLM Gate Workspace for the Hybrid Delivery Blueprint
+# Runs `preflight` and `integrator-gate` roles exclusively via `@nsym/kit-procedure-executor`
+# with zero LLM harness loaded, sharing store/blobs with the agentic worker workspace.
+level: commit
+profile: test
+
+kits:
+  - "@nsym/kit-tasks@0.1.0"
+  - "@nsym/kit-procedure-executor@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@nsym/kit-secrets@0.1.0"
+  - "@nsym/kit-budget@0.1.0"
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-injection-guard@0.1.0"
+  - "@nsym/kit-goals@0.1.0"
+  - "@nsym/kit-artifacts@0.1.0"
+  - "@nsym/kit-completion-gate@0.1.0"
+  - "@nsym/kit-validators@0.1.0"
+  - "@nsym/kit-action-gate@0.1.0"
+  - "@nsym/kit-operation-journal@0.1.0"
+  - "@nsym/kit-audit-ledger@0.1.0"
+  - "@nsym/kit-approvals@0.1.0"
+  - "@nsym/kit-sandbox@0.1.0"
+  - "@nsym/kit-observability@0.1.0"
+  - "@nsym/kit-diagnostics@0.1.0"
+  - "@nsym/kit-worker-pool@0.1.0"
+  - "@nsym/kit-blackboard@0.1.0"
+
+grants:
+  systemStore:
+    - tenancy
+  contextIssuer:
+    - worker-pool
+
+kitConfigs:
+  tasks:
+    allowedCreateRoles:
+      - preflight
+      - worker
+      - integrator-gate
+      - integrator
+      - reviewer
+      - committer
+  worker-pool:
+    allowedRoles:
+      - preflight
+      - integrator-gate
+  procedure-executor:
+    tools:
+      preflight: blueprint.preflight
+      integrator-gate: sandbox.integrate_archives
+  completion-gate:
+    requireEvidenceArtifacts: false
+    requireTrustedEvidence: false
+  action-gate:
+    standingSealMode: enforce
+  injection-guard:
+    taintedDraftAllowlist:
+      - blueprint.preflight
+      - sandbox.verify_archive
+      - sandbox.integrate_archives
+      - blackboard.contract_publish
+      - blackboard.note_put
+  sandbox:
+    defaultWorkspace: repo
+    allowedWorkspaces:
+      - repo
+    allowedCommands:
+      - node
+      - git
+    enableArchiveVerify: true
+    allowedVerifyCommands:
+      - command: node
+        args:
+          - --test
+          - test/pricing.test.js
+          - test/checkout.test.js
+          - test/api.test.js
+
+bindingOverrides:
+  runner:
+    config:
+      testOnly: true
+      snapshotStrategy: auto
+      workspaces:
+        repo:
+          baseDir: ../coding-benchmark/repo
+
+domain:
+  seeds:
+    standingSeals:
+      - id: seal-delivery-blueprint
+        workKind: delivery
+        tools:
+          - blueprint.preflight
+          - sandbox.exec
+          - sandbox.verify_archive
+          - sandbox.integrate_archives
+          - blackboard.contract_publish
+          - blackboard.note_put
+          - artifacts.save
+          - artifacts.read
+        effects:
+          - read
+          - draft
+          - execute
+    budgetScopes:
+      - scopeId: default
+        maxSteps: 60
+        maxCostUsd: 5.0
