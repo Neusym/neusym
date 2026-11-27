@@ -21,6 +21,8 @@
     "@nsym/operator": "^0.1.0",
     "@nsym/profiles": "^0.1.0",
     "@nsym/contract-levels": "^0.1.0",
+    "@nsym/contract-a2a": "^0.1.0",
+    "@nsym/contract-a2a-transport": "^0.1.0",
     "@nsym/contract-intake": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-tools": "^0.1.0",

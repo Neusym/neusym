@@ -21,6 +21,12 @@
       "path": "../../contracts/levels"
     },
     {
+      "path": "../../contracts/a2a"
+    },
+    {
+      "path": "../../contracts/a2a-transport"
+    },
+    {
       "path": "../../contracts/intake"
     },
     {

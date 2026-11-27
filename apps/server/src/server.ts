@@ -1,5 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { A2A_PORT, type A2aPort } from '@nsym/contract-a2a';
+import type { A2aMessage } from '@nsym/contract-a2a-transport';
 import {
   APPROVALS_PORT,
   type ApprovalStatus,
@@ -248,6 +250,8 @@ export interface OperatorServerOptions {
   readonly keepAliveTimeoutMs?: number;
   /** Grace period in ms before `close()` force-closes remaining active sockets (default: 10_000). */
   readonly shutdownTimeoutMs?: number;
+  /** When true, `GET /.well-known/agent-card.json` is served without Bearer auth (default: false — Bearer required). */
+  readonly exposePublicAgentCard?: boolean;
   /** Largest artifact body served by `GET /artifacts/:id/content` in bytes (default: 1_048_576). */
   readonly maxArtifactResponseBytes?: number;
   /** Poll interval for `GET /events/stream` in ms (default: 1_000). */
@@ -579,6 +583,7 @@ export function mapDomainError(err: unknown): HttpError {
   switch (code) {
     case 'IDENTITY_PROVIDER_UNAVAILABLE':
       return new HttpError(503, code, 'Identity provider is temporarily unavailable.');
+    case 'A2A_INBOUND_DISABLED':
     case 'ARBITER_MISMATCH':
     case 'DELEGATION_DENIED':
     case 'PLAN_TRIAL_DENIED':
@@ -587,6 +592,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'TASK_ACTOR_MISMATCH':
     case 'WORKER_ROLE_NOT_CREATABLE':
       return new HttpError(403, code, msg);
+    case 'A2A_EXCHANGE_NOT_FOUND':
+    case 'A2A_TASK_NOT_FOUND':
     case 'APPROVAL_NOT_FOUND':
     case 'DEFECT_NOT_DEFINED':
     case 'DISPUTE_NOT_FOUND':
@@ -602,6 +609,8 @@ export function mapDomainError(err: unknown): HttpError {
     case 'TASK_NOT_FOUND':
     case 'TRIAL_TARGET_NOT_FOUND':
       return new HttpError(404, code, msg);
+    case 'A2A_BUDGET_BLOCKED':
+    case 'A2A_CARD_HASH_MISMATCH':
     case 'APPROVAL_STALE':
     case 'APPROVAL_TARGET_STATE_CHANGED':
     case 'APPROVAL_NOT_PENDING':
@@ -678,6 +687,9 @@ export function mapDomainError(err: unknown): HttpError {
     case 'PROPOSAL_NO_ACTIVE_DEFINITION':
     case 'PROPOSAL_NO_CORRECTIONS':
     case 'PROPOSAL_TARGET_UNSUPPORTED':
+    case 'A2A_INVALID_REQUEST':
+    case 'A2A_PEER_UNKNOWN':
+    case 'SAGA_INVALID':
     case 'STANDING_SEAL_COMMIT_FORBIDDEN':
       return new HttpError(400, code, msg);
     default:
@@ -1177,6 +1189,13 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       // Apply IP-level guard before auth so unauthenticated floods cannot hammer JWKS/token checks,
       // then apply a principal-scoped bucket once authenticated.
       checkRateLimit(`ip:${clientIp}`, res);
+      if (policy.id === 'a2a.agent_card' && options.exposePublicAgentCard === true && !req.headers.authorization) {
+        const a2a = kernel.getPort<A2aPort>(A2A_PORT);
+        if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
+        const card = await a2a.getAgentCard(kernel.createContext({ tenantId: 'default', actorId: 'public' }));
+        sendJson(res, 200, card);
+        return;
+      }
       const principal = await authenticate(req);
       checkRateLimit(`principal:${principal.tenantId}:${principal.actorId}`, res);
       if (policy.roles && policy.roles.length > 0) {
@@ -4179,6 +4198,121 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         );
         await kernel.settleEvents();
         sendJson(res, 200, result);
+        return;
+      }
+
+      // a2a@1
+      case 'a2a.agent_card': {
+        const a2a = kernel.getPort<A2aPort>(A2A_PORT);
+        if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
+        const card = await a2a.getAgentCard(makeContext(principal, req));
+        sendJson(res, 200, card);
+        return;
+      }
+      case 'a2a.rpc': {
+        const a2a = kernel.getPort<A2aPort>(A2A_PORT);
+        if (!a2a) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${A2A_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const rpcId = body.id ?? null;
+        if (body.jsonrpc !== '2.0' || typeof body.method !== 'string') {
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32600, message: 'Invalid JSON-RPC 2.0 request.' },
+          });
+          return;
+        }
+        const rpcParams =
+          body.params && typeof body.params === 'object' && !Array.isArray(body.params)
+            ? (body.params as Record<string, unknown>)
+            : {};
+        const ctx = makeContext(principal, req);
+        try {
+          if (body.method === 'message/send') {
+            const externalTaskId =
+              typeof rpcParams.id === 'string' && rpcParams.id.trim().length > 0
+                ? rpcParams.id.trim()
+                : ctx.nextId('a2a');
+            const message = rpcParams.message as A2aMessage | undefined;
+            if (!message || typeof message !== 'object' || !Array.isArray(message.parts)) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32602, message: 'message/send requires params.message.parts.' },
+              });
+              return;
+            }
+            const task = await a2a.admitInboundTask(ctx, {
+              externalTaskId,
+              ...(typeof rpcParams.contextId === 'string' ? { contextId: rpcParams.contextId } : {}),
+              peerId: principal.actorId,
+              message,
+              ...(rpcParams.metadata && typeof rpcParams.metadata === 'object' && !Array.isArray(rpcParams.metadata)
+                ? { metadata: rpcParams.metadata as Readonly<Record<string, unknown>> }
+                : {}),
+            });
+            await kernel.settleEvents();
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result: task });
+            return;
+          }
+          if (body.method === 'tasks/get') {
+            const taskId = typeof rpcParams.id === 'string' ? rpcParams.id.trim() : '';
+            if (!taskId) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32602, message: 'tasks/get requires params.id.' },
+              });
+              return;
+            }
+            const task = await a2a.getInboundTaskStatus(ctx, taskId);
+            if (!task) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32001, message: `Task "${taskId}" not found.` },
+              });
+              return;
+            }
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result: task });
+            return;
+          }
+          if (body.method === 'tasks/cancel') {
+            const taskId = typeof rpcParams.id === 'string' ? rpcParams.id.trim() : '';
+            if (!taskId) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32602, message: 'tasks/cancel requires params.id.' },
+              });
+              return;
+            }
+            const task = await a2a.cancelInboundTask(ctx, taskId);
+            await kernel.settleEvents();
+            if (!task) {
+              sendJson(res, 200, {
+                jsonrpc: '2.0',
+                id: rpcId,
+                error: { code: -32001, message: `Task "${taskId}" not found.` },
+              });
+              return;
+            }
+            sendJson(res, 200, { jsonrpc: '2.0', id: rpcId, result: task });
+            return;
+          }
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32601, message: `Unsupported A2A method "${body.method}".` },
+          });
+        } catch (err) {
+          const httpErr = mapDomainError(err);
+          sendJson(res, 200, {
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32000, message: httpErr.message, data: { code: httpErr.code } },
+          });
+        }
         return;
       }
 

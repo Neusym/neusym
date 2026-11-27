@@ -121,6 +121,8 @@ export interface ServerRoutePolicy {
     | 'sagas.list'
     | 'sagas.get'
     | 'sagas.compensate'
+    | 'a2a.agent_card'
+    | 'a2a.rpc'
     | 'retention.prune';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
@@ -1174,6 +1176,25 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'saga@1',
   },
+  // a2a@1 (A2A v1.0 Agent Card discovery and JSON-RPC 2.0 endpoint)
+  {
+    id: 'a2a.agent_card',
+    method: 'GET',
+    segments: ['.well-known', 'agent-card.json'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'a2a@1',
+  },
+  {
+    id: 'a2a.rpc',
+    method: 'POST',
+    segments: ['a2a', 'v1', 'rpc'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'a2a@1',
+  },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {
     id: 'retention.prune',
@@ -1187,6 +1208,13 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
 
 /** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
 export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
+  'A2A_BUDGET_BLOCKED',
+  'A2A_CARD_HASH_MISMATCH',
+  'A2A_EXCHANGE_NOT_FOUND',
+  'A2A_INBOUND_DISABLED',
+  'A2A_INVALID_REQUEST',
+  'A2A_PEER_UNKNOWN',
+  'A2A_TASK_NOT_FOUND',
   'APPROVAL_EXPIRED',
   'APPROVAL_NOT_FOUND',
   'APPROVAL_NOT_PENDING',
@@ -1444,6 +1472,8 @@ export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = 
   'blackboard.contract_changed': Object.freeze(['resourceScope', 'contractKey', 'version', 'sha256', 'action']),
   'saga.changed': Object.freeze(['sagaId', 'sagaKey', 'status', 'previousStatus', 'rootTaskId']),
   'saga.compensation_failed': Object.freeze(['sagaId', 'sagaKey', 'stepKey', 'compensateToolName', 'errorCode']),
+  'a2a.task_dispatched': Object.freeze(['exchangeId', 'direction', 'peerId', 'externalTaskId', 'localTaskId', 'state']),
+  'a2a.task_settled': Object.freeze(['exchangeId', 'direction', 'peerId', 'externalTaskId', 'localTaskId', 'state']),
 });
 
 export interface MatchedRoute {

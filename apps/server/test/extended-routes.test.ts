@@ -1349,4 +1349,104 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('serves A2A v1.0 routes (GET /.well-known/agent-card.json + POST /a2a/v1/rpc message/send, tasks/get, tasks/cancel)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-a2a-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'review',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-a2a-bridge@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: {
+          'a2a-bridge': {
+            allowInbound: true,
+            agentCard: {
+              name: 'Neusym A2A Server',
+              url: '/a2a/v1/rpc',
+              version: '1.0.0',
+              skills: [{ id: 'triage', name: 'Triage' }],
+            },
+          },
+        },
+      })
+    );
+    const booted = await openServerWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: { model: { turns: [] } },
+    });
+    const bearer = 'tok-a2a-op';
+    const clientToken = 'tok-a2a-client';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [bearer]: { tenantId: 't1', actorId: 'remote-peer-1', roles: ['operator'] },
+        [clientToken]: { tenantId: 't1', actorId: 'unprivileged-client', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      // Agent Card requires Bearer auth by default and rejects unprivileged client role
+      const unauthCard = await fetch(`${url}/.well-known/agent-card.json`);
+      assert.equal(unauthCard.status, 401);
+      const clientDenied = await reqJson(url, 'GET', '/.well-known/agent-card.json', clientToken);
+      assert.equal(clientDenied.status, 403);
+
+      const cardRes = await reqJson(url, 'GET', '/.well-known/agent-card.json', bearer);
+      assert.equal(cardRes.status, 200);
+      assert.equal(cardRes.body.protocolVersion, '1.0');
+      assert.equal(cardRes.body.name, 'Neusym A2A Server');
+
+      // message/send admits inbound task idempotently
+      const sendRes = await reqJson(url, 'POST', '/a2a/v1/rpc', bearer, {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'message/send',
+        params: {
+          id: 'ext-srv-1',
+          contextId: 'ctx-srv-1',
+          message: { role: 'user', parts: [{ kind: 'text', text: 'Inspect remote payload' }] },
+        },
+      });
+      assert.equal(sendRes.status, 200);
+      assert.equal((sendRes.body.result as { id: string }).id, 'ext-srv-1');
+      assert.equal((sendRes.body.result as { status: { state: string } }).status.state, 'submitted');
+
+      // tasks/get reads status
+      const getRes = await reqJson(url, 'POST', '/a2a/v1/rpc', bearer, {
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tasks/get',
+        params: { id: 'ext-srv-1' },
+      });
+      assert.equal(getRes.status, 200);
+      assert.equal((getRes.body.result as { id: string }).id, 'ext-srv-1');
+
+      // tasks/cancel cancels task
+      const cancelRes = await reqJson(url, 'POST', '/a2a/v1/rpc', bearer, {
+        jsonrpc: '2.0',
+        id: 3,
+        method: 'tasks/cancel',
+        params: { id: 'ext-srv-1' },
+      });
+      assert.equal(cancelRes.status, 200);
+      assert.equal((cancelRes.body.result as { status: { state: string } }).status.state, 'canceled');
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
