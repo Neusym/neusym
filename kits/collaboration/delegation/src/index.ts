@@ -5,17 +5,22 @@ import {
   DELEGATION_BARRIER_WAIT_KIND,
   DELEGATION_CONTRACT,
   DELEGATION_DELEGATE_TOOL,
+  DELEGATION_EVENTS,
   DELEGATION_POINTS,
   DELEGATION_PORT,
   DELEGATION_SIGNAL_KIND,
   DELEGATION_START_MANY_TOOL,
   DELEGATION_START_TOOL,
   DISPUTE_SIGNAL_KIND,
+  EVENT_DELEGATION_BARRIER_TIMED_OUT,
+  EVENT_DELEGATION_DISPUTE_OPENED,
   HALT_SIBLING_RESOLVED,
   POINT_DELEGATION_SPAWN,
   type DelegationBarrierOutcome,
   type DelegationBarrierRecord,
+  type DelegationBarrierTimedOutPayload,
   type DelegationBatchRecord,
+  type DelegationDisputeOpenedPayload,
   type DelegationPort,
   type DelegationPosition,
   type DelegationRecord,
@@ -166,7 +171,7 @@ export const delegationKit: KitDefinition = {
   contracts: {
     ports: [DELEGATION_CONTRACT, TASKS_CONTRACT, BUDGET_CONTRACT, TOOLS_CONTRACT, SCHEDULER_CONTRACT],
     points: DELEGATION_POINTS,
-    events: TASKS_EVENTS,
+    events: [...TASKS_EVENTS, ...DELEGATION_EVENTS],
   },
   create(handles, config) {
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -746,6 +751,17 @@ export const delegationKit: KitDefinition = {
                 traceId: ctx.traceId,
                 payload: signalPayload,
               },
+              {
+                type: EVENT_DELEGATION_BARRIER_TIMED_OUT,
+                source: DELEGATION_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  kind: DISPUTE_SIGNAL_KIND,
+                  ref: updated.id,
+                  taskId: updated.taskId,
+                  decision,
+                } satisfies DelegationBarrierTimedOutPayload,
+              },
             ],
           });
           return;
@@ -1007,6 +1023,13 @@ export const delegationKit: KitDefinition = {
           updatedAt: now,
         };
 
+        const disputeOpenedPayload: DelegationDisputeOpenedPayload = {
+          disputeId: dispute.id,
+          taskId: dispute.taskId,
+          arbiterId: dispute.arbiterId,
+          positionCount: dispute.positions.length,
+          ...(dispute.expiresAtMs !== undefined ? { expiresAtMs: dispute.expiresAtMs } : {}),
+        };
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -1015,6 +1038,14 @@ export const delegationKit: KitDefinition = {
               id: dispute.id,
               data: dispute as unknown as Record<string, unknown>,
               expectedVersion: 0,
+            },
+          ],
+          events: [
+            {
+              type: EVENT_DELEGATION_DISPUTE_OPENED,
+              source: DELEGATION_KIT.id,
+              traceId: ctx.traceId,
+              payload: disputeOpenedPayload,
             },
           ],
         });

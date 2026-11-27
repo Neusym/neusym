@@ -85,7 +85,9 @@
   "contributes": [],
   "events": {
     "publishes": [
-      "signal.resolved"
+      "signal.resolved",
+      "delegation.dispute_opened",
+      "delegation.barrier_timed_out"
     ],
     "listens": [
       "task.changed",
