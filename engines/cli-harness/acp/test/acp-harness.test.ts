@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
@@ -12,6 +13,7 @@ import {
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import memoryBlobsEngine from '@nsym/engine-blobs-memory';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
+import { createDockerRunnerEngine } from '@nsym/engine-runner-docker';
 import processRunnerEngine, { createProcessRunnerEngine } from '@nsym/engine-runner-process';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import artifactsKit from '@nsym/kit-artifacts';
@@ -23,6 +25,16 @@ import acpCliHarnessEngine, { createAcpCliHarness } from '../src/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const MOCK_AGENT_PATH = resolve(HERE, '../../test/mock-acp-agent.mjs');
+const DOCKER_ACP_IMAGE = 'node:22-alpine';
+
+function dockerImageAvailable(image: string): boolean {
+  const probe = spawnSync('docker', ['image', 'inspect', image], { stdio: 'ignore', timeout: 5_000 });
+  return probe.status === 0;
+}
+
+const dockerSkip = dockerImageAvailable(DOCKER_ACP_IMAGE)
+  ? false
+  : `Docker daemon or ${DOCKER_ACP_IMAGE} image not available locally`;
 
 describe('@nsym/engine-cli-harness-acp (cli-harness@1 contract suite)', () => {
   for (const tc of buildCliHarnessContractCases(() => {
@@ -345,4 +357,90 @@ describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-ex
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it(
+    'runs bidirectional ACP v2 over real Docker spawnInSession container stdio and exports archive delta',
+    { skip: dockerSkip },
+    async () => {
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-docker-'));
+      try {
+        const baseDir = join(tmpRoot, 'base');
+        mkdirSync(baseDir, { recursive: true });
+        writeFileSync(join(baseDir, 'README.txt'), 'docker-baseline\n', 'utf8');
+        copyFileSync(MOCK_AGENT_PATH, join(baseDir, '.acp-agent.mjs'));
+
+        const runner = createDockerRunnerEngine({
+          defaultImage: DOCKER_ACP_IMAGE,
+          allowedImages: [DOCKER_ACP_IMAGE],
+          allowedMountRoots: [tmpRoot],
+          sessionRootDir: join(tmpRoot, 'sessions'),
+          network: 'none',
+        });
+        try {
+          const engine = createAcpCliHarness({
+            runner,
+            adapters: {
+              dockerAcp: {
+                command: 'node',
+                args: ['/workspace/.acp-agent.mjs'],
+                protocolVersion: 'auto',
+                permissionPolicy: 'allow-workspace',
+                staticEnv: {
+                  MOCK_ACP_MODE: 'v2',
+                  MOCK_ACP_WRITE_FILE: 'docker-acp-output.txt',
+                },
+              },
+            },
+          });
+
+          const ses = await runner.openSession!({
+            tenantId: 't-docker',
+            sessionKey: 'acp-docker-1',
+            claimEpoch: 1,
+            baseDir,
+            image: DOCKER_ACP_IMAGE,
+          });
+          const events: CliHarnessEvent[] = [];
+          const instructions = 'Execute bounded task inside isolated Docker container.';
+          const res = await engine.run({
+            tenantId: 't-docker',
+            adapter: 'dockerAcp',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            prompt: 'hello docker acp',
+            instructions,
+            instructionsSha256: sha256Hex(instructions),
+            timeoutMs: 25_000,
+            onEvent: (ev) => {
+              events.push(ev);
+            },
+          });
+
+          assert.equal(res.status, 'ok', res.errorCode ?? JSON.stringify(res));
+          assert.ok(res.output?.includes('acp(v2)'), res.output ?? '');
+          assert.ok(events.some((e) => e.kind === 'usage_observation' && e.inputTokens === 150));
+
+          const archive = await runner.exportSessionArchive!({
+            tenantId: 't-docker',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+          });
+          assert.ok(
+            archive.entries.some((e) => e.path === 'docker-acp-output.txt'),
+            'container file write via ACP must be captured in exported tree-delta archive'
+          );
+
+          await runner.closeSession!({
+            tenantId: 't-docker',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+          });
+        } finally {
+          await runner.close?.();
+        }
+      } finally {
+        rmSync(tmpRoot, { recursive: true, force: true });
+      }
+    }
+  );
 });
