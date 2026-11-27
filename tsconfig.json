@@ -480,6 +480,9 @@
     },
     {
       "path": "./contracts/a2a"
+    },
+    {
+      "path": "./kits/collaboration/a2a-bridge"
     }
   ]
 }
