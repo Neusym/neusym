@@ -6,6 +6,7 @@ import {
   CODE_BUDGET_SCOPE_NOT_FOUND,
   countableModelUsage,
   EVENT_BUDGET_EXCEEDED,
+  EVENT_BUDGET_THRESHOLD_REACHED,
   EVENT_KILL_SWITCH_CHANGED,
   HALT_BUDGET_DURATION_EXCEEDED,
   HALT_TOKENS_RESERVED,
@@ -13,8 +14,10 @@ import {
   type AttemptReservation,
   type BudgetExceededPayload,
   type BudgetLedger,
+  type BudgetLimitKind,
   type BudgetLimits,
   type BudgetPort,
+  type BudgetThresholdReachedPayload,
   type KillSwitchChangedPayload,
   type ModelUsageRecord,
   type ReserveAttemptInput,
@@ -39,7 +42,7 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
-import { stableHash, StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { stableHash, StoreError, type EventInput, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const BUDGET_KIT: KitManifest = kitJson as KitManifest;
@@ -110,6 +113,10 @@ export const budgetKit: KitDefinition = {
     const reservationTtlMs = (config.tokenReservationTtlSeconds as number) * 1000;
     const attemptReservationTtlMs = ((config.attemptReservationTtlSeconds as number | undefined) ?? 900) * 1000;
     const maxTokensPerCall = (config.maxTokensPerCall as number) ?? 0;
+    const warningThresholdRatio =
+      typeof config.warningThresholdRatio === 'number' && Number.isFinite(config.warningThresholdRatio)
+        ? config.warningThresholdRatio
+        : 0.8;
     const defaultLimits = config.defaultLimits as BudgetLimits | undefined;
     const trackUnbudgetedScopes = (config.trackUnbudgetedScopes as boolean | undefined) ?? true;
 
@@ -397,6 +404,38 @@ export const budgetKit: KitDefinition = {
           usedTokens: next.usedTokens,
           usedCostUsd: next.usedCostUsd,
         };
+        const events: EventInput[] = [];
+        if (warningThresholdRatio > 0 && warningThresholdRatio < 1 && !exceeded) {
+          const checkThreshold = (limitKind: BudgetLimitKind, prevUsed: number, nextUsed: number, limit?: number) => {
+            if (limit === undefined || limit <= 0) return;
+            const threshold = limit * warningThresholdRatio;
+            if (prevUsed < threshold && nextUsed >= threshold && nextUsed < limit) {
+              const payload: BudgetThresholdReachedPayload = {
+                scopeId,
+                limitKind,
+                ratio: nextUsed / limit,
+                used: nextUsed,
+                limit,
+              };
+              events.push({
+                type: EVENT_BUDGET_THRESHOLD_REACHED,
+                source: BUDGET_KIT.id,
+                traceId: ctx.traceId,
+                payload,
+              });
+            }
+          };
+          checkThreshold('tokens', swept.usedTokens, next.usedTokens, next.limits.maxTokens);
+          checkThreshold('cost', swept.usedCostUsd, next.usedCostUsd, next.limits.maxCostUsd);
+        }
+        if (exceeded) {
+          events.push({
+            type: EVENT_BUDGET_EXCEEDED,
+            source: BUDGET_KIT.id,
+            traceId: ctx.traceId,
+            payload: exceededPayload,
+          });
+        }
         try {
           const res = await store.commit({
             dedupeKey: { key: dedupeKey, ttlMs: USAGE_DEDUPE_TTL_MS },
@@ -409,16 +448,7 @@ export const budgetKit: KitDefinition = {
                 expectedVersion: doc.version,
               },
             ],
-            events: exceeded
-              ? [
-                  {
-                    type: EVENT_BUDGET_EXCEEDED,
-                    source: BUDGET_KIT.id,
-                    traceId: ctx.traceId,
-                    payload: exceededPayload,
-                  },
-                ]
-              : [],
+            events,
           });
           if (!res.deduplicated) return next;
           if (settleRunId !== undefined) await releaseReservation(ctx, scopeId, settleRunId);

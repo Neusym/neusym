@@ -53,6 +53,7 @@
   "events": {
     "publishes": [
       "budget.exceeded",
+      "budget.threshold_reached",
       "kill_switch.changed"
     ],
     "listens": [
@@ -93,6 +94,13 @@
         "description": "When true (default), usage observations for scopes without an explicit budget or defaultLimits automatically materialize a metering-only ledger (limits: {}) so total tokens and cost are tracked without imposing caps.",
         "type": "boolean",
         "default": true
+      },
+      "warningThresholdRatio": {
+        "description": "Fractional budget usage ratio (0..1) that emits budget.threshold_reached once per scope and limit kind before exhaustion (0 disables).",
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.8
       },
       "defaultLimits": {
         "description": "Limits for a scope nobody set a budget for: its first live step or action creates its ledger with these. Without it, a scope with no ledger is not limited (Z10 then only proves a budget provider is bound).",
