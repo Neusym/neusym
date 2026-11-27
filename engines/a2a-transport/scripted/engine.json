@@ -1,0 +1,17 @@
+{
+  "id": "a2a-transport-scripted",
+  "version": "0.1.0",
+  "port": "a2a-transport@1",
+  "profile": "test",
+  "network": false,
+  "capabilities": [
+    "test-only"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {}
+  },
+  "description": "Deterministic scripted A2A v1.0 transport driver for contract and acceptance tests."
+}

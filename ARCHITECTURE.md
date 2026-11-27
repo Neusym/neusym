@@ -128,7 +128,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 <!-- BEGIN:AUTO:ENGINES -->
 | Port | Drivers | Network | Engine port & capability deps | Contract rules |
 |---|---|---|---|---|
-| `a2a-transport@1` | `a2a-transport-http` (by-need) | `a2a-transport-http` | — | — |
+| `a2a-transport@1` | `a2a-transport-http` (by-need)<br>`a2a-transport-scripted` (test) | `a2a-transport-http` | — | — |
 | `blobs@1` | `blobs-fs` (local)<br>`blobs-memory` (test)<br>`blobs-s3` (self-host) | `blobs-s3` | — | — |
 | `bus@1` | `bus-inproc` (local)<br>`bus-postgres` (self-host) | `bus-postgres` | `bus-inproc` → `store@1`<br>`bus-postgres` → `store@1` [dialect:postgres] | — |
 | `cli-harness@1` | `cli-harness-acp` (by-need)<br>`cli-harness-scripted` (test) | none | `cli-harness-acp` → `runner@1` [sessions, interactive-sessions]<br>`cli-harness-scripted` → `runner@1` [sessions] | — |
