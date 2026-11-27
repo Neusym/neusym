@@ -25,6 +25,7 @@ export const CODE_SAGA_NOT_ACTIVE = 'SAGA_NOT_ACTIVE' as const;
 export const CODE_SAGA_ALREADY_COMPLETED = 'SAGA_ALREADY_COMPLETED' as const;
 export const CODE_SAGA_STEP_LIMIT = 'SAGA_STEP_LIMIT' as const;
 export const CODE_SAGA_INVALID = 'SAGA_INVALID' as const;
+export const CODE_SAGA_BUDGET_BLOCKED = 'SAGA_BUDGET_BLOCKED' as const;
 
 export type SagaStatus =
   | 'active'
