@@ -1,0 +1,279 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import {
+  CODE_INDEPENDENT_REVIEW_DISAGREED,
+  CODE_INDEPENDENT_REVIEW_REJECTED,
+  CODE_INDEPENDENT_REVIEW_REQUIRED,
+  CODE_REVIEW_ALREADY_SETTLED,
+  CODE_REVIEW_NOT_FOUND,
+  computeReviewBindingHash,
+  EVENT_REVIEW_COMPLETED,
+  EVENT_REVIEW_DISAGREED,
+  REVIEW_PORT,
+  REVIEW_REQUEST_TOOL,
+  type ReviewPort,
+  type ReviewVerdictOutput,
+} from '@nsym/contract-review';
+import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import artifactsKit from '@nsym/kit-artifacts';
+import completionGateKit from '@nsym/kit-completion-gate';
+import goalsKit from '@nsym/kit-goals';
+import tasksKit from '@nsym/kit-tasks';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import { sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
+import { createBaseplateHarness } from '@nsym/testkit';
+import independentReviewKit from '../src/index.js';
+
+// Characterization tests: they pin the current behavior of every port method, both guard stages,
+// the task.changed listener and the review.request tool, so a structural refactor can be checked.
+
+const REVIEW_GOAL_ID = '__independent_review__';
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+    ['blobs', memoryBlobsEngine],
+  ]);
+
+async function boot(config: Record<string, unknown> = {}, gate: Record<string, unknown> = { requireEvidenceArtifacts: true, requireTrustedEvidence: true }) {
+  const verdicts = new Map<string, ReviewVerdictOutput>();
+  const h = await createBaseplateHarness({
+    level: 'draft',
+    levelRules: [],
+    kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
+    kitConfigs: {
+      'completion-gate': gate,
+      'independent-review': config,
+      tasks: { allowedCreateRoles: ['reviewers'] },
+    },
+    engineDefinitions: engines(),
+  });
+  const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+  tasks.registerExecutor(async (runCtx, task) => {
+    const verdict = verdicts.get(task.id) ?? { verdict: 'approve', findings: [] };
+    const done = await tasks.completeTask(runCtx, task.id, { output: JSON.stringify(verdict), structuredOutput: verdict });
+    return done.task;
+  });
+  const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+  const settle = async (reviewerTaskIds: readonly string[], list: readonly ReviewVerdictOutput[]) => {
+    reviewerTaskIds.forEach((id, i) => verdicts.set(id, list[i % list.length]!));
+    for (const id of reviewerTaskIds) await tasks.runTask(ctx, id);
+    await h.kernel.drainEvents('t1');
+  };
+  return {
+    h,
+    ctx,
+    tasks,
+    settle,
+    review: h.kernel.requirePort<ReviewPort>(REVIEW_PORT),
+    artifacts: h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT),
+    eventsOf: async (type: string) => (await h.kernel.readEvents('t1')).filter((e) => e.type === type),
+  };
+}
+
+const approve: ReviewVerdictOutput = { verdict: 'approve', findings: [] };
+const reject: ReviewVerdictOutput = { verdict: 'reject', findings: [{ severity: 'high', summary: 'Broken' }] };
+
+describe('@nsym/kit-independent-review characterization: port', () => {
+  it('refuses invalid requests, unknown reviews and settled reviews', async () => {
+    const { h, ctx, review } = await boot();
+    try {
+      await assert.rejects(() => review.requestReview(ctx, { subjectKind: 'nope' as never, subjectId: 'x' }), (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST');
+      await assert.rejects(() => review.requestReview(ctx, { subjectKind: 'task', subjectId: '  ' }), (e: { code?: string }) => e.code === 'INVALID_REVIEW_REQUEST');
+      await assert.rejects(() => review.requestReview(ctx, { subjectKind: 'artifact', subjectId: 'a', artifactIds: ['missing'] }), (e: { code?: string }) => e.code === 'ARTIFACT_NOT_FOUND');
+      await assert.rejects(() => review.resolveDisagreement(ctx, 'rev-x', { decision: 'maybe' as never }), (e: { code?: string }) => e.code === 'INVALID_DECISION');
+      await assert.rejects(() => review.resolveDisagreement(ctx, 'rev-x', { decision: 'approved' }), (e: { code?: string }) => e.code === CODE_REVIEW_NOT_FOUND);
+      const pending = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'task-z' });
+      await assert.rejects(() => review.resolveDisagreement(ctx, pending.id, { decision: 'approved' }), (e: { code?: string }) => e.code === CODE_REVIEW_ALREADY_SETTLED);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('builds reviewer tasks from config and input, and records the binding and defaults', async () => {
+    const { h, ctx, review, tasks, artifacts } = await boot({
+      defaultReviewerCount: 2,
+      reviewerRole: ' reviewers ',
+      reviewerAgentDefIds: ['def-a', 'def-b'],
+      defaultArbiterId: 'arbiter-1',
+    });
+    try {
+      const parent = await tasks.createTask(ctx, { prompt: 'produce' });
+      const art = await artifacts.saveArtifact(ctx, { key: 'subject', kind: 'draft', content: 'v1', contentType: 'text/plain' });
+      const untrustedEvidence = await artifacts.saveArtifact(ctx, { key: 'ev', kind: 'evidence', content: '{}', contentType: 'application/json' });
+      const req = await review.requestReview(ctx, {
+        subjectKind: 'artifact',
+        subjectId: ' subject ',
+        artifactIds: [art.artifact.id, art.artifact.id],
+        evidenceArtifactIds: [untrustedEvidence.artifact.id],
+        args: { b: 2, a: 1 },
+        reviewerCount: 9,
+        parentTaskId: parent.id,
+      });
+      assert.equal(req.subjectId, 'subject');
+      assert.equal(req.reviewerCount, 5);
+      assert.equal(req.reviewerTaskIds.length, 5);
+      assert.equal(req.status, 'pending');
+      assert.equal(req.arbiterId, 'arbiter-1');
+      assert.equal(req.parentTaskId, parent.id);
+      assert.equal(req.evidenceArtifactIds, undefined);
+      assert.equal(req.argsHash, sha256Hex(stableJson({ a: 1, b: 2 })));
+      assert.deepEqual(req.artifactDigests, [{ artifactId: art.artifact.id, sha256: art.artifact.sha256 }]);
+      assert.equal(
+        req.bindingHash,
+        computeReviewBindingHash({ subjectKind: 'artifact', subjectId: 'subject', artifactDigests: req.artifactDigests, argsHash: req.argsHash })
+      );
+      const reviewers = await Promise.all(req.reviewerTaskIds.map((id) => tasks.getTask(ctx, id)));
+      assert.deepEqual(reviewers.map((t) => t?.agentDefId), ['def-a', 'def-b', 'def-a', 'def-b', 'def-a']);
+      assert.ok(reviewers.every((t) => t?.workerRole === 'reviewers' && t?.goalId === REVIEW_GOAL_ID));
+      assert.match(reviewers[1]!.prompt, /independent reviewer #2 of 5/);
+
+      const defaulted = await review.requestReview(ctx, { subjectKind: 'task', subjectId: parent.id, instructions: '  Check it.  ' });
+      assert.equal(defaulted.reviewerCount, 2);
+      assert.equal((await tasks.getTask(ctx, defaulted.reviewerTaskIds[0]!))?.prompt.startsWith('Check it.\n'), true);
+
+      assert.equal((await review.getReview(ctx, req.id))?.id, req.id);
+      assert.equal(await review.getReview(ctx, 'rev-missing'), undefined);
+      assert.equal((await review.getLatestForBinding(ctx, req.bindingHash))?.id, req.id);
+      assert.equal(await review.getLatestForBinding(ctx, 'no-binding'), undefined);
+      assert.deepEqual((await review.listReviews(ctx)).map((r) => r.id).sort(), [req.id, defaulted.id].sort());
+      assert.deepEqual((await review.listReviews(ctx, { subjectId: 'subject' })).map((r) => r.id), [req.id]);
+      assert.equal((await review.listReviews(ctx, { status: 'approved' })).length, 0);
+      assert.equal((await review.listReviews(ctx, { status: 'pending' })).length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe('@nsym/kit-independent-review characterization: listener', () => {
+  it('settles approved, rejected and disagreed reviews with their events, and human resolution', async () => {
+    const { h, ctx, review, settle, eventsOf, tasks } = await boot();
+    try {
+      const a = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'ta' });
+      await settle(a.reviewerTaskIds, [approve]);
+      const approved = await review.getReview(ctx, a.id);
+      assert.equal(approved?.status, 'approved');
+      assert.equal(approved?.reviewerVerdicts.length, 2);
+      assert.ok(approved?.settledAt);
+
+      const r = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'tr' });
+      await settle(r.reviewerTaskIds, [reject]);
+      assert.equal((await review.getReview(ctx, r.id))?.status, 'rejected');
+
+      const d = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'td' });
+      await settle(d.reviewerTaskIds, [approve, reject]);
+      const disagreed = await review.getReview(ctx, d.id);
+      assert.equal(disagreed?.status, 'disagreed');
+      assert.equal(disagreed?.settledAt, undefined);
+
+      const completed = await eventsOf(EVENT_REVIEW_COMPLETED);
+      assert.deepEqual(completed.map((e) => [(e.payload as { reviewId: string }).reviewId, (e.payload as { status: string }).status]), [
+        [a.id, 'approved'],
+        [r.id, 'rejected'],
+      ]);
+      assert.deepEqual((await eventsOf(EVENT_REVIEW_DISAGREED)).map((e) => (e.payload as { reviewId: string }).reviewId), [d.id]);
+
+      const resolved = await review.resolveDisagreement(ctx, d.id, { decision: 'rejected', note: `  ${'n'.repeat(1200)}  ` });
+      assert.equal(resolved.status, 'rejected');
+      assert.equal(resolved.resolvedBy, 'op-1');
+      assert.equal(resolved.resolutionNote?.length, 1000);
+      const human = (await eventsOf(EVENT_REVIEW_COMPLETED)).at(-1)?.payload as { resolvedByHuman: boolean; status: string };
+      assert.deepEqual([human.resolvedByHuman, human.status], [true, 'rejected']);
+
+      // A reviewer task that ends without a clean verdict counts as an escalation.
+      const f = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'tf', reviewerCount: 1 });
+      await tasks.transitionTask(ctx, f.reviewerTaskIds[0]!, 'failed', { haltCode: 'REVIEWER_CRASHED' });
+      await h.kernel.drainEvents('t1');
+      const failed = await review.getReview(ctx, f.id);
+      assert.equal(failed?.status, 'disagreed');
+      assert.equal(failed?.reviewerVerdicts[0]?.verdict, 'escalate');
+      assert.match(failed?.reviewerVerdicts[0]?.findings[0]?.summary ?? '', /REVIEWER_CRASHED/);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe('@nsym/kit-independent-review characterization: guards and tool', () => {
+  it('action.authorize: gates only configured tools and maps each review status to a decision', async () => {
+    const { h, ctx, review, settle } = await boot({ requireReviewForTools: ['ship.it'] });
+    try {
+      const other = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'other.tool', effect: 'draft', args: {} });
+      assert.notEqual(other.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+      const proposal = { toolName: 'ship.it', effect: 'draft' as const, args: { n: 1 } };
+      const code = async () => (await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal)).code;
+      assert.equal(await code(), CODE_INDEPENDENT_REVIEW_REQUIRED);
+      const input = { subjectKind: 'action' as const, subjectId: 'ship.it', args: { n: 1 } };
+      const pending = await review.requestReview(ctx, input);
+      assert.equal(await code(), CODE_INDEPENDENT_REVIEW_REQUIRED);
+      await settle(pending.reviewerTaskIds, [reject]);
+      assert.equal(await code(), CODE_INDEPENDENT_REVIEW_REJECTED);
+      const split = await review.requestReview(ctx, input);
+      await settle(split.reviewerTaskIds, [approve, reject]);
+      assert.equal(await code(), CODE_INDEPENDENT_REVIEW_DISAGREED);
+      const ok = await review.requestReview(ctx, input);
+      await settle(ok.reviewerTaskIds, [approve]);
+      const allowed = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal);
+      assert.notEqual(allowed.decision, 'deny');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('task.complete: enforced only when configured, never on reviewer tasks', async () => {
+    const lax = await boot();
+    try {
+      const res = await lax.h.kernel.runGuards(POINT_TASK_COMPLETE, lax.ctx, { taskId: 'task-1', output: 'x', evidenceIds: [], observations: [] });
+      assert.notEqual(res.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+    } finally {
+      await lax.h.stop();
+    }
+
+    // completion-gate's own evidence check would deny first; relax it so the review gate decides.
+    const strict = await boot({ enforceOnTaskComplete: true }, { requireEvidenceArtifacts: false });
+    try {
+      const { h, ctx, review, settle } = strict;
+      const completeInput = {
+        taskId: 'task-1',
+        output: 'x',
+        evidenceIds: ['o1'],
+        observations: [{ id: 'o1', toolName: 'check.run', effect: 'read' as const, status: 'ok' as const, untrusted: false, step: 0 }],
+      };
+      const denied = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
+      assert.equal(denied.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+      const reviewerGoal = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, { ...completeInput, goalId: REVIEW_GOAL_ID });
+      assert.notEqual(reviewerGoal.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+      const req = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'task-1' });
+      // Reviewer tasks of a pending review are not gated: they complete and settle the review.
+      await settle(req.reviewerTaskIds, [approve]);
+      assert.equal((await review.getReview(ctx, req.id))?.status, 'approved');
+      const after = await h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
+      assert.notEqual(after.code, CODE_INDEPENDENT_REVIEW_REQUIRED);
+    } finally {
+      await strict.h.stop();
+    }
+  });
+
+  it('registers review.request on start and parks the caller on the review signal', async () => {
+    const { h, ctx, review } = await boot();
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      assert.ok(tools.getTool(REVIEW_REQUEST_TOOL));
+      const res = await tools.invoke(ctx, { toolName: REVIEW_REQUEST_TOOL, args: { subjectKind: 'task', subjectId: 'tool-subject', reviewerCount: 1 } });
+      assert.equal(res.status, 'ok');
+      const data = res.data as { reviewId: string; status: string; reviewerTaskIds: string[] };
+      assert.equal(data.status, 'pending');
+      assert.equal(data.reviewerTaskIds.length, 1);
+      assert.equal((await review.getReview(ctx, data.reviewId))?.subjectId, 'tool-subject');
+    } finally {
+      await h.stop();
+    }
+  });
+});
