@@ -17,4 +17,18 @@ export {
   type GuardRefusedPayload,
 } from '@nsym/sdk';
 
+export const EVENT_RESILIENCE_BREAKER_OPENED = 'resilience.breaker_opened' as const;
+export const EVENT_RESILIENCE_BREAKER_CLOSED = 'resilience.breaker_closed' as const;
+
+export interface ResilienceBreakerOpenedPayload {
+  readonly toolName: string;
+  readonly consecutiveFailures: number;
+  readonly openUntilMs: number;
+  readonly lastErrorCode?: string;
+}
+
+export interface ResilienceBreakerClosedPayload {
+  readonly toolName: string;
+}
+
 export const PLATFORM_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];

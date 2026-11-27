@@ -13,6 +13,14 @@
       "type": "bus.dead_lettered",
       "publisher": "kernel",
       "description": "Published by the kernel when a dead-letter event consumer exhausts retry attempts on an event and sets it aside. Payload: { consumerId, eventSeq, eventType, attempts }."
+    },
+    {
+      "type": "resilience.breaker_opened",
+      "description": "Emitted when a tool circuit breaker transitions into the open (quarantined) state after consecutive failures. Payload: { toolName, consecutiveFailures, openUntilMs, lastErrorCode? }."
+    },
+    {
+      "type": "resilience.breaker_closed",
+      "description": "Emitted when a previously open tool circuit breaker closes after a successful call. Payload: { toolName }."
     }
   ]
 }
