@@ -417,6 +417,27 @@
       "path": "../kits/knowledge/constraints"
     },
     {
+      "path": "../contracts/a2a-transport"
+    },
+    {
+      "path": "../contracts/a2a"
+    },
+    {
+      "path": "../contracts/saga"
+    },
+    {
+      "path": "../engines/a2a-transport/scripted"
+    },
+    {
+      "path": "../engines/cli-harness/acp"
+    },
+    {
+      "path": "../kits/collaboration/a2a-bridge"
+    },
+    {
+      "path": "../kits/runtime/saga"
+    },
+    {
       "path": "../apps/server"
     }
   ],
