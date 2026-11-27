@@ -7,5 +7,11 @@
   ],
   "hasContractSuite": true,
   "description": "Policy-as-code / ReBAC authorization; forbids candidate memory/graph reads (Z13/Z14).",
-  "capabilities": []
+  "capabilities": [],
+  "events": [
+    {
+      "type": "policy.changed",
+      "description": "Emitted when a policy rule is added, updated, or revoked. Payload: { ruleId, action, resourceType, relation, actorId, effect }."
+    }
+  ]
 }

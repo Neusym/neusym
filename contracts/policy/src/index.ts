@@ -4,12 +4,25 @@ import {
   checkNoMemoryInGuards,
   type CompositionDiagnostic,
   type CompositionRule,
+  type EventContract,
   type PortContract,
   type RuntimeContext,
 } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const POLICY_PORT = 'policy@1' as const;
+export const EVENT_POLICY_CHANGED = 'policy.changed' as const;
+
+export const POLICY_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface PolicyChangedPayload {
+  readonly ruleId: string;
+  readonly action: 'added' | 'updated' | 'revoked';
+  readonly resourceType: string;
+  readonly relation: string;
+  readonly actorId: string;
+  readonly effect: 'allow' | 'deny';
+}
 
 const MEMORY_PORT = 'memory@1';
 const RETRIEVAL_PORT = 'retrieval@1';
