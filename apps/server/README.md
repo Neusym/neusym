@@ -2,9 +2,9 @@
 
 Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`nsym-server`) for Neusym workspaces.
 
-> **Status: Complete (`100` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, and continuous `--watch` worker loop).**
+> **Status: Complete (`125` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, and continuous `--watch` worker loop).**
 
-## Endpoints (`100` Closed-Policy Routes)
+## Endpoints (`125` Closed-Policy Routes)
 
 ### Health & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
@@ -16,6 +16,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /waiting` — unified snapshot of pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and event delivery failures
 - `GET /workspace` (`?format=html`) · `GET /workspace/runs/:id` · `GET /workspace/tasks/:id/tree` — operator workspace snapshots, run views, and bounded breadth-first delegation task trees (clients may read status-only trees for their own actor-owned tasks)
 - `GET /events/stream` — tenant-scoped SSE stream with closed `EVENT_STREAM_FIELDS` payload projection, cursor resume (`Last-Event-ID` or `?afterSeq=`), tail-start default, and global/per-tenant stream caps
+- `POST /events/ingest` · `GET /event-routes` · `POST /event-routes` · `POST /event-routes/:id/remove` · `GET /event-routes/decisions` — operator event ingestion (`intake@1`) and hybrid semantic event routing (`event-router@1`, Enterprise)
 
 ### Artifacts & Goals
 - `GET /artifacts` · `GET /artifacts/:id` · `GET /artifacts/:id/content` — bounded artifact listing (`taskId`, `goalId`, or `key` required), metadata lookup, and size-capped attachment downloads with cold-start secret redaction and safe content types
@@ -43,7 +44,7 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Memory, Blackboard, Budget & Retention
 - `GET /memory/claims` · `GET /memory/claims/:id` · `POST /memory/claims/:id/verify` · `POST /memory/claims/:id/invalidate` — inspect, verify, and invalidate candidate memory claims (`Z14`)
-- `GET /blackboard/leases` — operator-only inspection of active worker path leases (`?resourceScope=&holderTaskId=&limit=`)
+- `GET /blackboard/leases` · `GET /blackboard/contracts` · `GET /blackboard/notes` — inspect active worker path/symbol leases, frozen interface contracts, and shared discovery notes (`blackboard@1`)
 - `GET /budget/kill-switch` · `POST /budget/kill-switch` · `GET /budget/scopes/:scopeId` — tenant kill switch controls and scope budget ledger inspection
 - `POST /retention/prune` — operator-only per-tenant archival pruning across `tasks`, `feedback`, `evals`, and `events` (keeps summaries and `audit-ledger` intact)
 
@@ -62,6 +63,15 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 
 ### Versioned Targets
 - `GET /agent-defs` · `POST /agent-defs` · `GET /skills` · `POST /skills` · `GET /rules` · `POST /rules` · `GET /model-routes` · `POST /model-routes` — register (optionally activate) and list versioned agent definitions, skills, rule tables, and model routes (`400 INVALID_SKILL` / `INVALID_RULE_TABLE` / `INVALID_MODEL_ROUTE`); reads are operator/approver, writes operator
+
+### Reliability, Reviews, Reversibility, Sagas & A2A
+- `GET /working-states/:scopeId` · `POST /working-states/:scopeId` — read and update external compaction-safe working state (`working-state@1`)
+- `GET /convergence/:scopeId` · `POST /convergence/:scopeId/reset` — inspect or reset stage-aware convergence stagnation state (`convergence@1`)
+- `GET /constraints` · `POST /constraints` · `POST /constraints/:name/activate` — list, register, and activate versioned deterministic constraint sets (`constraints@1`)
+- `GET /reviews` · `POST /reviews` · `GET /reviews/:id` · `POST /reviews/:id/resolve` — list, initiate, inspect, and resolve context-isolated independent reviews (`review@1`)
+- `GET /reversibility/policies` · `POST /reversibility/policies` — list and upsert 3-tier undo-price reversibility policies (`reversibility@1`)
+- `GET /sagas` · `GET /sagas/:id` · `POST /sagas/:id/compensate` — inspect and trigger reverse-order compensation on durable sagas (`saga@1`, Enterprise)
+- `GET /.well-known/agent-card.json` · `POST /a2a/v1/rpc` — Bearer-authenticated A2A v1.0 Agent Card discovery and JSON-RPC 2.0 endpoint (`message/send`, `tasks/get`, `tasks/cancel`; `a2a@1`, Enterprise)
 
 ## Embedding a Worker Host (relay proxy pattern)
 
@@ -130,4 +140,4 @@ Programmatic options on `openServerWorkspace(dir, options)` take precedence over
 ## Boundaries
 
 - License: `Apache-2.0`
-- Per `scripts/boundaries/rules.json`, `@nsym/server` imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`), declared `@nsym/contract-*` packages, and allowed Node built-ins—never kit or engine implementation packages.
+- Per `scripts/boundaries/rules.json`, `@nsym/server` imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`), declared `@nsym/contract-*` packages, and allowed Node built-ins—never kit or engine implementation packages.
