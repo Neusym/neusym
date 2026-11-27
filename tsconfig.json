@@ -468,6 +468,9 @@
     },
     {
       "path": "./kits/runtime/saga"
+    },
+    {
+      "path": "./contracts/a2a-transport"
     }
   ]
 }

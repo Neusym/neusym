@@ -1,0 +1,40 @@
+{
+  "port": "a2a-transport@1",
+  "kind": "engine",
+  "rules": [],
+  "hasContractSuite": true,
+  "slotKind": "service-port",
+  "description": "Invokes remote A2A v1.0 peers for Agent Card discovery and JSON-RPC 2.0 task dispatch, status polling, and cancellation.",
+  "capabilities": [
+    "http",
+    "test-only"
+  ],
+  "members": [
+    "fetchAgentCard",
+    "sendTask",
+    "getTask",
+    "cancelTask"
+  ],
+  "readMembers": [
+    "fetchAgentCard",
+    "getTask"
+  ],
+  "tenantBinding": {
+    "fetchAgentCard": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "sendTask": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "getTask": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "cancelTask": {
+      "arg": 0,
+      "field": "tenantId"
+    }
+  }
+}
