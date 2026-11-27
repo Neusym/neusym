@@ -4,5 +4,19 @@
   "rules": [],
   "hasContractSuite": true,
   "description": "Multi-step plan decomposition and scheduled continuous-goal continuation.",
-  "capabilities": []
+  "capabilities": [],
+  "events": [
+    {
+      "type": "plan.step_failed",
+      "description": "Emitted when a finite plan step enters failed status. Payload: { planId, goalId, stepId, taskId?, failureCode? }."
+    },
+    {
+      "type": "plan.completed",
+      "description": "Emitted when a finite plan completes all steps. Payload: { planId, goalId, stepsCount }."
+    },
+    {
+      "type": "plan.budget_exhausted",
+      "description": "Emitted when a plan pauses because it exhausted its subtask budget limit. Payload: { planId, goalId, goalKind, subtasksCreated, maxSubtasksPerGoal }."
+    }
+  ]
 }

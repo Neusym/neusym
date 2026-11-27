@@ -1,10 +1,38 @@
 import assert from 'node:assert/strict';
 import type { GoalKind, GoalsPort } from '@nsym/contract-goals';
 import type { TaskAcceptanceCriterion, TasksPort } from '@nsym/contract-tasks';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PLANNER_PORT = 'planner@1' as const;
+
+export const EVENT_PLAN_STEP_FAILED = 'plan.step_failed' as const;
+export const EVENT_PLAN_COMPLETED = 'plan.completed' as const;
+export const EVENT_PLAN_BUDGET_EXHAUSTED = 'plan.budget_exhausted' as const;
+
+export const PLANNER_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface PlanStepFailedPayload {
+  readonly planId: string;
+  readonly goalId: string;
+  readonly stepId: string;
+  readonly taskId?: string;
+  readonly failureCode?: string;
+}
+
+export interface PlanCompletedPayload {
+  readonly planId: string;
+  readonly goalId: string;
+  readonly stepsCount: number;
+}
+
+export interface PlanBudgetExhaustedPayload {
+  readonly planId: string;
+  readonly goalId: string;
+  readonly goalKind: GoalKind;
+  readonly subtasksCreated: number;
+  readonly maxSubtasksPerGoal: number;
+}
 
 export const PLANNER_CONTRACT: PortContract = {
   port: PLANNER_PORT,
