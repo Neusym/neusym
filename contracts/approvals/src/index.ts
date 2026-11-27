@@ -5,6 +5,9 @@ import contractJson from '../contract.json' with { type: 'json' };
 export const APPROVALS_PORT = 'approvals@1' as const;
 
 export const EVENT_APPROVAL_REQUESTED = 'approval.requested' as const;
+export const EVENT_APPROVAL_DECIDED = 'approval.decided' as const;
+export const EVENT_APPROVAL_EXPIRED = 'approval.expired' as const;
+export const EVENT_APPROVAL_STALE = 'approval.stale' as const;
 
 export interface ApprovalRequestedPayload {
   readonly approvalId: string;
@@ -15,6 +18,33 @@ export interface ApprovalRequestedPayload {
   readonly opKey?: string;
   readonly goalId?: string;
   readonly goalRevision?: number;
+  readonly taskId?: string;
+  readonly runId?: string;
+}
+
+export interface ApprovalDecidedPayload {
+  readonly approvalId: string;
+  readonly toolName: string;
+  readonly decision: 'approved' | 'rejected';
+  readonly decidedBy?: string;
+  readonly grantId?: string;
+  readonly goalId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+}
+
+export interface ApprovalExpiredPayload {
+  readonly approvalId: string;
+  readonly toolName: string;
+  readonly goalId?: string;
+  readonly taskId?: string;
+  readonly runId?: string;
+}
+
+export interface ApprovalStalePayload {
+  readonly approvalId: string;
+  readonly toolName: string;
+  readonly goalId?: string;
   readonly taskId?: string;
   readonly runId?: string;
 }

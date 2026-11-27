@@ -9,6 +9,18 @@
     {
       "type": "approval.requested",
       "description": "Emitted when a human approval request is opened for a commit action. Payload: { approvalId, toolName, paramsHash, bindingHash, policyVersion, opKey?, goalId?, goalRevision?, taskId?, runId? }."
+    },
+    {
+      "type": "approval.decided",
+      "description": "Emitted when a human approver approves or rejects a pending approval. Payload: { approvalId, toolName, decision, decidedBy?, grantId?, goalId?, taskId?, runId? }."
+    },
+    {
+      "type": "approval.expired",
+      "description": "Emitted when a pending approval expires past its deadline. Payload: { approvalId, toolName, goalId?, taskId?, runId? }."
+    },
+    {
+      "type": "approval.stale",
+      "description": "Emitted when a pending or open approval becomes stale due to goal revision or target-state drift. Payload: { approvalId, toolName, goalId?, taskId?, runId? }."
     }
   ]
 }
