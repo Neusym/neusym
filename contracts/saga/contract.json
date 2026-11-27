@@ -1,0 +1,18 @@
+{
+  "port": "saga@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Durable compensating transaction coordinator executing reverse-order journaled rollbacks on workflow failures.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "saga.changed",
+      "description": "Emitted when a saga changes lifecycle state. Payload: { sagaId, sagaKey, status, previousStatus?, rootTaskId? }."
+    },
+    {
+      "type": "saga.compensation_failed",
+      "description": "Emitted when a saga compensation step fails definitively. Payload: { sagaId, sagaKey, stepKey, compensateToolName, errorCode? }."
+    }
+  ]
+}

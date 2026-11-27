@@ -462,6 +462,9 @@
     },
     {
       "path": "./kits/knowledge/constraints"
+    },
+    {
+      "path": "./contracts/saga"
     }
   ]
 }
