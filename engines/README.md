@@ -1,14 +1,17 @@
 # Neusym Engines Catalog
 
-> **Inventory:** **34** built engine drivers across **14** unified engine ports. Profiles bind drivers declaratively (`@nsym/profiles` for `test` / `local`, `@nsym-ee/profiles` for `self-host`).
+> **Inventory:** **37** built engine drivers across **15** unified engine ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@nsym/profiles` for `test` / `local`, `@nsym-ee/profiles` for `self-host`).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|
+| `a2a-transport@1` | [`a2a-transport-http`](./a2a-transport/http/README.md) | Built | Enterprise | `by-need` | Yes | `http` |
+| `a2a-transport@1` | [`a2a-transport-scripted`](./a2a-transport/scripted/README.md) | Built | Apache-2.0 | `test` | No | `test-only` |
 | `blobs@1` | [`blobs-fs`](./blobs/fs/README.md) | Built | Apache-2.0 | `local` | No | `content-addressed`, `durable` |
 | `blobs@1` | [`blobs-memory`](./blobs/memory/README.md) | Built | Apache-2.0 | `test` | No | `content-addressed` |
 | `blobs@1` | [`blobs-s3`](./blobs/s3/README.md) | Built | Enterprise | `self-host` | Yes | `content-addressed`, `durable` |
 | `bus@1` | [`bus-inproc`](./bus/inproc/README.md) | Built | Apache-2.0 | `local` | No | `replay` |
 | `bus@1` | [`bus-postgres`](./bus/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `replay`, `multi-process` |
+| `cli-harness@1` | [`cli-harness-acp`](./cli-harness/acp/README.md) | Built | Apache-2.0 | `by-need` | No | `streaming`, `multi-adapter` |
 | `cli-harness@1` | [`cli-harness-scripted`](./cli-harness/scripted/README.md) | Built | Apache-2.0 | `test` | No | `streaming`, `multi-adapter`, `test-only` |
 | `embedding@1` | [`embedding-openai-compat`](./embedding/openai-compat/README.md) | Built | Apache-2.0 | `by-need` | Yes | `vectors` |
 | `identity@1` | [`identity-local-token`](./identity/local-token/README.md) | Built | Apache-2.0 | `local` | No | `bearer`, `hmac-webhook` |
@@ -27,9 +30,9 @@
 | `queue@1` | [`queue-memory`](./queue/memory/README.md) | Built | Apache-2.0 | `test` | No | `lease`, `fencing` |
 | `queue@1` | [`queue-postgres`](./queue/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `lease`, `fencing` |
 | `queue@1` | [`queue-sqlite`](./queue/sqlite/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `lease`, `fencing` |
-| `runner@1` | [`runner-docker`](./runner/docker/README.md) | Built | Apache-2.0 | `local` | No | `offline-container`, `sessions` |
-| `runner@1` | [`runner-firecracker`](./runner/firecracker/README.md) | Built | Enterprise | `self-host` | No | `microvm`, `sessions` |
-| `runner@1` | [`runner-process`](./runner/process/README.md) | Built | Apache-2.0 | `test-only` | No | `test-only`, `sessions` |
+| `runner@1` | [`runner-docker`](./runner/docker/README.md) | Built | Apache-2.0 | `local` | No | `offline-container`, `sessions`, `interactive-sessions` |
+| `runner@1` | [`runner-firecracker`](./runner/firecracker/README.md) | Built | Enterprise | `self-host` | No | `microvm`, `sessions`, `interactive-sessions` |
+| `runner@1` | [`runner-process`](./runner/process/README.md) | Built | Apache-2.0 | `test-only` | No | `test-only`, `sessions`, `interactive-sessions` |
 | `store@1` | [`store-memory`](./store/memory/README.md) | Built | Apache-2.0 | `test` | No | `fencing` |
 | `store@1` | [`store-postgres`](./store/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `fencing`, `dialect:postgres` |
 | `store@1` | [`store-sqlite`](./store/sqlite/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `fencing`, `dialect:sqlite` |
