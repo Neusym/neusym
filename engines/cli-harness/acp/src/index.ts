@@ -1,0 +1,447 @@
+import {
+  CLI_HARNESS_CONTRACT,
+  CODE_CLI_ADAPTER_NOT_FOUND,
+  CODE_CLI_HARNESS_FAILED,
+  CODE_CLI_HARNESS_TIMEOUT,
+  CODE_CLI_INSTRUCTIONS_HASH_MISMATCH,
+  type CliHarnessAdapterDescriptor,
+  type CliHarnessEngine,
+  type CliHarnessEvent,
+  type CliHarnessRunRequest,
+  type CliHarnessRunResult,
+} from '@nsym/contract-cli-harness';
+import {
+  CODE_FENCE_STALE,
+  CODE_SESSION_EXPIRED,
+  CODE_SESSION_NOT_FOUND,
+  RUNNER_PORT,
+  type RunnerEngine,
+} from '@nsym/contract-runner';
+import { sha256Hex, type EngineDefinition, type EngineManifest } from '@nsym/sdk';
+import engineJson from '../engine.json' with { type: 'json' };
+import {
+  evaluateAcpPermission,
+  translateAcpSessionUpdate,
+  type AcpPermissionPolicy,
+  type AcpProtocolVersionPref,
+} from './acp-protocol.js';
+import { JsonRpcRemoteError, JsonRpcStdioClient } from './json-rpc-stdio.js';
+
+export const ACP_CLI_HARNESS_MANIFEST: EngineManifest = engineJson as EngineManifest;
+
+export interface AcpAdapterConfig {
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly protocolVersion?: AcpProtocolVersionPref;
+  readonly permissionPolicy?: AcpPermissionPolicy;
+  readonly staticEnv?: Readonly<Record<string, string>>;
+  readonly startupTimeoutMs?: number;
+  readonly cancelGraceMs?: number;
+  readonly adapterVersion?: string;
+}
+
+export interface AcpCliHarnessOptions {
+  readonly runner: RunnerEngine;
+  readonly adapters: Readonly<Record<string, AcpAdapterConfig>>;
+}
+
+const DEFAULT_STARTUP_TIMEOUT_MS = 15_000;
+const DEFAULT_CANCEL_GRACE_MS = 500;
+const DEFAULT_ADAPTER_VERSION = 'acp-2.0-preview';
+
+function isRunnerSessionError(err: unknown): boolean {
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === CODE_FENCE_STALE || code === CODE_SESSION_NOT_FOUND || code === CODE_SESSION_EXPIRED;
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, Math.max(1, ms));
+    t.unref?.();
+  });
+}
+
+export class AcpCliHarness implements CliHarnessEngine {
+  readonly id = 'cli-harness-acp';
+  private readonly runner: RunnerEngine;
+  private readonly adapters: ReadonlyMap<string, AcpAdapterConfig>;
+
+  constructor(options: AcpCliHarnessOptions) {
+    this.runner = options.runner;
+    this.adapters = new Map(Object.entries(options.adapters));
+  }
+
+  describeAdapter(adapter: string): CliHarnessAdapterDescriptor | undefined {
+    const cfg = this.adapters.get(adapter);
+    if (!cfg) return undefined;
+    return {
+      adapter,
+      adapterVersion: cfg.adapterVersion ?? DEFAULT_ADAPTER_VERSION,
+    };
+  }
+
+  async run(request: CliHarnessRunRequest): Promise<CliHarnessRunResult> {
+    const cfg = this.adapters.get(request.adapter);
+    if (!cfg) {
+      throw Object.assign(new Error(`Unknown ACP CLI harness adapter "${request.adapter}".`), {
+        code: CODE_CLI_ADAPTER_NOT_FOUND,
+      });
+    }
+    const adapterVersion = cfg.adapterVersion ?? DEFAULT_ADAPTER_VERSION;
+
+    const expectedSha = sha256Hex(request.instructions);
+    if (expectedSha !== request.instructionsSha256) {
+      throw Object.assign(
+        new Error(
+          `Instructions SHA-256 mismatch: expected ${request.instructionsSha256}, computed ${expectedSha}.`
+        ),
+        { code: CODE_CLI_INSTRUCTIONS_HASH_MISMATCH }
+      );
+    }
+
+    if (!this.runner.spawnInSession) {
+      throw new Error('Bound runner@1 engine does not support interactive sessions (spawnInSession missing).');
+    }
+
+    if (request.signal?.aborted) {
+      return {
+        status: 'aborted',
+        adapter: request.adapter,
+        adapterVersion,
+        ...(request.model !== undefined ? { effectiveModel: request.model } : {}),
+        streamStatus: 'complete',
+        exitCode: null,
+        errorCode: 'ABORTED',
+        eventCount: 0,
+      };
+    }
+
+    const permissionPolicy: AcpPermissionPolicy = cfg.permissionPolicy ?? 'allow-workspace';
+    const protocolPref: AcpProtocolVersionPref = cfg.protocolVersion ?? 'auto';
+    const startupTimeoutMs = Math.min(cfg.startupTimeoutMs ?? DEFAULT_STARTUP_TIMEOUT_MS, Math.max(100, request.timeoutMs));
+    const cancelGraceMs = cfg.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
+
+    let seq = 0;
+    let eventCount = 0;
+    const outputChunks: string[] = [];
+    const emitEvent = async (ev: CliHarnessEvent): Promise<void> => {
+      eventCount++;
+      await request.onEvent?.(ev);
+    };
+    const nextSeq = (): number => ++seq;
+
+    let rpcClient!: JsonRpcStdioClient;
+    let activeAcpSessionId: string | undefined;
+    let aborted = false;
+    let timedOut = false;
+
+    const mergedEnv: Record<string, string> = {
+      ...(cfg.staticEnv ?? {}),
+      ...(request.env ?? {}),
+    };
+
+    const proc = await this.runner.spawnInSession({
+      ...(request.tenantId !== undefined ? { tenantId: request.tenantId } : {}),
+      sessionId: request.sessionId,
+      claimEpoch: request.claimEpoch,
+      command: cfg.command,
+      args: [...(cfg.args ?? [])],
+      ...(Object.keys(mergedEnv).length > 0 ? { env: mergedEnv } : {}),
+      timeoutMs: Math.max(request.timeoutMs + cancelGraceMs + 1_000, 5_000),
+      ...(request.maxOutputBytes !== undefined ? { maxOutputBytes: request.maxOutputBytes } : {}),
+      onStdout: (chunk) => {
+        rpcClient?.feedStdout(chunk);
+      },
+    });
+
+    rpcClient = new JsonRpcStdioClient({
+      writeLine: (line) => proc.writeStdin(line),
+      ...(request.maxOutputBytes !== undefined ? { maxRawLogBytes: request.maxOutputBytes } : {}),
+      onNotification: async (method, params) => {
+        if (method !== 'session/update') return;
+        const translated = translateAcpSessionUpdate(params, nextSeq);
+        if (translated.assistantTextDelta !== undefined) {
+          outputChunks.push(translated.assistantTextDelta);
+        }
+        for (const ev of translated.events) {
+          await emitEvent(ev);
+        }
+      },
+      onRequest: async (method, params) => {
+        if (method === 'session/request_permission') {
+          const evalRes = evaluateAcpPermission(permissionPolicy, params);
+          await emitEvent({
+            kind: 'message',
+            seq: nextSeq(),
+            role: 'system',
+            text: JSON.stringify({
+              acpPermission: evalRes.allowed ? 'allowed' : 'denied',
+              reason: evalRes.reason,
+            }),
+          });
+          return evalRes.response;
+        }
+        throw new Error(`Unsupported client method: ${method}`);
+      },
+    });
+
+    let cancelRequested = false;
+    const cancelAndStop = async (reason: 'aborted' | 'timed_out'): Promise<void> => {
+      if (cancelRequested) return;
+      cancelRequested = true;
+      if (reason === 'aborted') aborted = true;
+      else timedOut = true;
+      if (activeAcpSessionId !== undefined) {
+        rpcClient.sendNotification('session/cancel', { sessionId: activeAcpSessionId });
+      }
+      rpcClient.close(reason === 'aborted' ? 'Run aborted' : 'Run timed out');
+      await Promise.race([proc.done.catch(() => undefined), waitMs(cancelGraceMs)]);
+      proc.kill();
+    };
+
+    const onAbort = (): void => {
+      void cancelAndStop('aborted');
+    };
+    request.signal?.addEventListener('abort', onAbort, { once: true });
+
+    const runTimer = setTimeout(() => {
+      void cancelAndStop('timed_out');
+    }, Math.max(1, request.timeoutMs));
+    runTimer.unref?.();
+
+    // Ensure unexpected early process exit wakes pending RPC calls promptly.
+    void proc.done.then(
+      () => rpcClient.close('ACP process exited'),
+      (err: unknown) => rpcClient.close(err instanceof Error ? err.message : String(err))
+    );
+
+    let effectiveModel = request.model;
+    try {
+      // 1. Handshake: initialize (ACP v2 preview with automatic v1 fallback)
+      const clientCapabilities = {
+        fs: { readTextFile: false, writeTextFile: false },
+        terminal: false,
+      };
+      const clientInfo = { name: 'neusym', version: '0.1.0' };
+      let negotiatedVersion = protocolPref === '1.0' ? 1 : 2;
+      let initRes: Record<string, unknown>;
+
+      if (protocolPref === '1.0') {
+        initRes = (await rpcClient.sendRequest(
+          'initialize',
+          { protocolVersion: 1, clientCapabilities, clientInfo },
+          startupTimeoutMs
+        )) as Record<string, unknown>;
+        negotiatedVersion = 1;
+      } else {
+        try {
+          initRes = (await rpcClient.sendRequest(
+            'initialize',
+            { protocolVersion: 2, clientCapabilities, clientInfo },
+            startupTimeoutMs
+          )) as Record<string, unknown>;
+          if (typeof initRes?.protocolVersion === 'number' && initRes.protocolVersion === 1) {
+            if (protocolPref === '2.0-preview') {
+              throw new Error('ACP agent only supports protocolVersion 1, but adapter requires 2.0-preview.');
+            }
+            negotiatedVersion = 1;
+          }
+        } catch (err) {
+          if (protocolPref === 'auto' && err instanceof JsonRpcRemoteError && !aborted && !timedOut) {
+            initRes = (await rpcClient.sendRequest(
+              'initialize',
+              { protocolVersion: 1, clientCapabilities, clientInfo },
+              startupTimeoutMs
+            )) as Record<string, unknown>;
+            negotiatedVersion = 1;
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      if (aborted || timedOut) {
+        throw new Error(aborted ? 'ABORTED' : 'TIMEOUT');
+      }
+
+      // 2. session/new
+      const meta: Record<string, unknown> = {
+        instructions: request.instructions,
+        instructionsSha256: request.instructionsSha256,
+        ...(request.model !== undefined ? { model: request.model } : {}),
+        ...(request.runId !== undefined ? { runId: request.runId } : {}),
+        ...(request.taskId !== undefined ? { taskId: request.taskId } : {}),
+        ...(request.traceId !== undefined ? { traceId: request.traceId } : {}),
+      };
+      const sessionRes = (await rpcClient.sendRequest(
+        'session/new',
+        { cwd: '.', mcpServers: [], _meta: meta },
+        startupTimeoutMs
+      )) as Record<string, unknown>;
+      activeAcpSessionId = typeof sessionRes?.sessionId === 'string' ? sessionRes.sessionId : 'acp-session-1';
+      const instructionsAccepted =
+        negotiatedVersion >= 2 &&
+        (sessionRes?.instructionsAccepted === true ||
+          (initRes && typeof initRes === 'object' && (initRes as { instructionsInMeta?: unknown }).instructionsInMeta === true));
+
+      const effectivePrompt =
+        instructionsAccepted || request.instructions.trim().length === 0
+          ? request.prompt
+          : `[INSTRUCTIONS]\n${request.instructions}\n[/INSTRUCTIONS]\n\n${request.prompt}`;
+
+      // 3. session/prompt
+      const promptRes = (await rpcClient.sendRequest(
+        'session/prompt',
+        {
+          sessionId: activeAcpSessionId,
+          prompt: [{ type: 'text', text: effectivePrompt }],
+        },
+        Math.max(100, request.timeoutMs)
+      )) as Record<string, unknown> | undefined;
+
+      await rpcClient.drainNotifications();
+
+      if (promptRes && typeof promptRes === 'object') {
+        if (typeof promptRes.modelId === 'string') {
+          effectiveModel = promptRes.modelId;
+        }
+        if (typeof promptRes.output === 'string' && outputChunks.length === 0) {
+          outputChunks.push(promptRes.output);
+        }
+        const usage =
+          promptRes.usage && typeof promptRes.usage === 'object' && !Array.isArray(promptRes.usage)
+            ? (promptRes.usage as Record<string, unknown>)
+            : undefined;
+        if (usage) {
+          await emitEvent({
+            kind: 'usage_observation',
+            seq: nextSeq(),
+            ...(typeof usage.modelId === 'string'
+              ? { modelId: usage.modelId }
+              : effectiveModel !== undefined
+                ? { modelId: effectiveModel }
+                : {}),
+            ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
+            ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
+            ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
+          });
+        }
+      }
+
+      proc.endStdin();
+      const execRes = await Promise.race([
+        proc.done,
+        waitMs(cancelGraceMs).then(() => {
+          proc.kill();
+          return proc.done;
+        }),
+      ]);
+      rpcClient.flushBuffer();
+      await rpcClient.drainNotifications();
+
+      const raw = rpcClient.getRawStreamLog();
+      return {
+        status: 'ok',
+        adapter: request.adapter,
+        adapterVersion,
+        ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        exitCode: execRes.exitCode ?? 0,
+        output: outputChunks.join(''),
+        ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
+        eventCount,
+      };
+    } catch (err) {
+      if (isRunnerSessionError(err)) {
+        throw err;
+      }
+      proc.endStdin();
+      proc.kill();
+      const execRes = await proc.done.catch(() => ({
+        exitCode: null,
+        stdout: '',
+        stderr: '',
+        stdoutTruncated: false,
+        stderrTruncated: false,
+        timedOut: false,
+        durationMs: 0,
+      }));
+      const raw = rpcClient.getRawStreamLog();
+
+      if (aborted) {
+        return {
+          status: 'aborted',
+          adapter: request.adapter,
+          adapterVersion,
+          ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          exitCode: null,
+          errorCode: 'ABORTED',
+          ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
+          ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
+          eventCount,
+        };
+      }
+      if (timedOut || execRes.timedOut) {
+        return {
+          status: 'timed_out',
+          adapter: request.adapter,
+          adapterVersion,
+          ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+          streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+          exitCode: null,
+          errorCode: CODE_CLI_HARNESS_TIMEOUT,
+          ...(outputChunks.length > 0 ? { output: outputChunks.join('') } : {}),
+          ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
+          eventCount,
+        };
+      }
+
+      const msg = err instanceof Error ? err.message : String(err);
+      await emitEvent({
+        kind: 'error',
+        seq: nextSeq(),
+        code: CODE_CLI_HARNESS_FAILED,
+        message: msg,
+      });
+      return {
+        status: 'failed',
+        adapter: request.adapter,
+        adapterVersion,
+        ...(effectiveModel !== undefined ? { effectiveModel } : {}),
+        streamStatus: raw.truncated || execRes.stdoutTruncated ? 'truncated' : 'complete',
+        exitCode: execRes.exitCode ?? 1,
+        output: outputChunks.length > 0 ? outputChunks.join('') : msg,
+        errorCode: CODE_CLI_HARNESS_FAILED,
+        ...(raw.text.length > 0 ? { rawStreamLog: raw.text } : {}),
+        eventCount,
+      };
+    } finally {
+      clearTimeout(runTimer);
+      request.signal?.removeEventListener('abort', onAbort);
+      rpcClient.close('ACP run finished');
+    }
+  }
+}
+
+export function createAcpCliHarness(options: AcpCliHarnessOptions): AcpCliHarness {
+  return new AcpCliHarness(options);
+}
+
+export const acpCliHarnessEngine: EngineDefinition<CliHarnessEngine> = {
+  manifest: ACP_CLI_HARNESS_MANIFEST,
+  contract: CLI_HARNESS_CONTRACT,
+  create(env, config) {
+    const runner = env.requireEngine<RunnerEngine>(RUNNER_PORT);
+    const rawAdapters =
+      config.adapters && typeof config.adapters === 'object' && !Array.isArray(config.adapters)
+        ? (config.adapters as Readonly<Record<string, AcpAdapterConfig>>)
+        : {};
+    return createAcpCliHarness({
+      runner,
+      adapters: rawAdapters,
+    });
+  },
+};
+
+export default acpCliHarnessEngine;

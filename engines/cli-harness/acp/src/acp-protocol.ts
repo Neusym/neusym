@@ -1,0 +1,229 @@
+import type { CliHarnessEvent } from '@nsym/contract-cli-harness';
+import { assertSafeRelativePath } from '@nsym/contract-runner';
+
+export type AcpPermissionPolicy = 'allow-workspace' | 'read-only' | 'deny-all';
+export type AcpProtocolVersionPref = 'auto' | '2.0-preview' | '1.0';
+
+export interface AcpPermissionOption {
+  readonly optionId: string;
+  readonly name?: string;
+  readonly kind?: string;
+}
+
+const READ_ONLY_KINDS = new Set(['read', 'search', 'inspect', 'fetch', 'list', 'think']);
+const PATH_KEYS = ['path', 'filePath', 'file', 'cwd', 'target', 'destination', 'dir', 'directory'] as const;
+
+function collectCandidatePaths(params: Record<string, unknown>): string[] {
+  const found: string[] = [];
+  const toolCall =
+    params.toolCall && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
+      ? (params.toolCall as Record<string, unknown>)
+      : params;
+
+  if (Array.isArray(toolCall.locations)) {
+    for (const loc of toolCall.locations) {
+      if (loc && typeof loc === 'object' && typeof (loc as { path?: unknown }).path === 'string') {
+        found.push((loc as { path: string }).path);
+      }
+    }
+  }
+  const rawInput =
+    toolCall.rawInput && typeof toolCall.rawInput === 'object' && !Array.isArray(toolCall.rawInput)
+      ? (toolCall.rawInput as Record<string, unknown>)
+      : undefined;
+  if (rawInput) {
+    for (const key of PATH_KEYS) {
+      const val = rawInput[key];
+      if (typeof val === 'string' && val.length > 0) {
+        found.push(val);
+      }
+    }
+  }
+  if (typeof toolCall.path === 'string' && toolCall.path.length > 0) {
+    found.push(toolCall.path);
+  }
+  return found;
+}
+
+function isWorkspaceSafePath(rawPath: string): boolean {
+  const trimmed = rawPath.trim();
+  if (trimmed === '.' || trimmed === './') return true;
+  const normalized = trimmed.startsWith('./') ? trimmed.slice(2) : trimmed;
+  try {
+    assertSafeRelativePath(normalized);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface PermissionEvaluationOutcome {
+  readonly allowed: boolean;
+  readonly reason: string;
+  readonly response: Readonly<Record<string, unknown>>;
+}
+
+/**
+ * Evaluates an incoming ACP `session/request_permission` without blocking for human stdin.
+ */
+export function evaluateAcpPermission(
+  policy: AcpPermissionPolicy,
+  params: Record<string, unknown>
+): PermissionEvaluationOutcome {
+  const options: AcpPermissionOption[] = Array.isArray(params.options)
+    ? (params.options as unknown[])
+        .filter((o): o is Record<string, unknown> => Boolean(o && typeof o === 'object'))
+        .map((o) => ({
+          optionId: typeof o.optionId === 'string' ? o.optionId : String(o.id ?? ''),
+          ...(typeof o.name === 'string' ? { name: o.name } : {}),
+          ...(typeof o.kind === 'string' ? { kind: o.kind } : {}),
+        }))
+        .filter((o) => o.optionId.length > 0)
+    : [];
+
+  const allowOption =
+    options.find((o) => o.kind === 'allow_once' || o.kind === 'allow_always') ??
+    options.find((o) => /allow|approve/i.test(o.optionId));
+  const rejectOption =
+    options.find((o) => o.kind === 'reject_once' || o.kind === 'reject_always') ??
+    options.find((o) => /reject|deny/i.test(o.optionId));
+
+  const rejectResponse = (reason: string): PermissionEvaluationOutcome => ({
+    allowed: false,
+    reason,
+    response: rejectOption
+      ? { outcome: { outcome: 'selected', optionId: rejectOption.optionId } }
+      : { outcome: { outcome: 'cancelled' } },
+  });
+
+  const allowResponse = (reason: string): PermissionEvaluationOutcome => ({
+    allowed: true,
+    reason,
+    response: allowOption
+      ? { outcome: { outcome: 'selected', optionId: allowOption.optionId } }
+      : { outcome: { outcome: 'selected', optionId: 'allow_once' } },
+  });
+
+  if (policy === 'deny-all') {
+    return rejectResponse('Permission policy is deny-all.');
+  }
+
+  const paths = collectCandidatePaths(params);
+  for (const p of paths) {
+    if (!isWorkspaceSafePath(p)) {
+      return rejectResponse(`Permission denied: path "${p}" escapes workspace boundary.`);
+    }
+  }
+
+  if (policy === 'read-only') {
+    const toolCall =
+      params.toolCall && typeof params.toolCall === 'object' && !Array.isArray(params.toolCall)
+        ? (params.toolCall as Record<string, unknown>)
+        : params;
+    const kind = typeof toolCall.kind === 'string' ? toolCall.kind.toLowerCase() : '';
+    if (!READ_ONLY_KINDS.has(kind)) {
+      return rejectResponse(`Permission policy read-only denies tool kind "${kind || 'unknown'}".`);
+    }
+  }
+
+  return allowResponse(`Allowed by policy "${policy}".`);
+}
+
+export interface TranslatedUpdate {
+  readonly events: readonly CliHarnessEvent[];
+  readonly assistantTextDelta?: string;
+}
+
+/**
+ * Translates an ACP `session/update` notification payload into ordered `CliHarnessEvent`s.
+ */
+export function translateAcpSessionUpdate(
+  params: Record<string, unknown>,
+  nextSeq: () => number
+): TranslatedUpdate {
+  const update =
+    params.update && typeof params.update === 'object' && !Array.isArray(params.update)
+      ? (params.update as Record<string, unknown>)
+      : params;
+  const kind = typeof update.sessionUpdate === 'string' ? update.sessionUpdate : typeof update.kind === 'string' ? update.kind : '';
+  const events: CliHarnessEvent[] = [];
+  let assistantTextDelta: string | undefined;
+
+  if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
+    const content = update.content;
+    let text = '';
+    if (typeof content === 'string') {
+      text = content;
+    } else if (content && typeof content === 'object' && typeof (content as { text?: unknown }).text === 'string') {
+      text = (content as { text: string }).text;
+    } else if (typeof update.text === 'string') {
+      text = update.text;
+    }
+    if (text.length > 0) {
+      if (kind === 'agent_message_chunk') {
+        assistantTextDelta = text;
+        events.push({ kind: 'message', seq: nextSeq(), role: 'assistant', text });
+      } else {
+        events.push({ kind: 'message', seq: nextSeq(), role: 'system', text });
+      }
+    }
+  } else if (kind === 'tool_call' || kind === 'tool_call_update') {
+    const status = typeof update.status === 'string' ? update.status.toLowerCase() : '';
+    if (status === 'completed' || status === 'failed' || status === 'error') {
+      const toolName =
+        typeof update.title === 'string' && update.title.length > 0
+          ? update.title
+          : typeof update.toolName === 'string' && update.toolName.length > 0
+            ? update.toolName
+            : typeof update.toolCallId === 'string'
+              ? update.toolCallId
+              : 'acp.tool';
+      const exitCode =
+        typeof update.exitCode === 'number'
+          ? update.exitCode
+          : status === 'completed'
+            ? 0
+            : 1;
+      const durationMs = typeof update.durationMs === 'number' ? update.durationMs : undefined;
+      const summary =
+        typeof update.summary === 'string'
+          ? update.summary
+          : typeof update.content === 'string'
+            ? update.content.slice(0, 500)
+            : undefined;
+      events.push({
+        kind: 'tool_call',
+        seq: nextSeq(),
+        toolName,
+        exitCode,
+        ...(durationMs !== undefined ? { durationMs } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+      });
+    }
+  } else if (kind === 'plan' || kind === 'subagent_session' || kind === 'compaction') {
+    events.push({
+      kind: 'message',
+      seq: nextSeq(),
+      role: 'system',
+      text: JSON.stringify({ acpUpdate: kind, payload: update }),
+    });
+  } else if (kind === 'usage_update') {
+    const usage =
+      update.usage && typeof update.usage === 'object' && !Array.isArray(update.usage)
+        ? (update.usage as Record<string, unknown>)
+        : update;
+    events.push({
+      kind: 'usage_observation',
+      seq: nextSeq(),
+      ...(typeof usage.modelId === 'string' ? { modelId: usage.modelId } : {}),
+      ...(typeof usage.inputTokens === 'number' ? { inputTokens: usage.inputTokens } : {}),
+      ...(typeof usage.outputTokens === 'number' ? { outputTokens: usage.outputTokens } : {}),
+      ...(typeof usage.costUsd === 'number' ? { costUsd: usage.costUsd } : {}),
+    });
+  }
+
+  return {
+    events,
+    ...(assistantTextDelta !== undefined ? { assistantTextDelta } : {}),
+  };
+}

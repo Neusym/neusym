@@ -404,6 +404,9 @@
       "path": "./engines/cli-harness/scripted"
     },
     {
+      "path": "./engines/cli-harness/acp"
+    },
+    {
       "path": "./kits/runtime/cli-executor"
     },
     {

@@ -1,0 +1,94 @@
+{
+  "id": "cli-harness-acp",
+  "version": "0.1.0",
+  "port": "cli-harness@1",
+  "profile": "by-need",
+  "network": false,
+  "capabilities": [
+    "streaming",
+    "multi-adapter"
+  ],
+  "requires": [
+    "runner@1"
+  ],
+  "requiresCapabilities": {
+    "runner@1": [
+      "sessions",
+      "interactive-sessions"
+    ]
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "adapters": {
+        "type": "object",
+        "description": "Operator-configured ACP stdio adapters keyed by arbitrary adapter identifier.",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "command"
+          ],
+          "properties": {
+            "command": {
+              "type": "string",
+              "minLength": 1
+            },
+            "args": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "default": []
+            },
+            "protocolVersion": {
+              "type": "string",
+              "enum": [
+                "auto",
+                "2.0-preview",
+                "1.0"
+              ],
+              "default": "auto"
+            },
+            "permissionPolicy": {
+              "type": "string",
+              "enum": [
+                "allow-workspace",
+                "read-only",
+                "deny-all"
+              ],
+              "default": "allow-workspace"
+            },
+            "staticEnv": {
+              "type": "object",
+              "additionalProperties": {
+                "type": "string"
+              },
+              "default": {}
+            },
+            "startupTimeoutMs": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 300000,
+              "default": 15000
+            },
+            "cancelGraceMs": {
+              "type": "integer",
+              "minimum": 50,
+              "maximum": 30000,
+              "default": 500
+            },
+            "adapterVersion": {
+              "type": "string",
+              "minLength": 1,
+              "default": "acp-2.0-preview"
+            }
+          }
+        },
+        "default": {}
+      }
+    }
+  },
+  "description": "Agent Client Protocol (ACP v2/v1) JSON-RPC 2.0 stdio harness driver running inside fenced runner interactive sessions."
+}

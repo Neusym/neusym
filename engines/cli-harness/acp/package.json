@@ -1,0 +1,38 @@
+{
+  "name": "@nsym/engine-cli-harness-acp",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./engine.json": "./engine.json"
+  },
+  "description": "Bidirectional JSON-RPC 2.0 Agent Client Protocol (ACP v2/v1) CLI harness engine over fenced runner interactive sessions.",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0",
+    "@nsym/contract-cli-harness": "^0.1.0",
+    "@nsym/contract-runner": "^0.1.0"
+  },
+  "devDependencies": {
+    "@nsym/contract-artifacts": "^0.1.0",
+    "@nsym/contract-tasks": "^0.1.0",
+    "@nsym/engine-blobs-memory": "^0.1.0",
+    "@nsym/engine-bus-inproc": "^0.1.0",
+    "@nsym/engine-runner-process": "^0.1.0",
+    "@nsym/engine-store-memory": "^0.1.0",
+    "@nsym/kit-artifacts": "^0.1.0",
+    "@nsym/kit-cli-executor": "^0.1.0",
+    "@nsym/kit-tasks": "^0.1.0",
+    "@nsym/testkit": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/engine.json",
+    "engine.json"
+  ]
+}

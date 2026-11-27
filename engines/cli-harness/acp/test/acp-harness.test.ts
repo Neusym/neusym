@@ -1,0 +1,348 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import {
+  buildCliHarnessContractCases,
+  type CliHarnessEvent,
+} from '@nsym/contract-cli-harness';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import memoryBlobsEngine from '@nsym/engine-blobs-memory';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import processRunnerEngine, { createProcessRunnerEngine } from '@nsym/engine-runner-process';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import artifactsKit from '@nsym/kit-artifacts';
+import cliExecutorKit from '@nsym/kit-cli-executor';
+import tasksKit from '@nsym/kit-tasks';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
+import { createBaseplateHarness } from '@nsym/testkit';
+import acpCliHarnessEngine, { createAcpCliHarness } from '../src/index.js';
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const MOCK_AGENT_PATH = resolve(HERE, '../../test/mock-acp-agent.mjs');
+
+describe('@nsym/engine-cli-harness-acp (cli-harness@1 contract suite)', () => {
+  for (const tc of buildCliHarnessContractCases(() => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-contract-'));
+    const baseDir = join(tmpRoot, 'base');
+    const sessionRootDir = join(tmpRoot, 'sessions');
+    mkdirSync(baseDir, { recursive: true });
+    writeFileSync(join(baseDir, 'hello.txt'), 'world\n', 'utf8');
+
+    const runner = createProcessRunnerEngine({
+      testOnly: true,
+      sessionRootDir,
+      allowedMountRoots: [tmpRoot],
+    });
+    let slowDelayMs = 0;
+    const engine = createAcpCliHarness({
+      runner,
+      adapters: {
+        default: {
+          command: process.execPath,
+          args: [MOCK_AGENT_PATH],
+          protocolVersion: 'auto',
+          permissionPolicy: 'allow-workspace',
+          adapterVersion: 'acp-2.0-preview',
+        },
+      },
+    });
+    const origRun = engine.run.bind(engine);
+    engine.run = (req) =>
+      origRun({
+        ...req,
+        ...(slowDelayMs > 0
+          ? { env: { ...(req.env ?? {}), MOCK_ACP_DELAY_MS: String(slowDelayMs) } }
+          : {}),
+      });
+
+    return {
+      engine,
+      adapter: 'default',
+      prepareSlowRun: (ms) => {
+        slowDelayMs = ms;
+      },
+      openSession: async (tenantId, sessionKey, claimEpoch) => {
+        const h = await runner.openSession!({ tenantId, sessionKey, claimEpoch, baseDir });
+        return { sessionId: h.sessionId };
+      },
+      cleanup: async () => {
+        await runner.close?.();
+        rmSync(tmpRoot, { recursive: true, force: true });
+      },
+    };
+  })) {
+    it(tc.name, tc.run);
+  }
+});
+
+describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-executor E2E)', () => {
+  it('supports ACP v2 rich updates (tool_call, plan, subagent_session, compaction, usage_observation) and seamless v1 fallback', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-proto-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'init.txt'), 'init\n', 'utf8');
+
+      const runner = createProcessRunnerEngine({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const engine = createAcpCliHarness({
+          runner,
+          adapters: {
+            v2Adapter: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              protocolVersion: 'auto',
+              permissionPolicy: 'allow-workspace',
+              staticEnv: { MOCK_ACP_MODE: 'v2', MOCK_ACP_WRITE_FILE: 'notes.txt' },
+            },
+            v1Fallback: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              protocolVersion: 'auto',
+              permissionPolicy: 'allow-workspace',
+              staticEnv: { MOCK_ACP_MODE: 'v1-only' },
+            },
+          },
+        });
+
+        const ses = await runner.openSession!({
+          tenantId: 't1',
+          sessionKey: 'acp-proto-v2',
+          claimEpoch: 1,
+          baseDir,
+        });
+        const instructions = 'Be deterministic.';
+        const events: CliHarnessEvent[] = [];
+        const resV2 = await engine.run({
+          tenantId: 't1',
+          adapter: 'v2Adapter',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'write notes',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          onEvent: (ev) => {
+            events.push(ev);
+          },
+        });
+        assert.equal(resV2.status, 'ok');
+        assert.ok(resV2.output?.includes('acp(v2)'));
+        assert.ok(events.some((e) => e.kind === 'tool_call' && e.toolName === 'workspace.write'));
+        assert.ok(events.some((e) => e.kind === 'usage_observation' && e.inputTokens === 150 && e.outputTokens === 45));
+        assert.ok(events.some((e) => e.kind === 'message' && e.role === 'system' && e.text.includes('subagent_session')));
+        assert.ok(events.some((e) => e.kind === 'message' && e.role === 'system' && e.text.includes('compaction')));
+
+        // v1 fallback
+        const resV1 = await engine.run({
+          tenantId: 't1',
+          adapter: 'v1Fallback',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'hello v1',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+        });
+        assert.equal(resV1.status, 'ok');
+        assert.ok(resV1.output?.includes('acp(v1-only)'));
+        assert.ok(resV1.output?.includes('with-v1-instructions'));
+
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('enforces session/request_permission policies (rejects path traversal and enforces read-only)', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-perm-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'data.txt'), 'ok\n', 'utf8');
+
+      const runner = createProcessRunnerEngine({
+        testOnly: true,
+        sessionRootDir: join(tmpRoot, 'sessions'),
+        allowedMountRoots: [tmpRoot],
+      });
+      try {
+        const engine = createAcpCliHarness({
+          runner,
+          adapters: {
+            ws: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              permissionPolicy: 'allow-workspace',
+            },
+            ro: {
+              command: process.execPath,
+              args: [MOCK_AGENT_PATH],
+              permissionPolicy: 'read-only',
+            },
+          },
+        });
+        const ses = await runner.openSession!({
+          tenantId: 't1',
+          sessionKey: 'acp-perm',
+          claimEpoch: 1,
+          baseDir,
+        });
+        const instructions = 'Test permissions';
+
+        // Path traversal rejected even under allow-workspace
+        const escRes = await engine.run({
+          tenantId: 't1',
+          adapter: 'ws',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'escape',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          env: { MOCK_ACP_PERM_PATH: '../../etc/passwd', MOCK_ACP_PERM_KIND: 'edit' },
+        });
+        assert.equal(escRes.status, 'ok');
+        assert.ok(escRes.output?.includes('perm=reject_once'), escRes.output ?? '');
+
+        // Safe relative path allowed under allow-workspace
+        const okRes = await engine.run({
+          tenantId: 't1',
+          adapter: 'ws',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'local',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          env: { MOCK_ACP_PERM_PATH: 'src/app.js', MOCK_ACP_PERM_KIND: 'edit' },
+        });
+        assert.equal(okRes.status, 'ok');
+        assert.ok(okRes.output?.includes('perm=allow_once'), okRes.output ?? '');
+
+        // Write rejected under read-only
+        const roDeny = await engine.run({
+          tenantId: 't1',
+          adapter: 'ro',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          prompt: 'ro-write',
+          instructions,
+          instructionsSha256: sha256Hex(instructions),
+          timeoutMs: 10_000,
+          env: { MOCK_ACP_PERM_PATH: 'src/app.js', MOCK_ACP_PERM_KIND: 'edit' },
+        });
+        assert.equal(roDeny.status, 'ok');
+        assert.ok(roDeny.output?.includes('perm=reject_once'), roDeny.output ?? '');
+
+        await runner.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+      } finally {
+        await runner.close?.();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('runs end-to-end inside kit-cli-executor and exports modified workspace files as a tree-delta archive', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-e2e-'));
+    try {
+      const baseDir = join(tmpRoot, 'base');
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'README.txt'), 'baseline\n', 'utf8');
+
+      const allowComplete: KitDefinition = {
+        manifest: {
+          id: 'allow-acp-complete',
+          version: '0.1.0',
+          needs: { minLevel: 'draft' },
+          provides: [],
+          requires: [],
+          optional: [],
+          owns: [],
+          collections: [],
+          runs: [],
+          authorityFor: [POINT_TASK_COMPLETE],
+          contributes: [{ point: POINT_TASK_COMPLETE, kind: 'guard', stage: 'allow', phase: 'authority' }],
+          events: { publishes: [], listens: [] },
+          configSchema: EMPTY_CONFIG_SCHEMA,
+        },
+        contracts: { points: TASKS_POINTS },
+        create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
+      };
+
+      const h = await createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', memoryStoreEngine],
+          ['bus', inprocBusEngine],
+          ['blobs', memoryBlobsEngine],
+          ['runner', processRunnerEngine],
+          ['cli-harness', acpCliHarnessEngine],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: {
+              testOnly: true,
+              sessionRootDir: join(tmpRoot, 'sessions'),
+              workspaces: { main: { baseDir } },
+            },
+          },
+          'cli-harness': {
+            config: {
+              adapters: {
+                default: {
+                  command: process.execPath,
+                  args: [MOCK_AGENT_PATH],
+                  protocolVersion: 'auto',
+                  permissionPolicy: 'allow-workspace',
+                  staticEnv: { MOCK_ACP_MODE: 'v2', MOCK_ACP_WRITE_FILE: 'acp-output.txt' },
+                },
+              },
+            },
+          },
+        },
+        kits: [tasksKit, artifactsKit, cliExecutorKit, allowComplete],
+        kitConfigs: {
+          'cli-executor': {
+            adapter: 'default',
+            defaultSession: { workspace: 'main' },
+          },
+        },
+      });
+
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+        const task = await tasks.createTask(ctx, { prompt: 'Generate acp-output.txt' });
+        const done = await tasks.runTask(ctx, task.id);
+        assert.equal(done.status, 'completed', done.haltReason ?? '');
+
+        const arts = await artifacts.listArtifacts(ctx, { taskId: task.id });
+        const deltaArt = arts.find((a) => a.contentType === 'application/vnd.nsym.tree-delta+json');
+        assert.ok(deltaArt, 'expected tree-delta archive exported by cli-executor');
+        const loaded = await artifacts.getArtifactContent(ctx, deltaArt.id);
+        const parsed = JSON.parse(loaded!.text!) as { entries: Array<{ path: string }> };
+        assert.ok(parsed.entries.some((e) => e.path === 'acp-output.txt'));
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+});

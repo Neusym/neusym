@@ -1,0 +1,230 @@
+import { writeFileSync } from 'node:fs';
+import { createInterface } from 'node:readline';
+
+const mode = process.env.MOCK_ACP_MODE ?? 'v2';
+const delayMs = Number.parseInt(process.env.MOCK_ACP_DELAY_MS ?? '0', 10) || 0;
+const writeTarget = process.env.MOCK_ACP_WRITE_FILE ?? '';
+const requestPermPath = process.env.MOCK_ACP_PERM_PATH ?? '';
+const requestPermKind = process.env.MOCK_ACP_PERM_KIND ?? 'edit';
+const failPrompt = process.env.MOCK_ACP_FAIL_PROMPT === '1';
+
+let cancelled = false;
+let nextReqId = 1000;
+const pendingClientRequests = new Map();
+
+function send(obj) {
+  process.stdout.write(`${JSON.stringify(obj)}\n`);
+}
+
+function sendClientRequest(method, params) {
+  const id = nextReqId++;
+  return new Promise((resolve) => {
+    pendingClientRequests.set(id, resolve);
+    send({ jsonrpc: '2.0', id, method, params });
+  });
+}
+
+const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+rl.on('line', async (line) => {
+  const trimmed = line.trim();
+  if (!trimmed) return;
+  let msg;
+  try {
+    msg = JSON.parse(trimmed);
+  } catch {
+    return;
+  }
+
+  // Response to our outgoing request (e.g. session/request_permission)
+  if (msg.id !== undefined && msg.method === undefined) {
+    const resolver = pendingClientRequests.get(msg.id);
+    if (resolver) {
+      pendingClientRequests.delete(msg.id);
+      resolver(msg.result);
+    }
+    return;
+  }
+
+  if (msg.method === 'initialize') {
+    const requestedVersion = msg.params?.protocolVersion ?? 1;
+    if (mode === 'v1-only' && requestedVersion > 1) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32602, message: 'Unsupported protocolVersion 2; only version 1 supported' },
+      });
+      return;
+    }
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        protocolVersion: mode === 'v1-only' ? 1 : 2,
+        instructionsInMeta: mode !== 'v1-only',
+        agentInfo: { name: 'mock-acp-agent', version: '1.0.0' },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/new') {
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        sessionId: 'acp_ses_mock_1',
+        instructionsAccepted: mode !== 'v1-only',
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/cancel') {
+    cancelled = true;
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId: msg.params?.sessionId ?? 'acp_ses_mock_1',
+        update: { sessionUpdate: 'compaction', reason: 'cancelled_by_client' },
+      },
+    });
+    return;
+  }
+
+  if (msg.method === 'session/prompt') {
+    if (failPrompt) {
+      send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32001, message: 'Simulated ACP prompt failure' },
+      });
+      return;
+    }
+
+    const sessionId = msg.params?.sessionId ?? 'acp_ses_mock_1';
+    const promptText = msg.params?.prompt?.[0]?.text ?? '';
+
+    if (delayMs > 0) {
+      const start = Date.now();
+      while (Date.now() - start < delayMs && !cancelled) {
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (cancelled) {
+        send({
+          jsonrpc: '2.0',
+          id: msg.id,
+          result: { stopReason: 'cancelled' },
+        });
+        return;
+      }
+    }
+
+    // Optional permission request probe
+    let permDecision = 'none';
+    if (requestPermPath) {
+      const permRes = await sendClientRequest('session/request_permission', {
+        sessionId,
+        toolCall: {
+          toolCallId: 'tc_perm_1',
+          title: 'file_op',
+          kind: requestPermKind,
+          locations: [{ path: requestPermPath }],
+        },
+        options: [
+          { optionId: 'allow_once', kind: 'allow_once', name: 'Allow' },
+          { optionId: 'reject_once', kind: 'reject_once', name: 'Reject' },
+        ],
+      });
+      permDecision = permRes?.outcome?.optionId ?? permRes?.outcome?.outcome ?? 'unknown';
+    }
+
+    // Emit ACP v2 rich updates
+    if (mode !== 'v1-only') {
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'plan', entries: [{ content: 'Inspect and update workspace', status: 'completed' }] },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'subagent_session', childSessionId: 'sub_1', status: 'completed' },
+        },
+      });
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: { sessionUpdate: 'compaction', savedTokens: 120 },
+        },
+      });
+    }
+
+    if (writeTarget) {
+      writeFileSync(writeTarget, `written-by-acp:${promptText.slice(0, 40)}\n`, 'utf8');
+      send({
+        jsonrpc: '2.0',
+        method: 'session/update',
+        params: {
+          sessionId,
+          update: {
+            sessionUpdate: 'tool_call_update',
+            toolCallId: 'tc_write_1',
+            title: 'workspace.write',
+            status: 'completed',
+            exitCode: 0,
+            durationMs: 4,
+            summary: `Updated ${writeTarget}`,
+          },
+        },
+      });
+    }
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: `acp(${mode}): perm=${permDecision}; prompt=${promptText.includes('[INSTRUCTIONS]') ? 'with-v1-instructions' : 'direct'}`,
+          },
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      method: 'session/update',
+      params: {
+        sessionId,
+        update: {
+          sessionUpdate: 'usage_update',
+          modelId: 'acp-mock-model',
+          inputTokens: 150,
+          outputTokens: 45,
+          costUsd: 0.0012,
+        },
+      },
+    });
+
+    send({
+      jsonrpc: '2.0',
+      id: msg.id,
+      result: {
+        stopReason: 'end_turn',
+        modelId: 'acp-mock-model',
+      },
+    });
+  }
+});
