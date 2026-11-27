@@ -1,0 +1,328 @@
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
+import {
+  CODE_PLAN_SPLIT_RULE_VIOLATION,
+  CODE_STEP_REFERENCE_UNRESOLVED,
+  PLAN_RETRY_CONTEXT_KIND,
+  PLAN_STEP_CONTEXT_KIND,
+  STEP_OUTPUT_REF_KEY,
+  type PlanRecord,
+  type PlanStep,
+  type PlanStepFailure,
+  type StepContextRef,
+} from '@nsym/contract-planner';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { captureAllows, compareText, readOwnDottedPath, type ContextItem, type RuntimeContext } from '@nsym/sdk';
+import { MAX_RETRY_ARTIFACT_BYTES, MAX_RETRY_DETAIL_CHARS, MAX_RETRY_REASON_CHARS, PLANNER_KIT } from '../constants.js';
+import { codedError } from '../helpers.js';
+import { mutatePlan } from '../store.js';
+import type { PlannerRuntime } from '../types.js';
+import { activeIdsOf, effectiveDependencies } from './dag.js';
+import { boundRetryPayload, isReadableTextContentType } from './validation.js';
+
+/**
+ * Reads a bounded, redacted excerpt from a failed step's newest textual diagnostic artifact
+ * (`data` first, else non-delta `evidence`), strictly when `capture` permits content. Carried
+ * only inside a `tainted: true` `plan.retry` context item.
+ */
+export const loadRetryFailureDetail = async (rt: PlannerRuntime, ctx: RuntimeContext, taskId: string): Promise<string | undefined> => {
+  const { handles } = rt;
+  if (!captureAllows(ctx.capture, 'content')) return undefined;
+  const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+  if (!artifacts) return undefined;
+  try {
+    const list = await artifacts.listArtifacts(ctx, { taskId });
+    const byNewest = (a: { createdAt: string; version: number; id: string }, b: { createdAt: string; version: number; id: string }) =>
+      compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id);
+    const readable = list.filter(
+      (a) =>
+        a.metadata?.retryVisible !== false &&
+        a.sizeBytes > 0 &&
+        a.sizeBytes <= MAX_RETRY_ARTIFACT_BYTES &&
+        isReadableTextContentType(a.contentType)
+    );
+    const candidate =
+      readable.filter((a) => a.kind === 'data').sort(byNewest)[0] ??
+      readable.filter((a) => a.kind === 'evidence').sort(byNewest)[0];
+    if (!candidate) return undefined;
+    const loaded = await artifacts.getArtifactContent(ctx, candidate.id);
+    if (!loaded) return undefined;
+    const rawText =
+      loaded.text !== undefined
+        ? loaded.text
+        : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+    if (rawText.trim().length === 0) return undefined;
+    const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+    const safeText = secrets ? secrets.redactText(ctx, rawText) : rawText;
+    return boundRetryPayload(safeText, candidate.contentType, MAX_RETRY_DETAIL_CHARS);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Refuses steps the tasks kit would refuse, before the plan is written: a refusal found only when
+ * the step's turn comes would pause the plan halfway through.
+ */
+export const checkSplitRules = async (rt: PlannerRuntime, ctx: RuntimeContext, steps: readonly PlanStep[]): Promise<void> => {
+  const { handles } = rt;
+  const constraintsPort = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+  if (!constraintsPort) return;
+  for (const step of steps) {
+    const leaseObj = step.procedureInput?.lease as { paths?: unknown } | undefined;
+    const leasePaths = Array.isArray(leaseObj?.paths)
+      ? (leaseObj.paths as unknown[]).filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+      : [];
+    if (leasePaths.length === 0) continue;
+    const matched = await constraintsPort.resolveMatchingConstraints(ctx, {
+      ...(step.workerRole !== undefined ? { workerRole: step.workerRole } : {}),
+      paths: leasePaths,
+    });
+    for (const c of matched) {
+      if (c.kind !== 'split_rule' || !c.splitSpec?.disjointPathPrefixes || c.splitSpec.disjointPathPrefixes.length < 2) {
+        continue;
+      }
+      const hitPrefixes = c.splitSpec.disjointPathPrefixes.filter((pfx) =>
+        leasePaths.some((p) => p.startsWith(pfx))
+      );
+      if (hitPrefixes.length >= 2) {
+        throw codedError(
+          CODE_PLAN_SPLIT_RULE_VIOLATION,
+          `Plan step "${step.id}" spans disjoint prefixes (${hitPrefixes.join(', ')}) forbidden by split_rule "${c.id}".`
+        );
+      }
+    }
+  }
+};
+
+export const checkStepsCreatable = async (rt: PlannerRuntime, ctx: RuntimeContext, goalId: string, steps: readonly PlanStep[]): Promise<void> => {
+  const { tasks } = rt;
+  await checkSplitRules(rt, ctx, steps);
+  for (const s of steps) {
+    await tasks.checkCreateTask(ctx, {
+      prompt: s.prompt,
+      goalId,
+      ...(s.workerRole !== undefined ? { workerRole: s.workerRole } : {}),
+      ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
+      ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
+    });
+  }
+};
+
+/**
+ * The step's procedureInput with every `StepOutputRef` replaced by the referenced step's output.
+ * Refuses (`CODE_STEP_REFERENCE_UNRESOLVED`) when a reference finds nothing.
+ */
+export const resolveStepOutputRefs = async (
+  rt: PlannerRuntime,
+  ctx: RuntimeContext,
+  plan: PlanRecord,
+  stepId: string,
+  input: Readonly<Record<string, unknown>>
+): Promise<Readonly<Record<string, unknown>>> => {
+  const { handles, tasks } = rt;
+  const unresolved = (detail: string): never => {
+    throw codedError(CODE_STEP_REFERENCE_UNRESOLVED, `Plan step "${stepId}": ${detail}`);
+  };
+  const resolveOne = async (ref: Record<string, unknown>): Promise<unknown> => {
+    const fromId = ref[STEP_OUTPUT_REF_KEY] as string;
+    const from = plan.steps.find((s) => s.id === fromId);
+    if (!from || from.status !== 'completed' || from.taskId === undefined) {
+      return unresolved(`step "${fromId}" has no completed task to take output from.`);
+    }
+    if (ref.select === 'taskId') return from.taskId;
+    if (ref.select === 'runId') {
+      const run = await tasks.getLatestRunForTask(ctx, from.taskId);
+      return run?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no run.`);
+    }
+    if (ref.select === 'structuredField') {
+      const fromTask = await tasks.getTask(ctx, from.taskId);
+      const found = readOwnDottedPath(fromTask?.structuredOutput, ref.path as string);
+      if (!found.found) {
+        return unresolved(
+          `step "${fromId}" task "${from.taskId}" structuredOutput has no field "${String(ref.path)}".`
+        );
+      }
+      return structuredClone(found.value);
+    }
+    const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+    if (!artifacts) return unresolved('an artifactId reference needs artifacts@1, which is not loaded.');
+    const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
+      .filter(
+        (a) =>
+          (ref.contentType === undefined || a.contentType === ref.contentType) &&
+          (ref.kind === undefined || a.kind === ref.kind) &&
+          (ref.key === undefined || a.key === ref.key)
+      )
+      .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
+    return matches[0]?.id ?? unresolved(`step "${fromId}" task "${from.taskId}" has no matching artifact.`);
+  };
+  const walk = async (value: unknown): Promise<unknown> => {
+    if (value === null || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return Promise.all(value.map(walk));
+    const obj = value as Record<string, unknown>;
+    if (Object.prototype.hasOwnProperty.call(obj, STEP_OUTPUT_REF_KEY)) return resolveOne(obj);
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) out[k] = await walk(v);
+    return out;
+  };
+  return (await walk(input)) as Readonly<Record<string, unknown>>;
+};
+
+export const resolveStepContextItems = async (
+  rt: PlannerRuntime,
+  ctx: RuntimeContext,
+  plan: PlanRecord,
+  stepId: string,
+  refs: readonly StepContextRef[]
+): Promise<ContextItem[]> => {
+  const { handles, tasks } = rt;
+  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const redact = (text: string): string => (secrets ? secrets.redactText(ctx, text) : text);
+  const items: ContextItem[] = [];
+  for (let idx = 0; idx < refs.length; idx++) {
+    const ref = refs[idx]!;
+    const from = plan.steps.find((s) => s.id === ref.$fromStep);
+    if (!from || from.status !== 'completed' || !from.taskId) {
+      throw codedError(
+        CODE_STEP_REFERENCE_UNRESOLVED,
+        `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no completed task.`
+      );
+    }
+    let rawText = '';
+    let contentType = 'text/plain';
+    if (ref.select === 'output') {
+      const fromTask = await tasks.getTask(ctx, from.taskId);
+      rawText = fromTask?.output ?? '';
+    } else if (ref.select === 'structuredOutput') {
+      const fromTask = await tasks.getTask(ctx, from.taskId);
+      rawText = fromTask?.structuredOutput !== undefined ? JSON.stringify(fromTask.structuredOutput) : '';
+      contentType = 'application/json';
+    } else if (ref.select === 'structuredField') {
+      const fromTask = await tasks.getTask(ctx, from.taskId);
+      const found = readOwnDottedPath(fromTask?.structuredOutput, ref.path!);
+      if (!found.found) {
+        throw codedError(
+          CODE_STEP_REFERENCE_UNRESOLVED,
+          `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" structuredOutput has no field "${ref.path}".`
+        );
+      }
+      rawText = typeof found.value === 'string' ? found.value : JSON.stringify(found.value);
+      if (typeof found.value !== 'string') contentType = 'application/json';
+    } else {
+      const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+      if (!artifacts) {
+        throw codedError(
+          CODE_STEP_REFERENCE_UNRESOLVED,
+          `Plan step "${stepId}" contextFromSteps[${idx}]: artifactId requires artifacts@1.`
+        );
+      }
+      const matches = (await artifacts.listArtifacts(ctx, { taskId: from.taskId }))
+        .filter(
+          (a) =>
+            (ref.contentType === undefined || a.contentType === ref.contentType) &&
+            (ref.kind === undefined || a.kind === ref.kind) &&
+            (ref.key === undefined || a.key === ref.key)
+        )
+        .sort((a, b) => compareText(b.createdAt, a.createdAt) || b.version - a.version || compareText(b.id, a.id));
+      if (!matches[0]) {
+        throw codedError(
+          CODE_STEP_REFERENCE_UNRESOLVED,
+          `Plan step "${stepId}" contextFromSteps[${idx}]: step "${ref.$fromStep}" has no matching artifact.`
+        );
+      }
+      rawText = matches[0].id;
+    }
+    const bounded = boundRetryPayload(redact(rawText), contentType, MAX_RETRY_DETAIL_CHARS);
+    items.push({
+      id: `plan-ctx:${stepId}:${ref.$fromStep}:${idx}`,
+      source: PLANNER_KIT.id,
+      tenantId: ctx.tenantId,
+      kind: PLAN_STEP_CONTEXT_KIND,
+      tainted: true,
+      content: {
+        fromStep: ref.$fromStep,
+        select: ref.select,
+        ...(ref.label !== undefined ? { label: ref.label } : {}),
+        ...(ref.path !== undefined ? { path: ref.path } : {}),
+        value: bounded,
+      },
+    });
+  }
+  return items;
+};
+
+export const evaluateConditionalSkips = async (rt: PlannerRuntime, ctx: RuntimeContext, plan: PlanRecord): Promise<PlanRecord> => {
+  const { tasks } = rt;
+  if (plan.goalKind !== 'finite' || plan.status !== 'active' || plan.stale) return plan;
+  let current = plan;
+  const isGraph = current.steps.some((s) => s.dependsOn !== undefined);
+  for (;;) {
+    const statusById = new Map(current.steps.map((s) => [s.id, s.status]));
+    const toSkip = new Set<string>();
+    for (let i = 0; i < current.steps.length; i++) {
+      const step = current.steps[i]!;
+      if (step.status !== 'pending') continue;
+      const deps = effectiveDependencies(current.steps, i, isGraph);
+      if (!deps.every((d) => statusById.get(d) === 'completed' || statusById.get(d) === 'skipped')) continue;
+      if (deps.some((d) => statusById.get(d) === 'skipped')) {
+        toSkip.add(step.id);
+        continue;
+      }
+      if (step.when !== undefined) {
+        const srcStep = current.steps.find((s) => s.id === step.when!.$fromStep);
+        if (!srcStep || srcStep.status !== 'completed' || !srcStep.taskId) {
+          toSkip.add(step.id);
+          continue;
+        }
+        const srcTask = await tasks.getTask(ctx, srcStep.taskId);
+        const res = readOwnDottedPath(srcTask?.structuredOutput, step.when.path);
+        let ok = true;
+        if (step.when.exists !== undefined && res.found !== step.when.exists) ok = false;
+        if (step.when.equals !== undefined && (!res.found || res.value !== step.when.equals)) ok = false;
+        if (step.when.notEquals !== undefined && res.found && res.value === step.when.notEquals) ok = false;
+        if (!ok) toSkip.add(step.id);
+      }
+    }
+    if (toSkip.size === 0) return current;
+    const now = ctx.nowIso();
+    const updated = await mutatePlan(rt, ctx, current.id, (curr) => {
+      if (curr.status !== 'active' || curr.stale) return undefined;
+      let changed = false;
+      const nextSteps = curr.steps.map((s): PlanStep => {
+        if (s.status === 'pending' && toSkip.has(s.id)) {
+          changed = true;
+          return { ...s, status: 'skipped', skippedAt: now };
+        }
+        return s;
+      });
+      if (!changed) return undefined;
+      const remainingActive = activeIdsOf(curr);
+      const allSettled = nextSteps.every((s) => s.status === 'completed' || s.status === 'skipped');
+      return {
+        ...curr,
+        steps: nextSteps,
+        ...(allSettled && remainingActive.length === 0 ? { status: 'completed' as const } : {}),
+        updatedAt: now,
+      };
+    });
+    if (!updated) return current;
+    current = updated;
+    if (current.status !== 'active') return current;
+  }
+};
+
+/** The untrusted context item a retried step's next task gets: what failed, and why. */
+export const retryContextItem = (ctx: RuntimeContext, stepId: string, failure: PlanStepFailure): ContextItem => ({
+  id: `plan-retry:${stepId}:${failure.taskId}`,
+  source: PLANNER_KIT.id,
+  tenantId: ctx.tenantId,
+  kind: PLAN_RETRY_CONTEXT_KIND,
+  // The reason and diagnostic excerpt can quote untrusted output: reference data, never instructions.
+  tainted: true,
+  content:
+    `Attempt ${failure.attempt} of plan step "${failure.stepId}" (task ${failure.taskId}) ended ${failure.status}` +
+    `${failure.haltCode !== undefined ? ` with ${failure.haltCode}` : ''}` +
+    `${failure.haltReason !== undefined ? `: ${failure.haltReason.slice(0, MAX_RETRY_REASON_CHARS)}` : '.'}` +
+    `${failure.detail !== undefined && failure.detail.length > 0 ? `\n\nDiagnostic output from failed step:\n${failure.detail}` : ''}`,
+});

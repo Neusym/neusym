@@ -1,0 +1,61 @@
+import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
+import type { PlanRecord } from '@nsym/contract-planner';
+import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+import {
+  EVENT_SIGNAL_RESOLVED,
+  EVENT_TASK_CHANGED,
+  type SignalResolvedPayload,
+  type TaskChangedPayload,
+} from '@nsym/contract-tasks';
+import type { KitInstance } from '@nsym/sdk';
+import { PLANS_COLLECTION } from './constants.js';
+import { handleTaskCompletedOrEnded } from './planning/advancement.js';
+import { activeIdsOf } from './planning/dag.js';
+import { spawnCheckOrStepTask } from './planning/dispatch.js';
+import { cancelPendingTimer, mutatePlan } from './store.js';
+import type { PlannerRuntime } from './types.js';
+
+export function createPlannerEvents(rt: PlannerRuntime): NonNullable<KitInstance['events']> {
+  const { handles, goals } = rt;
+  return {
+    [EVENT_GOAL_REVISED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<GoalRevisedPayload>;
+      if (typeof payload.goalId !== 'string' || typeof payload.revision !== 'number') return;
+      const targetRevision = payload.revision;
+      const docs = await handles.storeFor(ctx).query<PlanRecord>(PLANS_COLLECTION, {
+        index: 'by_goal',
+        values: [payload.goalId],
+      });
+      for (const d of docs) {
+        if (d.data.status !== 'active' && d.data.status !== 'paused') continue;
+        if (d.data.goalRevision >= targetRevision) continue;
+        await cancelPendingTimer(rt, ctx, d.data.nextTimerId);
+        await mutatePlan(rt, ctx, d.id, (curr) =>
+          curr.goalRevision < targetRevision
+            ? { ...curr, stale: true, nextTimerId: undefined, updatedAt: ctx.nowIso() }
+            : undefined
+        );
+      }
+    },
+
+    [EVENT_TASK_CHANGED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
+      if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
+      await handleTaskCompletedOrEnded(rt, ctx, payload as TaskChangedPayload);
+    },
+
+    [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
+      if (payload.kind !== TIMER_SIGNAL_KIND || typeof payload.ref !== 'string') return;
+      const docs = await handles.storeFor(ctx).query<PlanRecord>(PLANS_COLLECTION, {
+        index: 'by_status',
+        values: ['active'],
+      });
+      const matched = docs.find((d) => d.data.nextTimerId === payload.ref)?.data;
+      if (!matched || matched.stale || activeIdsOf(matched).length > 0) return;
+      const goal = await goals.getGoal(ctx, matched.goalId);
+      if (!goal || goal.status !== 'active') return;
+      await spawnCheckOrStepTask(rt, ctx, matched, goal);
+    },
+  };
+}
