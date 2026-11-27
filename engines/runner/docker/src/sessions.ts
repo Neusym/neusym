@@ -54,6 +54,7 @@ import {
   readSessionFileNoFollow,
   scanTree,
   snapshotTree,
+  type ExternalStructuredMerger,
 } from './session-tree.js';
 import { materializeFromSnapshotPool } from './snapshot-pool.js';
 
@@ -151,6 +152,7 @@ export interface SessionManagerConfig {
   readonly snapshotPoolDir?: string;
   readonly snapshotPoolMaxEntries?: number;
   readonly vcsExecFn?: SessionVcsExecFn;
+  readonly externalMerger?: ExternalStructuredMerger;
   readonly workspaces: Readonly<Record<string, RunnerWorkspaceSpec>>;
   readonly clock: Clock;
   readonly validateMounts?: (mounts: readonly RunnerMountSpec[], requireRootCheck: boolean) => void;
@@ -855,10 +857,11 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
 
       mkdirSync(paths.workDir, { recursive: true });
       const snapshotAndPersist = (): RunnerSessionHandle => {
+        let poolResult: ReturnType<typeof materializeFromSnapshotPool> | undefined;
         if (effectiveBaseDir !== undefined) {
           const strategy = config.snapshotStrategy ?? 'copy';
           if (strategy === 'cow' || strategy === 'auto') {
-            materializeFromSnapshotPool(effectiveBaseDir, paths.workDir, {
+            poolResult = materializeFromSnapshotPool(effectiveBaseDir, paths.workDir, {
               strategy,
               poolDir: config.snapshotPoolDir ?? join(rootDir, '.snapshot-pool'),
               maxEntries: Math.max(1, Math.min(config.snapshotPoolMaxEntries ?? 8, 64)),
@@ -883,12 +886,28 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
         if (hooks.prepareRelativeMounts) {
           hooks.prepareRelativeMounts(paths.workDir, validatedMounts);
         }
-        const baseEntries = scanTree(paths.workDir, {
-          ignoreDirs: new Set(exportIgnoreDirs),
-          relativeMountTargets,
-          maxFiles: config.maxSessionFiles,
-        });
-        const baseDigestSha256 = computeTreeDigest(baseEntries);
+        const exportIgnoreSet = new Set(exportIgnoreDirs);
+        let baseEntries: readonly RunnerTreeEntry[];
+        let baseDigestSha256: string;
+        if (poolResult !== undefined && relativeMountTargets.size === 0) {
+          const filtered = poolResult.entries.filter((e) => {
+            const segs = e.path.split('/');
+            for (let i = 0; i < segs.length - 1; i++) {
+              if (exportIgnoreSet.has(segs[i]!)) return false;
+            }
+            return true;
+          });
+          baseEntries = filtered;
+          baseDigestSha256 =
+            filtered.length === poolResult.entries.length ? poolResult.digestSha256 : computeTreeDigest(filtered);
+        } else {
+          baseEntries = scanTree(paths.workDir, {
+            ignoreDirs: exportIgnoreSet,
+            relativeMountTargets,
+            maxFiles: config.maxSessionFiles,
+          });
+          baseDigestSha256 = computeTreeDigest(baseEntries);
+        }
         if (
           request.expectedBaseDigestSha256 !== undefined &&
           baseDigestSha256 !== request.expectedBaseDigestSha256
@@ -926,6 +945,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
                   ...(request.archiveConflictStrategy !== undefined
                     ? { conflictStrategy: request.archiveConflictStrategy }
                     : {}),
+                  ...(config.externalMerger !== undefined ? { externalMerger: config.externalMerger } : {}),
                 }).resultDigestSha256
             );
           } catch (err) {

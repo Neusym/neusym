@@ -42,6 +42,7 @@ import {
 } from '@nsym/contract-runner';
 import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
+import type { ExternalStructuredMerger } from './session-tree.js';
 import {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
@@ -62,6 +63,7 @@ export {
   snapshotTree,
   type ApplySessionArchiveOptions,
   type ApplySessionArchivesOptions,
+  type ExternalStructuredMerger,
   type ScanTreeOptions,
   type SnapshotTreeOptions,
 } from './session-tree.js';
@@ -160,6 +162,7 @@ export interface DockerRunnerOptions {
   snapshotPoolDir?: string;
   snapshotPoolMaxEntries?: number;
   vcsExecFn?: SessionVcsExecFn;
+  externalMerger?: ExternalStructuredMerger;
   allowedRelaySocketDirs?: readonly string[];
   /** Optional host-side provider allocating a per-session Unix socket bound to run/claim identity. */
   relaySocketProvider?: RelaySocketProvider;
@@ -883,6 +886,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         ? { snapshotPoolMaxEntries: options.snapshotPoolMaxEntries }
         : {}),
       ...(options.vcsExecFn !== undefined ? { vcsExecFn: options.vcsExecFn } : {}),
+      ...(options.externalMerger !== undefined ? { externalMerger: options.externalMerger } : {}),
       workspaces: configuredWorkspaces,
       clock: sessionClock,
     },
@@ -1347,6 +1351,10 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
       typeof env.runtime?.onSessionClosed === 'function'
         ? (env.runtime.onSessionClosed as RelaySocketCleanupFn)
         : undefined;
+    const externalMerger =
+      typeof env.runtime?.externalMerger === 'function'
+        ? (env.runtime.externalMerger as ExternalStructuredMerger)
+        : undefined;
     return createDockerRunnerEngine({
       network: assertSafeDockerNetwork(typeof config.network === 'string' ? config.network : 'none'),
       ...(typeof config.runtime === 'string' ? { runtime: config.runtime } : {}),
@@ -1396,6 +1404,7 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
         : {}),
       ...(relaySocketProvider ? { relaySocketProvider } : {}),
       ...(onSessionClosed ? { onSessionClosed } : {}),
+      ...(externalMerger ? { externalMerger } : {}),
       clock: env.clock,
       ...(execFn ? { execFn } : {}),
     });

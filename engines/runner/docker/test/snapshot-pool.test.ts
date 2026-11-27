@@ -109,8 +109,8 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
           maxSessionArchiveBytes: 1 << 20,
           maxSessionFiles: 1000,
           defaultImage: 'node:22-alpine',
-          allowedMountRoots: [root],
           allowWritableMounts: false,
+          allowedMountRoots: [root],
           workspaces: {},
           clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
           vcsExecFn: () => ({ status: null, stdout: '', stderr: 'not found', errorCode: 'ENOENT' }),
@@ -160,8 +160,8 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
           maxSessionArchiveBytes: 1 << 20,
           maxSessionFiles: 1000,
           defaultImage: 'node:22-alpine',
-          allowedMountRoots: [root],
           allowWritableMounts: false,
+          allowedMountRoots: [root],
           workspaces: {},
           clock: { nowMs: () => Date.now(), nowIso: () => new Date().toISOString() },
           vcsExecFn: mockJj,
@@ -204,6 +204,66 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
       assert.equal(h2.claimEpoch, 2);
       assert.ok(calls.includes('jj op restore op_initial_123'), `expected jj op restore, got ${calls.join(', ')}`);
       assert.equal(readFileSync(join(sessionRoot, h2.sessionId, 'work', 'code.js'), 'utf8'), 'export const x = 1;\n');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('forwards externalMerger through createSessionManager so custom language mergers work under ast-merge-3way', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'nsym-ext-merger-'));
+    try {
+      const baseDir = join(root, 'base');
+      const sessionRoot = join(root, 'sessions');
+      mkdirSync(baseDir, { recursive: true });
+      writeFileSync(join(baseDir, 'calc.py'), 'def base_fn():\n    return 1\n', 'utf8');
+
+      let mergerCalled = 0;
+      const mgr = createSessionManager(
+        {
+          sessionRootDir: sessionRoot,
+          sessionTtlMs: 60_000,
+          maxSessionArchiveBytes: 1024 * 1024,
+          maxSessionFiles: 1000,
+          defaultImage: 'node:22-alpine',
+          allowWritableMounts: false,
+          allowedMountRoots: [root],
+          snapshotStrategy: 'auto',
+          externalMerger: ({ path, base, ours, theirs }) => {
+            if (!path.endsWith('.py')) return undefined;
+            mergerCalled++;
+            const oursAdded = ours.replace(base, '');
+            const theirsAdded = theirs.replace(base, '');
+            return { ok: true, merged: `${base}${oursAdded}${theirsAdded}`, strategyUsed: 'ecmascript-entity-3way' };
+          },
+          workspaces: {},
+          clock: { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' },
+        },
+        {
+          stopSession: async () => {},
+          execCommand: async () => okResult(),
+        }
+      );
+
+      const s1 = await mgr.openSession({ tenantId: 't1', sessionKey: 'py-a', claimEpoch: 1, baseDir });
+      writeFileSync(join(sessionRoot, s1.sessionId, 'work', 'calc.py'), 'def base_fn():\n    return 1\n\ndef fn_a():\n    return 2\n', 'utf8');
+      const archA = await mgr.exportSessionArchive({ tenantId: 't1', sessionId: s1.sessionId, claimEpoch: 1 });
+
+      const s2 = await mgr.openSession({ tenantId: 't1', sessionKey: 'py-b', claimEpoch: 1, baseDir });
+      writeFileSync(join(sessionRoot, s2.sessionId, 'work', 'calc.py'), 'def base_fn():\n    return 1\n\ndef fn_b():\n    return 3\n', 'utf8');
+      const archB = await mgr.exportSessionArchive({ tenantId: 't1', sessionId: s2.sessionId, claimEpoch: 1 });
+
+      const merged = await mgr.openSession({
+        tenantId: 't1',
+        sessionKey: 'py-merged',
+        claimEpoch: 1,
+        baseDir,
+        applyArchives: [archA, archB],
+        archiveConflictStrategy: 'ast-merge-3way',
+      });
+      assert.equal(mergerCalled, 1);
+      const mergedPy = readFileSync(join(sessionRoot, merged.sessionId, 'work', 'calc.py'), 'utf8');
+      assert.match(mergedPy, /def fn_a/);
+      assert.match(mergedPy, /def fn_b/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
