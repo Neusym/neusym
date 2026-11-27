@@ -483,6 +483,9 @@
     },
     {
       "path": "./kits/collaboration/a2a-bridge"
+    },
+    {
+      "path": "./contracts/event-router"
     }
   ]
 }

@@ -1,0 +1,25 @@
+{
+  "port": "event-router@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Hybrid symbolic and LLM-checked semantic event router with an operator-owned route catalog, taint-isolated LLM checks, and audited dispatch.",
+  "capabilities": [
+    "rule-routing",
+    "semantic-llm-check"
+  ],
+  "events": [
+    {
+      "type": "route.decided",
+      "description": "Emitted when an event is routed (by symbolic rule or validated LLM semantic check) to a downstream task. Payload: { decisionId, sourceEventId, sourceEventType, strategy, routeId, urgency, confidence?, reasonCode?, targetTaskId, routerTaskId? }."
+    },
+    {
+      "type": "route.ignored",
+      "description": "Emitted when a semantic check or fallback decides an event needs no downstream action. Payload: { decisionId, sourceEventId, sourceEventType, strategy, confidence?, reasonCode?, routerTaskId? }."
+    },
+    {
+      "type": "route.escalated",
+      "description": "Emitted when a semantic check, low-confidence gate, or check failure escalates an event for human attention. Payload: { decisionId, sourceEventId, sourceEventType, strategy, routeId?, urgency, confidence?, reasonCode?, routerTaskId? }."
+    }
+  ]
+}
