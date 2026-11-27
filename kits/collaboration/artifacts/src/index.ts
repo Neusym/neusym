@@ -1,6 +1,9 @@
 import {
   ARTIFACTS_CONTRACT,
+  ARTIFACTS_EVENTS,
   ARTIFACTS_PORT,
+  EVENT_ARTIFACT_CREATED,
+  type ArtifactCreatedPayload,
   type ArtifactKind,
   type ArtifactRecord,
   type ArtifactWithContent,
@@ -63,6 +66,7 @@ export const artifactsKit: KitDefinition = {
   manifest: ARTIFACTS_KIT,
   contracts: {
     ports: [ARTIFACTS_CONTRACT, BLOBS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+    events: ARTIFACTS_EVENTS,
   },
   create(handles) {
     const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
@@ -158,6 +162,19 @@ export const artifactsKit: KitDefinition = {
             updatedAt: now,
           };
 
+          const createdPayload: ArtifactCreatedPayload = {
+            artifactId: record.id,
+            key: record.key,
+            version: record.version,
+            kind: record.kind,
+            sha256: record.sha256,
+            sizeBytes: record.sizeBytes,
+            ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+            ...(record.runId !== undefined ? { runId: record.runId } : {}),
+            ...(record.goalId !== undefined ? { goalId: record.goalId } : {}),
+            ...(record.trusted === true ? { trusted: true as const } : {}),
+          };
+
           try {
             await store.commit({
               writes: [
@@ -174,6 +191,14 @@ export const artifactsKit: KitDefinition = {
                   id: hId,
                   data: nextHead as unknown as Record<string, unknown>,
                   expectedVersion: existingHead?.version ?? 0,
+                },
+              ],
+              events: [
+                {
+                  type: EVENT_ARTIFACT_CREATED,
+                  source: ARTIFACTS_KIT.id,
+                  traceId: ctx.traceId,
+                  payload: createdPayload,
                 },
               ],
             });
