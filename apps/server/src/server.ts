@@ -640,6 +640,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'RESTORE_MODE_BLOCKED':
     case 'REVIEW_ALREADY_SETTLED':
     case 'SAGA_ALREADY_COMPLETED':
+    case 'SAGA_BUDGET_BLOCKED':
     case 'SAGA_NOT_ACTIVE':
     case 'SAGA_STEP_LIMIT':
     case 'ROLLBACK_TARGET_INELIGIBLE':
