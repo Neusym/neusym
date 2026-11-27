@@ -960,6 +960,45 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       const badLimit = await reqJson(url, 'GET', '/blackboard/leases?limit=0', opToken);
       assert.equal(badLimit.status, 400);
       assert.equal(badLimit.body.error, 'INVALID_URL');
+
+      // 5. Blackboard frozen contracts & shared discovery notes routes (operator/approver GET, client 403)
+      await blackboard.publishContract(leaseCtxA, {
+        resourceScope: 'repo:alpha',
+        contractKey: 'billing-api',
+        boundPaths: ['src/billing'],
+        summary: 'Billing contract v1',
+        schemaOrSignature: { charge: '(amount) => { ok }' },
+        freeze: true,
+      });
+      await blackboard.putNote(leaseCtxA, {
+        resourceScope: 'repo:alpha',
+        key: 'sym-map',
+        kind: 'symbol_map',
+        data: { exports: ['charge'] },
+      });
+
+      assert.equal((await reqJson(url, 'GET', '/blackboard/contracts', clientToken)).status, 403);
+      assert.equal((await reqJson(url, 'GET', '/blackboard/notes', clientToken)).status, 403);
+
+      const listedContracts = await reqJson(
+        url,
+        'GET',
+        '/blackboard/contracts?resourceScope=repo:alpha&frozenOnly=true',
+        apprToken
+      );
+      assert.equal(listedContracts.status, 200);
+      assert.equal((listedContracts.body.contracts as { contractKey: string }[]).length, 1);
+      assert.equal((listedContracts.body.contracts as { contractKey: string }[])[0]?.contractKey, 'billing-api');
+
+      const listedNotes = await reqJson(
+        url,
+        'GET',
+        '/blackboard/notes?resourceScope=repo:alpha&kind=symbol_map',
+        apprToken
+      );
+      assert.equal(listedNotes.status, 200);
+      assert.equal((listedNotes.body.notes as { key: string }[]).length, 1);
+      assert.equal((listedNotes.body.notes as { key: string }[])[0]?.key, 'sym-map');
     } finally {
       await handle.close();
       await booted.close();

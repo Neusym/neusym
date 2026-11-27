@@ -2888,6 +2888,40 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         sendJson(res, 200, { leases });
         return;
       }
+      case 'blackboard.contracts.list': {
+        const blackboard = kernel.getPort<BlackboardPort>(BLACKBOARD_PORT);
+        if (!blackboard) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BLACKBOARD_PORT}" is not loaded.`);
+        const resourceScope = parsedUrl.searchParams.get('resourceScope')?.trim() || undefined;
+        const contractKey = parsedUrl.searchParams.get('contractKey')?.trim() || undefined;
+        const frozenOnly = parsedUrl.searchParams.get('frozenOnly') === 'true' ? true : undefined;
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 1000);
+        const contracts = await blackboard.listContracts(makeContext(principal, req), {
+          ...(resourceScope !== undefined ? { resourceScope } : {}),
+          ...(contractKey !== undefined ? { contractKey } : {}),
+          ...(frozenOnly !== undefined ? { frozenOnly } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        sendJson(res, 200, { contracts });
+        return;
+      }
+      case 'blackboard.notes.list': {
+        const blackboard = kernel.getPort<BlackboardPort>(BLACKBOARD_PORT);
+        if (!blackboard) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${BLACKBOARD_PORT}" is not loaded.`);
+        const resourceScope = parsedUrl.searchParams.get('resourceScope')?.trim() || undefined;
+        const kindRaw = parsedUrl.searchParams.get('kind')?.trim();
+        const kind =
+          kindRaw === 'symbol_map' || kindRaw === 'constraint' || kindRaw === 'interface_spec' || kindRaw === 'discovery'
+            ? kindRaw
+            : undefined;
+        const limit = parseBoundedIntParam(parsedUrl.searchParams.get('limit'), 'limit', 1, 1000);
+        const notes = await blackboard.listNotes(makeContext(principal, req), {
+          ...(resourceScope !== undefined ? { resourceScope } : {}),
+          ...(kind !== undefined ? { kind } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        sendJson(res, 200, { notes });
+        return;
+      }
 
       // memory@1
       case 'memory.claims.list': {

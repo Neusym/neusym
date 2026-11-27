@@ -66,6 +66,8 @@ export interface ServerRoutePolicy {
     | 'diagnostics.defects.list'
     | 'diagnostics.defects.tag'
     | 'blackboard.leases.list'
+    | 'blackboard.contracts.list'
+    | 'blackboard.notes.list'
     | 'memory.claims.list'
     | 'memory.claims.get'
     | 'memory.claims.verify'
@@ -651,13 +653,31 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'diagnostics@1',
   },
-  // blackboard@1 (operator-only: inspect active worker path leases)
+  // blackboard@1 (operator/approver: inspect active worker path leases, frozen contracts & discovery notes)
   {
     id: 'blackboard.leases.list',
     method: 'GET',
     segments: ['blackboard', 'leases'],
     auth: 'bearer',
     roles: ['operator'],
+    access: 'read',
+    port: 'blackboard@1',
+  },
+  {
+    id: 'blackboard.contracts.list',
+    method: 'GET',
+    segments: ['blackboard', 'contracts'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'blackboard@1',
+  },
+  {
+    id: 'blackboard.notes.list',
+    method: 'GET',
+    segments: ['blackboard', 'notes'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
     access: 'read',
     port: 'blackboard@1',
   },
@@ -1385,6 +1405,7 @@ export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = 
     'code',
   ]),
   'blackboard.changed': Object.freeze(['resourceScope', 'holderRunId', 'action']),
+  'blackboard.contract_changed': Object.freeze(['resourceScope', 'contractKey', 'version', 'sha256', 'action']),
 });
 
 export interface MatchedRoute {
