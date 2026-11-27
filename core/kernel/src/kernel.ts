@@ -2,15 +2,18 @@ import {
   CAPTURE_LEVELS,
   captureAllows,
   captureOf,
+  EVENT_BUS_DEAD_LETTERED,
   isCaptureLevel,
   isSpanDetail,
   isValidSessionId,
+  KERNEL_EVENT_SOURCE,
   narrowestCapture,
   SESSION_ID_PATTERN,
   SPAN_DETAILS,
   StoreError,
 } from '@nsym/sdk';
 import type {
+  BusDeadLetteredPayload,
   CaptureLevel,
   ObserveSettings,
   DeploymentInfo,
@@ -650,6 +653,7 @@ export class Kernel {
       let threw = false;
       try {
         report = await this.bus.drain(tenantId);
+        await this.publishDeadLetterEvents(report);
         if (report.failed > 0 || report.roundLimitReached) issue = { tenantId, report };
       } catch (error) {
         threw = true;
@@ -994,6 +998,7 @@ export class Kernel {
       this.stopBusWatch = await this.bus.watch({
         onReport: (tenantId, report) => {
           if (this.stopping) return;
+          void this.publishDeadLetterEvents(report);
           const retryInMs = leftWorkBehind(report, false) ? this.scheduleRetry(tenantId) : this.clearRetry(tenantId);
           if (report.failed > 0 || report.roundLimitReached) {
             this.reportDeliveryIssue(retryInMs !== undefined ? { tenantId, report, retryInMs } : { tenantId, report });
@@ -1353,13 +1358,48 @@ export class Kernel {
     return this.executor.runContextFilters(point, ctx, input, items);
   }
 
-  /** Delivers every pending event (of one tenant, or of all) until quiet, and reports what happened. */
-  drainEvents(tenantId?: string): Promise<BusDeliveryReport> {
-    return this.bus.drain(tenantId);
+  private async publishDeadLetterEvents(report: BusDeliveryReport): Promise<void> {
+    if (!report.failures || report.failures.length === 0) return;
+    const byTenant = new Map<string, BusDeliveryFailure[]>();
+    for (const f of report.failures) {
+      if (!f.deadLettered || f.eventType === EVENT_BUS_DEAD_LETTERED) continue;
+      const list = byTenant.get(f.tenantId) ?? [];
+      list.push(f);
+      byTenant.set(f.tenantId, list);
+    }
+    for (const [tenantId, failures] of byTenant) {
+      try {
+        await this.store.commit({
+          tenantId,
+          events: failures.map((f) => ({
+            type: EVENT_BUS_DEAD_LETTERED,
+            source: KERNEL_EVENT_SOURCE,
+            traceId: this.options.ids.next('tr'),
+            payload: {
+              consumerId: f.consumerId,
+              eventSeq: f.eventSeq,
+              eventType: f.eventType,
+              attempts: f.attempts,
+            } satisfies BusDeadLetteredPayload,
+          })),
+        });
+      } catch {
+        // Best-effort: never turn dead-letter reporting into an unhandled failure.
+      }
+    }
   }
 
-  replayEvents(tenantId: string, consumerId?: string): Promise<BusDeliveryReport> {
-    return this.bus.replayPending(tenantId, consumerId);
+  /** Delivers every pending event (of one tenant, or of all) until quiet, and reports what happened. */
+  async drainEvents(tenantId?: string): Promise<BusDeliveryReport> {
+    const report = await this.bus.drain(tenantId);
+    await this.publishDeadLetterEvents(report);
+    return report;
+  }
+
+  async replayEvents(tenantId: string, consumerId?: string): Promise<BusDeliveryReport> {
+    const report = await this.bus.replayPending(tenantId, consumerId);
+    await this.publishDeadLetterEvents(report);
+    return report;
   }
 
   /**
