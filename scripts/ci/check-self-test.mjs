@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
+import { checkKitLayout } from './kit-layout.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const rules = JSON.parse(readFileSync(join(ROOT, 'scripts/boundaries/rules.json'), 'utf8'));
@@ -406,8 +407,62 @@ for (const fx of fixtures) {
     for (const u of unmatched) console.error(`    unexpected: ${u}`);
   }
 }
+
+// Kit source layout guard (scripts/ci/kit-layout.mjs): each fixture is the src/ files of one kit.
+const layoutLimits = {
+  maxIndexLines: 3,
+  maxFileLines: 4,
+  allowFileLines: { 'kits/x/k/src/big.ts': 6 },
+  allowIndexImports: ['kits/x/k/src/legacy.ts'],
+};
+const linesOf = (n) => Array.from({ length: n }, (_, i) => `export const v${i} = ${i};`).join('\n') + '\n';
+const layoutFixtures = [
+  {
+    name: 'kit layout: a small kit is clean',
+    files: { 'index.ts': linesOf(3), 'helpers.ts': linesOf(4), 'types.ts': "export interface A { a: string }\nexport type B = A;\nexport type { C } from './c.js';\n" },
+    expect: [],
+  },
+  { name: 'kit layout: index.ts past its ceiling', files: { 'index.ts': linesOf(4) }, expect: ['src/index.ts: 4 lines, over 3'] },
+  {
+    name: 'kit layout: other files past the ceiling, unless allowed',
+    files: { 'port.ts': linesOf(5), 'big.ts': linesOf(6), 'tools/x.ts': linesOf(5) },
+    expect: ['src/port.ts: 5 lines, over 4', 'src/tools/x.ts: 5 lines, over 4'],
+  },
+  { name: 'kit layout: an allowance is a cap too', files: { 'big.ts': linesOf(7) }, expect: ['src/big.ts: 7 lines, over 6'] },
+  {
+    name: "kit layout: importing the kit's own index.ts (from src/ or a subfolder; comments and strings do not count)",
+    files: {
+      'port.ts': "import { A } from './index.js';\n",
+      'tools/x.ts': "import type { A } from '../index.js';\n",
+      'legacy.ts': "import type { A } from './index.js';\n",
+      'ok.ts': "// from './index.js'\nconst s = \"from './index.js'\";\nimport { b } from './tools/index-like.js';\nexport { s, b };\n",
+    },
+    expect: ['src/port.ts:1: imports the kit', 'src/tools/x.ts:1: imports the kit'],
+  },
+  { name: 'kit layout: types.ts exports a value', files: { 'types.ts': 'export type A = string;\nexport const B = 1;\n' }, expect: ['src/types.ts:2: types.ts exports a value'] },
+  { name: 'kit layout: types.ts re-exports a value', files: { 'types.ts': "export type { A } from './a.js';\nexport { B } from './b.js';\n" }, expect: ['src/types.ts:2: types.ts exports a value'] },
+];
+for (const fx of layoutFixtures) {
+  const files = Object.entries(fx.files).map(([name, code]) => ({ rel: `kits/x/k/src/${name}`, name, code }));
+  const got = checkKitLayout(files, layoutLimits);
+  const unmatched = [...got];
+  const missing = [];
+  for (const want of fx.expect) {
+    const at = unmatched.findIndex((msg) => msg.startsWith(`kits/x/k/${want}`));
+    if (at < 0) missing.push(want);
+    else unmatched.splice(at, 1);
+  }
+  if (missing.length || unmatched.length) {
+    failed++;
+    console.error(`FAIL check-self-test: ${fx.name}`);
+    for (const m of missing) console.error(`    missing:    ${m}`);
+    for (const u of unmatched) console.error(`    unexpected: ${u}`);
+  }
+}
+
+const total = fixtures.length + layoutFixtures.length;
 if (failed) {
-  console.error(`FAIL check-self-test (${failed} of ${fixtures.length} fixture(s))`);
+  console.error(`FAIL check-self-test (${failed} of ${total} fixture(s))`);
   process.exit(1);
 }
-console.log(`PASS check-self-test (${fixtures.length} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; legitimate code clean).`);
+console.log(`PASS check-self-test (${total} fixtures: import, module-loading, dynamic-code, network, determinism and raw-literal evasions caught; kit layout ceilings, index imports and value-free types.ts enforced; legitimate code clean).`);

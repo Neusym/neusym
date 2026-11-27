@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkSourceFile, parseForbiddenGlobals } from './source-scan.mjs';
+import { checkKitLayout } from './kit-layout.mjs';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const errors = [];
@@ -878,6 +879,20 @@ for (const [, { rel, pkg }] of allPackages) {
     });
     for (const msg of messages) fail(msg);
   }
+}
+
+// -------------------------------------------------------------------------
+// GATE 4b: Kit source layout (kits/README.md "Source Layout Inside a Kit")
+// -------------------------------------------------------------------------
+for (const info of kitMap.values()) {
+  if (!info.built) continue;
+  const kitSrc = join(ROOT, info.kitRel, 'src');
+  const files = walkCodeFiles(kitSrc).map((full) => ({
+    rel: relative(ROOT, full).split(sep).join('/'),
+    name: relative(kitSrc, full).split(sep).join('/'),
+    code: readFileSync(full, 'utf8'),
+  }));
+  for (const msg of checkKitLayout(files, boundaryRules.kitLayout)) fail(msg);
 }
 
 // -------------------------------------------------------------------------
