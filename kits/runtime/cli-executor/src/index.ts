@@ -5,7 +5,10 @@ import {
   CODE_INVALID_LEASE_PATH,
   CODE_RESOURCE_LOCK_CONFLICT,
   normalizeLeasePath,
+  normalizeLeaseTarget,
+  parseLeaseTarget,
   type BlackboardPort,
+  type LeaseMode,
   type PathLease,
 } from '@nsym/contract-blackboard';
 import {
@@ -66,6 +69,7 @@ import {
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   RUNNER_CONTRACT,
   RUNNER_PORT,
+  diffExportedSymbols,
   validateSessionArchive,
   type ArchiveConflictStrategy,
   type RunnerArchiveEntry,
@@ -356,7 +360,23 @@ function parseSessionSource(raw: unknown): { readonly spec?: SessionSourceSpec; 
 interface LeaseSpec {
   readonly resourceScope: string;
   readonly paths: readonly string[];
+  readonly mode?: 'exclusive' | 'symbol-write';
   readonly ttlMs?: number;
+}
+
+function decodeBase64Utf8(b64: string): string | undefined {
+  try {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      const code = bin.charCodeAt(i);
+      if (code === 0) return undefined;
+      bytes[i] = code;
+    }
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
 }
 
 function parseLeaseSpec(raw: unknown): { readonly spec?: LeaseSpec; readonly error?: string } {
@@ -371,10 +391,20 @@ function parseLeaseSpec(raw: unknown): { readonly spec?: LeaseSpec; readonly err
   if (!Array.isArray(obj.paths) || obj.paths.length === 0 || obj.paths.some((p) => typeof p !== 'string')) {
     return { error: 'procedureInput.lease.paths must be a non-empty array of strings.' };
   }
+  let mode: 'exclusive' | 'symbol-write' | undefined;
+  if (obj.mode !== undefined) {
+    if (obj.mode !== 'exclusive' && obj.mode !== 'symbol-write') {
+      return { error: 'procedureInput.lease.mode must be "exclusive" or "symbol-write" when provided.' };
+    }
+    mode = obj.mode;
+  }
+  const effectiveMode: LeaseMode = mode ?? 'exclusive';
   const normalizedPaths: string[] = [];
   try {
     for (const p of obj.paths as readonly string[]) {
-      normalizedPaths.push(normalizeLeasePath(p));
+      normalizedPaths.push(
+        effectiveMode === 'symbol-write' ? normalizeLeaseTarget(p, 'symbol-write') : normalizeLeasePath(p)
+      );
     }
   } catch (err) {
     if (errorCodeOf(err) === CODE_INVALID_LEASE_PATH || err instanceof Error) {
@@ -393,6 +423,7 @@ function parseLeaseSpec(raw: unknown): { readonly spec?: LeaseSpec; readonly err
     spec: {
       resourceScope: obj.resourceScope.trim(),
       paths: normalizedPaths,
+      ...(mode !== undefined ? { mode } : {}),
       ...(ttlMs !== undefined ? { ttlMs } : {}),
     },
   };
@@ -1032,6 +1063,7 @@ export const cliExecutorKit: KitDefinition = {
           acq = await blackboard.acquireLease(ctx, {
             resourceScope: leaseSpec.resourceScope,
             paths: leaseSpec.paths,
+            ...(leaseSpec.mode !== undefined ? { mode: leaseSpec.mode } : {}),
             ttlMs: effectiveLeaseTtlMs,
             holderRunId: run.id,
           });
@@ -1195,6 +1227,23 @@ export const cliExecutorKit: KitDefinition = {
           preAppliedMayBeAbsent.clear();
           for (const entry of preRunArchive.entries) {
             preAppliedEntries.set(entry.path, entry);
+          }
+        }
+
+        let preRunSymbolLeaseFiles: Readonly<Record<string, string>> = {};
+        if (
+          heldLease !== undefined &&
+          heldLease.mode === 'symbol-write' &&
+          enforceLeasePaths &&
+          runner.readSessionFiles
+        ) {
+          const leasedFilePaths = [...new Set(heldLease.paths.map((t) => parseLeaseTarget(t).path).filter(Boolean))];
+          if (leasedFilePaths.length > 0) {
+            preRunSymbolLeaseFiles = await runner.readSessionFiles(ctx, {
+              sessionId: session.sessionId,
+              claimEpoch,
+              paths: leasedFilePaths,
+            });
           }
         }
 
@@ -1464,9 +1513,44 @@ export const cliExecutorKit: KitDefinition = {
                 mutatedPaths.add(prePath);
               }
             }
-            leaseViolations = [...mutatedPaths]
-              .sort(compareText)
-              .filter((entryPath) => !isPathCoveredByLeases(entryPath, heldLease!.paths));
+            if (heldLease.mode === 'symbol-write') {
+              const allowedSymbolsByFile = new Map<string, Set<string>>();
+              for (const rawTarget of heldLease.paths) {
+                const parsed = parseLeaseTarget(rawTarget);
+                if (!parsed.symbol) continue;
+                let set = allowedSymbolsByFile.get(parsed.path);
+                if (!set) {
+                  set = new Set<string>();
+                  allowedSymbolsByFile.set(parsed.path, set);
+                }
+                set.add(parsed.symbol);
+              }
+              const violations: string[] = [];
+              for (const entryPath of [...mutatedPaths].sort(compareText)) {
+                const allowedSymbols = allowedSymbolsByFile.get(entryPath);
+                if (!allowedSymbols) {
+                  violations.push(entryPath);
+                  continue;
+                }
+                const afterEntry = exportedByPath.get(entryPath);
+                const beforeText = preRunSymbolLeaseFiles[entryPath] ?? '';
+                const afterText =
+                  afterEntry && afterEntry.kind === 'file' && afterEntry.contentBase64 !== undefined
+                    ? (decodeBase64Utf8(afterEntry.contentBase64) ?? '')
+                    : '';
+                const diffs = diffExportedSymbols(entryPath, beforeText, afterText);
+                for (const diff of diffs) {
+                  if (!allowedSymbols.has(diff.name)) {
+                    violations.push(`${entryPath}#${diff.name}`);
+                  }
+                }
+              }
+              leaseViolations = violations;
+            } else {
+              leaseViolations = [...mutatedPaths]
+                .sort(compareText)
+                .filter((entryPath) => !isPathCoveredByLeases(entryPath, heldLease!.paths));
+            }
           }
           await artifacts.saveArtifact(ctx, {
             key: `session/${run.id}`,

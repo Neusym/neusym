@@ -1683,4 +1683,97 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       ws.cleanup();
     }
   });
+
+  it('enforces symbol-write blackboard leases and fails with CLI_LEASE_SCOPE_VIOLATION when an unleased symbol is modified', async () => {
+    const ws = createTempWorkspace();
+    fs.writeFileSync(
+      path.join(ws.baseDir, 'service.js'),
+      [
+        'export function alpha(x) {',
+        '  return x + 1;',
+        '}',
+        '',
+        'export function beta(x) {',
+        '  return x + 2;',
+        '}',
+        '',
+      ].join('\n'),
+      'utf8'
+    );
+
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          runs: [
+            // Run 1: edits ONLY leased symbol `alpha` -> succeeds
+            {
+              commands: [
+                {
+                  command: process.execPath,
+                  args: [
+                    '-e',
+                    'const fs=require("fs");const s=fs.readFileSync("service.js","utf8");fs.writeFileSync("service.js",s.replace("return x + 1;","return x + 10;"),"utf8");',
+                  ],
+                },
+              ],
+              result: { status: 'ok', output: 'updated alpha', exitCode: 0 },
+            },
+            // Run 2: edits UNLEASED symbol `beta` while holding lease on `service.js#alpha` -> fails!
+            {
+              commands: [
+                {
+                  command: process.execPath,
+                  args: [
+                    '-e',
+                    'const fs=require("fs");const s=fs.readFileSync("service.js","utf8");fs.writeFileSync("service.js",s.replace("return x + 2;","return x + 20;"),"utf8");',
+                  ],
+                },
+              ],
+              result: { status: 'ok', output: 'updated beta', exitCode: 0 },
+            },
+          ],
+        },
+      },
+      kits: [tasksKit, artifactsKit, blackboardKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: {
+        'cli-executor': {
+          defaultSession: { workspace: 'repo' },
+          requireBlackboardLease: true,
+          enforceLeasePaths: true,
+        },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'user-1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+
+      const okTask = await tasks.createTask(ctx, {
+        prompt: 'Update alpha',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', mode: 'symbol-write', paths: ['service.js#alpha'] },
+        },
+      });
+      const okDone = await tasks.runTask(ctx, okTask.id);
+      assert.equal(okDone.status, 'completed', okDone.haltReason ?? '');
+
+      const badTask = await tasks.createTask(ctx, {
+        prompt: 'Touch beta outside symbol lease',
+        procedureInput: {
+          lease: { resourceScope: 'ws:repo', mode: 'symbol-write', paths: ['service.js#alpha'] },
+        },
+      });
+      const badDone = await tasks.runTask(ctx, badTask.id);
+      assert.equal(badDone.status, 'failed');
+      assert.equal(badDone.haltCode, CODE_CLI_LEASE_SCOPE_VIOLATION);
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
 });
