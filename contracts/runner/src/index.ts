@@ -460,6 +460,7 @@ export function applyArchiveToTree(
 export type ArchiveConflictStrategy = 'fail' | 'text-merge-3way' | 'ast-merge-3way';
 
 export {
+  checkSymbolWriteScope,
   diffExportedSymbols,
   extractExportedSymbols,
   mergeStructured3Way,

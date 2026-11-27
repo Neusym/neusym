@@ -1492,3 +1492,126 @@ export function diffExportedSymbols(
 
   return diffs;
 }
+
+function isPureAdditiveImportChange(beforeImports: readonly TopLevelUnit[], afterImports: readonly TopLevelUnit[]): boolean {
+  const afterByKey = new Map<string, TopLevelUnit>();
+  for (const imp of afterImports) {
+    afterByKey.set(imp.key, imp);
+  }
+  for (const prev of beforeImports) {
+    const next = afterByKey.get(prev.key);
+    if (!next) return false; // deleted an existing import
+    if (prev.normalizedText === next.normalizedText) continue;
+    const p = prev.importInfo;
+    const n = next.importInfo;
+    if (!p || !n) return false;
+    if (p.isTypeOnly !== n.isTypeOnly || p.sideEffectOnly !== n.sideEffectOnly) return false;
+    if (p.defaultImport !== undefined && p.defaultImport !== n.defaultImport) return false;
+    if (p.namespaceImport !== undefined && p.namespaceImport !== n.namespaceImport) return false;
+    const nextNamed = new Set(n.namedImports);
+    for (const spec of p.namedImports) {
+      if (!nextNamed.has(spec)) return false; // removed an existing named specifier
+    }
+  }
+  return true;
+}
+
+/**
+ * Verifies that every mutation between `beforeText` and `afterText` in `relPath` falls strictly
+ * within the leased `allowedSymbols` set (fail-closed on deletions, unsupported file extensions,
+ * non-exported helper/top-level edits, and destructive import rewrites).
+ */
+export function checkSymbolWriteScope(
+  relPath: string,
+  beforeText: string,
+  afterText: string,
+  allowedSymbols: ReadonlySet<string>,
+  options: { readonly deleted?: boolean } = {}
+): readonly string[] {
+  if (options.deleted) {
+    return [`${relPath}#<deleted>`];
+  }
+  if (beforeText === afterText) {
+    return [];
+  }
+  const ext = getExtension(relPath);
+  if (ext === '.json') {
+    let beforeObj: unknown;
+    let afterObj: unknown;
+    try {
+      beforeObj = beforeText.trim().length > 0 ? JSON.parse(beforeText) : {};
+      afterObj = JSON.parse(afterText);
+    } catch {
+      return [`${relPath}#<invalid-json>`];
+    }
+    if (!isPlainObject(beforeObj) || !isPlainObject(afterObj)) {
+      return [`${relPath}#<invalid-json>`];
+    }
+    const violations: string[] = [];
+    const allKeys = [...new Set([...Object.keys(beforeObj), ...Object.keys(afterObj)])].sort();
+    for (const k of allKeys) {
+      if (!deepEqual(beforeObj[k], afterObj[k]) && !allowedSymbols.has(k)) {
+        violations.push(`${relPath}#${k}`);
+      }
+    }
+    return violations;
+  }
+
+  if (!ECMASCRIPT_EXTENSIONS.has(ext)) {
+    return [`${relPath}#<unsupported-language>`];
+  }
+
+  const beforeUnits = segmentEcmaScriptUnits(beforeText);
+  const afterUnits = segmentEcmaScriptUnits(afterText);
+  const violations: string[] = [];
+
+  const beforeDecls = new Map<string, TopLevelUnit>();
+  const afterDecls = new Map<string, TopLevelUnit>();
+  const beforeStmts: string[] = [];
+  const afterStmts: string[] = [];
+  const beforeImports: TopLevelUnit[] = [];
+  const afterImports: TopLevelUnit[] = [];
+
+  for (const u of beforeUnits) {
+    if (u.unitKind === 'decl' && u.symbolName) beforeDecls.set(u.symbolName, u);
+    else if (u.unitKind === 'import') beforeImports.push(u);
+    else beforeStmts.push(u.normalizedText);
+  }
+  for (const u of afterUnits) {
+    if (u.unitKind === 'decl' && u.symbolName) afterDecls.set(u.symbolName, u);
+    else if (u.unitKind === 'import') afterImports.push(u);
+    else afterStmts.push(u.normalizedText);
+  }
+
+  const allDeclNames = [...new Set([...beforeDecls.keys(), ...afterDecls.keys()])].sort();
+  let allowedDeclChanged = false;
+  for (const name of allDeclNames) {
+    const b = beforeDecls.get(name);
+    const a = afterDecls.get(name);
+    const changed = !b || !a || b.normalizedText !== a.normalizedText;
+    if (!changed) continue;
+    if (allowedSymbols.has(name)) {
+      allowedDeclChanged = true;
+    } else {
+      violations.push(`${relPath}#${name}`);
+    }
+  }
+
+  const stmtsChanged =
+    beforeStmts.length !== afterStmts.length ||
+    beforeStmts.some((s, idx) => s !== afterStmts[idx]);
+  if (stmtsChanged) {
+    violations.push(`${relPath}#<top-level>`);
+  }
+
+  const importsChanged =
+    beforeImports.length !== afterImports.length ||
+    beforeImports.some((imp, idx) => imp.normalizedText !== afterImports[idx]?.normalizedText);
+  if (importsChanged) {
+    if (!isPureAdditiveImportChange(beforeImports, afterImports) || !allowedDeclChanged) {
+      violations.push(`${relPath}#<imports>`);
+    }
+  }
+
+  return [...new Set(violations)].sort();
+}

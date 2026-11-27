@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  checkSymbolWriteScope,
   diffExportedSymbols,
   extractExportedSymbols,
   mergeStructured3Way,
@@ -211,5 +212,50 @@ describe('@nsym/contract-runner structured 3-way merge & exported symbol extract
     const added = diffs.find((d) => d.name === 'newHelper');
     assert.equal(added?.change, 'added');
     assert.equal(added?.afterSignature, '(a, b)');
+  });
+
+  it('checkSymbolWriteScope fails closed on non-exported helper edits, file deletions, top-level side effects, and unsupported extensions', () => {
+    const base = [
+      "import { a } from './dep.js';",
+      '',
+      'function internalHelper(x) {',
+      '  return x + 1;',
+      '}',
+      '',
+      'export function alpha(x) {',
+      '  return internalHelper(x);',
+      '}',
+      '',
+      'export function beta(y) {',
+      '  return y * 2;',
+      '}',
+      '',
+    ].join('\n');
+
+    // 1. Editing only leased symbol alpha (plus additive import) is allowed
+    const cleanAlpha = base
+      .replace("import { a } from './dep.js';", "import { a, b } from './dep.js';")
+      .replace('return internalHelper(x);', 'return internalHelper(x) + b;');
+    assert.deepEqual(checkSymbolWriteScope('src/mod.js', base, cleanAlpha, new Set(['alpha'])), []);
+
+    // 2. Editing non-exported internalHelper MUST violate symbol-write lease on alpha
+    const touchedHelper = base.replace('return x + 1;', 'return x + 99;');
+    assert.deepEqual(checkSymbolWriteScope('src/mod.js', base, touchedHelper, new Set(['alpha'])), [
+      'src/mod.js#internalHelper',
+    ]);
+
+    // 3. Adding top-level side-effect statement MUST violate symbol-write lease
+    const touchedTopLevel = `${base}console.log('side effect');\n`;
+    assert.deepEqual(checkSymbolWriteScope('src/mod.js', base, touchedTopLevel, new Set(['alpha'])), [
+      'src/mod.js#<top-level>',
+    ]);
+
+    // 4. Deleting a leased file or editing unsupported file extension fails closed
+    assert.deepEqual(checkSymbolWriteScope('src/mod.js', base, '', new Set(['alpha']), { deleted: true }), [
+      'src/mod.js#<deleted>',
+    ]);
+    assert.deepEqual(checkSymbolWriteScope('notes.md', 'a', 'b', new Set(['alpha'])), [
+      'notes.md#<unsupported-language>',
+    ]);
   });
 });
