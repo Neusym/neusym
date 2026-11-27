@@ -5,6 +5,12 @@
     "Z10"
   ],
   "hasContractSuite": true,
-  "description": "Durable one-shot timers: a timer that comes due fires once, as a signal.resolved of kind timer (Z10: a workspace that binds it binds budget@1).",
-  "capabilities": []
+  "description": "Durable one-shot timers and recurring schedules: timers fire as signal.resolved and recurring schedules emit schedule.tick (Z10: a workspace that binds it binds budget@1).",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "schedule.tick",
+      "description": "Emitted when a recurring schedule ticks. Payload: { scheduleId, scheduleKey, tickCount, dueAtMs, purpose? }."
+    }
+  ]
 }

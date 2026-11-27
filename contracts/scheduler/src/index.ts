@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
-import type { CompositionDiagnostic, CompositionRule, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { CompositionDiagnostic, CompositionRule, EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const SCHEDULER_PORT = 'scheduler@1' as const;
+export const EVENT_SCHEDULE_TICK = 'schedule.tick' as const;
+
+export const SCHEDULER_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface ScheduleTickPayload {
+  readonly scheduleId: string;
+  readonly scheduleKey: string;
+  readonly tickCount: number;
+  readonly dueAtMs: number;
+  readonly purpose?: string;
+}
 
 /** The `signal.resolved` kind a timer publishes when it fires; its `ref` is the timer id. */
 export const TIMER_SIGNAL_KIND = 'timer' as const;
@@ -67,6 +78,14 @@ export interface TimerRecord {
   readonly taskId?: string;
   /** What the timer is for (for example `approval-expiry`), for whoever lists timers. */
   readonly purpose?: string;
+  /** Optional recurring interval in milliseconds; when set, each firing emits `schedule.tick` and reschedules. */
+  readonly intervalMs?: number;
+  /** Logical key identifying a recurring schedule (defaults to the timer id). */
+  readonly scheduleKey?: string;
+  /** Maximum ticks before a recurring schedule completes automatically (omit for unlimited). */
+  readonly maxTicks?: number;
+  /** Completed tick count for a recurring schedule. */
+  readonly tickCount?: number;
   /** The actor that scheduled it. */
   readonly createdBy?: string;
   readonly createdAt: string;
@@ -87,6 +106,12 @@ export interface ScheduleTimerInput {
   readonly delayMs?: number;
   readonly taskId?: string;
   readonly purpose?: string;
+  /** Optional positive recurring interval (ms). When set, firing emits `schedule.tick` and arms the next tick. */
+  readonly intervalMs?: number;
+  /** Optional logical schedule key emitted on `schedule.tick` (defaults to timer id). */
+  readonly scheduleKey?: string;
+  /** Optional maximum tick count before the recurring schedule stops. */
+  readonly maxTicks?: number;
 }
 
 export interface ListTimersFilter {
