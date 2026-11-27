@@ -6,7 +6,8 @@
   "network": false,
   "capabilities": [
     "offline-container",
-    "sessions"
+    "sessions",
+    "interactive-sessions"
   ],
   "requires": [],
   "configSchema": {

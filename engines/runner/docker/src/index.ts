@@ -309,6 +309,8 @@ export function buildDockerRunArgs(params: {
   relaySocketPath?: string;
   /** `--user` value ("<uid>[:<gid>]"); omitted, the image's user runs the command. */
   user?: string;
+  /** When true, pass `-i` to `docker run` so stdin stays open for bidirectional protocols. */
+  interactive?: boolean;
 }): readonly string[] {
   const memory = params.memory ?? DEFAULT_MEMORY;
   const cpus = params.cpus ?? DEFAULT_CPUS;
@@ -336,6 +338,7 @@ export function buildDockerRunArgs(params: {
   const out: string[] = [
     'run',
     '--rm',
+    ...(params.interactive ? ['-i'] : []),
     '--init',
     ...(params.containerName ? ['--name', params.containerName] : []),
     '--network',
@@ -926,6 +929,200 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           envFile.cleanup();
         }
       },
+      spawnCommand: async (meta, workDir, request, assertStillHeld) => {
+        const timeoutMs = Math.max(
+          1,
+          Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+        );
+        const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+        const startedMs = Date.now();
+        if (request.signal?.aborted) {
+          return {
+            writeStdin: () => false,
+            endStdin: () => {},
+            kill: () => {},
+            done: Promise.resolve({
+              exitCode: null,
+              stdout: '',
+              stderr: '',
+              stdoutTruncated: false,
+              stderrTruncated: false,
+              timedOut: false,
+              durationMs: 0,
+            }),
+          };
+        }
+        const containerName = newContainerName('ses');
+        const runAs = await runAsUser();
+        assertStillHeld();
+        const envFile = writeDockerEnvFile(request.env);
+        const dockerArgs = buildDockerRunArgs({
+          workDir,
+          network,
+          containerName,
+          interactive: true,
+          ...(runtime !== undefined ? { runtime } : {}),
+          image: meta.image,
+          command: request.command,
+          args: request.args ?? [],
+          ...(envFile.path !== undefined ? { envFile: envFile.path } : {}),
+          memory,
+          cpus,
+          pidsLimit,
+          tmpfsSize,
+          ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
+          ...(meta.mounts.length > 0 ? { mounts: meta.mounts } : {}),
+          labels: {
+            'nsym.session': meta.sessionId,
+            'nsym.epoch': String(meta.claimEpoch),
+          },
+          ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
+          ...(runAs !== undefined ? { user: runAs } : {}),
+        });
+        const child = spawn('docker', [...dockerArgs], {
+          shell: false,
+          stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        const outChunks: Buffer[] = [];
+        const errChunks: Buffer[] = [];
+        let outBytes = 0;
+        let errBytes = 0;
+        let stdoutTruncated = false;
+        let stderrTruncated = false;
+        let timedOut = false;
+        let aborted = false;
+        let killRequested = false;
+
+        const pushBounded = (
+          chunks: Buffer[],
+          chunk: Buffer,
+          currentBytes: number,
+          setTruncated: () => void
+        ): number => {
+          if (currentBytes >= maxOutputBytes) {
+            setTruncated();
+            return currentBytes;
+          }
+          const remaining = maxOutputBytes - currentBytes;
+          if (chunk.length > remaining) {
+            chunks.push(chunk.subarray(0, remaining));
+            setTruncated();
+            return maxOutputBytes;
+          }
+          chunks.push(chunk);
+          return currentBytes + chunk.length;
+        };
+
+        const stdoutDecoder = new TextDecoder('utf-8');
+        const stderrDecoder = new TextDecoder('utf-8');
+        const emitStdout = (text: string): void => {
+          if (!request.onStdout || text.length === 0) return;
+          try {
+            request.onStdout(text);
+          } catch {
+            // ignore
+          }
+        };
+        const emitStderr = (text: string): void => {
+          if (!request.onStderr || text.length === 0) return;
+          try {
+            request.onStderr(text);
+          } catch {
+            // ignore
+          }
+        };
+
+        child.stdout.on('data', (chunk: Buffer) => {
+          emitStdout(stdoutDecoder.decode(chunk, { stream: true }));
+          outBytes = pushBounded(outChunks, chunk, outBytes, () => {
+            stdoutTruncated = true;
+          });
+        });
+        child.stderr.on('data', (chunk: Buffer) => {
+          emitStderr(stderrDecoder.decode(chunk, { stream: true }));
+          errBytes = pushBounded(errChunks, chunk, errBytes, () => {
+            stderrTruncated = true;
+          });
+        });
+        child.stdin.on('error', () => {
+          // ignore broken pipe
+        });
+
+        const forceStopContainer = (): void => {
+          if (killRequested) return;
+          killRequested = true;
+          try {
+            child.kill('SIGTERM');
+          } catch {
+            // ignore
+          }
+          const rmChild = spawn('docker', ['rm', '-f', containerName], { shell: false, stdio: 'ignore' });
+          rmChild.on('error', () => {});
+        };
+
+        const timer = setTimeout(() => {
+          timedOut = true;
+          forceStopContainer();
+        }, timeoutMs);
+        timer.unref?.();
+
+        const onAbort = (): void => {
+          aborted = true;
+          forceStopContainer();
+        };
+        request.signal?.addEventListener('abort', onAbort, { once: true });
+
+        const cleanup = (): void => {
+          clearTimeout(timer);
+          request.signal?.removeEventListener('abort', onAbort);
+          envFile.cleanup();
+        };
+
+        const done = new Promise<RunnerExecResult>((resolvePromise, reject) => {
+          child.once('error', (err) => {
+            cleanup();
+            reject(err);
+          });
+          child.once('close', (code) => {
+            cleanup();
+            emitStdout(stdoutDecoder.decode());
+            emitStderr(stderrDecoder.decode());
+            resolvePromise({
+              exitCode: aborted ? null : code,
+              stdout: Buffer.concat(outChunks).toString('utf8'),
+              stderr: Buffer.concat(errChunks).toString('utf8'),
+              stdoutTruncated,
+              stderrTruncated,
+              timedOut: timedOut && !aborted,
+              durationMs: Math.max(0, Date.now() - startedMs),
+            });
+          });
+        });
+
+        return {
+          writeStdin: (chunk: string) => {
+            if (child.killed || child.stdin.destroyed || !child.stdin.writable) return false;
+            try {
+              return child.stdin.write(chunk, 'utf8');
+            } catch {
+              return false;
+            }
+          },
+          endStdin: () => {
+            if (!child.stdin.destroyed) {
+              try {
+                child.stdin.end();
+              } catch {
+                // ignore
+              }
+            }
+          },
+          kill: () => {
+            forceStopContainer();
+          },
+          done,
+        };
+      },
     }
   );
 
@@ -933,6 +1130,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
     limits: () => ({ maxTimeoutMs }),
     openSession: sessions.openSession,
     execInSession: sessions.execInSession,
+    spawnInSession: sessions.spawnInSession!,
     readSessionFiles: sessions.readSessionFiles,
     exportSessionArchive: sessions.exportSessionArchive,
     closeSession: sessions.closeSession,

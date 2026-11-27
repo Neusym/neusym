@@ -38,6 +38,8 @@ import {
   type RunnerSessionArchive,
   type RunnerSessionExecRequest,
   type RunnerSessionHandle,
+  type RunnerSessionProcess,
+  type RunnerSessionSpawnRequest,
   type RunnerTreeEntry,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
@@ -155,6 +157,12 @@ export interface SessionExecutionHooks {
     request: RunnerSessionExecRequest,
     assertStillHeld: () => void
   ) => Promise<RunnerExecResult>;
+  readonly spawnCommand?: (
+    meta: StoredSessionMeta,
+    workDir: string,
+    request: RunnerSessionSpawnRequest,
+    assertStillHeld: () => void
+  ) => Promise<RunnerSessionProcess>;
   readonly prepareRelativeMounts?: (workDir: string, mounts: readonly RunnerMountSpec[]) => void;
 }
 
@@ -927,6 +935,59 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
     }
   };
 
+  const spawnInSession = async (request: RunnerSessionSpawnRequest): Promise<RunnerSessionProcess> => {
+    if (!hooks.spawnCommand) {
+      throw new Error('This runner engine does not support interactive sessions (spawnInSession).');
+    }
+    if (typeof request.command !== 'string' || request.command.trim().length === 0) {
+      throw new Error('spawnInSession command must be a non-empty string.');
+    }
+    if (request.cwd !== undefined) {
+      assertSafeRelativePath(request.cwd);
+    }
+    const { meta, paths } = loadAuthorizedSession(request.tenantId, request.sessionId, request.claimEpoch);
+    if (busySessions.has(meta.sessionId)) {
+      throw Object.assign(new Error(`Session "${meta.sessionId}" already has a command running.`), {
+        code: CODE_SESSION_BUSY,
+      });
+    }
+    if (request.cwd !== undefined) {
+      const cwdPath = join(paths.workDir, request.cwd);
+      if (!existsSync(cwdPath) || !statSync(cwdPath).isDirectory()) {
+        throw new Error(`Session cwd "${request.cwd}" does not exist as a directory.`);
+      }
+    }
+    let releaseBusy!: () => void;
+    const busyDone = new Promise<void>((resolve) => {
+      releaseBusy = resolve;
+    });
+    const busy = { epoch: meta.claimEpoch, done: busyDone };
+    busySessions.set(meta.sessionId, busy);
+    try {
+      const proc = await hooks.spawnCommand(meta, paths.workDir, request, () =>
+        assertStillHeld(paths, meta.sessionId, meta.claimEpoch)
+      );
+      const wrappedDone = proc.done.finally(() => {
+        if (busySessions.get(meta.sessionId) === busy) {
+          busySessions.delete(meta.sessionId);
+        }
+        releaseBusy();
+      });
+      return {
+        writeStdin: (chunk) => proc.writeStdin(chunk),
+        endStdin: () => proc.endStdin(),
+        kill: () => proc.kill(),
+        done: wrappedDone,
+      };
+    } catch (err) {
+      if (busySessions.get(meta.sessionId) === busy) {
+        busySessions.delete(meta.sessionId);
+      }
+      releaseBusy();
+      throw err;
+    }
+  };
+
   const exportSessionArchive = async (request: {
     tenantId?: string;
     sessionId: string;
@@ -1039,6 +1100,7 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
   return {
     openSession,
     execInSession,
+    ...(hooks.spawnCommand ? { spawnInSession } : {}),
     readSessionFiles,
     exportSessionArchive,
     closeSession,
