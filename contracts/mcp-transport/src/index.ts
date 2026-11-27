@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, stableJson, type PortContract, type TenantBinding } from '@nsym/sdk';
+import { sha256Hex, stableJson, type EventContract, type PortContract, type TenantBinding } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const MCP_TRANSPORT_PORT = 'mcp-transport@1' as const;
+export const EVENT_MCP_SCHEMA_DRIFT = 'mcp.schema_drift' as const;
+
+export const MCP_TRANSPORT_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface McpSchemaDriftPayload {
+  readonly server: string;
+  readonly remoteName: string;
+  readonly expectedSha256: string;
+  readonly actualSha256?: string;
+  readonly reason: 'tool_missing' | 'schema_changed' | 'driver_hash_mismatch';
+}
 
 export const CODE_MCP_SCHEMA_DRIFT = 'MCP_SCHEMA_DRIFT' as const;
 export const CODE_MCP_SERVER_UNKNOWN = 'MCP_SERVER_UNKNOWN' as const;

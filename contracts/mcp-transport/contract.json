@@ -26,5 +26,11 @@
       "arg": 0,
       "field": "tenantId"
     }
-  }
+  },
+  "events": [
+    {
+      "type": "mcp.schema_drift",
+      "description": "Emitted when a pinned remote MCP tool schema hash differs from its expected pin or disappears. Payload: { server, remoteName, expectedSha256, actualSha256?, reason }."
+    }
+  ]
 }
