@@ -3,9 +3,13 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
+import { A2A_PORT, type A2aPort } from '@nsym/contract-a2a';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
+import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@nsym/contract-memory';
 import { PROPOSALS_PORT, type ProposalRecord } from '@nsym/contract-proposals';
 import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
+import { SAGA_PORT, type SagaPort } from '@nsym/contract-saga';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { executeCommand, openWorkspace, runCli } from '../src/index.js';
 
@@ -14,6 +18,7 @@ const hasProposalsAndReleases =
   existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
   existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
 const hasSimulationKit = existsSync(join(repoRoot, 'kits/tools/simulation/src'));
+const hasA2aBridgeKit = existsSync(join(repoRoot, 'kits/collaboration/a2a-bridge/src'));
 
 function createWorkspace(config: Record<string, unknown>): string {
   const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-ext-'));
@@ -1107,6 +1112,271 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       // convergence show (missing -> exitCode 1)
       const convMiss = await executeCommand(session, 'convergence', ['no-such-scope'], 'show');
       assert.equal(convMiss.exitCode, 1);
+    } finally {
+      await session.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('supports blackboard contracts/notes, sagas list/get/compensate, and a2a card/exchanges', async () => {
+    const dir = createWorkspace({
+      level: 'execute',
+      profile: 'test',
+      kits: [
+        '@nsym/kit-tenancy@0.1.0',
+        '@nsym/kit-secrets@0.1.0',
+        '@nsym/kit-injection-guard@0.1.0',
+        '@nsym/kit-budget@0.1.0',
+        '@nsym/kit-tasks@0.1.0',
+        '@nsym/kit-intake@0.1.0',
+        '@nsym/kit-goals@0.1.0',
+        '@nsym/kit-artifacts@0.1.0',
+        '@nsym/kit-validators@0.1.0',
+        '@nsym/kit-completion-gate@0.1.0',
+        '@nsym/kit-blackboard@0.1.0',
+        '@nsym/kit-tool-gateway@0.1.0',
+        '@nsym/kit-harness@0.1.0',
+        '@nsym/kit-action-gate@0.1.0',
+        '@nsym/kit-operation-journal@0.1.0',
+        '@nsym/kit-audit-ledger@0.1.0',
+        '@nsym/kit-saga@0.1.0',
+      ],
+      grants: { systemStore: ['tenancy'] },
+    });
+
+    const session = await openWorkspace(dir, {
+      fallbackRoot: repoRoot,
+      env: {},
+      runtimeOverrides: { model: { turns: [] } },
+    });
+
+    try {
+      const ctx = session.newContext({ actorId: 'ops-cli' });
+      const blackboard = session.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      await blackboard.publishContract(ctx, {
+        resourceScope: 'ws:billing',
+        contractKey: 'billing.types',
+        boundPaths: ['src/types.ts'],
+        summary: 'Shared billing schema',
+        schemaOrSignature: { exports: ['Invoice'] },
+        freeze: true,
+        authorKind: 'system',
+      });
+      await blackboard.putNote(ctx, {
+        resourceScope: 'ws:billing',
+        key: 'symbol-map',
+        kind: 'symbol_map',
+        data: { file: 'src/types.ts', symbols: ['Invoice'] },
+      });
+
+      const contractsJson = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'blackboard',
+            ['--scope', 'ws:billing', '--frozen-only', '--json'],
+            'contracts'
+          )
+        ).stdout
+      ) as Array<{ contractKey: string; frozen: boolean }>;
+      assert.equal(contractsJson.length, 1);
+      assert.equal(contractsJson[0]?.contractKey, 'billing.types');
+      assert.equal(contractsJson[0]?.frozen, true);
+
+      const contractsText = await executeCommand(session, 'blackboard', ['--scope', 'ws:billing'], 'contracts');
+      assert.match(contractsText.stdout, /billing\.types/);
+      assert.match(contractsText.stdout, /frozen/);
+
+      const notesJson = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'blackboard',
+            ['--scope', 'ws:billing', '--kind', 'symbol_map', '--json'],
+            'notes'
+          )
+        ).stdout
+      ) as Array<{ key: string; kind: string }>;
+      assert.equal(notesJson.length, 1);
+      assert.equal(notesJson[0]?.key, 'symbol-map');
+
+      await assert.rejects(
+        () => executeCommand(session, 'blackboard', ['--kind', 'bogus'], 'notes'),
+        /--kind must be one of/
+      );
+
+      // Register a forward + compensation tool on tool-gateway and test sagas list|get|compensate
+      const tools = session.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const grants = session.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      await grants.issueGrant(ctx, { id: 'g-ext-apply', tools: ['ext.apply'], effects: ['execute'] });
+      await grants.issueGrant(ctx, { id: 'g-ext-revert', tools: ['ext.revert'], effects: ['execute'] });
+      const rolledBack: string[] = [];
+      tools.registerTool({
+        name: 'ext.apply',
+        description: 'Apply external change',
+        effect: 'execute',
+        inputSchema: {
+          type: 'object',
+          required: ['item'],
+          additionalProperties: false,
+          properties: { item: { type: 'string' } },
+        },
+        execute: async (args) => ({ untrusted: false, data: { ok: true, item: args.item } }),
+      });
+      tools.registerTool({
+        name: 'ext.revert',
+        description: 'Revert external change',
+        effect: 'execute',
+        inputSchema: {
+          type: 'object',
+          required: ['item'],
+          additionalProperties: false,
+          properties: { item: { type: 'string' } },
+        },
+        execute: async (args) => {
+          rolledBack.push(String(args.item));
+          return { untrusted: false, data: { reverted: args.item } };
+        },
+      });
+
+      const saga = session.kernel.requirePort<SagaPort>(SAGA_PORT);
+      const createdSaga = await saga.beginSaga(ctx, { sagaKey: 'cli-saga-1' });
+      await saga.registerStep(ctx, createdSaga.id, {
+        stepKey: 's1',
+        order: 1,
+        forwardOpKey: 'fwd-cli-1',
+        forwardToolName: 'ext.apply',
+        compensateToolName: 'ext.revert',
+        compensateArgs: { item: 'res-1' },
+      });
+      const fwdRes = await tools.invoke(ctx, { toolName: 'ext.apply', args: { item: 'res-1' }, opKey: 'fwd-cli-1' });
+      assert.equal(fwdRes.status, 'ok');
+      await session.flushEvents();
+
+      const sagaList = JSON.parse(
+        (await executeCommand(session, 'sagas', ['--status', 'active', '--json'], 'list')).stdout
+      ) as Array<{ id: string; status: string }>;
+      assert.equal(sagaList.length, 1);
+      assert.equal(sagaList[0]?.id, createdSaga.id);
+
+      const sagaDetail = JSON.parse(
+        (await executeCommand(session, 'sagas', [createdSaga.id, '--json'], 'get')).stdout
+      ) as { saga: { id: string }; steps: Array<{ stepKey: string }> };
+      assert.equal(sagaDetail.saga.id, createdSaga.id);
+      assert.equal(sagaDetail.steps[0]?.stepKey, 's1');
+
+      const missingSaga = await executeCommand(session, 'sagas', ['no-such-saga'], 'get');
+      assert.equal(missingSaga.exitCode, 1);
+
+      const compRes = JSON.parse(
+        (
+          await executeCommand(
+            session,
+            'sagas',
+            [createdSaga.id, '--reason', 'manual abort', '--as', 'ops-cli', '--json'],
+            'compensate'
+          )
+        ).stdout
+      ) as { saga: { status: string }; compensatedStepKeys: string[] };
+      assert.equal(compRes.saga.status, 'compensated');
+      assert.deepEqual(compRes.compensatedStepKeys, ['s1']);
+      assert.deepEqual(rolledBack, ['res-1']);
+
+      // Verify a2a card & exchanges when EE kit-a2a-bridge is present
+      if (hasA2aBridgeKit) {
+        const a2aDir = createWorkspace({
+          level: 'review',
+          profile: 'test',
+          kits: [
+            '@nsym/kit-tenancy@0.1.0',
+            '@nsym/kit-secrets@0.1.0',
+            '@nsym/kit-injection-guard@0.1.0',
+            '@nsym/kit-budget@0.1.0',
+            '@nsym/kit-tasks@0.1.0',
+            '@nsym/kit-intake@0.1.0',
+            '@nsym/kit-tool-gateway@0.1.0',
+            '@nsym/kit-harness@0.1.0',
+            '@nsym/kit-a2a-bridge@0.1.0',
+          ],
+          engines: {
+            'a2a-transport': { package: '@nsym/engine-a2a-transport-scripted@0.1.0' },
+          },
+          grants: { systemStore: ['tenancy'] },
+          kitConfigs: {
+            'a2a-bridge': {
+              allowInbound: true,
+              agentCard: { name: 'CLI Test Agent', description: 'CLI verification card', url: 'https://agent.local/a2a' },
+              peers: { 'peer-a': {} },
+            },
+          },
+        });
+        const a2aSession = await openWorkspace(a2aDir, {
+          fallbackRoot: repoRoot,
+          env: {},
+          runtimeOverrides: {
+            model: { turns: [] },
+            'a2a-transport': {
+              peers: {
+                'peer-a': {
+                  card: {
+                    name: 'Peer A',
+                    description: 'Remote peer',
+                    url: 'https://peer-a.local/a2a',
+                    version: '1.0.0',
+                    protocolVersion: '1.0',
+                    skills: [{ id: 'check', name: 'Check' }],
+                  },
+                  onSendTask: ({ taskId }: { taskId: string }) => ({
+                    id: taskId,
+                    status: { state: 'completed' },
+                  }),
+                },
+              },
+            },
+          },
+        });
+        try {
+          const a2aPort = a2aSession.kernel.requirePort<A2aPort>(A2A_PORT);
+          await a2aPort.admitInboundTask(a2aSession.newContext({ actorId: 'caller-1' }), {
+            externalTaskId: 'ext-cli-in-1',
+            message: { role: 'user', parts: [{ kind: 'text', text: 'Inspect status' }] },
+          });
+          await a2aPort.delegateOutboundTask(a2aSession.newContext({ actorId: 'caller-1' }), {
+            peerId: 'peer-a',
+            idempotencyKey: 'cli-out-1',
+            prompt: 'Run check',
+          });
+
+          const card = JSON.parse(
+            (await executeCommand(a2aSession, 'a2a', ['--json'], 'card')).stdout
+          ) as { name: string; protocolVersion: string };
+          assert.equal(card.name, 'CLI Test Agent');
+          assert.equal(card.protocolVersion, '1.0');
+
+          const allEx = JSON.parse(
+            (await executeCommand(a2aSession, 'a2a', ['--json'], 'exchanges')).stdout
+          ) as Array<{ direction: string }>;
+          assert.equal(allEx.length, 2);
+
+          const inboundEx = JSON.parse(
+            (await executeCommand(a2aSession, 'a2a', ['--direction', 'inbound', '--json'], 'exchanges')).stdout
+          ) as Array<{ direction: string; externalTaskId: string }>;
+          assert.equal(inboundEx.length, 1);
+          assert.equal(inboundEx[0]?.externalTaskId, 'ext-cli-in-1');
+
+          const textEx = await executeCommand(a2aSession, 'a2a', ['--direction', 'outbound'], 'exchanges');
+          assert.match(textEx.stdout, /outbound/);
+          assert.match(textEx.stdout, /peer-a/);
+
+          await assert.rejects(
+            () => executeCommand(a2aSession, 'a2a', ['--direction', 'sideways'], 'exchanges'),
+            /--direction must be one of/
+          );
+        } finally {
+          await a2aSession.close();
+          rmSync(a2aDir, { recursive: true, force: true });
+        }
+      }
     } finally {
       await session.close();
       rmSync(dir, { recursive: true, force: true });

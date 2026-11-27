@@ -33,6 +33,9 @@
       "path": "../../contracts/tools"
     },
     {
+      "path": "../../contracts/a2a"
+    },
+    {
       "path": "../../contracts/approvals"
     },
     {
@@ -94,6 +97,9 @@
     },
     {
       "path": "../../contracts/rules"
+    },
+    {
+      "path": "../../contracts/saga"
     },
     {
       "path": "../../contracts/scheduler"
