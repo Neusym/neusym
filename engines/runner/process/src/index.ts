@@ -541,6 +541,177 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
             durationMs: Math.max(0, Date.now() - startedMs),
           };
         },
+        spawnCommand: async (meta, workDir, request, assertStillHeld) => {
+          const timeoutMs = Math.max(
+            1,
+            Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
+          );
+          const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
+          const execCwd = request.cwd !== undefined ? join(workDir, request.cwd) : workDir;
+          const cleanEnv: Record<string, string> = {
+            PATH: process.env.PATH ?? '/usr/bin:/bin',
+            ...(request.env ?? {}),
+          };
+          const startedMs = Date.now();
+          if (request.signal?.aborted) {
+            return {
+              writeStdin: () => false,
+              endStdin: () => {},
+              kill: () => {},
+              done: Promise.resolve({
+                exitCode: null,
+                stdout: '',
+                stderr: '',
+                stdoutTruncated: false,
+                stderrTruncated: false,
+                timedOut: false,
+                durationMs: 0,
+              }),
+            };
+          }
+          assertStillHeld();
+          const groupKill = process.platform !== 'win32';
+          const child = spawn(request.command, [...(request.args ?? [])], {
+            cwd: execCwd,
+            env: cleanEnv,
+            shell: false,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            detached: groupKill,
+          });
+          let running = activeChildren.get(meta.sessionId);
+          if (!running) {
+            running = new Map();
+            activeChildren.set(meta.sessionId, running);
+          }
+          running.set(child, meta.claimEpoch);
+
+          const outChunks: Buffer[] = [];
+          const errChunks: Buffer[] = [];
+          let outBytes = 0;
+          let errBytes = 0;
+          let stdoutTruncated = false;
+          let stderrTruncated = false;
+          let timedOut = false;
+          let aborted = false;
+
+          const pushBounded = (
+            chunks: Buffer[],
+            chunk: Buffer,
+            currentBytes: number,
+            setTruncated: () => void
+          ): number => {
+            if (currentBytes >= maxOutputBytes) {
+              setTruncated();
+              return currentBytes;
+            }
+            const remaining = maxOutputBytes - currentBytes;
+            if (chunk.length > remaining) {
+              chunks.push(chunk.subarray(0, remaining));
+              setTruncated();
+              return maxOutputBytes;
+            }
+            chunks.push(chunk);
+            return currentBytes + chunk.length;
+          };
+
+          const stdoutDecoder = new TextDecoder('utf-8');
+          const stderrDecoder = new TextDecoder('utf-8');
+          const emitStdout = (text: string): void => {
+            if (!request.onStdout || text.length === 0) return;
+            try {
+              request.onStdout(text);
+            } catch {
+              // ignore callback errors
+            }
+          };
+          const emitStderr = (text: string): void => {
+            if (!request.onStderr || text.length === 0) return;
+            try {
+              request.onStderr(text);
+            } catch {
+              // ignore callback errors
+            }
+          };
+
+          child.stdout.on('data', (chunk: Buffer) => {
+            emitStdout(stdoutDecoder.decode(chunk, { stream: true }));
+            outBytes = pushBounded(outChunks, chunk, outBytes, () => {
+              stdoutTruncated = true;
+            });
+          });
+          child.stderr.on('data', (chunk: Buffer) => {
+            emitStderr(stderrDecoder.decode(chunk, { stream: true }));
+            errBytes = pushBounded(errChunks, chunk, errBytes, () => {
+              stderrTruncated = true;
+            });
+          });
+          child.stdin.on('error', () => {
+            // ignore broken pipe after exit/kill
+          });
+
+          const timer = setTimeout(() => {
+            timedOut = true;
+            killChild(child);
+          }, timeoutMs);
+          timer.unref?.();
+
+          const onAbort = (): void => {
+            aborted = true;
+            killChild(child);
+          };
+          request.signal?.addEventListener('abort', onAbort, { once: true });
+
+          const cleanup = (): void => {
+            clearTimeout(timer);
+            request.signal?.removeEventListener('abort', onAbort);
+            activeChildren.get(meta.sessionId)?.delete(child);
+          };
+
+          const done = new Promise<RunnerExecResult>((resolvePromise, reject) => {
+            child.once('error', (err) => {
+              cleanup();
+              reject(err);
+            });
+            child.once('close', (code) => {
+              cleanup();
+              emitStdout(stdoutDecoder.decode());
+              emitStderr(stderrDecoder.decode());
+              resolvePromise({
+                exitCode: aborted ? null : code,
+                stdout: Buffer.concat(outChunks).toString('utf8'),
+                stderr: Buffer.concat(errChunks).toString('utf8'),
+                stdoutTruncated,
+                stderrTruncated,
+                timedOut: timedOut && !aborted,
+                durationMs: Math.max(0, Date.now() - startedMs),
+              });
+            });
+          });
+
+          return {
+            writeStdin: (chunk: string) => {
+              if (child.killed || child.stdin.destroyed || !child.stdin.writable) return false;
+              try {
+                return child.stdin.write(chunk, 'utf8');
+              } catch {
+                return false;
+              }
+            },
+            endStdin: () => {
+              if (!child.stdin.destroyed) {
+                try {
+                  child.stdin.end();
+                } catch {
+                  // ignore
+                }
+              }
+            },
+            kill: () => {
+              killChild(child);
+            },
+            done,
+          };
+        },
       }
     );
     return manager;
@@ -550,6 +721,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
     limits: () => ({ maxTimeoutMs }),
     openSession: (req) => getSessionManager().openSession(req),
     execInSession: (req) => getSessionManager().execInSession(req),
+    spawnInSession: (req) => getSessionManager().spawnInSession!(req),
     readSessionFiles: (req) => getSessionManager().readSessionFiles(req),
     exportSessionArchive: (req) => getSessionManager().exportSessionArchive(req),
     closeSession: (req) => getSessionManager().closeSession(req),

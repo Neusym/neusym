@@ -6,7 +6,8 @@
   "network": false,
   "capabilities": [
     "test-only",
-    "sessions"
+    "sessions",
+    "interactive-sessions"
   ],
   "requires": [],
   "configSchema": {
