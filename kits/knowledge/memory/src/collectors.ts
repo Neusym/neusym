@@ -1,0 +1,94 @@
+import type { ContextBuildInput } from '@nsym/contract-executor';
+import { INDEX_PORT, type IndexKitPort } from '@nsym/contract-index';
+import type { MemoryClaimRecord } from '@nsym/contract-memory';
+import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM } from './constants.js';
+import { isClaimVisible } from './helpers.js';
+import { resolveScope } from './indexing.js';
+import type { MemoryRuntime } from './types.js';
+
+export function createMemoryCollectors(rt: MemoryRuntime): NonNullable<KitInstance['collectors']> {
+  const { handles, maxContextClaims, minRelevanceScore, includeCandidateClaimsInContext } = rt;
+  return {
+    'memory-claims': async (
+      ctx: RuntimeContext,
+      input: ContextBuildInput
+    ): Promise<readonly ContextItem[]> => {
+      if (maxContextClaims <= 0) return [];
+      const scope = await resolveScope(rt, ctx);
+      if (scope?.revoked === true) return [];
+
+      const store = handles.storeFor(ctx);
+      const ranked: { claim: MemoryClaimRecord; score: number }[] = [];
+
+      if (input?.query && input.query.trim().length > 0) {
+        const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+        const hits = await index.search(ctx, {
+          tenantId: ctx.tenantId,
+          query: input.query,
+          kinds: [INDEX_KIND_MEMORY_CLAIM],
+          limit: Math.max(maxContextClaims * 3, 24),
+          scope,
+        });
+        for (const hit of hits) {
+          if (hit.score < minRelevanceScore) continue;
+          const claimId =
+            typeof hit.metadata?.claimId === 'string' ? hit.metadata.claimId : hit.id.replace(/^mem:/, '');
+          const doc = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
+          if (doc) ranked.push({ claim: doc.data, score: hit.score });
+        }
+      } else {
+        const docs = await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
+          index: 'by_tenant',
+          values: [ctx.tenantId],
+        });
+        for (const doc of docs) {
+          ranked.push({ claim: doc.data, score: doc.data.status === 'verified' ? 2 : 1 });
+        }
+      }
+
+      // Stage 1: retrieval_gate (exclude invalidated, revoked scopes, disallowed candidates)
+      const stage1 = ranked.filter(({ claim }) => {
+        if (claim.status === 'invalidated') return false;
+        if (claim.status === 'candidate' && !includeCandidateClaimsInContext) return false;
+        return isClaimVisible(claim, ctx, scope);
+      });
+
+      // Stage 2: slot_gate (verified claims prioritized, deterministic score/id ordering, bounded slots)
+      stage1.sort((a, b) => {
+        const aVer = a.claim.status === 'verified' ? 1 : 0;
+        const bVer = b.claim.status === 'verified' ? 1 : 0;
+        if (bVer !== aVer) return bVer - aVer;
+        if (b.score !== a.score) return b.score - a.score;
+        return a.claim.id < b.claim.id ? -1 : a.claim.id > b.claim.id ? 1 : 0;
+      });
+
+      const selected = stage1.slice(0, maxContextClaims);
+      return selected.map(
+        ({ claim, score }): ContextItem => ({
+          id: claim.id,
+          source: `memory:${claim.status}`,
+          tenantId: claim.tenantId,
+          kind: `memory_${claim.kind}`,
+          content: {
+            claimId: claim.id,
+            kind: claim.kind,
+            status: claim.status,
+            scope: claim.scope,
+            ...(claim.sourceId !== undefined ? { sourceId: claim.sourceId } : {}),
+            content: claim.content,
+          },
+          tainted: true,
+          meta: {
+            claimId: claim.id,
+            claimKind: claim.kind,
+            claimStatus: claim.status,
+            candidateOnly: claim.status !== 'verified',
+            relevanceScore: score,
+            recalledClaimIds: [claim.id],
+          },
+        })
+      );
+    },
+  };
+}
