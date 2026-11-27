@@ -26,6 +26,7 @@ import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '
 import { bootKitInIsolation, createBaseplateHarness, SeqIdGenerator } from '@nsym/testkit';
 import sandboxKit, {
   CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED,
+  SANDBOX_INTEGRATE_ARCHIVES_TOOL,
   SANDBOX_VERIFY_ARCHIVE_TOOL,
 } from '../src/index.js';
 
@@ -804,6 +805,258 @@ console.log('ext mounted check passed');
         assert.equal((mRes.data as Record<string, unknown>).passed, true);
       } finally {
         await hMount.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('sandbox.integrate_archives handles disjoint fan-in, ast-merge-3way same-file additions, conflict bundles, and cross-archive symbol drift', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-integrate-'));
+    try {
+      const repoDir = join(tmpRoot, 'repo');
+      const sessionRoot = join(tmpRoot, 'sessions');
+      mkdirSync(join(repoDir, 'src'), { recursive: true });
+      writeFileSync(
+        join(repoDir, 'src', 'discount.mjs'),
+        [
+          'export function calculateDiscount(subtotal, pct) {',
+          '  const discountAmount = subtotal * (pct / 100);',
+          '  return { effectivePct: pct, discountAmount };',
+          '}',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      writeFileSync(
+        join(repoDir, 'src', 'service.mjs'),
+        'export function baseOp(x) {\n  return x + 1;\n}\n',
+        'utf8'
+      );
+      writeFileSync(
+        join(repoDir, 'config.json'),
+        JSON.stringify({ currencies: ['USD'], rates: { US: 0.08 } }, null, 2) + '\n',
+        'utf8'
+      );
+      writeFileSync(
+        join(repoDir, 'verify.mjs'),
+        [
+          "import assert from 'node:assert/strict';",
+          "import { existsSync, readFileSync } from 'node:fs';",
+          "const cfg = JSON.parse(readFileSync('./config.json', 'utf8'));",
+          'assert.ok(Array.isArray(cfg.currencies));',
+          "if (existsSync('./src/consumer.mjs')) {",
+          "  const mod = await import('./src/consumer.mjs');",
+          '  const res = mod.preview(100, 10);',
+          "  assert.equal(typeof res.amount, 'number', 'expected numeric discount amount');",
+          '  assert.equal(res.amount, 10);',
+          '}',
+          "console.log('integrate verify ok');",
+        ].join('\n'),
+        'utf8'
+      );
+
+      let runnerRef!: RunnerEngine;
+      const wrappedRunner: EngineDefinition<RunnerEngine> = {
+        ...processRunnerEngine,
+        async create(env, cfg) {
+          runnerRef = await processRunnerEngine.create(env, cfg);
+          return runnerRef;
+        },
+      };
+
+      const h = await bootKitInIsolation(sandboxKit, {
+        level: 'draft',
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', memoryStoreEngine],
+          ['bus', inprocBusEngine],
+          ['blobs', memoryBlobsEngine],
+          ['runner', wrappedRunner],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: {
+              testOnly: true,
+              sessionRootDir: sessionRoot,
+              workspaces: { main: { baseDir: repoDir } },
+            },
+          },
+        },
+        extraKits: [toolGatewayKit, artifactsKit],
+        kitConfig: {
+          defaultWorkspace: 'main',
+          allowedWorkspaces: ['main'],
+          enableArchiveVerify: true,
+          allowedVerifyCommands: [{ command: process.execPath, args: ['verify.mjs'] }],
+        },
+      });
+
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'integrator-1', taskId: 'task-int' });
+        const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+        const produceArchive = async (key: string, script: string): Promise<string> => {
+          const ses = await runnerRef.openSession!({
+            tenantId: 't1',
+            sessionKey: key,
+            claimEpoch: 1,
+            workspace: 'main',
+          });
+          const res = await runnerRef.execInSession!({
+            tenantId: 't1',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            command: process.execPath,
+            args: ['-e', script],
+          });
+          assert.equal(res.exitCode, 0, res.stderr);
+          const arch = await runnerRef.exportSessionArchive!({
+            tenantId: 't1',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+          });
+          await runnerRef.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+          const saved = await artifacts.saveArtifact(ctx, {
+            key: `arch/${key}`,
+            kind: 'data',
+            content: JSON.stringify(arch),
+            contentType: 'application/vnd.nsym.tree-delta+json',
+          });
+          return saved.artifact.id;
+        };
+
+        // 1. Disjoint parallel archives -> integrated + mergedArchiveArtifactId
+        const disjointA = await produceArchive('disj-a', 'require("fs").writeFileSync("a.txt", "alpha", "utf8");');
+        const disjointB = await produceArchive('disj-b', 'require("fs").writeFileSync("b.txt", "beta", "utf8");');
+        const resDisjoint = await tools.invoke(ctx, {
+          toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+          args: {
+            archiveArtifactIds: [disjointA, disjointB],
+            command: process.execPath,
+            args: ['verify.mjs'],
+          },
+        });
+        assert.equal(resDisjoint.status, 'ok', resDisjoint.reason ?? '');
+        assert.equal(resDisjoint.untrusted, false);
+        assert.equal(resDisjoint.data?.passed, true);
+        assert.equal(resDisjoint.data?.status, 'integrated');
+        assert.equal(resDisjoint.data?.symbolDriftDetected, false);
+        assert.equal(typeof resDisjoint.data?.mergedArchiveArtifactId, 'string');
+        const mergedArt = await artifacts.getArtifactContent(ctx, resDisjoint.data?.mergedArchiveArtifactId as string);
+        assert.ok(mergedArt);
+        const mergedParsed = JSON.parse(mergedArt.text!) as { entries: Array<{ path: string }> };
+        assert.ok(mergedParsed.entries.some((e) => e.path === 'a.txt'));
+        assert.ok(mergedParsed.entries.some((e) => e.path === 'b.txt'));
+
+        // 2. Same-file parallel additions under ast-merge-3way -> integrated cleanly
+        const hotA = await produceArchive(
+          'hot-a',
+          [
+            'const fs = require("fs");',
+            'fs.appendFileSync("src/service.mjs", "\\nexport function featA() { return 1; }\\n", "utf8");',
+            'const c = JSON.parse(fs.readFileSync("config.json", "utf8")); c.currencies.push("CAD"); c.rates.CA = 0.13;',
+            'fs.writeFileSync("config.json", JSON.stringify(c, null, 2) + "\\n", "utf8");',
+          ].join(' ')
+        );
+        const hotB = await produceArchive(
+          'hot-b',
+          [
+            'const fs = require("fs");',
+            'fs.appendFileSync("src/service.mjs", "\\nexport function featB() { return 2; }\\n", "utf8");',
+            'const c = JSON.parse(fs.readFileSync("config.json", "utf8")); c.currencies.push("AUD"); c.rates.AU = 0.1;',
+            'fs.writeFileSync("config.json", JSON.stringify(c, null, 2) + "\\n", "utf8");',
+          ].join(' ')
+        );
+        const resHot = await tools.invoke(ctx, {
+          toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+          args: {
+            archiveArtifactIds: [hotA, hotB],
+            conflictStrategy: 'ast-merge-3way',
+            command: process.execPath,
+            args: ['verify.mjs'],
+          },
+        });
+        assert.equal(resHot.status, 'ok', resHot.reason ?? '');
+        assert.equal(resHot.data?.passed, true);
+        assert.equal(resHot.data?.status, 'integrated');
+
+        // 3. True overlapping conflict -> status: 'conflict', conflictArtifactId saved
+        const confA = await produceArchive(
+          'conf-a',
+          'require("fs").writeFileSync("src/service.mjs", "export function baseOp(x) {\\n  return x + 10;\\n}\\n", "utf8");'
+        );
+        const confB = await produceArchive(
+          'conf-b',
+          'require("fs").writeFileSync("src/service.mjs", "export function baseOp(x) {\\n  return x + 20;\\n}\\n", "utf8");'
+        );
+        const resConflict = await tools.invoke(ctx, {
+          toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+          args: {
+            archiveArtifactIds: [confA, confB],
+            conflictStrategy: 'ast-merge-3way',
+            command: process.execPath,
+            args: ['verify.mjs'],
+          },
+        });
+        assert.equal(resConflict.status, 'ok', resConflict.reason ?? '');
+        assert.equal(resConflict.untrusted, false);
+        assert.equal(resConflict.data?.passed, false);
+        assert.equal(resConflict.data?.status, 'conflict');
+        assert.equal(resConflict.data?.conflictPath, 'src/service.mjs');
+        const conflictArtId = resConflict.data?.conflictArtifactId as string;
+        assert.equal(typeof conflictArtId, 'string');
+        const conflictBundle = await artifacts.getArtifactContent(ctx, conflictArtId);
+        assert.equal(conflictBundle?.artifact.contentType, 'application/vnd.nsym.merge-conflict+json');
+        const parsedBundle = JSON.parse(conflictBundle!.text!) as { conflictPath: string; conflicts: unknown[] };
+        assert.equal(parsedBundle.conflictPath, 'src/service.mjs');
+        assert.ok(parsedBundle.conflicts.length >= 1);
+
+        // 4. Disjoint semantic drift -> symbolDriftDetected: true, status: 'verify_failed', returns logArtifactId & findings
+        const driftProducer = await produceArchive(
+          'drift-producer',
+          `require("fs").writeFileSync("src/discount.mjs", ${JSON.stringify(
+            [
+              'export function calculateDiscount(subtotal, pct) {',
+              '  const discountTotal = subtotal * (pct / 100);',
+              '  return { effectivePct: pct, discountTotal };',
+              '}',
+              '',
+            ].join('\n')
+          )}, "utf8");`
+        );
+        const driftConsumer = await produceArchive(
+          'drift-consumer',
+          `require("fs").writeFileSync("src/consumer.mjs", ${JSON.stringify(
+            [
+              "import { calculateDiscount } from './discount.mjs';",
+              'export function preview(subtotal, pct) {',
+              '  const d = calculateDiscount(subtotal, pct);',
+              '  return { amount: d.discountAmount };',
+              '}',
+              '',
+            ].join('\n')
+          )}, "utf8");`
+        );
+        const resDrift = await tools.invoke(ctx, {
+          toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+          args: {
+            archiveArtifactIds: [driftProducer, driftConsumer],
+            command: process.execPath,
+            args: ['verify.mjs'],
+            checkSymbolDrift: true,
+          },
+        });
+        assert.equal(resDrift.status, 'ok', resDrift.reason ?? '');
+        assert.equal(resDrift.untrusted, false);
+        assert.equal(resDrift.data?.passed, false);
+        assert.equal(resDrift.data?.status, 'verify_failed');
+        assert.equal(resDrift.data?.symbolDriftDetected, true);
+        assert.equal(typeof resDrift.data?.logArtifactId, 'string');
+        const findings = resDrift.data?.symbolDriftFindings as Array<{ symbolName: string; consumerPath: string }>;
+        assert.ok(findings.some((f) => f.symbolName === 'calculateDiscount' && f.consumerPath === 'src/consumer.mjs'));
+      } finally {
+        await h.stop();
       }
     } finally {
       rmSync(tmpRoot, { recursive: true, force: true });

@@ -68,7 +68,7 @@
         "minLength": 1
       },
       "enableArchiveVerify": {
-        "description": "Registers sandbox.verify_archive; when true, boot fails unless tools@1, artifacts@1 and runner sessions are bound.",
+        "description": "Registers sandbox.verify_archive and sandbox.integrate_archives; when true, boot fails unless tools@1, artifacts@1 and runner sessions are bound.",
         "type": "boolean",
         "default": false
       },
