@@ -1,26 +1,36 @@
 # Event-Driven Hybrid Delivery Blueprint (`examples/delivery-blueprint`)
 
-Runnable reference blueprint demonstrating Neusym's **deterministic-gates + parallel-agentic-workers** architecture (Stripe Minions / OpenAI Symphony pattern) composed purely from declarative manifests (`workspace.yaml` for agentic workers, `gate-workspace.yaml` for zero-LLM `procedure-executor` gates sharing one SQLite + blob store, and `webhooks.yaml`).
+Runnable reference blueprint demonstrating Neusym's **deterministic-gates + parallel-agentic-workers** architecture (Stripe Minions / OpenAI Symphony pattern) composed from declarative manifests (`workspace.yaml` for agentic workers + `saga@1`, `gate-workspace.yaml` for zero-LLM `procedure-executor` gates sharing one SQLite + blob store, and `webhooks.yaml`).
 
 ```mermaid
 flowchart LR
-    W["HMAC Webhook (intake@1)"] --> P["preflight (procedure-executor, 0 LLM)"]
+    W["HMAC Webhook (intake@1 / @nsym/server)"] --> P["preflight (procedure-executor, 0 LLM)"]
     P --> WA["worker-a (parallel, frozen contract)"]
     P --> WB["worker-b (parallel, frozen contract)"]
     WA --> IG["integrate-gate (sandbox.integrate_archives, 0 LLM)"]
     WB --> IG
-    IG -- "passed === true" --> RV["independent-review + reversibility-gate + commit"]
+    IG -- "passed === true" --> RV["independent-review + reversibility-gate + saga commit"]
     IG -- "passed === false (when)" --> CR["conflict-resolver (bounded integrator)"]
-    CR --> RV
+    CR --> RG["re-verify-gate (sandbox.verify_archive, 0 LLM)"]
+    RG --> RV
+    RV -- "downstream failure" --> SG["saga@1 reverse-order compensation"]
 ```
 
-## Zero-LLM Deterministic Gate Breakdown
-- **`preflight` (`blueprint.preflight`, 0 LLM tokens):** Computes `baseDigestSha256`, extracts exported symbol signatures via `extractExportedSymbols`, and publishes a frozen interface contract on `blackboard@1`.
-- **`worker-a` & `worker-b` (parallel DAG fan-out):** Automatically receive frozen `plan.contract` context items from `planner@1`, edit isolated overlays, and export `RunnerSessionArchive` artifacts.
-- **`integrate-gate` (`sandbox.integrate_archives`, 0 LLM tokens):** Consumes array `$fromStep` archive references `[worker-a, worker-b]`, merges via `ast-merge-3way`, detects cross-archive symbol drift, and runs the allowlisted test suite in an isolated session.
-- **`conflict-resolver` (`when: { $fromStep: 'integrate-gate', path: 'passed', equals: false }`):** Skipped automatically on clean merges; triggered with bounded conflict/drift context when integration fails.
+## Covered Flows
+1. **HMAC-Signed Webhook Intake (`webhooks.yaml` + `@nsym/server` + `intake@1`):** Verifies signed `POST /webhooks/issue-tracker` admission into `tasks@1` with `tainted: true` external payload, rejects tampered signatures (`401`) and replays (`409`).
+2. **Clean Parallel Delivery & Zero-LLM Gates:** `preflight` (0 LLM) freezes domain symbol contracts on `blackboard@1`; `worker-a` and `worker-b` run concurrently with injected `plan.contract` context; `integrate-gate` (0 LLM) merges hot files (`config/billing.json`, `src/services/checkout.js`) via `ast-merge-3way`.
+3. **Semantic Drift Recovery + `re-verify-gate`:** Cross-file drift triggers conditional `conflict-resolver` (`when`), followed by a declarative **0-LLM `re-verify-gate`** (`sandbox.verify_archive`), `independent-review`, and green commit.
+4. **Durable Saga Rollback (`kit-saga`):** External side effects (`deploy.create_preview`, `ticket.update_status`) registered in `saga@1` are automatically compensated in strict reverse order (`ticket.revert_status` -> `deploy.destroy_preview`) on workflow failure.
+5. **Optional ACP Adapter Mode (`--adapter acp`):** Runs `@nsym/engine-cli-harness-acp` via `runner.spawnInSession` (`interactive-sessions`) against the mock ACP v2/v1 agent or a configured CLI binary.
 
 ## Run
 ```bash
+# Default deterministic scripted CI run (all 4 flows)
 node examples/delivery-blueprint/run-blueprint.mjs --mode scripted
+
+# Include ACP interactive-session run
+node examples/delivery-blueprint/run-blueprint.mjs --mode scripted --adapter acp
+
+# Live LLM mode (OpenAI-compatible / API)
+MODEL_API_KEY=... node examples/delivery-blueprint/run-blueprint.mjs --mode live --provider openai --model gpt-4o-mini
 ```

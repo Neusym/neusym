@@ -31,6 +31,7 @@ kits:
   - "@nsym/kit-blackboard@0.1.0"
   - "@nsym/kit-independent-review@0.1.0"
   - "@nsym/kit-reversibility-gate@0.1.0"
+  - "@nsym/kit-saga@0.1.0"
 
 grants:
   systemStore:
@@ -46,6 +47,7 @@ kitConfigs:
       - worker
       - integrator-gate
       - integrator
+      - re-verify-gate
       - reviewer
       - committer
   planner:
@@ -77,6 +79,8 @@ kitConfigs:
       - blackboard.contract_list
       - blackboard.note_put
       - blackboard.note_list
+      - saga.register_step
+      - saga.get
   sandbox:
     defaultWorkspace: repo
     allowedWorkspaces:
@@ -151,6 +155,12 @@ domain:
           - repo.edit_file
           - repo.run_tests
           - repo.apply_patch
+          - saga.register_step
+          - saga.get
+          - deploy.create_preview
+          - deploy.destroy_preview
+          - ticket.update_status
+          - ticket.revert_status
         effects:
           - read
           - draft

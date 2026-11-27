@@ -39,16 +39,19 @@ kitConfigs:
       - worker
       - integrator-gate
       - integrator
+      - re-verify-gate
       - reviewer
       - committer
   worker-pool:
     allowedRoles:
       - preflight
       - integrator-gate
+      - re-verify-gate
   procedure-executor:
     tools:
       preflight: blueprint.preflight
       integrator-gate: sandbox.integrate_archives
+      re-verify-gate: sandbox.verify_archive
   completion-gate:
     requireEvidenceArtifacts: false
     requireTrustedEvidence: false

@@ -1,18 +1,8 @@
-# HMAC-signed issue-tracker webhook intake configuration for the Hybrid Delivery Blueprint.
-# Bind this under `kitConfigs.intake.webhooks` when running `@nsym/server` with webhook triggers.
-webhooks:
-  - id: issue-tracker-delivery
-    path: /webhooks/issue-tracker
-    secretRef: vault:ISSUE_TRACKER_WEBHOOK_SECRET
-    signatureHeader: x-hub-signature-256
-    signatureAlgorithm: sha256
-    eventFilter:
-      - issues.labeled
-      - issue_comment.created
-    admit:
-      workerRole: preflight
-      goalKind: finite
-      promptTemplate: "Deliver issue #{{payload.issue.number}}: {{payload.issue.title}}"
-      metadataFields:
-        issueNumber: payload.issue.number
-        repository: payload.repository.full_name
+# HMAC-signed issue-tracker webhook configuration for `@nsym/server --webhooks`.
+# Schema matches `loadWebhookConfigFile` in `@nsym/server`.
+issue-tracker:
+  tenantId: default
+  producerToken: bp-issue-tracker-producer
+  actorId: webhook-issue-tracker
+  workerRole: preflight
+  promptTemplate: "Deliver incoming issue webhook via deterministic preflight + parallel workers."

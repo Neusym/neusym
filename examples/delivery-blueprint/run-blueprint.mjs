@@ -31,9 +31,18 @@ import {
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
 } from '@nsym/contract-runner';
+import { SAGA_PORT } from '@nsym/contract-saga';
 import { TASKS_PORT } from '@nsym/contract-tasks';
 import { TOOLS_PORT } from '@nsym/contract-tools';
+import { createAcpCliHarness } from '@nsym/engine-cli-harness-acp';
+import { createProcessRunnerEngine } from '@nsym/engine-runner-process';
 import { readConfigFile } from '@nsym/loader';
+import {
+  createOperatorServer,
+  loadWebhookConfigFile,
+  registerWebhookProducers,
+  signWebhookPayload,
+} from '@nsym/server';
 import { sha256Hex, stableJson } from '@nsym/sdk';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -332,7 +341,26 @@ function registerBlueprintTools(session, repoDir, state) {
   });
 }
 
-const GATE_ROLES = new Set(['preflight', 'integrator-gate']);
+const GATE_ROLES = new Set(['preflight', 'integrator-gate', 're-verify-gate']);
+
+function parseCliArgs(argv) {
+  const opts = { mode: 'scripted', adapter: 'harness', provider: 'openai-compat', model: undefined, baseUrl: undefined };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--mode' && argv[i + 1]) opts.mode = argv[++i];
+    else if (a === '--adapter' && argv[i + 1]) opts.adapter = argv[++i];
+    else if (a === '--provider' && argv[i + 1]) opts.provider = argv[++i];
+    else if (a === '--model' && argv[i + 1]) opts.model = argv[++i];
+    else if (a === '--base-url' && argv[i + 1]) opts.baseUrl = argv[++i];
+    else if (a === '--help' || a === '-h') {
+      console.log(
+        'Usage: node examples/delivery-blueprint/run-blueprint.mjs [--mode scripted|live] [--adapter harness|acp] [--provider <name>] [--model <name>] [--base-url <url>]'
+      );
+      process.exit(0);
+    }
+  }
+  return opts;
+}
 
 async function runPlanToCompletion(workerSession, gateSession, workerCtx, gateCtx, planId, onBeforeTaskRun) {
   const planner = workerSession.port(PLANNER_PORT);
@@ -367,7 +395,7 @@ async function runPlanToCompletion(workerSession, gateSession, workerCtx, gateCt
   return planner.getPlan(workerCtx, planId);
 }
 
-async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, buildSteps, afterPlan }) {
+async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, zeroLlmSteps = ['preflight', 'integrate-gate'], cliOpts, buildSteps, afterPlan }) {
   const runDir = join(tmpRoot, name);
   const workerWsDir = join(runDir, 'ws-worker');
   const gateWsDir = join(runDir, 'ws-gate');
@@ -398,10 +426,28 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, buildSteps, 
     },
   };
 
+  const liveModelOverride =
+    cliOpts?.mode === 'live'
+      ? {
+          model: {
+            driver: '@nsym/engine-model-openai-compat',
+            config: {
+              ...(cliOpts.baseUrl ? { baseUrl: cliOpts.baseUrl } : {}),
+              ...(cliOpts.model ? { defaultModel: cliOpts.model } : {}),
+            },
+            secrets: { apiKey: 'env:MODEL_API_KEY' },
+          },
+        }
+      : {};
+
   const baseWorkerWs = readConfigFile(join(HERE, 'workspace.yaml'));
   writeFileSync(
     join(workerWsDir, 'workspace.json'),
-    JSON.stringify({ ...baseWorkerWs, bindingOverrides: { ...baseWorkerWs.bindingOverrides, ...sharedOverrides } }, null, 2),
+    JSON.stringify(
+      { ...baseWorkerWs, bindingOverrides: { ...baseWorkerWs.bindingOverrides, ...sharedOverrides, ...liveModelOverride } },
+      null,
+      2
+    ),
     'utf8'
   );
   const baseGateWs = readConfigFile(join(HERE, 'gate-workspace.yaml'));
@@ -413,7 +459,7 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, buildSteps, 
 
   const workerSession = await openWorkspace(workerWsDir, {
     fallbackRoot: REPO_ROOT,
-    runtimeOverrides: { model: { turns: scriptedTurns } },
+    ...(cliOpts?.mode === 'live' ? {} : { runtimeOverrides: { model: { turns: scriptedTurns } } }),
   });
   const gateSession = await openWorkspace(gateWsDir, {
     fallbackRoot: REPO_ROOT,
@@ -455,9 +501,9 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, buildSteps, 
       }
     });
 
-    // Assert zero LLM calls on deterministic procedure-executor steps (`preflight` and `integrate-gate`)
+    // Assert zero LLM calls on deterministic procedure-executor steps (`preflight`, `integrate-gate`, `re-verify-gate`)
     const runs = await gateDiag.listRuns(gateCtx, { limit: 50 });
-    for (const zeroLlmStepId of ['preflight', 'integrate-gate']) {
+    for (const zeroLlmStepId of zeroLlmSteps) {
       const step = finishedPlan.steps.find((s) => s.id === zeroLlmStepId);
       if (!step?.taskId) {
         const details = await Promise.all(
@@ -492,7 +538,232 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, buildSteps, 
   }
 }
 
+async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
+  const runDir = join(tmpRoot, 'webhook-and-saga');
+  const wsDir = join(runDir, 'ws');
+  const repoDir = join(runDir, 'repo');
+  mkdirSync(wsDir, { recursive: true });
+  initGreenRepo(repoDir);
+
+  const baseWorkerWs = readConfigFile(join(HERE, 'workspace.yaml'));
+  writeFileSync(
+    join(wsDir, 'workspace.json'),
+    JSON.stringify(
+      {
+        ...baseWorkerWs,
+        bindingOverrides: {
+          ...baseWorkerWs.bindingOverrides,
+          runner: {
+            driver: '@nsym/engine-runner-process',
+            config: { testOnly: true, snapshotStrategy: 'auto', workspaces: { repo: { baseDir: repoDir } } },
+          },
+        },
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  const session = await openWorkspace(wsDir, {
+    fallbackRoot: REPO_ROOT,
+    runtimeOverrides: { model: { turns: [] } },
+  });
+  try {
+    // 1. HMAC Webhook Intake via webhooks.yaml + @nsym/server
+    const rawHooks = loadWebhookConfigFile(join(HERE, 'webhooks.yaml'), 'default');
+    const webhookSecret = 'bp-hmac-test-secret-01';
+    const webhooks = {
+      'issue-tracker': { ...rawHooks['issue-tracker'], secret: webhookSecret },
+    };
+    registerWebhookProducers(session.kernel, webhooks);
+    const srv = createOperatorServer({
+      kernel: session.kernel,
+      webhooks,
+      tokens: { 'tok-bp-op': { tenantId: 'default', actorId: 'bp-op', roles: ['operator'] } },
+    });
+    const { url } = await srv.listen();
+    try {
+      const payload = JSON.stringify({ event: 'issues.labeled', issue: { number: 42, title: 'Ship parallel feature' } });
+      const ts = String(Date.now());
+      const eventId = 'evt_issue_42_1';
+      const sig = signWebhookPayload(webhookSecret, ts, payload, { source: 'issue-tracker', eventId });
+
+      // Bad signature -> 401
+      const badRes = await fetch(`${url}/webhooks/issue-tracker`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': ts,
+          'x-nsym-event-id': eventId,
+          'x-nsym-signature': 'sha256=' + '0'.repeat(64),
+        },
+        body: payload,
+      });
+      assert.equal(badRes.status, 401);
+
+      // Valid signed webhook -> 202 admitted with tainted context
+      const okRes = await fetch(`${url}/webhooks/issue-tracker`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': ts,
+          'x-nsym-event-id': eventId,
+          'x-nsym-signature': sig,
+        },
+        body: payload,
+      });
+      assert.equal(okRes.status, 202);
+      const okBody = await okRes.json();
+      assert.ok(okBody.taskId, `expected taskId in webhook response: ${JSON.stringify(okBody)}`);
+      const admittedTask = await session.port(TASKS_PORT).getTask(session.newContext({ actorId: 'bp-verify' }), okBody.taskId);
+      assert.ok(admittedTask);
+      assert.equal(admittedTask.workerRole, 'preflight');
+      assert.ok(admittedTask.contextItems.some((c) => c.tainted === true));
+
+      // Replay with same eventId -> 409
+      const replayRes = await fetch(`${url}/webhooks/issue-tracker`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-nsym-timestamp': ts,
+          'x-nsym-event-id': eventId,
+          'x-nsym-signature': sig,
+        },
+        body: payload,
+      });
+      assert.equal(replayRes.status, 409);
+    } finally {
+      await srv.close();
+    }
+
+    // 2. Durable Saga Rollback on downstream failure
+    const ctx = session.newContext({ actorId: 'blueprint-committer' });
+    const tools = session.port(TOOLS_PORT);
+    const tasks = session.port(TASKS_PORT);
+    const saga = session.port(SAGA_PORT);
+    const rollbackOrder = [];
+
+    tools.registerTool({
+      name: 'deploy.create_preview',
+      description: 'Create temporary preview environment.',
+      effect: 'execute',
+      inputSchema: { type: 'object', required: ['envId'], additionalProperties: false, properties: { envId: { type: 'string' } } },
+      async execute(args) {
+        return { untrusted: false, data: { envId: args.envId, created: true } };
+      },
+    });
+    tools.registerTool({
+      name: 'deploy.destroy_preview',
+      description: 'Compensate by tearing down temporary preview environment.',
+      effect: 'execute',
+      inputSchema: { type: 'object', required: ['envId'], additionalProperties: false, properties: { envId: { type: 'string' } } },
+      async execute(args) {
+        rollbackOrder.push(`destroy:${args.envId}`);
+        return { untrusted: false, data: { envId: args.envId, destroyed: true } };
+      },
+    });
+    tools.registerTool({
+      name: 'ticket.update_status',
+      description: 'Update external ticket status.',
+      effect: 'execute',
+      inputSchema: { type: 'object', required: ['ticketId'], additionalProperties: false, properties: { ticketId: { type: 'string' } } },
+      async execute(args) {
+        return { untrusted: false, data: { ticketId: args.ticketId, status: 'in_review' } };
+      },
+    });
+    tools.registerTool({
+      name: 'ticket.revert_status',
+      description: 'Compensate by reverting external ticket status.',
+      effect: 'execute',
+      inputSchema: { type: 'object', required: ['ticketId'], additionalProperties: false, properties: { ticketId: { type: 'string' } } },
+      async execute(args) {
+        rollbackOrder.push(`revert:${args.ticketId}`);
+        return { untrusted: false, data: { ticketId: args.ticketId, status: 'open' } };
+      },
+    });
+
+    const rootTask = await tasks.createTask(ctx, { prompt: 'Commit & publish release preview', workerRole: 'committer' });
+    const sg = await saga.beginSaga(ctx, { sagaKey: 'bp-release-42', rootTaskId: rootTask.id });
+    await saga.registerStep(ctx, sg.id, {
+      stepKey: 'preview',
+      order: 1,
+      forwardOpKey: 'bp:preview:42',
+      forwardToolName: 'deploy.create_preview',
+      compensateToolName: 'deploy.destroy_preview',
+      compensateArgs: { envId: 'preview-42' },
+    });
+    await saga.registerStep(ctx, sg.id, {
+      stepKey: 'ticket',
+      order: 2,
+      forwardOpKey: 'bp:ticket:101',
+      forwardToolName: 'ticket.update_status',
+      compensateToolName: 'ticket.revert_status',
+      compensateArgs: { ticketId: 'ticket-101' },
+    });
+
+    assert.equal((await tools.invoke(ctx, { toolName: 'deploy.create_preview', args: { envId: 'preview-42' }, opKey: 'bp:preview:42' })).status, 'ok');
+    assert.equal((await tools.invoke(ctx, { toolName: 'ticket.update_status', args: { ticketId: 'ticket-101' }, opKey: 'bp:ticket:101' })).status, 'ok');
+    await session.flushEvents();
+
+    // Downstream commit gate fails -> saga automatically compensates in reverse order!
+    await tasks.transitionTask(ctx, rootTask.id, 'failed', { haltReason: 'Post-merge smoke test failed' });
+    await session.flushEvents();
+
+    const finalSaga = await saga.getSaga(ctx, sg.id);
+    assert.equal(finalSaga?.saga.status, 'compensated');
+    assert.deepEqual(rollbackOrder, ['revert:ticket-101', 'destroy:preview-42']);
+  } finally {
+    await session.close();
+  }
+
+  // 3. Optional ACP adapter verification (`--adapter acp`)
+  if (cliOpts.adapter === 'acp') {
+    const acpDir = join(tmpRoot, 'acp-adapter-check');
+    const baseDir = join(acpDir, 'repo');
+    const sessionRoot = join(acpDir, 'sessions');
+    mkdirSync(join(baseDir, 'src'), { recursive: true });
+    writeFileSync(join(baseDir, 'README.md'), '# ACP Blueprint Target\n', 'utf8');
+    writeFileSync(join(baseDir, 'src', 'index.ts'), 'export const ready = true;\n', 'utf8');
+    const runner = createProcessRunnerEngine({ testOnly: true, allowedMountRoots: [acpDir], sessionRootDir: sessionRoot });
+    const mockAgent = resolve(REPO_ROOT, 'engines/cli-harness/acp/test/mock-acp-agent.mjs');
+    const acp = createAcpCliHarness({
+      runner,
+      adapters: {
+        default: {
+          command: process.execPath,
+          args: [mockAgent],
+          protocolVersion: 'auto',
+          permissionPolicy: 'allow-workspace',
+          staticEnv: { MOCK_ACP_WRITE_FILE: 'src/acp-output.txt' },
+        },
+      },
+    });
+    try {
+      const ses = await runner.openSession({ tenantId: 'default', sessionKey: 'bp-acp', claimEpoch: 1, baseDir });
+      const instructions = 'Execute bounded delivery task inside session.';
+      const res = await acp.run({
+        tenantId: 'default',
+        adapter: 'default',
+        sessionId: ses.sessionId,
+        claimEpoch: 1,
+        instructions,
+        instructionsSha256: sha256Hex(instructions),
+        prompt: 'WRITE_FILE:src/acp-output.txt:hello-from-acp',
+        timeoutMs: 10_000,
+      });
+      assert.equal(res.status, 'ok');
+      const arch = await runner.exportSessionArchive({ tenantId: 'default', sessionId: ses.sessionId, claimEpoch: 1 });
+      assert.ok(arch.entries.some((e) => e.path === 'src/acp-output.txt'));
+      await runner.closeSession({ tenantId: 'default', sessionId: ses.sessionId, claimEpoch: 1 });
+    } finally {
+      await runner.close?.();
+    }
+  }
+}
+
 async function main() {
+  const cliOpts = parseCliArgs(process.argv.slice(2));
   const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-delivery-bp-'));
   try {
     // 1. Clean parallel delivery with hot-file ast-merge-3way merge & frozen contract injection
@@ -576,6 +847,7 @@ async function main() {
     await runBlueprintScenario({
       name: 'clean-parallel-ast',
       tmpRoot,
+      cliOpts,
       scriptedTurns: cleanTurns,
       buildSteps: () => [
         {
@@ -756,6 +1028,8 @@ async function main() {
     await runBlueprintScenario({
       name: 'semantic-drift-recovery',
       tmpRoot,
+      cliOpts,
+      zeroLlmSteps: ['preflight', 'integrate-gate', 're-verify-gate'],
       scriptedTurns: conflictTurns,
       buildSteps: () => [
         {
@@ -808,6 +1082,19 @@ async function main() {
           when: { $fromStep: 'integrate-gate', path: 'passed', equals: false },
           contextFromSteps: [{ $fromStep: 'integrate-gate', select: 'structuredOutput', label: 'integration-report' }],
         },
+        {
+          id: 're-verify-gate',
+          title: 'Deterministic Re-Verify Gate (0 LLM)',
+          prompt: 'Re-verify healed archive after conflict-resolver',
+          dependsOn: ['conflict-resolver'],
+          workerRole: 're-verify-gate',
+          when: { $fromStep: 'integrate-gate', path: 'passed', equals: false },
+          procedureInput: {
+            archiveArtifactId: { $fromStep: 'conflict-resolver', select: 'artifactId', contentType: TREE_DELTA_CONTENT_TYPE },
+            command: VERIFY_CMD,
+            args: VERIFY_ARGS,
+          },
+        },
       ],
       afterPlan: async ({ session, ctx, finishedPlan, repoDir, state, tasks }) => {
         assert.equal(finishedPlan.status, 'completed');
@@ -817,6 +1104,11 @@ async function main() {
 
         const resolverStep = finishedPlan.steps.find((s) => s.id === 'conflict-resolver');
         assert.equal(resolverStep?.status, 'completed', 'conflict-resolver must execute and succeed when integrate-gate fails');
+
+        const reVerifyStep = finishedPlan.steps.find((s) => s.id === 're-verify-gate');
+        assert.equal(reVerifyStep?.status, 'completed', 're-verify-gate must run deterministically after conflict-resolver');
+        const reVerifyTask = await tasks.getTask(ctx, reVerifyStep.taskId);
+        assert.equal(reVerifyTask.structuredOutput?.passed, true, 're-verify-gate must produce trusted passed: true verdict');
 
         // Review and commit the healed archive
         const healedId = state.latestArchiveByTask.get(resolverStep.taskId);
@@ -842,10 +1134,17 @@ async function main() {
       },
     });
 
+    await runWebhookAndSagaScenarios(tmpRoot, cliOpts);
+
     console.log('PASS delivery-blueprint:');
-    console.log('  ✔ preflight and integrate-gate executed with 0 LLM tokens');
+    console.log('  ✔ preflight, integrate-gate, and re-verify-gate executed with 0 LLM tokens');
     console.log('  ✔ parallel workers received frozen blackboard contracts and merged cleanly via ast-merge-3way');
-    console.log('  ✔ semantic drift triggered conditional conflict-resolver, independent review, and green commit');
+    console.log('  ✔ semantic drift triggered conditional conflict-resolver, 0-LLM re-verify-gate, independent review, and green commit');
+    console.log('  ✔ HMAC-signed webhook intake (webhooks.yaml) admitted tainted tasks and rejected bad signatures/replays');
+    console.log('  ✔ saga@1 automatically compensated external side effects in strict reverse order on downstream failure');
+    if (cliOpts.adapter === 'acp') {
+      console.log('  ✔ ACP interactive-session adapter executed and exported verified tree-delta archive');
+    }
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true });
   }
