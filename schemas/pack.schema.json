@@ -100,6 +100,19 @@
             "type": "object"
           }
         },
+        "eventRouteFiles": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "eventRoutes": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
         "seeds": {
           "type": "object",
           "additionalProperties": false,
