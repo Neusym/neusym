@@ -10,7 +10,9 @@ import {
   type TriggerAdmitInput,
 } from '@nsym/contract-intake';
 import {
+  EVENT_RULES_CHANGED,
   RULES_CONTRACT,
+  RULES_EVENTS,
   RULES_PORT,
   type ActivateRuleTableInput,
   type ActiveRuleTablePointer,
@@ -18,6 +20,7 @@ import {
   type DeclarativeRuleCondition,
   type DeclarativeRuleTable,
   type RegisterRuleTableInput,
+  type RulesChangedPayload,
   type RulesPort,
   type RuleTableVersionRecord,
 } from '@nsym/contract-rules';
@@ -402,6 +405,7 @@ export const rulesKit: KitDefinition = {
   contracts: {
     ports: [RULES_CONTRACT, APPROVALS_CONTRACT, TASKS_CONTRACT],
     points: [...INTAKE_POINTS, ...TASKS_POINTS, ...TOOLS_POINTS],
+    events: RULES_EVENTS,
   },
   create(handles, config) {
     const staticTables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
@@ -500,6 +504,20 @@ export const rulesKit: KitDefinition = {
                 expectedVersion: 0,
               },
             ],
+            events: [
+              {
+                type: EVENT_RULES_CHANGED,
+                source: RULES_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  tableId: id,
+                  name: input.name,
+                  domain,
+                  version,
+                  action: 'registered',
+                } satisfies RulesChangedPayload,
+              },
+            ],
           });
           return record;
         } catch (err) {
@@ -548,6 +566,20 @@ export const rulesKit: KitDefinition = {
                 id: aId,
                 data: storedPtr as unknown as Record<string, unknown>,
                 expectedVersion: existing?.version ?? 0,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_RULES_CHANGED,
+                source: RULES_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  tableId: table.id,
+                  name: table.name,
+                  domain: table.domain,
+                  version: table.version,
+                  action: 'activated',
+                } satisfies RulesChangedPayload,
               },
             ],
           });

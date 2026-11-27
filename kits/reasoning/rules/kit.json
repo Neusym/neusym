@@ -72,7 +72,9 @@
     }
   ],
   "events": {
-    "publishes": [],
+    "publishes": [
+      "rules.changed"
+    ],
     "listens": []
   },
   "configSchema": {
