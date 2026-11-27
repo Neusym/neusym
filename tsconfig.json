@@ -486,6 +486,9 @@
     },
     {
       "path": "./contracts/event-router"
+    },
+    {
+      "path": "./kits/tasks/event-router"
     }
   ]
 }
