@@ -1,4 +1,11 @@
 import {
+  EVENT_RESILIENCE_BREAKER_CLOSED,
+  EVENT_RESILIENCE_BREAKER_OPENED,
+  PLATFORM_EVENTS,
+  type ResilienceBreakerClosedPayload,
+  type ResilienceBreakerOpenedPayload,
+} from '@nsym/contract-events';
+import {
   EXECUTOR_POINTS,
   HALT_LEASE_LOST,
   type HarnessStepInput,
@@ -14,7 +21,7 @@ import {
   type ActionExecuteInput,
   type ActionExecuteOutput,
 } from '@nsym/contract-tools';
-import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { StoreError, type EventInput, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RESILIENCE_KIT: KitManifest = kitJson as KitManifest;
@@ -77,6 +84,7 @@ export const resilienceKit: KitDefinition = {
   contracts: {
     ports: [TASKS_CONTRACT, QUEUE_CONTRACT, IDENTITY_CONTRACT, SECRETS_CONTRACT],
     points: [...TOOLS_POINTS, ...EXECUTOR_POINTS],
+    events: PLATFORM_EVENTS,
   },
   create(handles, config) {
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -96,8 +104,32 @@ export const resilienceKit: KitDefinition = {
       const docId = quarantineDocId(toolName);
       for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
         const doc = await store.get<QuarantineRecord>(QUARANTINE_COLLECTION, docId);
+        const prevState = doc?.data.state;
         const next = mutate(doc?.data);
         if (!next) return;
+        const events: EventInput[] = [];
+        if (prevState !== 'open' && next.state === 'open') {
+          const payload: ResilienceBreakerOpenedPayload = {
+            toolName: next.toolName,
+            consecutiveFailures: next.consecutiveFailures,
+            openUntilMs: next.openUntilMs,
+            ...(next.lastErrorCode !== undefined ? { lastErrorCode: next.lastErrorCode } : {}),
+          };
+          events.push({
+            type: EVENT_RESILIENCE_BREAKER_OPENED,
+            source: RESILIENCE_KIT.id,
+            traceId: ctx.traceId,
+            payload,
+          });
+        } else if (prevState === 'open' && next.state === 'closed') {
+          const payload: ResilienceBreakerClosedPayload = { toolName: next.toolName };
+          events.push({
+            type: EVENT_RESILIENCE_BREAKER_CLOSED,
+            source: RESILIENCE_KIT.id,
+            traceId: ctx.traceId,
+            payload,
+          });
+        }
         try {
           await store.commit({
             writes: [
@@ -109,6 +141,7 @@ export const resilienceKit: KitDefinition = {
                 expectedVersion: doc?.version ?? 0,
               },
             ],
+            ...(events.length > 0 ? { events } : {}),
           });
           return;
         } catch (err) {

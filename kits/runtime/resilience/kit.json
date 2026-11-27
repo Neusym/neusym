@@ -51,7 +51,10 @@
     }
   ],
   "events": {
-    "publishes": [],
+    "publishes": [
+      "resilience.breaker_opened",
+      "resilience.breaker_closed"
+    ],
     "listens": []
   },
   "configSchema": {
