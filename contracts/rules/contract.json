@@ -6,5 +6,11 @@
   "description": "Versioned declarative policy rule tables with tenant-scoped storage, active pointers, and shadow-mode evaluation overrides.",
   "capabilities": [
     "versioned-rules"
+  ],
+  "events": [
+    {
+      "type": "rules.changed",
+      "description": "Emitted when a versioned rule table is registered or activated. Payload: { tableId, name, domain, version, action }."
+    }
   ]
 }

@@ -1,8 +1,19 @@
 import assert from 'node:assert/strict';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RULES_PORT = 'rules@1' as const;
+export const EVENT_RULES_CHANGED = 'rules.changed' as const;
+
+export const RULES_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface RulesChangedPayload {
+  readonly tableId: string;
+  readonly name: string;
+  readonly domain: string;
+  readonly version: number;
+  readonly action: 'registered' | 'activated';
+}
 
 export const RULES_CONTRACT: PortContract = {
   port: RULES_PORT,
