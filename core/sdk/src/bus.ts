@@ -14,6 +14,177 @@ export type BusEventHandler = (event: StoredEvent) => Promise<void> | void;
 export const EVENT_WILDCARD = '*' as const;
 
 /**
+ * Operator object for matching a single dotted path on a `StoredEvent` inside a symbolic trigger
+ * or event-router `where` clause. Every operator is pure, bounded, and deterministic (no RegExp).
+ */
+export interface EventFieldPredicate {
+  readonly $eq?: unknown;
+  readonly $ne?: unknown;
+  readonly $in?: readonly unknown[];
+  readonly $notIn?: readonly unknown[];
+  readonly $gt?: number;
+  readonly $gte?: number;
+  readonly $lt?: number;
+  readonly $lte?: number;
+  readonly $exists?: boolean;
+  readonly $prefix?: string;
+  readonly $suffix?: string;
+  readonly $includes?: string;
+}
+
+/**
+ * Symbolic filter evaluated against a `StoredEvent`:
+ * - Exact equality shorthand: `{ "payload.priority": "high" }`
+ * - Operator object: `{ "payload.amount": { "$gt": 500, "$lte": 10000 } }`
+ * - Logical combinators: `{ "$all": [...], "$any": [...], "$not": { ... } }`
+ */
+export type EventWhereClause = Readonly<Record<string, unknown>>;
+
+const FIELD_PREDICATE_KEYS: ReadonlySet<string> = new Set([
+  '$eq',
+  '$ne',
+  '$in',
+  '$notIn',
+  '$gt',
+  '$gte',
+  '$lt',
+  '$lte',
+  '$exists',
+  '$prefix',
+  '$suffix',
+  '$includes',
+]);
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isFieldPredicateObject(value: unknown): value is EventFieldPredicate {
+  if (!isPlainRecord(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length > 0 && keys.every((k) => FIELD_PREDICATE_KEYS.has(k));
+}
+
+/** Reads an own dotted path on an event or plain object without walking prototypes. */
+export function readEventPath(value: unknown, path: string): unknown {
+  if (typeof path !== 'string' || path.length === 0) return undefined;
+  let cur: unknown = value;
+  for (const segment of path.split('.')) {
+    if (cur === null || typeof cur !== 'object' || !Object.hasOwn(cur, segment)) return undefined;
+    cur = (cur as Record<string, unknown>)[segment];
+  }
+  return cur;
+}
+
+/**
+ * Matches an event type against a pattern:
+ * - `*` matches every event type
+ * - `<prefix>.*` matches any event type starting with `<prefix>.`
+ * - any other string matches exact equality
+ */
+export function matchesEventTypePattern(pattern: string, eventType: string): boolean {
+  if (pattern === EVENT_WILDCARD) return true;
+  if (pattern.endsWith('.*')) {
+    const prefix = pattern.slice(0, -1); // retains trailing "."
+    return eventType.startsWith(prefix);
+  }
+  return eventType === pattern;
+}
+
+/** Matches an event type against a single pattern and/or list of patterns. */
+export function matchesEventTypeList(
+  eventType: string,
+  on?: string,
+  onAny?: readonly string[]
+): boolean {
+  if (on !== undefined && matchesEventTypePattern(on, eventType)) return true;
+  if (onAny !== undefined) {
+    for (const pat of onAny) {
+      if (matchesEventTypePattern(pat, eventType)) return true;
+    }
+  }
+  return false;
+}
+
+function matchesFieldPredicate(actual: unknown, pred: EventFieldPredicate): boolean {
+  if (Object.hasOwn(pred, '$eq') && actual !== pred.$eq) return false;
+  if (Object.hasOwn(pred, '$ne') && actual === pred.$ne) return false;
+  if (Object.hasOwn(pred, '$exists')) {
+    const exists = actual !== undefined;
+    if (exists !== Boolean(pred.$exists)) return false;
+  }
+  if (pred.$in !== undefined) {
+    if (!Array.isArray(pred.$in) || !pred.$in.includes(actual)) return false;
+  }
+  if (pred.$notIn !== undefined) {
+    if (!Array.isArray(pred.$notIn) || pred.$notIn.includes(actual)) return false;
+  }
+  if (pred.$gt !== undefined) {
+    if (typeof actual !== 'number' || !Number.isFinite(actual) || !(actual > pred.$gt)) return false;
+  }
+  if (pred.$gte !== undefined) {
+    if (typeof actual !== 'number' || !Number.isFinite(actual) || !(actual >= pred.$gte)) return false;
+  }
+  if (pred.$lt !== undefined) {
+    if (typeof actual !== 'number' || !Number.isFinite(actual) || !(actual < pred.$lt)) return false;
+  }
+  if (pred.$lte !== undefined) {
+    if (typeof actual !== 'number' || !Number.isFinite(actual) || !(actual <= pred.$lte)) return false;
+  }
+  if (pred.$prefix !== undefined) {
+    if (typeof actual !== 'string' || !actual.startsWith(pred.$prefix)) return false;
+  }
+  if (pred.$suffix !== undefined) {
+    if (typeof actual !== 'string' || !actual.endsWith(pred.$suffix)) return false;
+  }
+  if (pred.$includes !== undefined) {
+    if (typeof actual === 'string') {
+      if (!actual.includes(pred.$includes)) return false;
+    } else if (Array.isArray(actual)) {
+      if (!actual.includes(pred.$includes)) return false;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Evaluates a symbolic `where` clause against a `StoredEvent` (pure, deterministic, bounded depth).
+ */
+export function matchesEventWhere(ev: StoredEvent, where: EventWhereClause | undefined, maxDepth = 8): boolean {
+  if (!where) return true;
+  if (maxDepth < 0) return false;
+  for (const [key, expected] of Object.entries(where)) {
+    if (key === '$all') {
+      if (!Array.isArray(expected)) return false;
+      for (const sub of expected) {
+        if (!isPlainRecord(sub) || !matchesEventWhere(ev, sub, maxDepth - 1)) return false;
+      }
+      continue;
+    }
+    if (key === '$any') {
+      if (!Array.isArray(expected) || expected.length === 0) return false;
+      const anyOk = expected.some((sub) => isPlainRecord(sub) && matchesEventWhere(ev, sub, maxDepth - 1));
+      if (!anyOk) return false;
+      continue;
+    }
+    if (key === '$not') {
+      if (!isPlainRecord(expected)) return false;
+      if (matchesEventWhere(ev, expected, maxDepth - 1)) return false;
+      continue;
+    }
+    const actual = readEventPath(ev, key);
+    if (isFieldPredicateObject(expected)) {
+      if (!matchesFieldPredicate(actual, expected)) return false;
+    } else if (actual !== expected) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
  * What a handler failure does to the consumer:
  * - `block` (default): the cursor stays on the failed event, which is retried on every later
  *   delivery; nothing after it reaches this consumer until it succeeds. Right for projections,
