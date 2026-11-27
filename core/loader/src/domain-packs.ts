@@ -150,6 +150,7 @@ export interface ResolvedDomainBundle {
   readonly skillPackages: readonly Record<string, unknown>[];
   readonly skillMarkdownPackages: readonly string[];
   readonly triggers: readonly Record<string, unknown>[];
+  readonly eventRoutes: readonly Record<string, unknown>[];
   readonly seeds: ResolvedDomainSeeds;
   readonly files: readonly string[];
 }
@@ -747,6 +748,7 @@ export function resolveDomainConfig(
       skillPackages: [],
       skillMarkdownPackages: [],
       triggers: [],
+      eventRoutes: [],
       seeds: emptyResolvedDomainSeeds(),
       files: [],
     };
@@ -760,6 +762,7 @@ export function resolveDomainConfig(
   const skillPackages: Record<string, unknown>[] = [];
   const skillMarkdownPackages: string[] = [];
   const triggers: Record<string, unknown>[] = [];
+  const eventRoutes: Record<string, unknown>[] = [];
   const agentDefs: DomainAgentDefSeed[] = [];
   const defectDefinitions: DomainDefectDefinitionSeed[] = [];
   const policyRules: DomainPolicyRuleSeed[] = [];
@@ -838,6 +841,16 @@ export function resolveDomainConfig(
   for (const trig of domain.triggers ?? []) {
     if (!isPlainObject(trig)) throw new Error(`${sourceLabel}.domain.triggers: expected objects.`);
     triggers.push(trig);
+  }
+
+  for (const rel of domain.eventRouteFiles ?? []) {
+    const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.eventRouteFiles`);
+    files.push(full);
+    eventRoutes.push(...asObjectList(readConfigFile(full), 'routes', `${sourceLabel}:${rel}`));
+  }
+  for (const route of domain.eventRoutes ?? []) {
+    if (!isPlainObject(route)) throw new Error(`${sourceLabel}.domain.eventRoutes: expected objects.`);
+    eventRoutes.push(route);
   }
 
   const seeds = domain.seeds;
@@ -1040,6 +1053,7 @@ export function resolveDomainConfig(
     skillPackages,
     skillMarkdownPackages,
     triggers,
+    eventRoutes,
     seeds: {
       agentDefs,
       defectDefinitions,
@@ -1116,6 +1130,8 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
 
   const triggers: Record<string, unknown>[] = [];
   const seenTriggerIds = new Set<string>();
+  const eventRoutes: Record<string, unknown>[] = [];
+  const seenEventRouteIds = new Set<string>();
 
   const agentDefs: DomainAgentDefSeed[] = [];
   const seenAgentDefNames = new Set<string>();
@@ -1194,6 +1210,17 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
         seenTriggerIds.add(id);
       }
       triggers.push(structuredClone(trig));
+    }
+
+    for (const route of bundle.eventRoutes) {
+      const id = typeof route.id === 'string' ? route.id.trim() : '';
+      if (id.length > 0) {
+        if (seenEventRouteIds.has(id)) {
+          throw new Error(`Duplicate event-router route id "${id}" declared in ${label}.`);
+        }
+        seenEventRouteIds.add(id);
+      }
+      eventRoutes.push(structuredClone(route));
     }
 
     for (const def of bundle.seeds.agentDefs) {
@@ -1349,6 +1376,16 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
     mergedConfigs.intake = {
       ...prev,
       triggers: [...triggers, ...prevTriggers],
+    };
+  }
+
+  if (eventRoutes.length > 0) {
+    requireKit('event-router', 'eventRoutes');
+    const prev = mergedConfigs['event-router'] ?? {};
+    const prevRoutes = Array.isArray(prev.routes) ? (prev.routes as unknown[]) : [];
+    mergedConfigs['event-router'] = {
+      ...prev,
+      routes: [...eventRoutes, ...prevRoutes],
     };
   }
 

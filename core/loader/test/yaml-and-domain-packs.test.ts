@@ -437,4 +437,98 @@ TAMPERED INSTRUCTIONS
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('resolves domain.eventRouteFiles and inline domain.eventRoutes into kitConfigs["event-router"].routes and rejects duplicates or unloaded kit', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-event-routes-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      mkdirSync(join(wsDir, 'routes'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'routes', 'ops.yaml'),
+        `routes:
+  - id: billing-triage
+    description: Inspect unexpected billing events
+    mode: hybrid
+    on: external.event.received
+    where:
+      payload.eventType: billing.alert
+    target:
+      promptTemplate: "Triage {{routeId}} for {{id}}"
+      workerRole: triage
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+kits:
+  - "@nsym/kit-event-router"
+domain:
+  eventRouteFiles:
+    - ./routes/ops.yaml
+  eventRoutes:
+    - id: schedule-check
+      description: Periodic review trigger
+      mode: rule
+      on: schedule.tick
+      target:
+        promptTemplate: "Run periodic check {{id}}"
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const resolved = resolveWorkspaceDomain({
+        workspaceDir: wsDir,
+        workspace: ws,
+        loadedKitIds: new Set(['event-router']),
+      });
+      const routes = resolved.kitConfigs['event-router']?.routes as Array<{ id: string }>;
+      assert.equal(routes.length, 2);
+      assert.deepEqual(
+        routes.map((r) => r.id),
+        ['billing-triage', 'schedule-check']
+      );
+
+      // Missing event-router kit fails closed
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: ws,
+            loadedKitIds: new Set(['intake']),
+          }),
+        /event-router/i
+      );
+
+      // Duplicate route id across file + inline fails closed
+      const dupWs = {
+        ...ws,
+        domain: {
+          ...ws.domain,
+          eventRoutes: [
+            {
+              id: 'billing-triage',
+              description: 'Duplicate id',
+              mode: 'rule',
+              on: 'schedule.tick',
+              target: { promptTemplate: 'Dup' },
+            },
+          ],
+        },
+      };
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: dupWs,
+            loadedKitIds: new Set(['event-router']),
+          }),
+        /Duplicate event-router route id/i
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
