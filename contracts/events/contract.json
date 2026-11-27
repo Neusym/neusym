@@ -8,6 +8,11 @@
       "type": "guard.refused",
       "publisher": "kernel",
       "description": "Published by the kernel when a guard point run ends in deny or require_approval, at every point: point, decision, code and decidedBy (and tool and effect for action.authorize), never the reason text."
+    },
+    {
+      "type": "bus.dead_lettered",
+      "publisher": "kernel",
+      "description": "Published by the kernel when a dead-letter event consumer exhausts retry attempts on an event and sets it aside. Payload: { consumerId, eventSeq, eventType, attempts }."
     }
   ]
 }

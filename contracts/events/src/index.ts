@@ -9,9 +9,11 @@ import contractJson from '../contract.json' with { type: 'json' };
  * depends on, and declared here so kits can listen to them. No kit may publish them.
  */
 export {
+  EVENT_BUS_DEAD_LETTERED,
   EVENT_GUARD_REFUSED,
   KERNEL_EVENT_SOURCE,
   KERNEL_EVENT_TYPES,
+  type BusDeadLetteredPayload,
   type GuardRefusedPayload,
 } from '@nsym/sdk';
 
