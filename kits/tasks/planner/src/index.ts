@@ -28,6 +28,9 @@ import {
   CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_PLAN_TRIAL_DENIED,
   CODE_STEP_REFERENCE_UNRESOLVED,
+  EVENT_PLAN_BUDGET_EXHAUSTED,
+  EVENT_PLAN_COMPLETED,
+  EVENT_PLAN_STEP_FAILED,
   HALT_PLAN_CANCELLED,
   HALT_PLAN_REVISED,
   PLAN_CONTRACT_CONTEXT_KIND,
@@ -41,10 +44,14 @@ import {
   PLAN_STEP_STALLED,
   PLANNER_CONTRACT,
   PLANNER_CREATE_PLAN_TOOL,
+  PLANNER_EVENTS,
   PLANNER_PORT,
   PLANNER_REVISE_PLAN_TOOL,
   STEP_OUTPUT_REF_KEY,
   type CreatePlanInput,
+  type PlanBudgetExhaustedPayload,
+  type PlanCompletedPayload,
+  type PlanStepFailedPayload,
   type PlannerPort,
   type PlanRecord,
   type PlanStatus,
@@ -672,7 +679,7 @@ export const plannerKit: KitDefinition = {
       CONSTRAINTS_CONTRACT,
     ],
     points: [...EXECUTOR_POINTS],
-    events: [...GOALS_EVENTS, ...TASKS_EVENTS],
+    events: [...GOALS_EVENTS, ...TASKS_EVENTS, ...PLANNER_EVENTS],
   },
   create(handles, config) {
     const goals = handles.requirePort<GoalsPort>(GOALS_PORT);
@@ -707,6 +714,49 @@ export const plannerKit: KitDefinition = {
       return true;
     };
 
+    const planTransitionEvents = (
+      ctx: RuntimeContext,
+      prev: PlanRecord,
+      next: PlanRecord
+    ): Array<{ type: string; source: string; traceId: string; payload: unknown }> => {
+      const events: Array<{ type: string; source: string; traceId: string; payload: unknown }> = [];
+      const prevStepStatus = new Map(prev.steps.map((s) => [s.id, s.status]));
+      for (const step of next.steps) {
+        if (step.status === 'failed' && prevStepStatus.get(step.id) !== 'failed') {
+          const payload: PlanStepFailedPayload = {
+            planId: next.id,
+            goalId: next.goalId,
+            stepId: step.id,
+            ...(step.taskId !== undefined ? { taskId: step.taskId } : {}),
+            ...(step.failureCode !== undefined ? { failureCode: step.failureCode } : {}),
+          };
+          events.push({ type: EVENT_PLAN_STEP_FAILED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
+        }
+      }
+      if (prev.status !== 'completed' && next.status === 'completed') {
+        const payload: PlanCompletedPayload = {
+          planId: next.id,
+          goalId: next.goalId,
+          stepsCount: next.steps.length,
+        };
+        events.push({ type: EVENT_PLAN_COMPLETED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
+      }
+      if (
+        prev.haltCode !== PLAN_BUDGET_LIMIT_EXCEEDED &&
+        next.haltCode === PLAN_BUDGET_LIMIT_EXCEEDED
+      ) {
+        const payload: PlanBudgetExhaustedPayload = {
+          planId: next.id,
+          goalId: next.goalId,
+          goalKind: next.goalKind,
+          subtasksCreated: next.subtasksCreated,
+          maxSubtasksPerGoal,
+        };
+        events.push({ type: EVENT_PLAN_BUDGET_EXHAUSTED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
+      }
+      return events;
+    };
+
     const mutatePlan = async (
       ctx: RuntimeContext,
       planId: string,
@@ -718,6 +768,7 @@ export const plannerKit: KitDefinition = {
         if (!doc) return undefined;
         const next = transform(doc.data);
         if (!next) return doc.data;
+        const transitionEvents = planTransitionEvents(ctx, doc.data, next);
         try {
           await store.commit({
             writes: [
@@ -729,6 +780,7 @@ export const plannerKit: KitDefinition = {
                 expectedVersion: doc.version,
               },
             ],
+            ...(transitionEvents.length > 0 ? { events: transitionEvents } : {}),
           });
           return next;
         } catch (err) {
@@ -1478,6 +1530,7 @@ export const plannerKit: KitDefinition = {
             remainingActive
           );
 
+          const transitionEvents = planTransitionEvents(ctx, curr, nextPlan);
           try {
             await store.commit({
               writes: [
@@ -1489,6 +1542,7 @@ export const plannerKit: KitDefinition = {
                   expectedVersion: doc.version,
                 },
               ],
+              ...(transitionEvents.length > 0 ? { events: transitionEvents } : {}),
             });
             transitioned = nextPlan;
             break;
@@ -1518,6 +1572,7 @@ export const plannerKit: KitDefinition = {
             },
             currActive.filter((id) => id !== payload.taskId)
           );
+          const transitionEvents = planTransitionEvents(ctx, curr, nextPlan);
           try {
             await store.commit({
               writes: [
@@ -1529,6 +1584,7 @@ export const plannerKit: KitDefinition = {
                   expectedVersion: doc.version,
                 },
               ],
+              ...(transitionEvents.length > 0 ? { events: transitionEvents } : {}),
             });
             transitioned = nextPlan;
             break;

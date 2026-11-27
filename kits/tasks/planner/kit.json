@@ -61,7 +61,11 @@
     }
   ],
   "events": {
-    "publishes": [],
+    "publishes": [
+      "plan.step_failed",
+      "plan.completed",
+      "plan.budget_exhausted"
+    ],
     "listens": [
       "goal.revised",
       "task.changed",
