@@ -66,3 +66,20 @@
 | `assurance` | [`observability`](./assurance/observability/README.md) | Built | Apache-2.0 | `review` | — |
 | `assurance` | [`proposals`](./assurance/proposals/README.md) | Built | Enterprise | `review` | `proposals@1` |
 | `assurance` | [`release-manager`](./assurance/release-manager/README.md) | Built | Enterprise | `review` | `releases@1` |
+
+## Source Layout Inside a Kit
+
+A kit keeps a single `src/index.ts` while it is small. Split it into role modules when `src/index.ts` passes **500 lines**, or **350 lines with three or more roles**. A role is each provided port, its extension handlers as a group, its event listeners as a group, and its registered tools as a group.
+
+| File | Holds |
+|---|---|
+| `index.ts` | The composition root: exports, the kit definition, and `create()`. `create()` parses config, calls `requirePort` and builds per-instance state in that order, builds the runtime object, then the port, then the adapters. |
+| `constants.ts` | Values only: the `<KIT>_KIT` manifest constant (the one place besides `index.ts` that imports `../kit.json`), collection names, limits, regexes, exported codes. No functions, no imports of other `src/` files. |
+| `types.ts` | Types only, including `<Kit>Runtime`. It compiles to an empty module and is imported with `import type`. |
+| `helpers.ts`, `<topic>.ts` (pure) | Small pure functions: error helpers, document ids, converters, predicates, validation, matching. They never touch `rt`, ports or the store. |
+| `store.ts`, `<topic>.ts` (services) | Plain functions with `rt` as the first parameter: document reads and writes, CAS loops, lookups. |
+| `port.ts` (or `<name>-port.ts`), `guards.ts`, `intercepts.ts`, `collectors.ts`, `extensions.ts`, `events.ts`, `tools.ts` | The adapters: `create<Name>Port(rt)`, `create<Kit>Guards(rt)`, `register<Kit>Tools(rt, port)` and so on. An adapter that calls the kit's own port receives it as an argument. |
+
+Imports point downward (types and constants, then pure modules, then services, then adapters, then `index.ts`), and no file imports `index.ts`. Two files never import each other: functions that call each other share a file.
+
+**The runtime object (`rt`).** `create()` builds one `<Kit>Runtime` per instance and passes it as `rt`. It holds `handles`, the parsed config, eagerly required ports, and per-instance state. A `Map` or `Set` is a `readonly` field. A value that gets reassigned is a field without `readonly`, always used as `rt.field` and never destructured. Optional ports are still looked up lazily (`rt.handles.getPort(...)` inside a method or handler), never in `create()`. Nothing mutable lives at module scope, and nothing that belongs to a single call (one task run, one request) is stored on `rt`.
