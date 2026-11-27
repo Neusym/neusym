@@ -11,6 +11,10 @@
       "description": "Emitted when a scope crosses a configured budget limit."
     },
     {
+      "type": "budget.threshold_reached",
+      "description": "Emitted once per scope/limit when usage crosses the configured warning threshold ratio before exhaustion. Payload: { scopeId, limitKind, ratio, used, limit }."
+    },
+    {
       "type": "kill_switch.changed",
       "description": "Emitted when the tenant kill switch is toggled."
     }

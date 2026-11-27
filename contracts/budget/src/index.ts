@@ -12,6 +12,7 @@ export const BUDGET_CONTRACT: PortContract = {
 };
 
 export const EVENT_BUDGET_EXCEEDED = 'budget.exceeded' as const;
+export const EVENT_BUDGET_THRESHOLD_REACHED = 'budget.threshold_reached' as const;
 export const EVENT_KILL_SWITCH_CHANGED = 'kill_switch.changed' as const;
 
 /** The events this contract owns. */
@@ -21,6 +22,16 @@ export interface BudgetExceededPayload {
   readonly scopeId: string;
   readonly usedTokens: number;
   readonly usedCostUsd: number;
+}
+
+export type BudgetLimitKind = 'tokens' | 'cost' | 'steps' | 'actions';
+
+export interface BudgetThresholdReachedPayload {
+  readonly scopeId: string;
+  readonly limitKind: BudgetLimitKind;
+  readonly ratio: number;
+  readonly used: number;
+  readonly limit: number;
 }
 
 export interface KillSwitchChangedPayload {
