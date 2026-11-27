@@ -473,6 +473,9 @@
       "path": "./contracts/a2a-transport"
     },
     {
+      "path": "./engines/a2a-transport/http"
+    },
+    {
       "path": "./contracts/a2a"
     }
   ]
