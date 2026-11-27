@@ -54,6 +54,13 @@ import {
   type EvalsPort,
   type StartTrialRunOptions,
 } from '@nsym/contract-evals';
+import {
+  EVENT_ROUTER_PORT,
+  type EventRouteDefinition,
+  type EventRouteMode,
+  type EventRouterPort,
+  type RoutingDecisionStatus,
+} from '@nsym/contract-event-router';
 import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
   GOALS_PORT,
@@ -150,6 +157,7 @@ import {
 import type { Kernel } from '@nsym/kernel';
 import {
   isValidSessionId,
+  readEventPath,
   type ActionEffectKind,
   type CaptureLevel,
   type Clock,
@@ -192,6 +200,21 @@ export interface WebhookSourceConfig {
   readonly workerRole?: string;
   /** Optional agent definition id pinned on admitted tasks. */
   readonly agentDefId?: string;
+  /**
+   * Delivery mode for incoming webhooks:
+   * - `'task'` (default): calls `intake.admit()` to create one task directly.
+   * - `'event'`: calls `intake.ingestEvent()` to commit `external.event.received` onto the event bus
+   *   so multiple trigger rules and semantic routers can react independently.
+   */
+  readonly mode?: 'task' | 'event';
+  /** Fallback external event type used in `mode: 'event'` when the webhook body omits `eventType`. */
+  readonly defaultEventType?: string;
+  /** Optional dotted path inside the webhook JSON body providing `intentKey` for out-of-order rejection. */
+  readonly intentKeyField?: string;
+  /** Optional dotted path inside the webhook JSON body providing domain `eventTimestampMs`. */
+  readonly eventTimestampField?: string;
+  /** Optional dotted path inside the webhook JSON body providing scalar `subjectId`. */
+  readonly subjectIdField?: string;
 }
 
 export interface ServerWorkerLoopOptions {
@@ -847,6 +870,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       principal,
     }));
   const validRoles = new Set<ServerRole>(['operator', 'approver', 'client']);
+  /** Per-process producer tokens registered lazily for authenticated `POST /events/ingest` API actors. */
+  const apiProducerTokens = new Map<string, string>();
 
   // Authenticated session ownership (§7 #17): tenantId -> sessionId -> actorId. review #21: bounded
   // per tenant and evicted least-recently-used within it, so one tenant's traffic never evicts
@@ -1120,12 +1145,82 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     });
 
     const payloadContent = body.payload !== undefined ? body.payload : body;
+    const rawIntent =
+      cfg.intentKeyField !== undefined
+        ? readEventPath(body, cfg.intentKeyField)
+        : typeof body.intentKey === 'string'
+          ? body.intentKey
+          : undefined;
+    const intentKey =
+      typeof rawIntent === 'string' && rawIntent.trim().length > 0
+        ? rawIntent.trim()
+        : typeof rawIntent === 'number' && Number.isFinite(rawIntent)
+          ? String(rawIntent)
+          : undefined;
+    const rawDomainTs =
+      cfg.eventTimestampField !== undefined ? readEventPath(body, cfg.eventTimestampField) : undefined;
+    const domainTsMs =
+      typeof rawDomainTs === 'number' && Number.isFinite(rawDomainTs)
+        ? rawDomainTs
+        : typeof rawDomainTs === 'string' && Number.isFinite(Date.parse(rawDomainTs))
+          ? Date.parse(rawDomainTs)
+          : tsMs;
+    const rawSubject =
+      cfg.subjectIdField !== undefined
+        ? readEventPath(body, cfg.subjectIdField)
+        : typeof body.subjectId === 'string'
+          ? body.subjectId
+          : undefined;
+    const subjectId =
+      typeof rawSubject === 'string' && rawSubject.trim().length > 0
+        ? rawSubject.trim()
+        : typeof rawSubject === 'number' && Number.isFinite(rawSubject)
+          ? String(rawSubject)
+          : undefined;
+
+    if (cfg.mode === 'event') {
+      const rawEventType =
+        typeof body.eventType === 'string' && body.eventType.trim().length > 0
+          ? body.eventType.trim()
+          : typeof body.type === 'string' && body.type.trim().length > 0
+            ? body.type.trim()
+            : cfg.defaultEventType ?? `${source}.event`;
+      const decision = await intake.ingestEvent(ctx, {
+        source,
+        eventId,
+        eventType: rawEventType,
+        producerToken: cfg.producerToken,
+        declaredTenantId: cfg.tenantId,
+        eventTimestampMs: domainTsMs,
+        ...(intentKey !== undefined ? { intentKey } : {}),
+        ...(subjectId !== undefined ? { subjectId } : {}),
+        payload: payloadContent,
+      });
+      await kernel.settleEvents();
+      if (decision.status === 'deduplicated') {
+        throw new HttpError(409, 'WEBHOOK_REPLAY', decision.reason ?? 'Duplicate webhook event.');
+      }
+      if (decision.status !== 'accepted') {
+        throw new HttpError(403, decision.code ?? 'INTAKE_REJECTED', decision.reason ?? 'Webhook event rejected.');
+      }
+      sendJson(res, 202, {
+        accepted: true,
+        mode: 'event',
+        storedEventId: decision.storedEventId,
+        eventId,
+        eventType: rawEventType,
+        source,
+      });
+      return;
+    }
+
     const decision = await intake.admit(ctx, {
       source,
       eventId,
       producerToken: cfg.producerToken,
       declaredTenantId: cfg.tenantId,
-      eventTimestampMs: tsMs,
+      eventTimestampMs: domainTsMs,
+      ...(intentKey !== undefined ? { intentKey } : {}),
       prompt,
       ...(goalId !== undefined ? { goalId } : {}),
       ...(cfg.workerRole !== undefined ? { workerRole: cfg.workerRole } : {}),
@@ -4358,6 +4453,155 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           if (err instanceof RetentionTargetUnavailableError) throw new HttpError(503, 'PORT_UNAVAILABLE', err.message);
           throw err;
         }
+        return;
+      }
+
+      case 'events.ingest': {
+        const intake = kernel.getPort<IntakePort>(INTAKE_PORT);
+        if (!intake) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${INTAKE_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        const eventType = typeof body.eventType === 'string' ? body.eventType.trim() : '';
+        const eventId = typeof body.eventId === 'string' ? body.eventId.trim() : '';
+        if (!eventType || !eventId) {
+          throw new HttpError(400, 'INVALID_EVENT', 'Fields "eventId" and "eventType" must be non-empty strings.');
+        }
+        const defaultApiSource = `api:${principal.actorId}`;
+        const source =
+          typeof body.source === 'string' && body.source.trim().length > 0 ? body.source.trim() : defaultApiSource;
+        let producerToken = typeof body.producerToken === 'string' ? body.producerToken : undefined;
+        if (producerToken === undefined && source === defaultApiSource) {
+          // Authenticated operator ingesting under their own `api:<actorId>` source uses a server-bound token.
+          const tok = apiProducerTokens.get(source) ?? randomBytes(24).toString('hex');
+          if (!apiProducerTokens.has(source)) {
+            apiProducerTokens.set(source, tok);
+            intake.registerTrustedProducer(source, tok);
+          }
+          producerToken = tok;
+        }
+        const intentKey =
+          typeof body.intentKey === 'string' && body.intentKey.trim().length > 0 ? body.intentKey.trim() : undefined;
+        const subjectId =
+          typeof body.subjectId === 'string' && body.subjectId.trim().length > 0 ? body.subjectId.trim() : undefined;
+        let eventTimestampMs: number | undefined;
+        if (body.eventTimestampMs !== undefined) {
+          if (typeof body.eventTimestampMs !== 'number' || !Number.isFinite(body.eventTimestampMs)) {
+            throw new HttpError(400, 'INVALID_EVENT', 'Field "eventTimestampMs" must be a finite number.');
+          }
+          eventTimestampMs = body.eventTimestampMs;
+        }
+        const ctx = makeContext(principal, req);
+        const decision = await intake.ingestEvent(ctx, {
+          source,
+          eventId,
+          eventType,
+          declaredTenantId: principal.tenantId,
+          ...(producerToken !== undefined ? { producerToken } : {}),
+          ...(intentKey !== undefined ? { intentKey } : {}),
+          ...(eventTimestampMs !== undefined ? { eventTimestampMs } : {}),
+          ...(subjectId !== undefined ? { subjectId } : {}),
+          ...(body.payload !== undefined ? { payload: body.payload } : {}),
+        });
+        await kernel.settleEvents();
+        if (decision.status === 'deduplicated') {
+          sendJson(res, 200, { accepted: false, status: 'deduplicated', storedEventId: decision.storedEventId, eventId, source });
+          return;
+        }
+        if (decision.status !== 'accepted') {
+          throw new HttpError(403, decision.code ?? 'INTAKE_REJECTED', decision.reason ?? 'External event rejected.');
+        }
+        sendJson(res, 202, {
+          accepted: true,
+          status: 'accepted',
+          storedEventId: decision.storedEventId,
+          eventId,
+          eventType,
+          source,
+        });
+        return;
+      }
+
+      case 'event_routes.list': {
+        const router = kernel.getPort<EventRouterPort>(EVENT_ROUTER_PORT);
+        if (!router) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVENT_ROUTER_PORT}" is not loaded.`);
+        const modeParam = parsedUrl.searchParams.get('mode') ?? undefined;
+        if (modeParam !== undefined && modeParam !== 'rule' && modeParam !== 'semantic_llm' && modeParam !== 'hybrid') {
+          throw new HttpError(400, 'INVALID_EVENT_ROUTE', 'Query "mode" must be rule, semantic_llm, or hybrid.');
+        }
+        const enabledOnly = parsedUrl.searchParams.get('enabledOnly') === 'true';
+        const ctx = makeContext(principal, req);
+        const routes = await router.listRoutes(ctx, {
+          ...(modeParam !== undefined ? { mode: modeParam as EventRouteMode } : {}),
+          ...(enabledOnly ? { enabledOnly: true } : {}),
+        });
+        sendJson(res, 200, { routes });
+        return;
+      }
+
+      case 'event_routes.register': {
+        const router = kernel.getPort<EventRouterPort>(EVENT_ROUTER_PORT);
+        if (!router) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVENT_ROUTER_PORT}" is not loaded.`);
+        const body = parseJsonBody(await readRawBody(req, maxBodyBytes));
+        if (
+          typeof body.id !== 'string' ||
+          typeof body.description !== 'string' ||
+          (body.mode !== 'rule' && body.mode !== 'semantic_llm' && body.mode !== 'hybrid') ||
+          body.target === null ||
+          typeof body.target !== 'object' ||
+          Array.isArray(body.target)
+        ) {
+          throw new HttpError(
+            400,
+            'INVALID_EVENT_ROUTE',
+            'Event route requires id, description, mode (rule|semantic_llm|hybrid), and target object.'
+          );
+        }
+        const ctx = makeContext(principal, req);
+        try {
+          const route = await router.registerRoute(ctx, body as unknown as EventRouteDefinition);
+          sendJson(res, 201, { route });
+        } catch (err) {
+          throw new HttpError(400, 'INVALID_EVENT_ROUTE', err instanceof Error ? err.message : String(err));
+        }
+        return;
+      }
+
+      case 'event_routes.remove': {
+        const router = kernel.getPort<EventRouterPort>(EVENT_ROUTER_PORT);
+        if (!router) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVENT_ROUTER_PORT}" is not loaded.`);
+        const routeId = params.id!;
+        const ctx = makeContext(principal, req);
+        const removed = await router.removeRoute(ctx, routeId);
+        if (!removed) {
+          throw new HttpError(404, 'EVENT_ROUTE_NOT_FOUND', `Event route "${routeId}" not found.`);
+        }
+        sendJson(res, 200, { removed: true, id: routeId });
+        return;
+      }
+
+      case 'event_routes.decisions.list': {
+        const router = kernel.getPort<EventRouterPort>(EVENT_ROUTER_PORT);
+        if (!router) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${EVENT_ROUTER_PORT}" is not loaded.`);
+        const statusParam = parsedUrl.searchParams.get('status') ?? undefined;
+        const validStatuses: ReadonlySet<string> = new Set([
+          'pending_llm_check',
+          'routed',
+          'ignored',
+          'escalated',
+          'failed',
+        ]);
+        if (statusParam !== undefined && !validStatuses.has(statusParam)) {
+          throw new HttpError(400, 'INVALID_EVENT_ROUTE', `Unknown routing decision status "${statusParam}".`);
+        }
+        const sourceEventId = parsedUrl.searchParams.get('sourceEventId') ?? undefined;
+        const limitRaw = parsedUrl.searchParams.get('limit');
+        const limit = limitRaw !== null && /^\d+$/.test(limitRaw) ? Math.min(200, Math.max(1, Number(limitRaw))) : undefined;
+        const ctx = makeContext(principal, req);
+        const decisions = await router.listDecisions(ctx, {
+          ...(statusParam !== undefined ? { status: statusParam as RoutingDecisionStatus } : {}),
+          ...(sourceEventId !== undefined ? { sourceEventId } : {}),
+          ...(limit !== undefined ? { limit } : {}),
+        });
+        sendJson(res, 200, { decisions });
         return;
       }
 

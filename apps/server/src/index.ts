@@ -96,6 +96,13 @@ export function normalizeWebhookConfig(
       }
       agentDefId = cfg.agentDefId.trim();
     }
+    let mode: 'task' | 'event' | undefined;
+    if (cfg.mode !== undefined) {
+      if (cfg.mode !== 'task' && cfg.mode !== 'event') {
+        throw new Error(`Webhook source "${source}" mode must be "task" or "event", got ${JSON.stringify(cfg.mode)}.`);
+      }
+      mode = cfg.mode;
+    }
     out[source] = {
       tenantId,
       producerToken: cfg.producerToken,
@@ -106,6 +113,19 @@ export function normalizeWebhookConfig(
         : {}),
       ...(workerRole !== undefined ? { workerRole } : {}),
       ...(agentDefId !== undefined ? { agentDefId } : {}),
+      ...(mode !== undefined ? { mode } : {}),
+      ...(typeof cfg.defaultEventType === 'string' && cfg.defaultEventType.trim().length > 0
+        ? { defaultEventType: cfg.defaultEventType.trim() }
+        : {}),
+      ...(typeof cfg.intentKeyField === 'string' && cfg.intentKeyField.trim().length > 0
+        ? { intentKeyField: cfg.intentKeyField.trim() }
+        : {}),
+      ...(typeof cfg.eventTimestampField === 'string' && cfg.eventTimestampField.trim().length > 0
+        ? { eventTimestampField: cfg.eventTimestampField.trim() }
+        : {}),
+      ...(typeof cfg.subjectIdField === 'string' && cfg.subjectIdField.trim().length > 0
+        ? { subjectIdField: cfg.subjectIdField.trim() }
+        : {}),
     };
   }
   return out;

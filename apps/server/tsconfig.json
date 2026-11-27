@@ -72,6 +72,9 @@
       "path": "../../contracts/evals"
     },
     {
+      "path": "../../contracts/event-router"
+    },
+    {
       "path": "../../contracts/executor"
     },
     {
