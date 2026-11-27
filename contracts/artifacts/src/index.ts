@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const ARTIFACTS_PORT = 'artifacts@1' as const;
+export const EVENT_ARTIFACT_CREATED = 'artifact.created' as const;
+
+export const ARTIFACTS_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface ArtifactCreatedPayload {
+  readonly artifactId: string;
+  readonly key: string;
+  readonly version: number;
+  readonly kind: ArtifactKind;
+  readonly sha256: string;
+  readonly sizeBytes: number;
+  readonly taskId?: string;
+  readonly runId?: string;
+  readonly goalId?: string;
+  readonly trusted?: true;
+}
 
 export const ARTIFACTS_CONTRACT: PortContract = {
   port: ARTIFACTS_PORT,
