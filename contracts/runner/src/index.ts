@@ -25,6 +25,8 @@ export const DEFAULT_PATCH_IGNORE_DIRS = [
 ] as const;
 
 export type RunnerMountStrategy = 'copy' | 'link';
+export type RunnerVcsMode = 'none' | 'jj';
+export type RunnerSnapshotStrategy = 'copy' | 'cow' | 'auto';
 
 export interface RunnerMountSpec {
   readonly hostPath: string;
@@ -46,6 +48,8 @@ export interface RunnerWorkspaceSpec {
   /** When true, `patchIgnoreDirs` replaces the engine/built-in default patch-ignore list instead of merging with it. */
   readonly replaceDefaultPatchIgnores?: boolean;
   readonly mounts?: readonly RunnerMountSpec[];
+  /** Optional version-control layer initialized inside session workDirs (`'none'` default or `'jj'`). */
+  readonly vcsMode?: RunnerVcsMode;
 }
 
 export interface RunnerExecRequest {
@@ -125,6 +129,8 @@ export const CODE_UNKNOWN_RUNNER_WORKSPACE = 'UNKNOWN_RUNNER_WORKSPACE' as const
 export const CODE_SESSION_SOURCE_INVALID = 'SESSION_SOURCE_INVALID' as const;
 /** The image reference is malformed or not on the engine's `allowedImages`. */
 export const CODE_RUNNER_IMAGE_NOT_ALLOWED = 'RUNNER_IMAGE_NOT_ALLOWED' as const;
+/** Requested session VCS mode (e.g. `jj`) is unavailable in this runner environment. */
+export const CODE_RUNNER_VCS_UNAVAILABLE = 'RUNNER_VCS_UNAVAILABLE' as const;
 
 export interface RunnerOpenSessionRequest {
   /** Filled by the kernel from the caller's context. A session belongs to one tenant. */
@@ -163,6 +169,8 @@ export interface RunnerOpenSessionRequest {
   readonly applyArchives?: readonly RunnerSessionArchive[];
   /** Conflict handling when multiple parallel archives modify the same file path (default `'fail'`). */
   readonly archiveConflictStrategy?: ArchiveConflictStrategy;
+  /** Optional session VCS mode (`'none'` default or `'jj'`). */
+  readonly vcsMode?: RunnerVcsMode;
   readonly image?: string;
   readonly mounts?: readonly RunnerMountSpec[];
   /** A host Unix socket, mounted read-only in the guest at `RUNNER_RELAY_SOCKET_TARGET`. */
