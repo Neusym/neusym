@@ -42,7 +42,7 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | Command | What it does |
 |---|---|
 | `nsym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up\|down] [--limit n] [--shadow] [--json]` | Lists recorded runs most recent first (`--run` prints one summary with feedback and spans). |
-| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model\|defect] [--release <id>] [--shadow] [--json]` | Groups failures, refusals, costs, or tagged defects with rates and example run ids. |
+| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model\|defect\|capability_gap] [--release <id>] [--shadow] [--json]` | Groups failures, refusals, costs, tagged defects, or capability gaps with rates and example run ids. |
 | `nsym feedback <dir> (<runId> \| --task <taskId>) <up\|down> [--comment t] [--correction t] [--label l]... [--source person\|scorer]` | Records redacted feedback in the run's session (triggering auto-capture when configured). |
 | `nsym session <dir> <sessionId> [--limit n] [--full] [--json]` | Shows a session's full diagnostics summary, event timeline, and span trees. |
 | `nsym sessions <dir> [--limit n] [--json]` | Lists recorded sessions, most recent first. |
@@ -71,7 +71,7 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym eval trial-start <dir> <suite> --max-cost usd [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id \| --pair-with-target-kind k --pair-with-target-id id] [--json]` | Starts a metered live trial run, pinning a candidate agent definition or skill/rule-table/model-route version on the trial tasks. |
 | `nsym eval trial-status\|trial-cancel <dir> <evalRunId> [--json]` | Reads or cancels a trial run. |
 | `nsym defects define\|tag\|list <dir> ...` | Manages the defect taxonomy and tags runs with defects. |
-| `nsym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind`, `--target-name`, `--trial-max-cost` for skills, rule tables and model routes), or rejects versioned proposals. |
+| `nsym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind agent_def\|skill\|rule_table\|model_route\|constraint_set`, `--target-name`, `--auto-route`, `--trial-max-cost`), or rejects versioned proposals. |
 | `nsym releases list\|get\|evaluate\|promote\|rollback\|revoke <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases. |
 | `nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] \| --get <id>) [--as actorId] [--json]` | Runs dry-run candidate trajectory simulations without live writes, approvals, or live budget consumption. |
 
@@ -82,7 +82,13 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym kill-switch status\|on\|off <dir> [--as actorId] [--reason text] [--json]` | Inspects or toggles the tenant emergency kill switch. |
 | `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
 | `nsym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
-| `nsym blackboard leases <dir> [--scope s] [--task id] [--limit n]` | Lists active path leases. |
+| `nsym blackboard leases\|contracts\|notes <dir> ...` | Lists active path/symbol leases, frozen contracts, and shared discovery notes (`symbol_map`, `constraint`, `interface_spec`, `discovery`). |
+| `nsym sagas list\|get\|compensate <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas (`saga@1`, Enterprise). |
+| `nsym a2a card\|exchanges <dir> ...` | Inspects the local A2A v1.0 Agent Card and inbound/outbound peer exchanges (`a2a@1`, Enterprise). |
+| `nsym reviews list\|request\|resolve <dir> ...` | Lists, initiates, or resolves context-isolated independent reviews (`review@1`). |
+| `nsym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). |
+| `nsym convergence show\|reset <dir> <scopeId> [--as actorId]` | Inspects or resets stage-aware convergence stagnation state (`convergence@1`). |
+| `nsym reversibility list\|upsert <dir> ...` | Lists or upserts 3-tier undo-price reversibility policies (`reversibility@1`). |
 | `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `nsym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
@@ -107,4 +113,4 @@ Programmatic options (`packageLockPath`, `supplyChainRegistry`, `supplyChainTena
 
 - License: `Apache-2.0`
 - Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, and span renderers (`renderSpanTree`, `describeSpan`).
-- Imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`) and `contracts/*`—never kit or engine implementation packages.
+- Imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`) and `contracts/*`—never kit or engine implementation packages.
