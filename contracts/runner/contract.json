@@ -9,12 +9,14 @@
     "offline-container",
     "microvm",
     "test-only",
-    "sessions"
+    "sessions",
+    "interactive-sessions"
   ],
   "members": [
     "exec",
     "openSession",
     "execInSession",
+    "spawnInSession",
     "readSessionFiles",
     "exportSessionArchive",
     "closeSession",
@@ -32,6 +34,10 @@
       "field": "tenantId"
     },
     "execInSession": {
+      "arg": 0,
+      "field": "tenantId"
+    },
+    "spawnInSession": {
       "arg": 0,
       "field": "tenantId"
     },

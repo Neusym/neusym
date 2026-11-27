@@ -235,6 +235,28 @@ export interface RunnerSessionArchive {
   readonly entries: readonly RunnerArchiveEntry[];
 }
 
+export interface RunnerSessionSpawnRequest {
+  readonly tenantId?: string;
+  readonly sessionId: string;
+  readonly claimEpoch: number;
+  readonly command: string;
+  readonly args?: readonly string[];
+  readonly cwd?: string;
+  readonly env?: Readonly<Record<string, string>>;
+  readonly timeoutMs?: number;
+  readonly maxOutputBytes?: number;
+  readonly signal?: AbortSignal;
+  readonly onStdout?: (chunk: string) => void;
+  readonly onStderr?: (chunk: string) => void;
+}
+
+export interface RunnerSessionProcess {
+  writeStdin(chunk: string): boolean;
+  endStdin(): void;
+  kill(): void;
+  readonly done: Promise<RunnerExecResult>;
+}
+
 export interface RunnerReadSessionFilesRequest {
   readonly tenantId?: string;
   readonly sessionId: string;
@@ -247,6 +269,7 @@ export interface RunnerEngine extends EngineInstance {
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
   openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
   execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
+  spawnInSession?(request: RunnerSessionSpawnRequest): Promise<RunnerSessionProcess>;
   readSessionFiles?(request: RunnerReadSessionFilesRequest): Promise<Readonly<Record<string, string>>>;
   exportSessionArchive?(request: {
     tenantId?: string;
