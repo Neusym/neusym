@@ -1,0 +1,345 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { approvalParamsHash, APPROVALS_PORT } from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT } from '@nsym/contract-artifacts';
+import {
+  CODE_UNDO_TIER_EVIDENCE_REQUIRED,
+  CODE_UNDO_TIER_NO_UNDO,
+  CODE_UNDO_TIER_REVIEW_REQUIRED,
+  CODE_UNDO_TIER_TRACE_REQUIRED,
+  EVENT_REVERSIBILITY_EVALUATED,
+  REVERSIBILITY_PORT,
+  type ReversibilityPort,
+} from '@nsym/contract-reversibility';
+import { REVIEW_PORT } from '@nsym/contract-review';
+import { POINT_TASK_COMPLETE, TASKS_PORT } from '@nsym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation } from '@nsym/testkit';
+import reversibilityGateKit from '../src/index.js';
+
+// Characterization tests: they pin the current behavior of every port method and every decision
+// path of the `undo-tier-gate` guard, so a structural refactor of the kit can be checked against them.
+
+const engines = (): Map<string, EngineDefinition> =>
+  new Map<string, EngineDefinition>([
+    ['store', memoryStoreEngine],
+    ['bus', inprocBusEngine],
+  ]);
+
+const TREE_DELTA = 'application/vnd.nsym.tree-delta+json';
+
+interface StubArtifact {
+  readonly id: string;
+  readonly sha256: string;
+  readonly contentType: string;
+  readonly sizeBytes: number;
+  readonly trusted?: boolean;
+  readonly kind?: string;
+  readonly taskId?: string;
+  readonly metadata?: Record<string, unknown>;
+  readonly text: string;
+}
+
+function artifactsStub(items: readonly StubArtifact[]) {
+  return {
+    async getArtifact(_ctx: unknown, id: string) {
+      return items.find((a) => a.id === id);
+    },
+    async getArtifactContent(_ctx: unknown, id: string) {
+      const a = items.find((x) => x.id === id);
+      return a ? { artifact: a, text: a.text, content: new TextEncoder().encode(a.text) } : undefined;
+    },
+    async listArtifacts(_ctx: unknown, filter: { taskId?: string; kind?: string }) {
+      return items.filter((a) => (filter.taskId === undefined || a.taskId === filter.taskId) && (filter.kind === undefined || a.kind === filter.kind));
+    },
+  };
+}
+
+async function boot(kitConfig: Record<string, unknown>, stubs: Record<string, unknown> = {}) {
+  return bootKitInIsolation(reversibilityGateKit, {
+    level: 'execute',
+    engineDefinitions: engines(),
+    kitConfig,
+    stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {}, ...stubs },
+  });
+}
+
+const cleanupPolicy = (extra: Record<string, unknown> = {}) => ({
+  name: 'cleanup-ladder',
+  rules: [{ id: 'data-dir', tier: 'cleanup', mutatedPathPrefixes: ['data/'] }],
+  ...extra,
+});
+
+describe('@nsym/kit-reversibility-gate characterization: port', () => {
+  it('upserts, reads, lists, deactivates and refuses invalid or unknown policies', async () => {
+    const h = await boot({});
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+
+      const created = await port.upsertPolicy(ctx, { name: ' ladder-a ', rules: [{ id: 'r1', tier: 'cleanup', toolNames: ['x.apply'] }] });
+      assert.equal(created.name, 'ladder-a');
+      assert.equal(created.active, true);
+      assert.equal(created.tenantId, 't1');
+      const updated = await port.upsertPolicy(ctx, { name: 'ladder-a', rules: [{ id: 'r2', tier: 'no_undo' }] });
+      assert.equal(updated.createdAt, created.createdAt);
+      assert.deepEqual(updated.rules.map((r) => r.id), ['r2']);
+      await port.upsertPolicy(ctx, { name: 'ladder-b', rules: [] });
+
+      assert.equal((await port.getPolicy(ctx, ' ladder-a '))?.name, 'ladder-a');
+      assert.equal(await port.getPolicy(ctx, 'missing'), undefined);
+      assert.deepEqual((await port.listPolicies(ctx)).map((p) => p.name), ['ladder-a', 'ladder-b']);
+
+      const off = await port.setPolicyActive(ctx, 'ladder-b', false);
+      assert.equal(off.active, false);
+      assert.deepEqual((await port.listPolicies(ctx, { activeOnly: true })).map((p) => p.name), ['ladder-a']);
+
+      await assert.rejects(() => port.upsertPolicy(ctx, { name: 'bad name!', rules: [] }), /must match/);
+      await assert.rejects(
+        () => port.upsertPolicy(ctx, { name: 'dup', rules: [{ id: 'a', tier: 'cleanup' }, { id: 'a', tier: 'cleanup' }] }),
+        /unique non-empty id/
+      );
+      await assert.rejects(
+        () => port.upsertPolicy(ctx, { name: 'tier', rules: [{ id: 'a', tier: 'later' as never }] }),
+        /invalid tier/
+      );
+      await assert.rejects(() => port.setPolicyActive(ctx, 'missing', true), /was not found/);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('evaluates actions from static and tenant policies; labels escalate but never downgrade', async () => {
+    const h = await boot({
+      staticPolicies: [
+        {
+          name: 'static-ladder',
+          rules: [{ id: 'data-dir', tier: 'cleanup', mutatedPathPrefixes: ['data/'] }],
+          labelTierMap: { trivial: 'one_click', risky: 'no_undo' },
+        },
+      ],
+    });
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+
+      const plain = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute' });
+      assert.equal(plain.effectiveTier, 'one_click');
+      assert.deepEqual(plain.policyNames, ['static-ladder']);
+
+      const byPath = await port.evaluateAction(ctx, {
+        toolName: 'x.apply',
+        effect: 'execute',
+        mutatedPaths: ['data/a.json'],
+        changeLabels: ['trivial'],
+      });
+      assert.equal(byPath.baseTier, 'cleanup');
+      assert.equal(byPath.labelTier, 'one_click');
+      assert.equal(byPath.effectiveTier, 'cleanup');
+      assert.deepEqual(byPath.matchedRuleIds, ['data-dir']);
+
+      const escalated = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { changeLabels: ['risky'] } });
+      assert.equal(escalated.effectiveTier, 'no_undo');
+      const unknownLabel = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', changeLabels: ['novel'] });
+      assert.equal(unknownLabel.effectiveTier, 'cleanup');
+
+      // A tenant policy of the same name replaces the static one; deactivating it removes both.
+      await port.upsertPolicy(ctx, { name: 'static-ladder', rules: [] });
+      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', mutatedPaths: ['data/a'] })).effectiveTier, 'one_click');
+      await port.setPolicyActive(ctx, 'static-ladder', false);
+      assert.deepEqual((await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute' })).policyNames, []);
+      assert.equal((await port.evaluateAction(ctx, { toolName: 'x.commit', effect: 'commit' })).effectiveTier, 'no_undo');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('reads mutated paths from archive artifact metadata and tree-delta content', async () => {
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy()] },
+      {
+        [ARTIFACTS_PORT]: artifactsStub([
+          { id: 'arc-1', sha256: 'aa', contentType: 'application/octet-stream', sizeBytes: 3, metadata: { mutatedPaths: ['data/m.json'] }, text: '' },
+          { id: 'arc-2', sha256: 'bb', contentType: TREE_DELTA, sizeBytes: 40, text: JSON.stringify({ entries: [{ path: 'data/t.json' }] }) },
+          { id: 'arc-3', sha256: 'cc', contentType: TREE_DELTA, sizeBytes: 5, text: 'not json' },
+        ]),
+      }
+    );
+    try {
+      const port = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const fromMeta = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'arc-1' } });
+      assert.equal(fromMeta.effectiveTier, 'cleanup');
+      const fromDelta = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactIds: ['arc-2'] } });
+      assert.equal(fromDelta.effectiveTier, 'cleanup');
+      const unparseable = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { artifactIds: ['arc-3', 'missing'] } });
+      assert.equal(unparseable.effectiveTier, 'one_click');
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe('@nsym/kit-reversibility-gate characterization: undo-tier-gate guard', () => {
+  it('abstains without policies and for reads; records one_click evaluations as an event', async () => {
+    const none = await boot({});
+    try {
+      const ctx = none.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const res = await none.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: {} });
+      assert.equal(res.decision, 'allow');
+      assert.equal((await none.kernel.readEvents('t1')).filter((e) => e.type === EVENT_REVERSIBILITY_EVALUATED).length, 0);
+    } finally {
+      await none.stop();
+    }
+
+    const h = await boot({ staticPolicies: [cleanupPolicy()] });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const read = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.read', effect: 'read', args: { paths: ['data/a'] } });
+      assert.equal(read.decision, 'allow');
+      assert.equal((await h.kernel.readEvents('t1')).filter((e) => e.type === EVENT_REVERSIBILITY_EVALUATED).length, 0);
+
+      const oneClick = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: { paths: ['docs/a'] } });
+      assert.equal(oneClick.decision, 'allow');
+      const events = (await h.kernel.readEvents('t1')).filter((e) => e.type === EVENT_REVERSIBILITY_EVALUATED);
+      assert.equal(events.length, 1);
+      assert.deepEqual(events[0]?.payload, {
+        toolName: 'x.apply',
+        effect: 'execute',
+        baseTier: 'one_click',
+        effectiveTier: 'one_click',
+        matchedRuleIds: [],
+        policyNames: ['cleanup-ladder'],
+      });
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('cleanup tier: denies without the required ok trace, then allows once it is present', async () => {
+    let observations: Array<{ toolName: string; status: string }> = [];
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })] },
+      { [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations } }) } }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+      const denied = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      observations = [{ toolName: 'check.backup', status: 'error' }];
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      observations = [{ toolName: 'check.backup', status: 'ok' }];
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('cleanup tier: requires an approved independent review when review@1 is bound', async () => {
+    let status = 'pending';
+    const seen: string[] = [];
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy()] },
+      { [REVIEW_PORT]: { getLatestForBinding: async (_ctx: unknown, bindingHash: string) => (seen.push(bindingHash), { status }) } }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+      const denied = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_REVIEW_REQUIRED);
+      status = 'approved';
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+      assert.equal(seen.length, 2);
+      assert.equal(seen[0], seen[1]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('requires trusted passing JSON evidence for the configured tiers', async () => {
+    const evidence: StubArtifact[] = [];
+    const h = await boot(
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { [ARTIFACTS_PORT]: artifactsStub(evidence) }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+      const denied = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      evidence.push({ id: 'ev-untrusted', sha256: '1', contentType: 'application/json', sizeBytes: 15, kind: 'evidence', taskId: 'task-1', text: '{"passed":true}' });
+      evidence.push({ id: 'ev-failed', sha256: '2', contentType: 'application/json', sizeBytes: 16, trusted: true, kind: 'evidence', taskId: 'task-1', text: '{"passed":false}' });
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      evidence.push({ id: 'ev-ok', sha256: '3', contentType: 'application/vnd.x+json', sizeBytes: 15, trusted: true, kind: 'evidence', taskId: 'task-1', text: '{"passed":true}' });
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('no_undo tier: requires approval unless an unused matching approval exists', async () => {
+    const args = { paths: ['data/a.json'] };
+    let approvals: Array<Record<string, unknown>> = [];
+    const h = await boot(
+      { staticPolicies: [{ name: 'hard', rules: [{ id: 'data-dir', tier: 'no_undo', mutatedPathPrefixes: ['data/'] }] }] },
+      { [APPROVALS_PORT]: { listApprovals: async () => approvals } }
+    );
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const input = { toolName: 'x.apply', effect: 'execute' as const, args };
+      const needs = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input);
+      assert.equal(needs.decision, 'require_approval');
+      assert.equal(needs.code, CODE_UNDO_TIER_NO_UNDO);
+      const matching = { toolName: 'x.apply', effect: 'execute', paramsHash: approvalParamsHash('x.apply', args), status: 'approved' };
+      approvals = [{ ...matching, usedCount: 1 }];
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'require_approval');
+      approvals = [{ ...matching, paramsHash: 'other' }];
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'require_approval');
+      approvals = [matching];
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, input)).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('task.complete: enforces trusted evidence only when enforceOnTaskComplete is set', async () => {
+    const completeInput = { taskId: 'task-1', output: 'done', evidenceIds: [], observations: [] };
+    const evidence: StubArtifact[] = [];
+    const policy = cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] });
+
+    const lax = await boot({ staticPolicies: [policy] }, { [ARTIFACTS_PORT]: artifactsStub(evidence) });
+    try {
+      const ctx = lax.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      assert.equal((await lax.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput)).decision, 'allow');
+    } finally {
+      await lax.stop();
+    }
+
+    const strict = await boot({ staticPolicies: [policy], enforceOnTaskComplete: true }, { [ARTIFACTS_PORT]: artifactsStub(evidence) });
+    try {
+      const ctx = strict.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      const denied = await strict.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      evidence.push({ id: 'ev-ok', sha256: '3', contentType: 'application/json', sizeBytes: 15, trusted: true, kind: 'evidence', taskId: 'task-1', text: '{"passed":true}' });
+      assert.equal((await strict.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput)).decision, 'allow');
+    } finally {
+      await strict.stop();
+    }
+
+    const noEvidencePolicy = await boot({ staticPolicies: [cleanupPolicy()], enforceOnTaskComplete: true });
+    try {
+      const ctx = noEvidencePolicy.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      assert.equal((await noEvidencePolicy.kernel.runGuards(POINT_TASK_COMPLETE, ctx, completeInput)).decision, 'allow');
+    } finally {
+      await noEvidencePolicy.stop();
+    }
+  });
+});
