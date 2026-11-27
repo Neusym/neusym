@@ -465,6 +465,9 @@
     },
     {
       "path": "./contracts/saga"
+    },
+    {
+      "path": "./kits/runtime/saga"
     }
   ]
 }
