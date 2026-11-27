@@ -41,6 +41,7 @@ export interface A2aExchangeRecord {
   readonly localTaskId?: string;
   readonly state: A2aTaskState;
   readonly cardSha256?: string;
+  readonly remoteTask?: A2aTask;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
