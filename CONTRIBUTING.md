@@ -48,3 +48,4 @@ Before opening a PR, please ensure `npm run verify` passes cleanly:
 4. **No raw port/point/event literals:** Kit code must import exported constants from `@nsym/contract-*`.
 5. **Sync generated tables:** If you add or change a manifest (`kit.json`, `engine.json`, `contract.json`), run `npm run sync:docs`.
 6. **Isolation & regression tests:** Every kit must pass standalone isolation tests (`bootKitInIsolation`), and bug fixes should include a regression test.
+7. **Kit source layout:** When a kit's `src/index.ts` grows past 500 lines (or 350 with three or more roles), split it into role modules as described in [kits/README.md](./kits/README.md#source-layout-inside-a-kit).
