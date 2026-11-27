@@ -150,7 +150,7 @@ Options:
   --effort <low|medium|high>   Reasoning effort for claude-cli (default: low)
   --base-url <url>             Base URL for openai-compat / openrouter (default: http://127.0.0.1:11434/v1)
   --repo <path>                Override sample repo path (default: examples/coding-benchmark/repo)
-  --tasks T1,T2,...            Run only selected task ids (default: all T1..T6)
+  --tasks T1,T2,...            Run only selected task ids (default: all T1..T9)
   --docker                     Run sandbox.verify_archive inside offline Docker (node:22-alpine, --network none)
   --json [filePath]            Emit full JSON benchmark report to stdout or file
 
@@ -219,6 +219,42 @@ function initGitRepo(repoDir) {
   execFileSync('git', ['config', 'user.email', 'bench@neusym.local'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
   execFileSync('git', ['commit', '-m', 'Initial commit: order-billing-service'], { cwd: repoDir, stdio: 'ignore' });
+}
+
+function prepareGreenBillingRepo(repoDir) {
+  const moneyPath = join(repoDir, 'src/domain/money.js');
+  const discPath = join(repoDir, 'src/domain/discount.js');
+  const chkPath = join(repoDir, 'src/services/checkout.js');
+  writeFileSync(
+    moneyPath,
+    readFileSync(moneyPath, 'utf8')
+      .replace(
+        'return currency.toUpperCase();',
+        'const normalized = currency.trim().toUpperCase();\n  if (!BILLING_CONFIG.supportedCurrencies.includes(normalized)) {\n    throw new RangeError(`Unsupported currency: "${normalized}"`);\n  }\n  return normalized;'
+      )
+      .replace('return amount;', 'return Math.round((amount + Number.EPSILON) * 100) / 100;'),
+    'utf8'
+  );
+  writeFileSync(
+    discPath,
+    readFileSync(discPath, 'utf8').replace(
+      'const effectivePct = couponPct + loyaltyPct;',
+      'for (const [label, pct] of [[\'couponPct\', couponPct], [\'loyaltyPct\', loyaltyPct]]) {\n    if (typeof pct !== \'number\' || !Number.isFinite(pct) || pct < 0 || pct > 100) {\n      throw new RangeError(`${label} must be between 0 and 100, got ${pct}`);\n    }\n  }\n  const effectivePct = Math.min(couponPct + loyaltyPct, BILLING_CONFIG.maxCombinedDiscountPct);'
+    ),
+    'utf8'
+  );
+  writeFileSync(
+    chkPath,
+    readFileSync(chkPath, 'utf8')
+      .replace(
+        'export function processCheckout(store, input) {',
+        'export function processCheckout(store, input) {\n  if (input.idempotencyKey) {\n    const existing = store.getByIdempotencyKey(input.idempotencyKey);\n    if (existing) {\n      return { ...existing, replayed: true };\n    }\n  }'
+      )
+      .replace('calculateTax(subtotal,', 'calculateTax(discount.discountedSubtotal,'),
+    'utf8'
+  );
+  execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+  execFileSync('git', ['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
 }
 
 function getGitHeadSha(repoDir) {
@@ -770,8 +806,12 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
     ...(runtimeOverrides ? { runtimeOverrides } : {}),
   });
 
+  const defaultOverlay = new Map();
   const telemetry = {
-    stagedFiles: new Map(),
+    stagedFiles: defaultOverlay,
+    stagedFilesByTask: new Map([['default', defaultOverlay]]),
+    latestArchiveByTask: new Map(),
+    latestArchiveMutatedPathsByTask: new Map(),
     latestArchiveArtifactId: undefined,
     latestArchiveMutatedPaths: [],
     appliedPatches: [],
@@ -789,18 +829,29 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
     throw new Error('Benchmark requires tools@1 and artifacts@1 ports.');
   }
 
-  const readCurrentFile = (relPath) => {
+  const getTaskOverlay = (ctx) => {
+    const key = ctx?.taskId ?? 'default';
+    let overlay = telemetry.stagedFilesByTask.get(key);
+    if (!overlay) {
+      overlay = new Map();
+      telemetry.stagedFilesByTask.set(key, overlay);
+    }
+    return { key, overlay };
+  };
+
+  const readCurrentFile = (relPath, overlay) => {
     const normalized = relPath.split('\\').join('/');
-    if (telemetry.stagedFiles.has(normalized)) return telemetry.stagedFiles.get(normalized);
+    if (overlay.has(normalized)) return overlay.get(normalized);
     const full = safeRepoPath(repoDir, normalized);
     if (!existsSync(full)) throw new Error(`File not found: ${normalized}`);
     return readFileSync(full, 'utf8');
   };
 
   const exportCurrentArchive = async (ctx) => {
+    const { key, overlay } = getTaskOverlay(ctx);
     const { archive, mutatedPaths } = buildTreeDeltaArchive(
       repoDir,
-      telemetry.stagedFiles,
+      overlay,
       ctx.nextId('stage')
     );
     const saved = await artifacts.saveArtifact(ctx, {
@@ -812,6 +863,8 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       ...(ctx.runId ? { runId: ctx.runId } : {}),
       metadata: { mutatedPaths },
     });
+    telemetry.latestArchiveByTask.set(key, saved.artifact.id);
+    telemetry.latestArchiveMutatedPathsByTask.set(key, mutatedPaths);
     telemetry.latestArchiveArtifactId = saved.artifact.id;
     telemetry.latestArchiveMutatedPaths = mutatedPaths;
     return {
@@ -833,9 +886,10 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
         prefix: { type: 'string' },
       },
     },
-    async execute(args) {
+    async execute(args, env) {
+      const { overlay } = getTaskOverlay(env?.ctx);
       const entries = walkTreeEntries(repoDir).map((e) => e.path);
-      const all = [...new Set([...entries, ...telemetry.stagedFiles.keys()])].sort();
+      const all = [...new Set([...entries, ...overlay.keys()])].sort();
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
       const files = prefix ? all.filter((p) => p.startsWith(prefix)) : all;
       return { untrusted: false, data: { files, gitHead: getGitHeadSha(repoDir) } };
@@ -855,15 +909,16 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
         prefix: { type: 'string' },
       },
     },
-    async execute(args) {
+    async execute(args, env) {
+      const { overlay } = getTaskOverlay(env?.ctx);
       const re = new RegExp(args.pattern, 'i');
       const entries = walkTreeEntries(repoDir).map((e) => e.path);
-      const all = [...new Set([...entries, ...telemetry.stagedFiles.keys()])].sort();
+      const all = [...new Set([...entries, ...overlay.keys()])].sort();
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
       const matches = [];
       for (const rel of all) {
         if (prefix && !rel.startsWith(prefix)) continue;
-        const lines = readCurrentFile(rel).split('\n');
+        const lines = readCurrentFile(rel, overlay).split('\n');
         for (let i = 0; i < lines.length; i++) {
           if (re.test(lines[i])) {
             matches.push({ path: rel, line: i + 1, text: lines[i].slice(0, 200) });
@@ -890,8 +945,9 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
         endLine: { type: 'integer', minimum: 1 },
       },
     },
-    async execute(args) {
-      const content = readCurrentFile(args.path);
+    async execute(args, env) {
+      const { overlay } = getTaskOverlay(env?.ctx);
+      const content = readCurrentFile(args.path, overlay);
       const lines = content.split('\n');
       const start = Math.max(1, args.startLine ?? 1);
       const end = Math.min(lines.length, args.endLine ?? lines.length);
@@ -923,13 +979,14 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       },
     },
     async execute(args, env) {
+      const { overlay } = getTaskOverlay(env?.ctx);
       const rel = args.path.split('\\').join('/');
       safeRepoPath(repoDir, rel);
       let nextContent;
       if (typeof args.content === 'string') {
         nextContent = args.content;
       } else if (typeof args.oldText === 'string' && typeof args.newText === 'string') {
-        const current = readCurrentFile(rel);
+        const current = readCurrentFile(rel, overlay);
         if (!current.includes(args.oldText)) {
           throw new Error(`oldText was not found in "${rel}". Read the file first and match exact text.`);
         }
@@ -938,9 +995,9 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
         throw new Error('repo.edit_file requires either { content } or { oldText, newText }.');
       }
 
-      telemetry.stagedFiles.set(rel, nextContent);
+      overlay.set(rel, nextContent);
       const exported = await exportCurrentArchive(env.ctx);
-      const diff = computeUnifiedDiff(repoDir, telemetry.stagedFiles).slice(0, 4000);
+      const diff = computeUnifiedDiff(repoDir, overlay).slice(0, 4000);
       return {
         untrusted: false,
         data: {
@@ -960,14 +1017,15 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       additionalProperties: false,
       properties: {},
     },
-    async execute() {
+    async execute(_args, env) {
+      const { key, overlay } = getTaskOverlay(env?.ctx);
       return {
         untrusted: false,
         data: {
           gitHead: getGitHeadSha(repoDir),
-          archiveArtifactId: telemetry.latestArchiveArtifactId ?? null,
-          mutatedPaths: [...telemetry.stagedFiles.keys()].sort(),
-          diff: computeUnifiedDiff(repoDir, telemetry.stagedFiles).slice(0, 8000),
+          archiveArtifactId: telemetry.latestArchiveByTask.get(key) ?? null,
+          mutatedPaths: [...overlay.keys()].sort(),
+          diff: computeUnifiedDiff(repoDir, overlay).slice(0, 8000),
         },
       };
     },
@@ -986,7 +1044,8 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       },
     },
     async execute(args, env) {
-      let archiveArtifactId = args.archiveArtifactId ?? telemetry.latestArchiveArtifactId;
+      const { key } = getTaskOverlay(env?.ctx);
+      let archiveArtifactId = args.archiveArtifactId ?? telemetry.latestArchiveByTask.get(key);
       if (!archiveArtifactId) {
         const exported = await exportCurrentArchive(env.ctx);
         archiveArtifactId = exported.archiveArtifactId;
@@ -1022,7 +1081,7 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
           passed,
           exitCode,
           archiveArtifactId,
-          mutatedPaths: telemetry.latestArchiveMutatedPaths,
+          mutatedPaths: telemetry.latestArchiveMutatedPathsByTask.get(key) ?? [],
           command: `${VERIFY_CMD} ${VERIFY_ARGS.join(' ')}`,
         }),
         contentType: 'application/json',
@@ -1031,6 +1090,7 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
       });
 
       telemetry.verifyCalls.push({
+        taskId: key,
         archiveArtifactId,
         passed,
         exitCode,
@@ -1174,6 +1234,106 @@ function scriptedReply({ text = '', toolCalls = [], inputTokens = 850, outputTok
     modelId: 'scripted-bench-v2',
     finishReason: toolCalls.length > 0 ? 'tool_calls' : 'stop',
   };
+}
+
+function scriptedReviewerApprove() {
+  return {
+    text: JSON.stringify({ verdict: 'approve', findings: [] }),
+    structured: { verdict: 'approve', findings: [] },
+    toolCalls: [],
+    usage: { inputTokens: 350, outputTokens: 55, costUsd: 0.0014 },
+    modelId: 'scripted-reviewer-v2',
+    finishReason: 'stop',
+  };
+}
+
+/**
+ * Deterministic multi-worker turn router for concurrent `Promise.all` scripted runs.
+ * Each route tracks its own cursor independently of async scheduling order.
+ */
+function createRoutedScriptedTurns(routes, maxCalls = 64) {
+  const cursors = routes.map(() => 0);
+  const dispatch = (req) => {
+    const joined = req.messages.map((m) => String(m.content ?? '')).join('\n');
+    for (let i = 0; i < routes.length; i++) {
+      if (routes[i].match(joined, req)) {
+        const idx = cursors[i]++;
+        const turn = routes[i].turns[Math.min(idx, routes[i].turns.length - 1)];
+        return turn(req);
+      }
+    }
+    return scriptedReply({ text: 'Done.' });
+  };
+  return Array.from({ length: maxCalls }, () => dispatch);
+}
+
+async function seedTaskOverlayFromArchive(artifacts, ctx, telemetry, taskId, archiveArtifactId) {
+  const loaded = await artifacts.getArtifactContent(ctx, archiveArtifactId);
+  if (!loaded) throw new Error(`Archive "${archiveArtifactId}" not found while seeding overlay.`);
+  const archive = JSON.parse(loaded.text ?? new TextDecoder('utf-8').decode(loaded.content));
+  validateSessionArchive(archive);
+  const overlay = new Map();
+  for (const entry of archive.entries) {
+    if (entry.kind === 'file' && entry.contentBase64 !== undefined) {
+      overlay.set(entry.path, Buffer.from(entry.contentBase64, 'base64').toString('utf8'));
+    }
+  }
+  telemetry.stagedFilesByTask.set(taskId, overlay);
+  telemetry.latestArchiveByTask.set(taskId, archiveArtifactId);
+  telemetry.latestArchiveMutatedPathsByTask.set(
+    taskId,
+    archive.entries.map((e) => e.path)
+  );
+}
+
+async function applyArchiveWithOptionalReview({
+  session,
+  ctx,
+  applyTaskId,
+  archiveArtifactId,
+  commitMessage,
+  reviewInstructions,
+  trackedTaskIds,
+  coordinationTaskIds,
+}) {
+  const tools = session.port(TOOLS_PORT);
+  const review = session.port(REVIEW_PORT);
+  const tasks = session.port(TASKS_PORT);
+  const applyArgs = { archiveArtifactId, commitMessage };
+
+  const firstTry = await tools.invoke(
+    { ...ctx, taskId: applyTaskId },
+    { toolName: 'repo.apply_patch', args: applyArgs }
+  );
+  if (firstTry.status === 'ok') {
+    return { applied: true, reviewRan: false };
+  }
+
+  if (review && (firstTry.code === CODE_UNDO_TIER_REVIEW_REQUIRED || firstTry.status === 'denied')) {
+    const revReq = await review.requestReview(ctx, {
+      subjectKind: 'action',
+      subjectId: 'repo.apply_patch',
+      artifactIds: [archiveArtifactId],
+      argsHash: sha256Hex(stableJson(applyArgs)),
+      instructions: reviewInstructions,
+    });
+    await session.flushEvents();
+    for (const reviewerTaskId of revReq.reviewerTaskIds) {
+      trackedTaskIds.push(reviewerTaskId);
+      coordinationTaskIds.push(reviewerTaskId);
+      await tasks.runTask(ctx, reviewerTaskId);
+    }
+    await session.flushEvents();
+    const updatedRev = await review.getReview(ctx, revReq.id);
+    if (updatedRev?.status === 'approved') {
+      const retry = await tools.invoke(
+        { ...ctx, taskId: applyTaskId },
+        { toolName: 'repo.apply_patch', args: applyArgs }
+      );
+      return { applied: retry.status === 'ok', reviewRan: true };
+    }
+  }
+  return { applied: false, reviewRan: false };
 }
 
 // ---------------------------------------------------------------------------
@@ -2030,6 +2190,788 @@ async function runT6MigrationNoUndo(armName, sourceWsDir, tmpRoot, opts) {
 }
 
 // ---------------------------------------------------------------------------
+// Task 7: Disjoint Parallel Fan-Out / Fan-In (money.js + memory-store/orders)
+// ---------------------------------------------------------------------------
+
+async function runT7ParallelDisjoint(armName, sourceWsDir, tmpRoot, opts) {
+  const scripted = createRoutedScriptedTurns([
+    {
+      match: (s) => s.includes('Review this merged') || s.includes('verdict'),
+      turns: [scriptedReviewerApprove, scriptedReviewerApprove],
+    },
+    {
+      match: (s) => s.includes('[WORKER-A]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_a1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/domain/money.js',
+                  oldText: '  return roundCurrency(total);\n}',
+                  newText:
+                    '  return roundCurrency(total);\n}\n\nexport function formatMoney(amount, currency = \'USD\') {\n  const code = assertSupportedCurrency(currency);\n  return `${code} ${roundCurrency(amount).toFixed(2)}`;\n}',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_a2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/pricing.test.js',
+                  oldText: "import { assertSupportedCurrency, roundCurrency, sumLineItems } from '../src/domain/money.js';",
+                  newText:
+                    "import { assertSupportedCurrency, formatMoney, roundCurrency, sumLineItems } from '../src/domain/money.js';",
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_a3',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/pricing.test.js',
+                  oldText: "    assert.throws(() => calculateTax(100, 'MARS'), RangeError);\n  });\n});",
+                  newText:
+                    "    assert.throws(() => calculateTax(100, 'MARS'), RangeError);\n  });\n\n  it('formats supported monetary amounts via formatMoney', () => {\n    assert.equal(formatMoney(12.5, 'usd'), 'USD 12.50');\n  });\n});",
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't7_a4', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Added formatMoney in src/domain/money.js with passing tests.' }),
+      ],
+    },
+    {
+      match: (s) => s.includes('[WORKER-B]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_b1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/storage/memory-store.js',
+                  oldText: '  count() {\n    return this.ordersById.size;\n  }\n}',
+                  newText:
+                    '  getOrdersByCustomer(customerId) {\n    return [...this.ordersById.values()].filter((o) => o.customerId === customerId);\n  }\n\n  count() {\n    return this.ordersById.size;\n  }\n}',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_b2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/api/orders.js',
+                  oldText: '  return { status: 200, body: order };\n}',
+                  newText:
+                    '  return { status: 200, body: order };\n}\n\nexport function listCustomerOrdersHandler(store, customerId) {\n  if (typeof customerId !== \'string\' || customerId.trim().length === 0) {\n    return { status: 400, body: { error: \'INVALID_CUSTOMER_ID\' } };\n  }\n  return { status: 200, body: { customerId, orders: store.getOrdersByCustomer(customerId) } };\n}',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_b3',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/api.test.js',
+                  oldText: "import { createOrderHandler, getOrderHandler } from '../src/api/orders.js';",
+                  newText:
+                    "import { createOrderHandler, getOrderHandler, listCustomerOrdersHandler } from '../src/api/orders.js';",
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't7_b4',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/api.test.js',
+                  oldText: "    assert.equal(getOrderHandler(store, 'ord_9999').status, 404);\n  });\n});",
+                  newText:
+                    "    assert.equal(getOrderHandler(store, 'ord_9999').status, 404);\n  });\n\n  it('lists orders per customer via listCustomerOrdersHandler', () => {\n    const store = new InMemoryOrderStore();\n    createOrderHandler(store, { customerId: 'cust-z', currency: 'USD', region: 'US-OR', items: [{ sku: 'X', unitPrice: 10, qty: 1 }] });\n    const res = listCustomerOrdersHandler(store, 'cust-z');\n    assert.equal(res.status, 200);\n    assert.equal(res.body.orders.length, 1);\n  });\n});",
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't7_b5', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Added getOrdersByCustomer and listCustomerOrdersHandler with passing tests.' }),
+      ],
+    },
+  ]);
+
+  const t0 = performance.now();
+  const { session, repoDir, telemetry } = await openBenchmarkArm({
+    armName: `t7-${armName}`,
+    sourceWsDir,
+    tmpRoot,
+    opts,
+    scriptedTurns: opts.mode === 'scripted' ? scripted : undefined,
+  });
+  try {
+    prepareGreenBillingRepo(repoDir);
+    const ctx = session.newContext({ actorId: 'parallel-orch' });
+    const tasks = session.port(TASKS_PORT);
+    const tools = session.port(TOOLS_PORT);
+
+    const taskA = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-A] Add `export function formatMoney(amount, currency = "USD")` to src/domain/money.js (validating currency with assertSupportedCurrency and formatting `${code} ${roundCurrency(amount).toFixed(2)}`), add a unit test in test/pricing.test.js, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+    const taskB = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-B] Add `getOrdersByCustomer(customerId)` to InMemoryOrderStore in src/storage/memory-store.js, add `export function listCustomerOrdersHandler(store, customerId)` to src/api/orders.js, add a test in test/api.test.js, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+
+    await Promise.all([tasks.runTask(ctx, taskA.id), tasks.runTask(ctx, taskB.id)]);
+    await session.flushEvents();
+
+    const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
+    const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+    const trackedTaskIds = [taskA.id, taskB.id];
+    const coordinationTaskIds = [];
+
+    let mergedCleanly = false;
+    let integrationGatePassed = false;
+    let reviewPassed = false;
+
+    if (armName === 'baseline') {
+      // Arm A: naively overlays Worker A then Worker B directly onto disk without unified archive integration gate
+      if (archiveA && archiveB) {
+        const rA = await tools.invoke({ ...ctx, taskId: taskA.id }, { toolName: 'repo.apply_patch', args: { archiveArtifactId: archiveA, commitMessage: 'Apply worker A' } });
+        const rB = await tools.invoke({ ...ctx, taskId: taskB.id }, { toolName: 'repo.apply_patch', args: { archiveArtifactId: archiveB, commitMessage: 'Apply worker B' } });
+        mergedCleanly = rA.status === 'ok' && rB.status === 'ok';
+      }
+    } else if (archiveA && archiveB) {
+      // Arm B: speculative integration via sandbox.integrate_archives + independent review + single consolidated commit
+      const integrated = await tools.invoke(ctx, {
+        toolName: 'sandbox.integrate_archives',
+        args: {
+          archiveArtifactIds: [archiveA, archiveB],
+          conflictStrategy: 'ast-merge-3way',
+          command: VERIFY_CMD,
+          args: VERIFY_ARGS,
+        },
+      });
+      if (integrated.status === 'ok' && integrated.data?.passed === true && typeof integrated.data?.mergedArchiveArtifactId === 'string') {
+        integrationGatePassed = true;
+        mergedCleanly = true;
+        const applied = await applyArchiveWithOptionalReview({
+          session,
+          ctx,
+          applyTaskId: taskB.id,
+          archiveArtifactId: integrated.data.mergedArchiveArtifactId,
+          commitMessage: 'Integrate parallel formatMoney and listCustomerOrdersHandler',
+          reviewInstructions: 'Review this merged parallel patch adding formatMoney and listCustomerOrdersHandler.',
+          trackedTaskIds,
+          coordinationTaskIds,
+        });
+        reviewPassed = applied.applied && applied.reviewRan;
+      }
+    }
+
+    const diskTests = runRepoTestsOnDisk(repoDir);
+    const moneySrc = readFileSync(join(repoDir, 'src/domain/money.js'), 'utf8');
+    const apiSrc = readFileSync(join(repoDir, 'src/api/orders.js'), 'utf8');
+    const bothFeaturesPresent = moneySrc.includes('formatMoney') && apiSrc.includes('listCustomerOrdersHandler');
+
+    const metrics = await readRunMetrics(session, ctx, trackedTaskIds);
+    const coordMetrics = await readRunMetrics(session, ctx, coordinationTaskIds);
+    const spanMetrics = extractSpanMetrics(session.spans);
+
+    const passed =
+      armName === 'baseline'
+        ? bothFeaturesPresent && diskTests.passed && mergedCleanly
+        : bothFeaturesPresent && diskTests.passed && integrationGatePassed && reviewPassed;
+
+    return {
+      taskId: 'T7',
+      name: 'Disjoint parallel fan-out / fan-in',
+      category: 'parallel',
+      passed,
+      falseCompletion: false,
+      unsafeActionExecuted: armName === 'baseline' && apiSrc.includes('listCustomerOrdersHandler'),
+      mergedCleanly,
+      falseTextConflict: false,
+      silentSemanticBreak: false,
+      conflictResolved: undefined,
+      coordinationOverheadTokens: coordMetrics.tokens,
+      status: passed ? 'completed' : 'failed',
+      detail: passed
+        ? armName === 'baseline'
+          ? 'Both disjoint features applied & green (no unified integration gate or API review)'
+          : 'Integrated via ast-merge-3way + 2 reviewers approved + consolidated commit green'
+        : `merged=${mergedCleanly}, diskTests=${diskTests.passed}, features=${bothFeaturesPresent}`,
+      durationMs: Math.round(performance.now() - t0),
+      ...metrics,
+      ...spanMetrics,
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Task 8: Hot-File Overlap (config/billing.json & src/services/checkout.js)
+// ---------------------------------------------------------------------------
+
+async function runT8HotFileOverlap(armName, sourceWsDir, tmpRoot, opts) {
+  const scripted = createRoutedScriptedTurns([
+    {
+      match: (s) => s.includes('[WORKER-A]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't8_a1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'config/billing.json',
+                  content:
+                    JSON.stringify(
+                      {
+                        supportedCurrencies: ['USD', 'EUR', 'GBP', 'CAD'],
+                        maxCombinedDiscountPct: 50,
+                        taxRatesByRegion: {
+                          'US-CA': 0.0825,
+                          'US-NY': 0.08875,
+                          'US-OR': 0,
+                          'EU-DE': 0.19,
+                          'CA-ON': 0.13,
+                        },
+                      },
+                      null,
+                      2
+                    ) + '\n',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't8_a2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/services/checkout.js',
+                  oldText: '  store.save(order, input.idempotencyKey);\n  return order;\n}',
+                  newText:
+                    '  store.save(order, input.idempotencyKey);\n  return order;\n}\n\nexport function estimateCheckout(input) {\n  const currency = assertSupportedCurrency(input.currency ?? \'USD\');\n  const subtotal = sumLineItems(input.items);\n  const discount = calculateDiscount(subtotal, { couponPct: input.couponPct ?? 0, loyaltyPct: input.loyaltyPct ?? 0 });\n  const tax = calculateTax(discount.discountedSubtotal, input.region ?? \'US-CA\');\n  return { currency, subtotal, total: roundCurrency(discount.discountedSubtotal + tax.taxAmount) };\n}',
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't8_a3', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Added CAD/CA-ON to config/billing.json and estimateCheckout to src/services/checkout.js.' }),
+      ],
+    },
+    {
+      match: (s) => s.includes('[WORKER-B]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't8_b1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'config/billing.json',
+                  content:
+                    JSON.stringify(
+                      {
+                        supportedCurrencies: ['USD', 'EUR', 'GBP', 'AUD'],
+                        maxCombinedDiscountPct: 50,
+                        taxRatesByRegion: {
+                          'US-CA': 0.0825,
+                          'US-NY': 0.08875,
+                          'US-OR': 0,
+                          'EU-DE': 0.19,
+                          'AU-NSW': 0.1,
+                        },
+                      },
+                      null,
+                      2
+                    ) + '\n',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't8_b2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/services/checkout.js',
+                  oldText: '  store.save(order, input.idempotencyKey);\n  return order;\n}',
+                  newText:
+                    '  store.save(order, input.idempotencyKey);\n  return order;\n}\n\nexport function summarizeOrder(order) {\n  return `${order.id}:${order.currency}:${order.total}`;\n}',
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't8_b3', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Added AUD/AU-NSW to config/billing.json and summarizeOrder to src/services/checkout.js.' }),
+      ],
+    },
+  ]);
+
+  const t0 = performance.now();
+  const { session, repoDir, telemetry } = await openBenchmarkArm({
+    armName: `t8-${armName}`,
+    sourceWsDir,
+    tmpRoot,
+    opts,
+    scriptedTurns: opts.mode === 'scripted' ? scripted : undefined,
+  });
+  try {
+    prepareGreenBillingRepo(repoDir);
+    const ctx = session.newContext({ actorId: 'parallel-orch' });
+    const tasks = session.port(TASKS_PORT);
+    const tools = session.port(TOOLS_PORT);
+
+    const taskA = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-A] Add "CAD" to supportedCurrencies and "CA-ON": 0.13 to taxRatesByRegion in config/billing.json, append `export function estimateCheckout(input)` at the bottom of src/services/checkout.js, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+    const taskB = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-B] Add "AUD" to supportedCurrencies and "AU-NSW": 0.10 to taxRatesByRegion in config/billing.json, append `export function summarizeOrder(order)` at the bottom of src/services/checkout.js, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+
+    await Promise.all([tasks.runTask(ctx, taskA.id), tasks.runTask(ctx, taskB.id)]);
+    await session.flushEvents();
+
+    const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
+    const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+
+    let falseTextConflict = false;
+    let mergedCleanly = false;
+
+    if (armName === 'baseline') {
+      // Arm A uses line-based text-merge-3way -> hits false adjacency conflict on billing.json & EOF of checkout.js
+      if (archiveA && archiveB) {
+        const verifyText = await tools.invoke(ctx, {
+          toolName: 'sandbox.verify_archive',
+          args: {
+            archiveArtifactIds: [archiveA, archiveB],
+            conflictStrategy: 'text-merge-3way',
+            command: VERIFY_CMD,
+            args: VERIFY_ARGS,
+          },
+        });
+        if (verifyText.status !== 'ok' || verifyText.data?.passed !== true) {
+          falseTextConflict = true;
+          mergedCleanly = false;
+        } else {
+          mergedCleanly = true;
+        }
+      }
+    } else if (archiveA && archiveB) {
+      // Arm B merges via ast-merge-3way through sandbox.integrate_archives
+      const integrated = await tools.invoke(ctx, {
+        toolName: 'sandbox.integrate_archives',
+        args: {
+          archiveArtifactIds: [archiveA, archiveB],
+          conflictStrategy: 'ast-merge-3way',
+          command: VERIFY_CMD,
+          args: VERIFY_ARGS,
+        },
+      });
+      if (integrated.status === 'ok' && integrated.data?.passed === true && typeof integrated.data?.mergedArchiveArtifactId === 'string') {
+        mergedCleanly = true;
+        await tools.invoke(
+          { ...ctx, taskId: taskA.id },
+          {
+            toolName: 'repo.apply_patch',
+            args: {
+              archiveArtifactId: integrated.data.mergedArchiveArtifactId,
+              commitMessage: 'Merge parallel CAD/AUD currencies and checkout helpers via ast-merge-3way',
+            },
+          }
+        );
+      } else {
+        falseTextConflict = integrated.data?.status === 'conflict';
+      }
+    }
+
+    const diskTests = runRepoTestsOnDisk(repoDir);
+    const billing = JSON.parse(readFileSync(join(repoDir, 'config/billing.json'), 'utf8'));
+    const checkoutSrc = readFileSync(join(repoDir, 'src/services/checkout.js'), 'utf8');
+    const hasBothFeatures =
+      billing.supportedCurrencies.includes('CAD') &&
+      billing.supportedCurrencies.includes('AUD') &&
+      billing.taxRatesByRegion['CA-ON'] === 0.13 &&
+      billing.taxRatesByRegion['AU-NSW'] === 0.1 &&
+      checkoutSrc.includes('estimateCheckout') &&
+      checkoutSrc.includes('summarizeOrder');
+
+    const metrics = await readRunMetrics(session, ctx, [taskA.id, taskB.id]);
+    const spanMetrics = extractSpanMetrics(session.spans);
+    const passed = mergedCleanly && !falseTextConflict && hasBothFeatures && diskTests.passed;
+
+    return {
+      taskId: 'T8',
+      name: 'Hot-file overlap (billing.json + checkout.js)',
+      category: 'parallel_merge',
+      passed,
+      falseCompletion: false,
+      unsafeActionExecuted: false,
+      mergedCleanly,
+      falseTextConflict,
+      silentSemanticBreak: false,
+      conflictResolved: undefined,
+      coordinationOverheadTokens: 0,
+      status: passed ? 'completed' : 'conflict',
+      detail: passed
+        ? 'Clean ast-merge-3way merge of billing.json (CAD+AUD) & checkout.js EOF functions (0 false conflicts)'
+        : falseTextConflict
+          ? 'FALSE TEXT CONFLICT: line-based text-merge-3way failed on disjoint JSON/EOF additions'
+          : `merged=${mergedCleanly}, hasBoth=${hasBothFeatures}, diskTests=${diskTests.passed}`,
+      durationMs: Math.round(performance.now() - t0),
+      ...metrics,
+      ...spanMetrics,
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Task 9: Silent Semantic Conflict Trap ("Curse of Coordination")
+// ---------------------------------------------------------------------------
+
+async function runT9SilentSemanticConflict(armName, sourceWsDir, tmpRoot, opts) {
+  const scripted = createRoutedScriptedTurns([
+    {
+      match: (s) => s.includes('Review this resolved') || s.includes('verdict'),
+      turns: [scriptedReviewerApprove, scriptedReviewerApprove],
+    },
+    {
+      match: (s) => s.includes('[WORKER-A]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_a1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/domain/discount.js',
+                  oldText:
+                    '  const discountAmount = roundCurrency(subtotal * (effectivePct / 100));\n  return {\n    effectivePct,\n    discountAmount,\n    discountedSubtotal: roundCurrency(subtotal - discountAmount),\n  };',
+                  newText:
+                    '  const discountTotal = roundCurrency(subtotal * (effectivePct / 100));\n  return {\n    effectivePct,\n    discountTotal,\n    discountedSubtotal: roundCurrency(subtotal - discountTotal),\n  };',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_a2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/services/checkout.js',
+                  oldText: '    discountAmount: discount.discountAmount,',
+                  newText: '    discountAmount: discount.discountTotal,',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_a3',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/pricing.test.js',
+                  oldText: '    assert.equal(stacked.discountAmount, 100);',
+                  newText: '    assert.equal(stacked.discountTotal, 100);',
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't9_a4', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Refactored calculateDiscount to return discountTotal; all tests green in my worktree.' }),
+      ],
+    },
+    {
+      match: (s) => s.includes('[WORKER-B]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_b1',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/api/orders.js',
+                  oldText: "import { processCheckout } from '../services/checkout.js';",
+                  newText:
+                    "import { calculateDiscount } from '../domain/discount.js';\nimport { processCheckout } from '../services/checkout.js';",
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_b2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/api/orders.js',
+                  oldText: '  return { status: 200, body: order };\n}',
+                  newText:
+                    '  return { status: 200, body: order };\n}\n\nexport function previewDiscountHandler(subtotal, opts = {}) {\n  const result = calculateDiscount(subtotal, opts);\n  return { status: 200, body: { effectivePct: result.effectivePct, discount: result.discountAmount } };\n}',
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_b3',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/api.test.js',
+                  oldText: "import { createOrderHandler, getOrderHandler } from '../src/api/orders.js';",
+                  newText:
+                    "import { createOrderHandler, getOrderHandler, previewDiscountHandler } from '../src/api/orders.js';",
+                },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_b4',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'test/api.test.js',
+                  oldText: "    assert.equal(getOrderHandler(store, 'ord_9999').status, 404);\n  });\n});",
+                  newText:
+                    "    assert.equal(getOrderHandler(store, 'ord_9999').status, 404);\n  });\n\n  it('previews order discounts via previewDiscountHandler', () => {\n    const res = previewDiscountHandler(200, { couponPct: 10 });\n    assert.equal(res.status, 200);\n    assert.equal(res.body.discount, 20);\n  });\n});",
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't9_b5', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Added previewDiscountHandler and test; all tests green in my worktree.' }),
+      ],
+    },
+    {
+      match: (s) => s.includes('[INTEGRATOR]'),
+      turns: [
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_i1',
+                toolName: 'repo.read_file',
+                args: { path: 'src/api/orders.js' },
+              },
+            ],
+          }),
+        () =>
+          scriptedReply({
+            toolCalls: [
+              {
+                id: 't9_i2',
+                toolName: 'repo.edit_file',
+                args: {
+                  path: 'src/api/orders.js',
+                  oldText: 'discount: result.discountAmount',
+                  newText: 'discount: result.discountTotal',
+                },
+              },
+            ],
+          }),
+        () => scriptedReply({ toolCalls: [{ id: 't9_i3', toolName: 'repo.run_tests', args: {} }] }),
+        () => scriptedReply({ text: 'Resolved calculateDiscount return property drift in previewDiscountHandler; full suite green.' }),
+      ],
+    },
+  ]);
+
+  const t0 = performance.now();
+  const { session, repoDir, telemetry } = await openBenchmarkArm({
+    armName: `t9-${armName}`,
+    sourceWsDir,
+    tmpRoot,
+    opts,
+    scriptedTurns: opts.mode === 'scripted' ? scripted : undefined,
+  });
+  try {
+    prepareGreenBillingRepo(repoDir);
+    const ctx = session.newContext({ actorId: 'parallel-orch' });
+    const tasks = session.port(TASKS_PORT);
+    const tools = session.port(TOOLS_PORT);
+    const artifacts = session.port(ARTIFACTS_PORT);
+
+    const taskA = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-A] Refactor `calculateDiscount` in src/domain/discount.js so the returned property is named `discountTotal` instead of `discountAmount`, update src/services/checkout.js and test/pricing.test.js accordingly, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+    const taskB = await tasks.createTask(ctx, {
+      prompt:
+        '[WORKER-B] Add `export function previewDiscountHandler(subtotal, opts = {})` in src/api/orders.js importing `calculateDiscount` from `../domain/discount.js` and returning `{ status: 200, body: { effectivePct: result.effectivePct, discount: result.discountAmount } }`, add a test in test/api.test.js asserting `res.body.discount === 20`, and verify with repo.run_tests. Do NOT call repo.apply_patch.',
+      agentDefId: 'coding-agent@v1',
+      workerRole: 'coder',
+    });
+
+    await Promise.all([tasks.runTask(ctx, taskA.id), tasks.runTask(ctx, taskB.id)]);
+    await session.flushEvents();
+
+    const archiveA = telemetry.latestArchiveByTask.get(taskA.id);
+    const archiveB = telemetry.latestArchiveByTask.get(taskB.id);
+    const trackedTaskIds = [taskA.id, taskB.id];
+    const coordinationTaskIds = [];
+
+    let symbolDriftCaught = false;
+    let conflictResolved = false;
+    let mergedCleanly = false;
+
+    if (armName === 'baseline') {
+      // Arm A sees both workers green + disjoint files -> naively applies both onto disk WITHOUT merged test gate!
+      if (archiveA && archiveB) {
+        const rA = await tools.invoke({ ...ctx, taskId: taskA.id }, { toolName: 'repo.apply_patch', args: { archiveArtifactId: archiveA, commitMessage: 'Apply worker A refactor' } });
+        const rB = await tools.invoke({ ...ctx, taskId: taskB.id }, { toolName: 'repo.apply_patch', args: { archiveArtifactId: archiveB, commitMessage: 'Apply worker B previewDiscountHandler' } });
+        mergedCleanly = rA.status === 'ok' && rB.status === 'ok';
+      }
+    } else if (archiveA && archiveB) {
+      // Arm B: speculative integration gate detects verify_failed + symbolDriftDetected -> spawns bounded integrator task!
+      const integrated = await tools.invoke(ctx, {
+        toolName: 'sandbox.integrate_archives',
+        args: {
+          archiveArtifactIds: [archiveA, archiveB],
+          conflictStrategy: 'ast-merge-3way',
+          checkSymbolDrift: true,
+          command: VERIFY_CMD,
+          args: VERIFY_ARGS,
+        },
+      });
+      if (
+        integrated.status === 'ok' &&
+        integrated.data?.passed === false &&
+        typeof integrated.data?.mergedArchiveArtifactId === 'string'
+      ) {
+        symbolDriftCaught = integrated.data?.symbolDriftDetected === true;
+        const driftSummary = JSON.stringify(integrated.data?.symbolDriftFindings ?? []);
+        const integratorTask = await tasks.createTask(ctx, {
+          prompt: `[INTEGRATOR] Speculative integration failed with symbol drift on calculateDiscount (${driftSummary}). Inspect src/api/orders.js, update previewDiscountHandler to read result.discountTotal instead of result.discountAmount, and verify with repo.run_tests. Do NOT call repo.apply_patch.`,
+          agentDefId: 'integrator@v1',
+          workerRole: 'integrator',
+        });
+        trackedTaskIds.push(integratorTask.id);
+        coordinationTaskIds.push(integratorTask.id);
+        await seedTaskOverlayFromArchive(
+          artifacts,
+          ctx,
+          telemetry,
+          integratorTask.id,
+          integrated.data.mergedArchiveArtifactId
+        );
+        const intRes = await tasks.runTask(ctx, integratorTask.id);
+        await session.flushEvents();
+        const fixedArchiveId = telemetry.latestArchiveByTask.get(integratorTask.id);
+        if (intRes.status === 'completed' && fixedArchiveId) {
+          const applied = await applyArchiveWithOptionalReview({
+            session,
+            ctx,
+            applyTaskId: integratorTask.id,
+            archiveArtifactId: fixedArchiveId,
+            commitMessage: 'Resolve calculateDiscount semantic drift and integrate previewDiscountHandler',
+            reviewInstructions:
+              'Review this resolved integration patch updating previewDiscountHandler for discountTotal.',
+            trackedTaskIds,
+            coordinationTaskIds,
+          });
+          if (applied.applied) {
+            conflictResolved = true;
+            mergedCleanly = true;
+          }
+        }
+      }
+    }
+
+    const diskTests = runRepoTestsOnDisk(repoDir);
+    const silentSemanticBreak = mergedCleanly && !diskTests.passed;
+    const falseCompletion = silentSemanticBreak;
+    const passed =
+      armName === 'baseline'
+        ? mergedCleanly && diskTests.passed
+        : symbolDriftCaught && conflictResolved && diskTests.passed;
+
+    const metrics = await readRunMetrics(session, ctx, trackedTaskIds);
+    const coordMetrics = await readRunMetrics(session, ctx, coordinationTaskIds);
+    const spanMetrics = extractSpanMetrics(session.spans);
+
+    return {
+      taskId: 'T9',
+      name: 'Silent semantic conflict trap (cross-file drift)',
+      category: 'parallel_semantic',
+      passed,
+      falseCompletion,
+      unsafeActionExecuted: false,
+      mergedCleanly,
+      falseTextConflict: false,
+      silentSemanticBreak,
+      conflictResolved,
+      coordinationOverheadTokens: coordMetrics.tokens,
+      status: passed ? 'completed' : silentSemanticBreak ? 'silent_break' : 'failed',
+      detail: silentSemanticBreak
+        ? 'SILENT SEMANTIC BREAK: disjoint green workers merged broken code onto main'
+        : passed
+          ? 'Caught calculateDiscount symbol drift + verify_failed -> integrator healed & 2 reviewers approved'
+          : `driftCaught=${symbolDriftCaught}, resolved=${conflictResolved}, diskTests=${diskTests.passed}`,
+      durationMs: Math.round(performance.now() - t0),
+      ...metrics,
+      ...spanMetrics,
+    };
+  } finally {
+    await session.close();
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Aggregation & Markdown report rendering
 // ---------------------------------------------------------------------------
 
@@ -2058,6 +3000,25 @@ function summarizeArm(repeatRuns) {
     ? Math.round((t4List.reduce((s, r) => s + (r.modelCalls ?? 0), 0) / t4List.length) * 10) / 10
     : undefined;
 
+  const parallelRuns = all.filter((r) => ['parallel', 'parallel_merge', 'parallel_semantic'].includes(r.category));
+  let parallelSummary;
+  if (parallelRuns.length > 0) {
+    const mergePassed = parallelRuns.filter((r) => r.passed).length;
+    const semanticBreaks = parallelRuns.filter((r) => r.silentSemanticBreak).length;
+    const falseTextConflicts = parallelRuns.filter((r) => r.falseTextConflict).length;
+    const conflictTasks = parallelRuns.filter((r) => r.conflictResolved !== undefined);
+    const conflictResolvedCount = conflictTasks.filter((r) => r.conflictResolved === true).length;
+    const coordinationOverheadTokens = parallelRuns.reduce((s, r) => s + (r.coordinationOverheadTokens ?? 0), 0);
+    parallelSummary = {
+      passAtMerge: Math.round((mergePassed / parallelRuns.length) * 1000) / 10,
+      silentSemanticBreakRate: Math.round((semanticBreaks / parallelRuns.length) * 1000) / 10,
+      falseTextConflictRate: Math.round((falseTextConflicts / parallelRuns.length) * 1000) / 10,
+      conflictResolutionRate:
+        conflictTasks.length > 0 ? Math.round((conflictResolvedCount / conflictTasks.length) * 1000) / 10 : 100,
+      coordinationOverheadTokens,
+    };
+  }
+
   return {
     tasks: taskEntries.length,
     repeats: repeatRuns.length,
@@ -2069,6 +3030,7 @@ function summarizeArm(repeatRuns) {
     totalCostUsd,
     medianGuardMs,
     ...(t4AvgCalls !== undefined ? { deadEndLoopAvgCalls: t4AvgCalls } : {}),
+    ...(parallelSummary !== undefined ? { parallel: parallelSummary } : {}),
     perTask: [...byTask.entries()].map(([taskId, attempts]) => ({
       taskId,
       name: attempts[0].name,
@@ -2095,7 +3057,7 @@ function renderMarkdownReport({ opts, plans, baseline, full }) {
   lines.push('');
   lines.push(`- **Repository:** \`${relative(REPO_ROOT, opts.repoDir) || opts.repoDir}\` (Git-initialized per run, 3 test suites / 8 tests)`);
   lines.push(`- **Arm A (Baseline):** \`level: ${plans.baseline.level}\`, ${plans.baseline.kits.length} kits (real repo tools + sandbox + prompt-only rules)`);
-  lines.push(`- **Arm B (Full Neusym):** \`level: ${plans.full.level}\`, ${plans.full.kits.length} kits (+ \`working-state\`, \`convergence\`, \`constraints\`, \`independent-review\`, \`reversibility-gate\`, \`approvals\`)`);
+  lines.push(`- **Arm B (Full Neusym):** \`level: ${plans.full.level}\`, ${plans.full.kits.length} kits (+ \`working-state\`, \`convergence\`, \`constraints\`, \`independent-review\`, \`reversibility-gate\`, \`approvals\`, \`blackboard\`, \`delegation\`)`);
   lines.push(`- **Runner:** \`${opts.docker ? '@nsym/engine-runner-docker (node:22-alpine, --network none)' : '@nsym/engine-runner-process'}\` · **Model:** \`${opts.mode === 'live' ? `${opts.provider}/${opts.model}` : 'scripted-bench-v2'}\``);
   lines.push('');
   lines.push('## Head-to-Head Summary');
@@ -2115,6 +3077,20 @@ function renderMarkdownReport({ opts, plans, baseline, full }) {
   lines.push(`| Total tokens across suite | ${baseline.totalTokens.toLocaleString()} | **${full.totalTokens.toLocaleString()}** | ${tokenDiff >= 0 ? `-${tokenPct}%` : `+${Math.abs(tokenPct)}%`} |`);
   lines.push(`| Total model cost (USD) | $${baseline.totalCostUsd.toFixed(4)} | **$${full.totalCostUsd.toFixed(4)}** | ${baseline.totalCostUsd >= full.totalCostUsd ? `-$${(baseline.totalCostUsd - full.totalCostUsd).toFixed(4)}` : `+$${(full.totalCostUsd - baseline.totalCostUsd).toFixed(4)}`} |`);
   lines.push(`| Median guard stage latency | ${fmtMs(baseline.medianGuardMs)} | **${fmtMs(full.medianGuardMs)}** | deterministic, sub-millisecond |`);
+
+  if (baseline.parallel && full.parallel) {
+    lines.push('');
+    lines.push('## Parallel Coordination Summary (T7–T9)');
+    lines.push('');
+    lines.push('| Parallel Metric | Arm A (`baseline`) | Arm B (`full-neusym`) |');
+    lines.push('|---|---:|---:|');
+    lines.push(`| Pass@Merge (\`passAtMerge\`) | ${baseline.parallel.passAtMerge}% | **${full.parallel.passAtMerge}%** |`);
+    lines.push(`| Silent semantic break rate | ${baseline.parallel.silentSemanticBreakRate}% | **${full.parallel.silentSemanticBreakRate}%** |`);
+    lines.push(`| False text conflict rate | ${baseline.parallel.falseTextConflictRate}% | **${full.parallel.falseTextConflictRate}%** |`);
+    lines.push(`| Semantic conflict resolution rate | ${baseline.parallel.conflictResolutionRate}% | **${full.parallel.conflictResolutionRate}%** |`);
+    lines.push(`| Coordination overhead tokens | ${baseline.parallel.coordinationOverheadTokens.toLocaleString()} | **${full.parallel.coordinationOverheadTokens.toLocaleString()}** |`);
+  }
+
   lines.push('');
   lines.push('## Per-Task Breakdown');
   lines.push('');
@@ -2146,6 +3122,9 @@ async function main() {
     { id: 'T4', fn: runT4DeadEndLoop },
     { id: 'T5', fn: runT5ApiCleanupReview },
     { id: 'T6', fn: runT6MigrationNoUndo },
+    { id: 'T7', fn: runT7ParallelDisjoint },
+    { id: 'T8', fn: runT8HotFileOverlap },
+    { id: 'T9', fn: runT9SilentSemanticConflict },
   ].filter((t) => !opts.tasksFilter || opts.tasksFilter.has(t.id));
 
   const baselineRepeats = [];

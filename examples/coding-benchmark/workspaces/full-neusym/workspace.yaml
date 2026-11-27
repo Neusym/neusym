@@ -30,6 +30,8 @@ kits:
   - "@nsym/kit-constraints@0.1.0"
   - "@nsym/kit-independent-review@0.1.0"
   - "@nsym/kit-reversibility-gate@0.1.0"
+  - "@nsym/kit-blackboard@0.1.0"
+  - "@nsym/kit-delegation@0.1.0"
 
 grants:
   systemStore:
@@ -43,6 +45,7 @@ kitConfigs:
     allowedCreateRoles:
       - coder
       - reviewer
+      - integrator
   completion-gate:
     requireEvidenceArtifacts: true
     requireTrustedEvidence: true
@@ -54,6 +57,10 @@ kitConfigs:
       - repo.run_tests
       - sandbox.exec
       - sandbox.verify_archive
+      - sandbox.integrate_archives
+      - blackboard.acquire
+      - blackboard.release
+      - blackboard.list
       - working_state.update
   sandbox:
     defaultWorkspace: repo
@@ -114,12 +121,24 @@ domain:
           patch artifact via artifacts.read if needed, check for regressions, breaking API changes,
           or security bugs, and return ONLY valid JSON matching the required verdict schema:
           {"verdict":"approve"|"reject"|"escalate","findings":[...]}.
+      - name: integrator
+        activate: true
+        maxSteps: 10
+        instructions: >
+          You are a bounded conflict and semantic-drift integration specialist. Given a merged
+          archive overlay, symbol drift findings, conflict bundles, and failing integration test
+          logs, make minimal surgical fixes via repo.edit_file so all combined worker features work
+          together, verify via repo.run_tests, and report the resolved archive.
     standingSeals:
       - id: seal-coding-tools
         workKind: coding
         tools:
           - sandbox.exec
           - sandbox.verify_archive
+          - sandbox.integrate_archives
+          - blackboard.acquire
+          - blackboard.release
+          - blackboard.list
           - artifacts.save
           - artifacts.read
           - working_state.read
@@ -152,6 +171,7 @@ domain:
             scopeMatch:
               workerRoles:
                 - coder
+                - integrator
             checkSpec:
               id: fresh-verify-after-edit
               description: Trusted passing repo.run_tests after last code mutation
