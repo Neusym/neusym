@@ -37,6 +37,7 @@ import {
   type RunnerFilePatch,
   type RunnerMountSpec,
   type RunnerMountStrategy,
+  type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import {
@@ -71,6 +72,9 @@ export interface ProcessRunnerOptions {
   sessionTtlMs?: number;
   maxSessionArchiveBytes?: number;
   maxSessionFiles?: number;
+  snapshotStrategy?: RunnerSnapshotStrategy;
+  snapshotPoolDir?: string;
+  snapshotPoolMaxEntries?: number;
   clock?: Clock;
 }
 
@@ -359,6 +363,11 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
           ? { extraSecretFilePatterns: options.extraSecretFilePatterns }
           : {}),
         allowWritableMounts: false,
+        ...(options.snapshotStrategy !== undefined ? { snapshotStrategy: options.snapshotStrategy } : {}),
+        ...(options.snapshotPoolDir !== undefined ? { snapshotPoolDir: options.snapshotPoolDir } : {}),
+        ...(options.snapshotPoolMaxEntries !== undefined
+          ? { snapshotPoolMaxEntries: options.snapshotPoolMaxEntries }
+          : {}),
         workspaces: configuredWorkspaces,
         clock: sessionClock,
         validateMounts: (mounts) => {
@@ -1023,6 +1032,13 @@ export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
         ? { maxSessionArchiveBytes: config.maxSessionArchiveBytes }
         : {}),
       ...(typeof config.maxSessionFiles === 'number' ? { maxSessionFiles: config.maxSessionFiles } : {}),
+      ...(typeof config.snapshotStrategy === 'string'
+        ? { snapshotStrategy: config.snapshotStrategy as RunnerSnapshotStrategy }
+        : {}),
+      ...(typeof config.snapshotPoolDir === 'string' ? { snapshotPoolDir: config.snapshotPoolDir } : {}),
+      ...(typeof config.snapshotPoolMaxEntries === 'number'
+        ? { snapshotPoolMaxEntries: config.snapshotPoolMaxEntries }
+        : {}),
       clock: env.clock,
     });
   },
