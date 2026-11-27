@@ -18,6 +18,7 @@ const hasProposalsAndReleases =
   existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
   existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
 const hasSimulationKit = existsSync(join(repoRoot, 'kits/tools/simulation/src'));
+const hasSagaKit = existsSync(join(repoRoot, 'kits/runtime/saga/src'));
 const hasA2aBridgeKit = existsSync(join(repoRoot, 'kits/collaboration/a2a-bridge/src'));
 
 function createWorkspace(config: Record<string, unknown>): string {
@@ -1139,7 +1140,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
         '@nsym/kit-action-gate@0.1.0',
         '@nsym/kit-operation-journal@0.1.0',
         '@nsym/kit-audit-ledger@0.1.0',
-        '@nsym/kit-saga@0.1.0',
+        ...(hasSagaKit ? ['@nsym/kit-saga@0.1.0'] : []),
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -1205,82 +1206,84 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
         /--kind must be one of/
       );
 
-      // Register a forward + compensation tool on tool-gateway and test sagas list|get|compensate
-      const tools = session.kernel.requirePort<ToolsPort>(TOOLS_PORT);
-      const grants = session.kernel.requirePort<GrantsPort>(GRANTS_PORT);
-      await grants.issueGrant(ctx, { id: 'g-ext-apply', tools: ['ext.apply'], effects: ['execute'] });
-      await grants.issueGrant(ctx, { id: 'g-ext-revert', tools: ['ext.revert'], effects: ['execute'] });
-      const rolledBack: string[] = [];
-      tools.registerTool({
-        name: 'ext.apply',
-        description: 'Apply external change',
-        effect: 'execute',
-        inputSchema: {
-          type: 'object',
-          required: ['item'],
-          additionalProperties: false,
-          properties: { item: { type: 'string' } },
-        },
-        execute: async (args) => ({ untrusted: false, data: { ok: true, item: args.item } }),
-      });
-      tools.registerTool({
-        name: 'ext.revert',
-        description: 'Revert external change',
-        effect: 'execute',
-        inputSchema: {
-          type: 'object',
-          required: ['item'],
-          additionalProperties: false,
-          properties: { item: { type: 'string' } },
-        },
-        execute: async (args) => {
-          rolledBack.push(String(args.item));
-          return { untrusted: false, data: { reverted: args.item } };
-        },
-      });
+      // Register a forward + compensation tool on tool-gateway and test sagas list|get|compensate when EE kit-saga is present
+      if (hasSagaKit) {
+        const tools = session.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const grants = session.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+        await grants.issueGrant(ctx, { id: 'g-ext-apply', tools: ['ext.apply'], effects: ['execute'] });
+        await grants.issueGrant(ctx, { id: 'g-ext-revert', tools: ['ext.revert'], effects: ['execute'] });
+        const rolledBack: string[] = [];
+        tools.registerTool({
+          name: 'ext.apply',
+          description: 'Apply external change',
+          effect: 'execute',
+          inputSchema: {
+            type: 'object',
+            required: ['item'],
+            additionalProperties: false,
+            properties: { item: { type: 'string' } },
+          },
+          execute: async (args) => ({ untrusted: false, data: { ok: true, item: args.item } }),
+        });
+        tools.registerTool({
+          name: 'ext.revert',
+          description: 'Revert external change',
+          effect: 'execute',
+          inputSchema: {
+            type: 'object',
+            required: ['item'],
+            additionalProperties: false,
+            properties: { item: { type: 'string' } },
+          },
+          execute: async (args) => {
+            rolledBack.push(String(args.item));
+            return { untrusted: false, data: { reverted: args.item } };
+          },
+        });
 
-      const saga = session.kernel.requirePort<SagaPort>(SAGA_PORT);
-      const createdSaga = await saga.beginSaga(ctx, { sagaKey: 'cli-saga-1' });
-      await saga.registerStep(ctx, createdSaga.id, {
-        stepKey: 's1',
-        order: 1,
-        forwardOpKey: 'fwd-cli-1',
-        forwardToolName: 'ext.apply',
-        compensateToolName: 'ext.revert',
-        compensateArgs: { item: 'res-1' },
-      });
-      const fwdRes = await tools.invoke(ctx, { toolName: 'ext.apply', args: { item: 'res-1' }, opKey: 'fwd-cli-1' });
-      assert.equal(fwdRes.status, 'ok');
-      await session.flushEvents();
+        const saga = session.kernel.requirePort<SagaPort>(SAGA_PORT);
+        const createdSaga = await saga.beginSaga(ctx, { sagaKey: 'cli-saga-1' });
+        await saga.registerStep(ctx, createdSaga.id, {
+          stepKey: 's1',
+          order: 1,
+          forwardOpKey: 'fwd-cli-1',
+          forwardToolName: 'ext.apply',
+          compensateToolName: 'ext.revert',
+          compensateArgs: { item: 'res-1' },
+        });
+        const fwdRes = await tools.invoke(ctx, { toolName: 'ext.apply', args: { item: 'res-1' }, opKey: 'fwd-cli-1' });
+        assert.equal(fwdRes.status, 'ok');
+        await session.flushEvents();
 
-      const sagaList = JSON.parse(
-        (await executeCommand(session, 'sagas', ['--status', 'active', '--json'], 'list')).stdout
-      ) as Array<{ id: string; status: string }>;
-      assert.equal(sagaList.length, 1);
-      assert.equal(sagaList[0]?.id, createdSaga.id);
+        const sagaList = JSON.parse(
+          (await executeCommand(session, 'sagas', ['--status', 'active', '--json'], 'list')).stdout
+        ) as Array<{ id: string; status: string }>;
+        assert.equal(sagaList.length, 1);
+        assert.equal(sagaList[0]?.id, createdSaga.id);
 
-      const sagaDetail = JSON.parse(
-        (await executeCommand(session, 'sagas', [createdSaga.id, '--json'], 'get')).stdout
-      ) as { saga: { id: string }; steps: Array<{ stepKey: string }> };
-      assert.equal(sagaDetail.saga.id, createdSaga.id);
-      assert.equal(sagaDetail.steps[0]?.stepKey, 's1');
+        const sagaDetail = JSON.parse(
+          (await executeCommand(session, 'sagas', [createdSaga.id, '--json'], 'get')).stdout
+        ) as { saga: { id: string }; steps: Array<{ stepKey: string }> };
+        assert.equal(sagaDetail.saga.id, createdSaga.id);
+        assert.equal(sagaDetail.steps[0]?.stepKey, 's1');
 
-      const missingSaga = await executeCommand(session, 'sagas', ['no-such-saga'], 'get');
-      assert.equal(missingSaga.exitCode, 1);
+        const missingSaga = await executeCommand(session, 'sagas', ['no-such-saga'], 'get');
+        assert.equal(missingSaga.exitCode, 1);
 
-      const compRes = JSON.parse(
-        (
-          await executeCommand(
-            session,
-            'sagas',
-            [createdSaga.id, '--reason', 'manual abort', '--as', 'ops-cli', '--json'],
-            'compensate'
-          )
-        ).stdout
-      ) as { saga: { status: string }; compensatedStepKeys: string[] };
-      assert.equal(compRes.saga.status, 'compensated');
-      assert.deepEqual(compRes.compensatedStepKeys, ['s1']);
-      assert.deepEqual(rolledBack, ['res-1']);
+        const compRes = JSON.parse(
+          (
+            await executeCommand(
+              session,
+              'sagas',
+              [createdSaga.id, '--reason', 'manual abort', '--as', 'ops-cli', '--json'],
+              'compensate'
+            )
+          ).stdout
+        ) as { saga: { status: string }; compensatedStepKeys: string[] };
+        assert.equal(compRes.saga.status, 'compensated');
+        assert.deepEqual(compRes.compensatedStepKeys, ['s1']);
+        assert.deepEqual(rolledBack, ['res-1']);
+      }
 
       // Verify a2a card & exchanges when EE kit-a2a-bridge is present
       if (hasA2aBridgeKit) {

@@ -12,6 +12,8 @@ const repoRoot = resolve(import.meta.dirname, '../../../..');
 const hasProposalsAndReleases =
   existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
   existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
+const hasSagaKit = existsSync(join(repoRoot, 'kits/runtime/saga/src'));
+const hasA2aBridgeKit = existsSync(join(repoRoot, 'kits/collaboration/a2a-bridge/src'));
 
 async function reqJson(
   baseUrl: string,
@@ -1280,7 +1282,10 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     }
   });
 
-  it('serves saga@1 routes (GET /sagas, GET /sagas/:id, POST /sagas/:id/compensate) with role enforcement', async () => {
+  it(
+    'serves saga@1 routes (GET /sagas, GET /sagas/:id, POST /sagas/:id/compensate) with role enforcement',
+    { skip: !hasSagaKit && 'EE saga kit not present in OSS checkout' },
+    async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-server-sagas-'));
     writeFileSync(
       join(dir, 'workspace.json'),
@@ -1350,7 +1355,10 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     }
   });
 
-  it('serves A2A v1.0 routes (GET /.well-known/agent-card.json + POST /a2a/v1/rpc message/send, tasks/get, tasks/cancel)', async () => {
+  it(
+    'serves A2A v1.0 routes (GET /.well-known/agent-card.json + POST /a2a/v1/rpc message/send, tasks/get, tasks/cancel)',
+    { skip: !hasA2aBridgeKit && 'EE a2a-bridge kit not present in OSS checkout' },
+    async () => {
     const dir = mkdtempSync(join(tmpdir(), 'nsym-server-a2a-'));
     writeFileSync(
       join(dir, 'workspace.json'),
