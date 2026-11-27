@@ -205,6 +205,8 @@ export interface DomainConfigManifest {
   readonly skills?: readonly Readonly<Record<string, unknown>>[];
   readonly triggerFiles?: readonly string[];
   readonly triggers?: readonly Readonly<Record<string, unknown>>[];
+  readonly eventRouteFiles?: readonly string[];
+  readonly eventRoutes?: readonly Readonly<Record<string, unknown>>[];
   readonly seeds?: DomainSeedsManifest;
 }
 
