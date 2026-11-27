@@ -64,8 +64,24 @@ export const KERNEL_EVENT_SOURCE = 'kernel' as const;
  */
 export const EVENT_GUARD_REFUSED = 'guard.refused' as const;
 
+/**
+ * Published by the kernel when a `dead-letter` event consumer exhausts its retry attempts on an
+ * event and sets it aside. Never emitted recursively for `bus.dead_lettered` itself.
+ */
+export const EVENT_BUS_DEAD_LETTERED = 'bus.dead_lettered' as const;
+
 /** Event types only the kernel publishes; a kit that tries is refused with `EVENT_RESERVED`. */
-export const KERNEL_EVENT_TYPES: ReadonlySet<string> = new Set([EVENT_GUARD_REFUSED]);
+export const KERNEL_EVENT_TYPES: ReadonlySet<string> = new Set([
+  EVENT_GUARD_REFUSED,
+  EVENT_BUS_DEAD_LETTERED,
+]);
+
+export interface BusDeadLetteredPayload {
+  consumerId: string;
+  eventSeq: number;
+  eventType: string;
+  attempts: number;
+}
 
 export interface GuardRefusedPayload {
   point: string;
