@@ -46,6 +46,7 @@ import {
   DEFAULT_MAX_SESSION_FILES,
   DEFAULT_SESSION_TTL_MS,
   snapshotTree,
+  type ExternalStructuredMerger,
 } from '@nsym/engine-runner-docker';
 import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
@@ -75,6 +76,7 @@ export interface ProcessRunnerOptions {
   snapshotStrategy?: RunnerSnapshotStrategy;
   snapshotPoolDir?: string;
   snapshotPoolMaxEntries?: number;
+  externalMerger?: ExternalStructuredMerger;
   clock?: Clock;
 }
 
@@ -368,6 +370,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         ...(options.snapshotPoolMaxEntries !== undefined
           ? { snapshotPoolMaxEntries: options.snapshotPoolMaxEntries }
           : {}),
+        ...(options.externalMerger !== undefined ? { externalMerger: options.externalMerger } : {}),
         workspaces: configuredWorkspaces,
         clock: sessionClock,
         validateMounts: (mounts) => {
@@ -1038,6 +1041,9 @@ export const processRunnerEngine: EngineDefinition<RunnerEngine> = {
       ...(typeof config.snapshotPoolDir === 'string' ? { snapshotPoolDir: config.snapshotPoolDir } : {}),
       ...(typeof config.snapshotPoolMaxEntries === 'number'
         ? { snapshotPoolMaxEntries: config.snapshotPoolMaxEntries }
+        : {}),
+      ...(typeof env.runtime?.externalMerger === 'function'
+        ? { externalMerger: env.runtime.externalMerger as ExternalStructuredMerger }
         : {}),
       clock: env.clock,
     });
