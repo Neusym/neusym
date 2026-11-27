@@ -1,0 +1,147 @@
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import {
+  CODE_UNDO_TIER_EVIDENCE_REQUIRED,
+  CODE_UNDO_TIER_NO_UNDO,
+  CODE_UNDO_TIER_REVIEW_REQUIRED,
+  CODE_UNDO_TIER_TRACE_REQUIRED,
+  EVENT_REVERSIBILITY_EVALUATED,
+  type ReversibilityEvaluatedPayload,
+} from '@nsym/contract-reversibility';
+import { computeReviewBindingHash, REVIEW_PORT, type ReviewPort } from '@nsym/contract-review';
+import { TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@nsym/contract-tasks';
+import type { ActionAuthorizeInput } from '@nsym/contract-tools';
+import { sha256Hex, stableJson, type KitInstance } from '@nsym/sdk';
+import { REVERSIBILITY_GATE_KIT } from './constants.js';
+import {
+  collectMutatedPathsAndDigests,
+  evaluateWithPolicies,
+  hasPassingTrustedEvidence,
+  isApprovedAction,
+  loadActivePolicies,
+} from './evaluation.js';
+import type { ReversibilityGateRuntime } from './types.js';
+
+export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNullable<KitInstance['guards']> {
+  const { handles, enforceOnTaskComplete } = rt;
+  return {
+    'undo-tier-gate': async ({ ctx, store }, input: ActionAuthorizeInput | TaskCompleteInput) => {
+      const policies = await loadActivePolicies(rt, ctx, store);
+      if (policies.length === 0) return { decision: 'abstain' };
+
+      // Task completion path
+      if (!('toolName' in input && 'effect' in input)) {
+        if (!enforceOnTaskComplete) return { decision: 'abstain' };
+        const completeInput = input as TaskCompleteInput;
+        const requiresEvidence = policies.some(
+          (p) => p.requireTrustedEvidenceTiers && p.requireTrustedEvidenceTiers.length > 0
+        );
+        if (!requiresEvidence) return { decision: 'abstain' };
+        const ok = await hasPassingTrustedEvidence(rt, ctx, completeInput.taskId);
+        if (!ok) {
+          return {
+            decision: 'deny',
+            code: CODE_UNDO_TIER_EVIDENCE_REQUIRED,
+            reason: `Task "${completeInput.taskId}" requires a trusted JSON evidence artifact with passed=true under active reversibility policy.`,
+          };
+        }
+        return { decision: 'abstain' };
+      }
+
+      // Action authorization path
+      const proposal = input as ActionAuthorizeInput;
+      if (proposal.effect === 'read') return { decision: 'abstain' };
+
+      const { paths, digests } = await collectMutatedPathsAndDigests(rt, ctx, proposal.args);
+      const evaluation = evaluateWithPolicies(policies, {
+        toolName: proposal.toolName,
+        effect: proposal.effect,
+        args: proposal.args,
+        mutatedPaths: paths,
+      }, paths);
+
+      const evaluatedEvent = {
+        type: EVENT_REVERSIBILITY_EVALUATED,
+        source: REVERSIBILITY_GATE_KIT.id,
+        traceId: ctx.traceId,
+        payload: {
+          toolName: proposal.toolName,
+          effect: proposal.effect,
+          baseTier: evaluation.baseTier,
+          effectiveTier: evaluation.effectiveTier,
+          matchedRuleIds: evaluation.matchedRuleIds,
+          policyNames: evaluation.policyNames,
+        } satisfies ReversibilityEvaluatedPayload,
+      };
+
+      // Tier-01 Deterministic Evidence check (when configured for this effectiveTier)
+      const needsEvidence = policies.some(
+        (p) => p.requireTrustedEvidenceTiers?.includes(evaluation.effectiveTier) === true
+      );
+      if (needsEvidence && ctx.taskId !== undefined && handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
+        const ok = await hasPassingTrustedEvidence(rt, ctx, ctx.taskId);
+        if (!ok) {
+          return {
+            decision: 'deny',
+            code: CODE_UNDO_TIER_EVIDENCE_REQUIRED,
+            reason: `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true.`,
+          };
+        }
+      }
+
+      if (evaluation.effectiveTier === 'one_click') {
+        return { decision: 'abstain', commitEvents: [evaluatedEvent] };
+      }
+
+      if (evaluation.effectiveTier === 'cleanup') {
+        // Tier-02 Trace check
+        const requiredTraceTools = [
+          ...new Set(policies.flatMap((p) => p.requiredTraceToolsForCleanup ?? [])),
+        ];
+        if (requiredTraceTools.length > 0 && ctx.taskId !== undefined) {
+          const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+          const run = await tasks.getLatestRunForTask(ctx, ctx.taskId);
+          const okTools = new Set(
+            (run?.checkpoint.observations ?? []).filter((o) => o.status === 'ok').map((o) => o.toolName)
+          );
+          const missing = requiredTraceTools.filter((t) => !okTools.has(t));
+          if (missing.length > 0) {
+            return {
+              decision: 'deny',
+              code: CODE_UNDO_TIER_TRACE_REQUIRED,
+              reason: `Action "${proposal.toolName}" (tier cleanup) requires ok trace observation(s) of: ${missing.join(', ')}.`,
+            };
+          }
+        }
+        // Tier-03 Independent Review check
+        const review = handles.getPort<ReviewPort>(REVIEW_PORT);
+        if (review) {
+          const bindingHash = computeReviewBindingHash({
+            subjectKind: 'action',
+            subjectId: proposal.toolName,
+            artifactDigests: digests,
+            argsHash: sha256Hex(stableJson(proposal.args ?? {})),
+          });
+          const rev = await review.getLatestForBinding(ctx, bindingHash);
+          if (rev?.status !== 'approved') {
+            return {
+              decision: 'deny',
+              code: CODE_UNDO_TIER_REVIEW_REQUIRED,
+              reason: `Action "${proposal.toolName}" (tier cleanup) requires an approved independent review (binding ${bindingHash.slice(0, 12)}).`,
+            };
+          }
+        }
+        return { decision: 'abstain', commitEvents: [evaluatedEvent] };
+      }
+
+      // Tier: `no_undo` -> require explicit human approval (wakeable via W0.5 even on execute tools!)
+      if (await isApprovedAction(rt, ctx, proposal)) {
+        return { decision: 'abstain', commitEvents: [evaluatedEvent] };
+      }
+      return {
+        decision: 'require_approval',
+        code: CODE_UNDO_TIER_NO_UNDO,
+        reason: `Action "${proposal.toolName}" classified as no_undo (rules: ${evaluation.matchedRuleIds.join(', ') || 'default'}) and requires explicit human approval.`,
+      };
+    },
+  };
+}

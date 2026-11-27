@@ -1,0 +1,186 @@
+import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import {
+  maxUndoTier,
+  type EvaluateReversibilityInput,
+  type ReversibilityEvaluation,
+  type ReversibilityPolicyRecord,
+  type UndoTier,
+} from '@nsym/contract-reversibility';
+import type { ReviewArtifactDigest } from '@nsym/contract-review';
+import type { ActionAuthorizeInput } from '@nsym/contract-tools';
+import { compareText, type RuntimeContext } from '@nsym/sdk';
+import { COLLECTION, DEFAULT_TIER_BY_EFFECT, MAX_EVIDENCE_JSON_BYTES, TREE_DELTA_CONTENT_TYPE } from './constants.js';
+import { isJsonContentType } from './helpers.js';
+import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches } from './rules.js';
+import type { ReversibilityGateRuntime } from './types.js';
+
+export const loadActivePolicies = async (
+  rt: ReversibilityGateRuntime,
+  ctx: RuntimeContext,
+  store: { query<T>(collection: string, query: { index: string; values: readonly unknown[] }): Promise<readonly { data: T }[]> }
+): Promise<ReversibilityPolicyRecord[]> => {
+  const { staticPolicies } = rt;
+  const merged = new Map<string, ReversibilityPolicyRecord>();
+  for (const sp of staticPolicies) {
+    if (sp.active) merged.set(sp.name, sp);
+  }
+  const docs = await store.query<ReversibilityPolicyRecord>(COLLECTION, {
+    index: 'by_tenant',
+    values: [ctx.tenantId],
+  });
+  for (const d of docs) {
+    if (d.data.active) merged.set(d.data.name, d.data);
+    else merged.delete(d.data.name);
+  }
+  return [...merged.values()].sort((a, b) => compareText(a.name, b.name));
+};
+
+export const collectMutatedPathsAndDigests = async (
+  rt: ReversibilityGateRuntime,
+  ctx: RuntimeContext,
+  args: Readonly<Record<string, unknown>> | undefined,
+  explicitPaths?: readonly string[]
+): Promise<{ readonly paths: readonly string[]; readonly digests: readonly ReviewArtifactDigest[] }> => {
+  const { handles } = rt;
+  const paths = new Set<string>();
+  for (const p of explicitPaths ?? []) {
+    if (typeof p === 'string' && p.trim().length > 0) paths.add(p.trim());
+  }
+  if (Array.isArray(args?.paths)) {
+    for (const p of args.paths as unknown[]) {
+      if (typeof p === 'string' && p.trim().length > 0) paths.add(p.trim());
+    }
+  }
+  const digests: ReviewArtifactDigest[] = [];
+  const artifactIds = extractArchiveArtifactIds(args);
+  const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+  if (artifacts && artifactIds.length > 0) {
+    for (const id of artifactIds) {
+      const art = await artifacts.getArtifact(ctx, id);
+      if (!art) continue;
+      digests.push({ artifactId: art.id, sha256: art.sha256 });
+      if (Array.isArray(art.metadata?.mutatedPaths)) {
+        for (const mp of art.metadata.mutatedPaths as unknown[]) {
+          if (typeof mp === 'string' && mp.trim().length > 0) paths.add(mp.trim());
+        }
+      }
+      const mime = art.contentType.split(';', 1)[0]!.trim().toLowerCase();
+      if (mime === TREE_DELTA_CONTENT_TYPE) {
+        const loaded = await artifacts.getArtifactContent(ctx, id);
+        if (loaded) {
+          try {
+            const rawText =
+              loaded.text !== undefined
+                ? loaded.text
+                : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+            const parsed = JSON.parse(rawText) as { entries?: Array<{ path?: unknown }> };
+            if (Array.isArray(parsed.entries)) {
+              for (const entry of parsed.entries) {
+                if (typeof entry?.path === 'string' && entry.path.trim().length > 0) {
+                  paths.add(entry.path.trim());
+                }
+              }
+            }
+          } catch {
+            // Ignore unparseable archives here; sandbox/caller validates archives.
+          }
+        }
+      }
+    }
+  }
+  return { paths: [...paths].sort(compareText), digests };
+};
+
+export const evaluateWithPolicies = (
+  policies: readonly ReversibilityPolicyRecord[],
+  input: EvaluateReversibilityInput,
+  mutatedPaths: readonly string[]
+): ReversibilityEvaluation => {
+  const args = input.args ?? {};
+  const labels = extractChangeLabels(args, input.changeLabels);
+  let baseTier: UndoTier = DEFAULT_TIER_BY_EFFECT[input.effect] ?? 'one_click';
+  let labelTier: UndoTier | undefined;
+  const matchedRuleIds: string[] = [];
+
+  for (const policy of policies) {
+    const defaultForEffect = policy.defaultTierByEffect?.[input.effect];
+    if (defaultForEffect !== undefined) {
+      baseTier = maxUndoTier(baseTier, defaultForEffect);
+    }
+    for (const rule of policy.rules) {
+      if (ruleMatches(rule, input.toolName, input.effect, args, mutatedPaths)) {
+        baseTier = maxUndoTier(baseTier, rule.tier);
+        matchedRuleIds.push(rule.id);
+      }
+    }
+    if (labels.length > 0 && policy.labelTierMap) {
+      const unknownFallback: UndoTier = policy.unknownLabelTier ?? 'cleanup';
+      for (const lbl of labels) {
+        const mapped = Object.hasOwn(policy.labelTierMap, lbl) ? policy.labelTierMap[lbl]! : unknownFallback;
+        labelTier = labelTier === undefined ? mapped : maxUndoTier(labelTier, mapped);
+      }
+    }
+  }
+
+  // Hard invariant: model-supplied labels may ONLY escalate, NEVER downgrade `baseTier`.
+  const effectiveTier = labelTier !== undefined ? maxUndoTier(baseTier, labelTier) : baseTier;
+  return {
+    baseTier,
+    ...(labelTier !== undefined ? { labelTier } : {}),
+    effectiveTier,
+    matchedRuleIds: [...new Set(matchedRuleIds)],
+    labels,
+    policyNames: policies.map((p) => p.name),
+  };
+};
+
+export const hasPassingTrustedEvidence = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, taskId: string): Promise<boolean> => {
+  const { handles } = rt;
+  const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+  if (!artifacts) return false;
+  const list = await artifacts.listArtifacts(ctx, { taskId, kind: 'evidence' });
+  const candidates = list.filter(
+    (a) => a.trusted === true && isJsonContentType(a.contentType) && a.sizeBytes <= MAX_EVIDENCE_JSON_BYTES
+  );
+  for (const cand of candidates) {
+    const loaded = await artifacts.getArtifactContent(ctx, cand.id);
+    if (!loaded) continue;
+    const text =
+      loaded.text !== undefined
+        ? loaded.text
+        : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
+    try {
+      const parsed = JSON.parse(text) as Record<string, unknown>;
+      if (parsed && typeof parsed === 'object' && parsed.passed === true) return true;
+    } catch {
+      // Malformed JSON never counts as trusted evidence.
+    }
+  }
+  return false;
+};
+
+export const isApprovedAction = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, proposal: ActionAuthorizeInput): Promise<boolean> => {
+  const { handles } = rt;
+  const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
+  if (!approvals || proposal.effect === 'read') return false;
+  const paramsHash = approvalParamsHash(proposal.toolName, proposal.args ?? {});
+  const nowMs = ctx.nowMs();
+  const approved = await approvals.listApprovals(ctx, {
+    status: 'approved',
+    ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+  });
+  return approved.some(
+    (a) =>
+      a.toolName === proposal.toolName &&
+      (a.effect ?? 'commit') === proposal.effect &&
+      a.paramsHash === paramsHash &&
+      (a.usedCount ?? 0) === 0 &&
+      (a.expiresAtMs === undefined || nowMs < a.expiresAtMs) &&
+      (a.goalId === undefined || a.goalId === proposal.goalId) &&
+      (a.opKey === undefined || a.opKey === proposal.opKey) &&
+      (a.taskId === undefined || a.taskId === ctx.taskId) &&
+      (a.requestedBy === undefined || a.requestedBy === ctx.actorId) &&
+      (a.targetStateHash === undefined || a.targetStateHash === proposal.targetStateHash)
+  );
+};

@@ -1,0 +1,129 @@
+import { isUndoTier, type ReversibilityRule, type UpsertReversibilityPolicyInput } from '@nsym/contract-reversibility';
+import { compareText, readOwnDottedPath, type ActionEffectKind } from '@nsym/sdk';
+import { POLICY_NAME_RE } from './constants.js';
+
+export function validatePolicyInput(input: UpsertReversibilityPolicyInput): UpsertReversibilityPolicyInput {
+  const name = typeof input.name === 'string' ? input.name.trim() : '';
+  if (!POLICY_NAME_RE.test(name)) {
+    throw new Error(`Reversibility policy name "${String(input.name)}" must match ${POLICY_NAME_RE}.`);
+  }
+  if (!Array.isArray(input.rules)) {
+    throw new Error(`Reversibility policy "${name}" rules must be an array.`);
+  }
+  const seenRuleIds = new Set<string>();
+  const rules: ReversibilityRule[] = input.rules.map((r, idx) => {
+    if (r === null || typeof r !== 'object' || Array.isArray(r)) {
+      throw new Error(`Reversibility policy "${name}" rules[${idx}] must be an object.`);
+    }
+    const id = typeof r.id === 'string' ? r.id.trim() : '';
+    if (id.length === 0 || seenRuleIds.has(id)) {
+      throw new Error(`Reversibility policy "${name}" rules[${idx}] must have a unique non-empty id.`);
+    }
+    seenRuleIds.add(id);
+    if (!isUndoTier(r.tier)) {
+      throw new Error(`Reversibility policy "${name}" rule "${id}" has invalid tier "${String(r.tier)}".`);
+    }
+    return structuredClone({ ...r, id });
+  });
+  if (input.unknownLabelTier !== undefined && !isUndoTier(input.unknownLabelTier)) {
+    throw new Error(`Reversibility policy "${name}" has invalid unknownLabelTier "${String(input.unknownLabelTier)}".`);
+  }
+  if (input.labelTierMap !== undefined) {
+    for (const [k, v] of Object.entries(input.labelTierMap)) {
+      if (!isUndoTier(v)) {
+        throw new Error(`Reversibility policy "${name}" labelTierMap["${k}"] has invalid tier "${String(v)}".`);
+      }
+    }
+  }
+  if (input.defaultTierByEffect !== undefined) {
+    for (const [k, v] of Object.entries(input.defaultTierByEffect)) {
+      if (v !== undefined && !isUndoTier(v)) {
+        throw new Error(`Reversibility policy "${name}" defaultTierByEffect["${k}"] has invalid tier "${String(v)}".`);
+      }
+    }
+  }
+  if (input.requireTrustedEvidenceTiers !== undefined) {
+    for (const t of input.requireTrustedEvidenceTiers) {
+      if (!isUndoTier(t)) {
+        throw new Error(`Reversibility policy "${name}" requireTrustedEvidenceTiers has invalid tier "${String(t)}".`);
+      }
+    }
+  }
+  return {
+    ...structuredClone(input),
+    name,
+    rules,
+  };
+}
+
+export function ruleMatches(
+  rule: ReversibilityRule,
+  toolName: string,
+  effect: ActionEffectKind,
+  args: Readonly<Record<string, unknown>>,
+  mutatedPaths: readonly string[]
+): boolean {
+  if (rule.toolNames && rule.toolNames.length > 0 && !rule.toolNames.includes(toolName)) {
+    return false;
+  }
+  if (rule.effects && rule.effects.length > 0 && !rule.effects.includes(effect)) {
+    return false;
+  }
+  if (rule.argEquals) {
+    for (const [path, expected] of Object.entries(rule.argEquals)) {
+      const found = readOwnDottedPath(args, path);
+      if (!found.found || found.value !== expected) return false;
+    }
+  }
+  if (rule.argNumericMin) {
+    for (const [path, minVal] of Object.entries(rule.argNumericMin)) {
+      const found = readOwnDottedPath(args, path);
+      if (!found.found || typeof found.value !== 'number' || !Number.isFinite(found.value) || found.value < minVal) {
+        return false;
+      }
+    }
+  }
+  if (rule.mutatedPathPrefixes && rule.mutatedPathPrefixes.length > 0) {
+    const hitsPath = mutatedPaths.some((p) => rule.mutatedPathPrefixes!.some((pfx) => p.startsWith(pfx)));
+    if (!hitsPath) return false;
+  }
+  return true;
+}
+
+export function extractArchiveArtifactIds(args: Readonly<Record<string, unknown>> | undefined): string[] {
+  if (!args) return [];
+  const ids: string[] = [];
+  if (typeof args.archiveArtifactId === 'string' && args.archiveArtifactId.trim().length > 0) {
+    ids.push(args.archiveArtifactId.trim());
+  }
+  if (Array.isArray(args.archiveArtifactIds)) {
+    for (const item of args.archiveArtifactIds) {
+      if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
+    }
+  }
+  if (Array.isArray(args.artifactIds)) {
+    for (const item of args.artifactIds) {
+      if (typeof item === 'string' && item.trim().length > 0) ids.push(item.trim());
+    }
+  }
+  return [...new Set(ids)].sort(compareText);
+}
+
+export function extractChangeLabels(
+  args: Readonly<Record<string, unknown>> | undefined,
+  explicit?: readonly string[]
+): string[] {
+  const out: string[] = [];
+  if (Array.isArray(explicit)) {
+    for (const l of explicit) {
+      if (typeof l === 'string' && l.trim().length > 0) out.push(l.trim());
+    }
+  }
+  const fromArgs = args?.changeLabels;
+  if (Array.isArray(fromArgs)) {
+    for (const l of fromArgs) {
+      if (typeof l === 'string' && l.trim().length > 0) out.push(l.trim());
+    }
+  }
+  return [...new Set(out)].sort(compareText);
+}
