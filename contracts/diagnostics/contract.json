@@ -9,6 +9,10 @@
     {
       "type": "feedback.recorded",
       "description": "Emitted when a person or an automated scorer rates a run (up or down, with labels)."
+    },
+    {
+      "type": "defect.tagged",
+      "description": "Emitted when a structured defect definition is tagged onto a recorded run. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source }."
     }
   ]
 }

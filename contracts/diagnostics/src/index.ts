@@ -19,7 +19,18 @@ export const DIAGNOSTICS_CONTRACT: PortContract = {
 };
 
 export const EVENT_FEEDBACK_RECORDED = 'feedback.recorded' as const;
+export const EVENT_DEFECT_TAGGED = 'defect.tagged' as const;
 export const CODE_DEFECT_NOT_DEFINED = 'DEFECT_NOT_DEFINED' as const;
+
+export interface DefectTaggedPayload {
+  readonly recordId: string;
+  readonly defectId: string;
+  readonly runId: string;
+  readonly taskId?: string;
+  readonly severity: DefectSeverity;
+  readonly ownerLayer?: DefectOwnerLayer;
+  readonly source: RunDefectSource;
+}
 
 /** The events this contract owns. */
 export const DIAGNOSTICS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
