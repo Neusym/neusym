@@ -48,6 +48,7 @@
     "@nsym/contract-reversibility": "^0.1.0",
     "@nsym/contract-review": "^0.1.0",
     "@nsym/contract-rules": "^0.1.0",
+    "@nsym/contract-saga": "^0.1.0",
     "@nsym/contract-scheduler": "^0.1.0",
     "@nsym/contract-scopes": "^0.1.0",
     "@nsym/contract-secrets": "^0.1.0",

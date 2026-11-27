@@ -118,6 +118,9 @@ export interface ServerRoutePolicy {
     | 'constraints.list'
     | 'constraints.register'
     | 'constraints.activate'
+    | 'sagas.list'
+    | 'sagas.get'
+    | 'sagas.compensate'
     | 'retention.prune';
   readonly method: 'GET' | 'POST';
   /** Path template segments; `:param` matches any single non-empty segment. */
@@ -1143,6 +1146,34 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     access: 'write',
     port: 'constraints@1',
   },
+  // saga@1 (durable compensating transactions)
+  {
+    id: 'sagas.list',
+    method: 'GET',
+    segments: ['sagas'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'saga@1',
+  },
+  {
+    id: 'sagas.get',
+    method: 'GET',
+    segments: ['sagas', ':id'],
+    auth: 'bearer',
+    roles: ['operator', 'approver'],
+    access: 'read',
+    port: 'saga@1',
+  },
+  {
+    id: 'sagas.compensate',
+    method: 'POST',
+    segments: ['sagas', ':id', 'compensate'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'saga@1',
+  },
   // retention (per-tenant archival pruning across tasks, feedback, evals, and events)
   {
     id: 'retention.prune',
@@ -1294,6 +1325,11 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'REVIEW_NOT_FOUND',
   'ROLLBACK_TARGET_INELIGIBLE',
   'RUN_NOT_FOUND',
+  'SAGA_ALREADY_COMPLETED',
+  'SAGA_INVALID',
+  'SAGA_NOT_ACTIVE',
+  'SAGA_NOT_FOUND',
+  'SAGA_STEP_LIMIT',
   'SCOPE_ID_IN_USE',
   'SCOPE_REVOKED',
   'SELF_APPROVAL_FORBIDDEN',
@@ -1406,6 +1442,8 @@ export const EVENT_STREAM_FIELDS: Readonly<Record<string, readonly string[]>> = 
   ]),
   'blackboard.changed': Object.freeze(['resourceScope', 'holderRunId', 'action']),
   'blackboard.contract_changed': Object.freeze(['resourceScope', 'contractKey', 'version', 'sha256', 'action']),
+  'saga.changed': Object.freeze(['sagaId', 'sagaKey', 'status', 'previousStatus', 'rootTaskId']),
+  'saga.compensation_failed': Object.freeze(['sagaId', 'sagaKey', 'stepKey', 'compensateToolName', 'errorCode']),
 });
 
 export interface MatchedRoute {

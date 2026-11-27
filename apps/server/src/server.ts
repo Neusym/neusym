@@ -122,6 +122,7 @@ import {
   type ReleasesPort,
 } from '@nsym/contract-releases';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
+import { SAGA_PORT, type SagaPort, type SagaStatus } from '@nsym/contract-saga';
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@nsym/contract-skills';
@@ -597,6 +598,7 @@ export function mapDomainError(err: unknown): HttpError {
     case 'OPERATION_NOT_FOUND':
     case 'PROPOSAL_NOT_FOUND':
     case 'RELEASE_NOT_FOUND':
+    case 'SAGA_NOT_FOUND':
     case 'TASK_NOT_FOUND':
     case 'TRIAL_TARGET_NOT_FOUND':
       return new HttpError(404, code, msg);
@@ -628,6 +630,9 @@ export function mapDomainError(err: unknown): HttpError {
     case 'RELEASE_GATE_BLOCKED':
     case 'RESTORE_MODE_BLOCKED':
     case 'REVIEW_ALREADY_SETTLED':
+    case 'SAGA_ALREADY_COMPLETED':
+    case 'SAGA_NOT_ACTIVE':
+    case 'SAGA_STEP_LIMIT':
     case 'ROLLBACK_TARGET_INELIGIBLE':
     case 'SCOPE_ID_IN_USE':
     case 'SCOPE_REVOKED':
@@ -4128,6 +4133,52 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         });
         await kernel.settleEvents();
         sendJson(res, 200, { active });
+        return;
+      }
+
+      // saga@1
+      case 'sagas.list': {
+        const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
+        if (!sagaPort) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SAGA_PORT}" is not loaded.`);
+        const statusRaw = parsedUrl.searchParams.get('status')?.trim();
+        const status: SagaStatus | undefined =
+          statusRaw === 'active' ||
+          statusRaw === 'completed' ||
+          statusRaw === 'compensating' ||
+          statusRaw === 'compensated' ||
+          statusRaw === 'needs_reconciliation' ||
+          statusRaw === 'compensation_failed'
+            ? statusRaw
+            : undefined;
+        const rootTaskId = parsedUrl.searchParams.get('rootTaskId')?.trim() || undefined;
+        const sagas = await sagaPort.listSagas(makeContext(principal, req), {
+          ...(status !== undefined ? { status } : {}),
+          ...(rootTaskId !== undefined ? { rootTaskId } : {}),
+        });
+        sendJson(res, 200, { sagas });
+        return;
+      }
+      case 'sagas.get': {
+        const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
+        if (!sagaPort) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SAGA_PORT}" is not loaded.`);
+        const loaded = await sagaPort.getSaga(makeContext(principal, req), params.id!);
+        if (!loaded) throw new HttpError(404, 'SAGA_NOT_FOUND', `Saga "${params.id!}" not found.`);
+        sendJson(res, 200, loaded);
+        return;
+      }
+      case 'sagas.compensate': {
+        const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
+        if (!sagaPort) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SAGA_PORT}" is not loaded.`);
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const reason = typeof body.reason === 'string' && body.reason.trim().length > 0 ? body.reason.trim() : undefined;
+        const result = await sagaPort.compensateSaga(
+          makeContext(principal, req),
+          params.id!,
+          reason !== undefined ? { reason } : undefined
+        );
+        await kernel.settleEvents();
+        sendJson(res, 200, result);
         return;
       }
 

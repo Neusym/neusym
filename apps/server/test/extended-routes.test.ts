@@ -1279,4 +1279,74 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('serves saga@1 routes (GET /sagas, GET /sagas/:id, POST /sagas/:id/compensate) with role enforcement', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-sagas-'));
+    writeFileSync(
+      join(dir, 'workspace.json'),
+      JSON.stringify({
+        level: 'commit',
+        profile: 'test',
+        kits: [
+          '@nsym/kit-tenancy@0.1.0',
+          '@nsym/kit-secrets@0.1.0',
+          '@nsym/kit-injection-guard@0.1.0',
+          '@nsym/kit-budget@0.1.0',
+          '@nsym/kit-tasks@0.1.0',
+          '@nsym/kit-intake@0.1.0',
+          '@nsym/kit-tool-gateway@0.1.0',
+          '@nsym/kit-harness@0.1.0',
+          '@nsym/kit-goals@0.1.0',
+          '@nsym/kit-artifacts@0.1.0',
+          '@nsym/kit-validators@0.1.0',
+          '@nsym/kit-completion-gate@0.1.0',
+          '@nsym/kit-action-gate@0.1.0',
+          '@nsym/kit-operation-journal@0.1.0',
+          '@nsym/kit-audit-ledger@0.1.0',
+          '@nsym/kit-approvals@0.1.0',
+          '@nsym/kit-saga@0.1.0',
+        ],
+        grants: { systemStore: ['tenancy'] },
+        kitConfigs: { 'action-gate': { standingSealMode: 'off' } },
+      })
+    );
+    const booted = await openServerWorkspace(dir, { fallbackRoot: repoRoot, env: {} });
+    const opToken = 'tok-op';
+    const clientToken = 'tok-client';
+    const handle = createOperatorServer({
+      kernel: booted.kernel,
+      tokens: {
+        [opToken]: { tenantId: 't1', actorId: 'ops-1', roles: ['operator'] },
+        [clientToken]: { tenantId: 't1', actorId: 'user-1', roles: ['client'] },
+      },
+    });
+    const { url } = await handle.listen();
+    try {
+      const denied = await reqJson(url, 'GET', '/sagas', clientToken);
+      assert.equal(denied.status, 403);
+
+      const sagaPort = booted.kernel.requirePort<{
+        beginSaga(ctx: unknown, input: { sagaKey: string }): Promise<{ id: string }>;
+      }>('saga@1');
+      const created = await sagaPort.beginSaga(booted.kernel.createContext({ tenantId: 't1', actorId: 'ops-1' }), {
+        sagaKey: 'srv-saga-1',
+      });
+
+      const listRes = await reqJson(url, 'GET', '/sagas', opToken);
+      assert.equal(listRes.status, 200);
+      assert.equal((listRes.body.sagas as unknown[]).length, 1);
+
+      const getRes = await reqJson(url, 'GET', `/sagas/${created.id}`, opToken);
+      assert.equal(getRes.status, 200);
+      assert.equal((getRes.body.saga as { id: string }).id, created.id);
+
+      const compRes = await reqJson(url, 'POST', `/sagas/${created.id}/compensate`, opToken, { reason: 'operator abort' });
+      assert.equal(compRes.status, 200);
+      assert.equal((compRes.body.saga as { status: string }).status, 'compensated');
+    } finally {
+      await handle.close();
+      await booted.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

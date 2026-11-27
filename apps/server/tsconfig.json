@@ -105,6 +105,9 @@
       "path": "../../contracts/rules"
     },
     {
+      "path": "../../contracts/saga"
+    },
+    {
       "path": "../../contracts/scheduler"
     },
     {
