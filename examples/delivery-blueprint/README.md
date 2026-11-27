@@ -1,5 +1,7 @@
 # Event-Driven Hybrid Delivery Blueprint (`examples/delivery-blueprint`)
 
+> **Edition Note:** This end-to-end blueprint combines Apache-2.0 Open Source kits (`intake`, `planner`, `procedure-executor`, `blackboard`, `sandbox`, `independent-review`, `reversibility-gate`, `cli-harness-acp`) with the Commercial Enterprise Edition `@nsym/kit-saga` compensating transaction kit, and is therefore distributed in the full Enterprise monorepo (excluded from standalone Apache-2.0 OSS exports). For 100% Apache-2.0 examples, see `examples/demo-product` and `examples/coding-benchmark`.
+
 Runnable reference blueprint demonstrating Neusym's **deterministic-gates + parallel-agentic-workers** architecture (Stripe Minions / OpenAI Symphony pattern) composed from declarative manifests (`workspace.yaml` for agentic workers + `saga@1`, `gate-workspace.yaml` for zero-LLM `procedure-executor` gates sharing one SQLite + blob store, and `webhooks.yaml`).
 
 ```mermaid
