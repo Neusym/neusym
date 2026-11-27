@@ -1,0 +1,27 @@
+import type { DelegationBatchRecord, DelegationRecord, SpawnDelegationInput } from '@nsym/contract-delegation';
+import type { TaskRecord, TasksPort } from '@nsym/contract-tasks';
+import type { RuntimeHandles } from '@nsym/sdk';
+
+export type BatchItem = Omit<SpawnDelegationInput, 'parentTaskId' | 'batchKey'>;
+
+export type InternalSpawnBatchResult =
+  | {
+      readonly admitted: true;
+      readonly batch: DelegationBatchRecord;
+      readonly delegations: readonly DelegationRecord[];
+      readonly childTasks: readonly TaskRecord[];
+    }
+  | {
+      readonly admitted: false;
+      readonly code: string;
+      readonly reason?: string;
+      readonly decidedBy?: string;
+    };
+
+export interface DelegationRuntime {
+  readonly handles: RuntimeHandles;
+  readonly tasks: TasksPort;
+  readonly maxDepth: number;
+  readonly maxBatchSize: number;
+  readonly defaultArbiterId: string | undefined;
+}

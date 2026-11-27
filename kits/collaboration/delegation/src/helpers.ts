@@ -1,0 +1,102 @@
+import type { DelegationBarrierOutcome, DelegationRecord } from '@nsym/contract-delegation';
+import { stableHash, StoreError } from '@nsym/sdk';
+import type { BatchItem } from './types.js';
+
+export async function casRetryDelay(attempt: number, seed: string): Promise<void> {
+  const capMs = Math.min(150, 25 * Math.pow(1.5, Math.min(attempt, 6)));
+  const bucket = parseInt(stableHash([seed, attempt]).slice(0, 8), 16) / 0x1_0000_0000;
+  const delayMs = 2 + Math.floor(bucket * Math.max(1, capMs - 1));
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, delayMs);
+  });
+}
+
+export function codedError(code: string, message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code });
+}
+
+export function isCasConflict(err: unknown): boolean {
+  if (err instanceof StoreError && err.code === 'CAS_CONFLICT') return true;
+  return (err as { code?: unknown } | null)?.code === 'CAS_CONFLICT';
+}
+
+export function requireNonEmptyString(value: unknown, field: string, code = 'INVALID_DELEGATION_INPUT'): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw codedError(code, `Field "${field}" must be a non-empty string.`);
+  }
+  return value.trim();
+}
+
+export function stripEphemeralForHash(item: BatchItem): Record<string, unknown> {
+  const { callId: _c, parentRunId: _r, ...stableFields } = item;
+  return stableFields;
+}
+
+export function evaluateBarrier(
+  mode: 'all' | 'any',
+  delegations: readonly DelegationRecord[]
+): DelegationBarrierOutcome | undefined {
+  if (mode === 'all') {
+    return delegations.every((d) => d.status !== 'active') ? 'all_settled' : undefined;
+  }
+  if (delegations.some((d) => d.status === 'completed')) {
+    return 'first_completed';
+  }
+  if (delegations.every((d) => d.status !== 'active')) {
+    return 'none_completed';
+  }
+  return undefined;
+}
+
+export function validateBatchItem(raw: unknown, index: number): BatchItem {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `Batch item at index ${index} must be an object.`);
+  }
+  const obj = raw as Record<string, unknown>;
+  const prompt = requireNonEmptyString(obj.prompt, `items[${index}].prompt`, 'INVALID_DELEGATION_BATCH');
+  if (obj.assignee !== undefined && (typeof obj.assignee !== 'string' || obj.assignee.trim().length === 0)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].assignee must be a non-empty string.`);
+  }
+  if (obj.arbiterId !== undefined && (typeof obj.arbiterId !== 'string' || obj.arbiterId.trim().length === 0)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].arbiterId must be a non-empty string.`);
+  }
+  if (obj.agentDefId !== undefined && (typeof obj.agentDefId !== 'string' || obj.agentDefId.trim().length === 0)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].agentDefId must be a non-empty string.`);
+  }
+  if (obj.workerRole !== undefined && (typeof obj.workerRole !== 'string' || obj.workerRole.trim().length === 0)) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].workerRole must be a non-empty string.`);
+  }
+  if (
+    obj.procedureInput !== undefined &&
+    (obj.procedureInput === null || typeof obj.procedureInput !== 'object' || Array.isArray(obj.procedureInput))
+  ) {
+    throw codedError('INVALID_DELEGATION_BATCH', `items[${index}].procedureInput must be a plain object.`);
+  }
+  return {
+    prompt,
+    ...(obj.contextItems !== undefined ? { contextItems: obj.contextItems as BatchItem['contextItems'] } : {}),
+    ...(typeof obj.assignee === 'string' ? { assignee: obj.assignee.trim() } : {}),
+    ...(typeof obj.arbiterId === 'string' ? { arbiterId: obj.arbiterId.trim() } : {}),
+    ...(obj.outputSchema !== undefined ? { outputSchema: obj.outputSchema as BatchItem['outputSchema'] } : {}),
+    ...(typeof obj.parentRunId === 'string' ? { parentRunId: obj.parentRunId } : {}),
+    ...(typeof obj.callId === 'string' ? { callId: obj.callId } : {}),
+    ...(typeof obj.agentDefId === 'string' ? { agentDefId: obj.agentDefId.trim() } : {}),
+    ...(typeof obj.workerRole === 'string' ? { workerRole: obj.workerRole.trim() } : {}),
+    ...(obj.procedureInput !== undefined
+      ? { procedureInput: obj.procedureInput as Readonly<Record<string, unknown>> }
+      : {}),
+  };
+}
+
+export const formatFinishedDelegation = (rec: DelegationRecord) => ({
+  untrusted: rec.childTainted !== false,
+  data: {
+    status: rec.status,
+    delegationId: rec.id,
+    childTaskId: rec.childTaskId,
+    ...(rec.output !== undefined ? { output: rec.output } : {}),
+    ...(rec.structuredOutput !== undefined ? { structuredOutput: rec.structuredOutput } : {}),
+    ...(rec.haltCode !== undefined ? { haltCode: rec.haltCode } : {}),
+    ...(rec.haltReason !== undefined ? { haltReason: rec.haltReason } : {}),
+  },
+});
