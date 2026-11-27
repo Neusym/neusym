@@ -1,9 +1,29 @@
 import assert from 'node:assert/strict';
 import type { TaskRecord, TasksPort } from '@nsym/contract-tasks';
-import type { ContextItem, ExtensionPointContract, JsonSchema, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { ContextItem, EventContract, ExtensionPointContract, JsonSchema, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const DELEGATION_PORT = 'delegation@1' as const;
+
+export const EVENT_DELEGATION_DISPUTE_OPENED = 'delegation.dispute_opened' as const;
+export const EVENT_DELEGATION_BARRIER_TIMED_OUT = 'delegation.barrier_timed_out' as const;
+
+export const DELEGATION_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
+
+export interface DelegationDisputeOpenedPayload {
+  readonly disputeId: string;
+  readonly taskId: string;
+  readonly arbiterId: string;
+  readonly positionCount: number;
+  readonly expiresAtMs?: number;
+}
+
+export interface DelegationBarrierTimedOutPayload {
+  readonly kind: string;
+  readonly ref: string;
+  readonly taskId: string;
+  readonly decision: string;
+}
 
 export const DELEGATION_CONTRACT: PortContract = {
   port: DELEGATION_PORT,
