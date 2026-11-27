@@ -69,6 +69,11 @@
       "driver": "@nsym/engine-mcp-transport-scripted",
       "config": {},
       "secrets": {}
+    },
+    "a2a-transport": {
+      "driver": "@nsym/engine-a2a-transport-scripted",
+      "config": {},
+      "secrets": {}
     }
   }
 }
