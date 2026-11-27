@@ -1,0 +1,40 @@
+import type { ApprovalsPort } from '@nsym/contract-approvals';
+import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
+import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
+import type { KitInstance } from '@nsym/sdk';
+import { APPROVAL_EXPIRY_TIMER_PREFIX } from './constants.js';
+import { expireIfDue, markStale } from './requests.js';
+import type { ApprovalsRuntime } from './types.js';
+
+export function createApprovalsEvents(rt: ApprovalsRuntime, approvalsPort: ApprovalsPort): NonNullable<KitInstance['events']> {
+  return {
+    /** An approval's expiry timer fired: the approval expires if it is still pending and due. */
+    [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
+      const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
+      if (signal.kind !== TIMER_SIGNAL_KIND || typeof signal.ref !== 'string') return;
+      if (!signal.ref.startsWith(APPROVAL_EXPIRY_TIMER_PREFIX)) return;
+      // The approval's own expiry time decides, so no timer can expire an approval early.
+      await expireIfDue(rt, ctx, signal.ref.slice(APPROVAL_EXPIRY_TIMER_PREFIX.length));
+    },
+    [EVENT_GOAL_REVISED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<GoalRevisedPayload>;
+      if (typeof payload.goalId !== 'string' || typeof payload.revision !== 'number') return;
+      const all = await approvalsPort.listApprovals(ctx, { goalId: payload.goalId });
+      for (const a of all) {
+        if (
+          (a.status === 'pending' || a.status === 'approved') &&
+          a.goalRevision !== undefined &&
+          a.goalRevision < payload.revision
+        ) {
+          await markStale(
+            rt,
+            ctx,
+            a.id,
+            `Goal "${payload.goalId}" revised to revision ${payload.revision} (approval bound to ${a.goalRevision}).`
+          );
+        }
+      }
+    },
+  };
+}
