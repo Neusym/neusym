@@ -1,0 +1,8 @@
+import type { KitManifest } from '@nsym/sdk';
+import kitJson from '../kit.json' with { type: 'json' };
+
+export const OPERATION_JOURNAL_KIT: KitManifest = kitJson as KitManifest;
+
+export const OPERATIONS_COLLECTION = 'operations' as const;
+
+export const ACTION_OUTPUT_ENVELOPE_KEYS: ReadonlySet<string> = new Set(['data', 'untrusted', 'fetchedAtMs', 'wait']);

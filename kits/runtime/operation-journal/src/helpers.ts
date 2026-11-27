@@ -1,0 +1,88 @@
+import type { OperationRecord } from '@nsym/contract-operations';
+import type { ActionAuthorizeInput, ActionExecuteOutput } from '@nsym/contract-tools';
+import { stableHash, StoreError } from '@nsym/sdk';
+import { ACTION_OUTPUT_ENVELOPE_KEYS } from './constants.js';
+
+export function opDocId(opKey: string): string {
+  return `op_${stableHash(opKey)}`;
+}
+
+export function isCasConflict(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
+}
+
+export function isDefinitiveRejection(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { code?: unknown; outcome?: unknown };
+  return e.code === 'OPERATION_REJECTED' || e.outcome === 'rejected';
+}
+
+export function isWriteEffect(effect: ActionAuthorizeInput['effect']): boolean {
+  return effect === 'execute' || effect === 'commit';
+}
+
+/** A record `reconcileOperation` settled; older ones carry only `reconciledBy` or `reconciledNote`. */
+export function wasReconciled(op: OperationRecord): boolean {
+  return op.reconciledAt !== undefined || op.reconciledBy !== undefined || op.reconciledNote !== undefined;
+}
+
+/**
+ * The stored form of a result a person settled through `reconcileOperation`: an action-output
+ * envelope with `untrusted: true`. A person's account of an outcome is not a tool output the
+ * gateway judged, so the `untrusted` it carries is overridden; honouring `untrusted: false` would
+ * let a reconcile mint trusted evidence that completion checks on trusted artifacts accept. An
+ * envelope keeps its `data` (and `fetchedAtMs`); any other object becomes the `data` whole, so a
+ * retry replays a well-formed tool result. A `wait` is dropped: a settled operation awaits nothing.
+ */
+export function untrustedReconciledResult(
+  result: Readonly<Record<string, unknown>> | undefined,
+  opKey: string
+): Readonly<Record<string, unknown>> {
+  if (result === undefined) return { data: { reconciled: true, opKey }, untrusted: true };
+  const data = result.data;
+  const isEnvelope =
+    Object.hasOwn(result, 'data') &&
+    data !== null &&
+    typeof data === 'object' &&
+    !Array.isArray(data) &&
+    Object.keys(result).every((k) => ACTION_OUTPUT_ENVELOPE_KEYS.has(k));
+  if (!isEnvelope) return { data: { ...result }, untrusted: true };
+  const fetchedAtMs =
+    typeof result.fetchedAtMs === 'number' && Number.isFinite(result.fetchedAtMs) ? result.fetchedAtMs : undefined;
+  return { data, untrusted: true, ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}) };
+}
+
+export const resolveExistingOperation = (
+  existing: OperationRecord,
+  toolName: string,
+  paramsHash: string
+): ActionExecuteOutput => {
+  if (existing.toolName !== toolName || existing.paramsHash !== paramsHash) {
+    throw Object.assign(
+      new Error(
+        `Operation key "${existing.opKey}" already exists with different parameters (expected "${existing.toolName}").`
+      ),
+      { code: 'OPERATION_PARAMS_MISMATCH' }
+    );
+  }
+  if (existing.status === 'CONFIRMED') {
+    // A settled record replays untrusted, including one stored before reconcile marked it so.
+    if (wasReconciled(existing)) {
+      return untrustedReconciledResult(existing.result, existing.opKey) as unknown as ActionExecuteOutput;
+    }
+    return (existing.result ??
+      untrustedReconciledResult(undefined, existing.opKey)) as unknown as ActionExecuteOutput;
+  }
+  if (existing.status === 'REJECTED') {
+    throw Object.assign(
+      new Error(existing.errorMessage ?? `Operation "${existing.opKey}" was previously rejected.`),
+      { code: existing.errorCode ?? 'OPERATION_REJECTED' }
+    );
+  }
+  throw Object.assign(
+    new Error(
+      `Operation "${existing.opKey}" is in status "${existing.status}" and must be reconciled before retrying.`
+    ),
+    { code: existing.status === 'UNKNOWN' ? 'OPERATION_OUTCOME_UNKNOWN' : 'OPERATION_IN_FLIGHT' }
+  );
+};
