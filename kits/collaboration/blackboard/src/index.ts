@@ -861,17 +861,25 @@ export const blackboardKit: KitDefinition = {
         const store = handles.storeFor(ctx);
         const id = contractDocId(resourceScope, contractKey);
         const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
-        if (existingDoc && existingDoc.data.status === 'active' && existingDoc.data.frozen && input.allowRevision !== true) {
-          throw codedError(
-            CODE_CONTRACT_FROZEN,
-            `Contract "${contractKey}" on scope "${resourceScope}" is frozen; pass allowRevision: true to revise.`
-          );
+        const authorKind = input.authorKind ?? (ctx.runId ? 'agent' : 'system');
+        if (existingDoc && existingDoc.data.status === 'active' && existingDoc.data.frozen) {
+          if (existingDoc.data.authorKind === 'system' && authorKind !== 'system') {
+            throw codedError(
+              CODE_CONTRACT_FROZEN,
+              `Contract "${contractKey}" on scope "${resourceScope}" is system-frozen and cannot be revised by an agent.`
+            );
+          }
+          if (input.allowRevision !== true) {
+            throw codedError(
+              CODE_CONTRACT_FROZEN,
+              `Contract "${contractKey}" on scope "${resourceScope}" is frozen; pass allowRevision: true to revise.`
+            );
+          }
         }
 
         const nextVersion = existingDoc ? existingDoc.data.version + 1 : 1;
         const action: BlackboardContractAction = existingDoc ? 'revised' : 'published';
         const sha256 = sha256Hex(stableJson({ resourceScope, contractKey, boundPaths, summary: safeSummary, schemaOrSignature: safeSchema }));
-        const authorKind = input.authorKind ?? (ctx.runId ? 'agent' : 'system');
         const record: BlackboardContractRecord = {
           id,
           resourceScope,
@@ -1126,7 +1134,6 @@ export const blackboardKit: KitDefinition = {
                 resourceScope: { type: 'string', minLength: 1 },
                 paths: { type: 'array' },
                 mode: { type: 'string', enum: ['exclusive', 'shared-read', 'symbol-write'] },
-                allowFrozenContract: { type: 'boolean' },
                 ttlMs: { type: 'integer', minimum: MIN_LEASE_TTL_MS, maximum: maxLeaseTtlMs },
               },
             },
@@ -1145,7 +1152,6 @@ export const blackboardKit: KitDefinition = {
                 resourceScope: args.resourceScope as string,
                 paths: rawPaths as string[],
                 ...(args.mode !== undefined ? { mode: args.mode as LeaseMode } : {}),
-                ...(args.allowFrozenContract === true ? { allowFrozenContract: true } : {}),
                 ...(typeof args.ttlMs === 'number' ? { ttlMs: args.ttlMs } : {}),
               });
               return {

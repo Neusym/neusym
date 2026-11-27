@@ -358,4 +358,73 @@ describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () =
       await h.stop();
     }
   });
+
+  it('prevents agent tool calls from bypassing frozen contracts or overwriting system-frozen contracts', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const sysCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'planner' });
+      const agentCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-1', runId: 'run-agent-1' });
+
+      await blackboard.publishContract(sysCtx, {
+        resourceScope: 'scope:sec',
+        contractKey: 'api-v1',
+        boundPaths: ['src/api/orders.js'],
+        summary: 'System frozen API contract',
+        schemaOrSignature: { version: 1 },
+        freeze: true,
+        authorKind: 'system',
+      });
+
+      // 1. Agent tool call cannot pass allowFrozenContract to bypass CODE_CONTRACT_FROZEN
+      const bypassAttempt = await tools.invoke(agentCtx, {
+        toolName: 'blackboard.acquire',
+        args: {
+          resourceScope: 'scope:sec',
+          paths: ['src/api/orders.js'],
+          mode: 'exclusive',
+          allowFrozenContract: true,
+        },
+      });
+      assert.notEqual(bypassAttempt.status, 'ok', 'blackboard.acquire tool schema must reject allowFrozenContract');
+
+      const normalAcquire = await tools.invoke(agentCtx, {
+        toolName: 'blackboard.acquire',
+        args: {
+          resourceScope: 'scope:sec',
+          paths: ['src/api/orders.js'],
+          mode: 'exclusive',
+        },
+      });
+      assert.equal(normalAcquire.status, 'ok');
+      assert.equal((normalAcquire.data as { ok: boolean; code?: string }).ok, false);
+      assert.equal((normalAcquire.data as { code?: string }).code, 'CONTRACT_FROZEN');
+
+      // 2. Agent tool call cannot revise/unfreeze a system-frozen contract even with allowRevision: true
+      const reviseAttempt = await tools.invoke(agentCtx, {
+        toolName: 'blackboard.contract_publish',
+        args: {
+          resourceScope: 'scope:sec',
+          contractKey: 'api-v1',
+          boundPaths: ['src/api/orders.js'],
+          summary: 'Agent attempting overwrite',
+          schemaOrSignature: { version: 2 },
+          freeze: false,
+          allowRevision: true,
+        },
+      });
+      assert.equal(reviseAttempt.status, 'error');
+      const contracts = await blackboard.listContracts(sysCtx, { resourceScope: 'scope:sec' });
+      assert.equal(contracts.length, 1);
+      assert.equal(contracts[0]!.version, 1);
+      assert.equal(contracts[0]!.authorKind, 'system');
+    } finally {
+      await h.stop();
+    }
+  });
 });
