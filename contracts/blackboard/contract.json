@@ -9,6 +9,10 @@
     {
       "type": "blackboard.changed",
       "description": "Emitted when a path lease is acquired, renewed, or released. Payload: { resourceScope, holderRunId, holderTaskId?, leaseId, action } (no paths)."
+    },
+    {
+      "type": "blackboard.contract_changed",
+      "description": "Emitted when a blackboard interface contract is published, revised, or invalidated. Payload: { resourceScope, contractKey, version, sha256, action }."
     }
   ]
 }

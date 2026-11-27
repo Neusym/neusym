@@ -1,23 +1,44 @@
 import {
   BLACKBOARD_ACQUIRE_TOOL,
   BLACKBOARD_CONTRACT,
+  BLACKBOARD_CONTRACT_LIST_TOOL,
+  BLACKBOARD_CONTRACT_PUBLISH_TOOL,
   BLACKBOARD_EVENTS,
   BLACKBOARD_LIST_TOOL,
+  BLACKBOARD_NOTE_LIST_TOOL,
+  BLACKBOARD_NOTE_PUT_TOOL,
   BLACKBOARD_PORT,
   BLACKBOARD_RELEASE_TOOL,
+  CODE_BLACKBOARD_NOTE_LIMIT,
+  CODE_CONTRACT_FROZEN,
   CODE_INVALID_LEASE_PATH,
   CODE_RESOURCE_LOCK_CONFLICT,
   EVENT_BLACKBOARD_CHANGED,
+  EVENT_BLACKBOARD_CONTRACT_CHANGED,
   leasePathsOverlap,
+  leaseTargetsConflict,
   normalizeLeasePath,
+  normalizeLeaseTarget,
+  parseLeaseTarget,
   type AcquireLeaseInput,
   type AcquireLeaseResult,
   type BlackboardChangedAction,
   type BlackboardChangedPayload,
+  type BlackboardContractAction,
+  type BlackboardContractChangedPayload,
+  type BlackboardContractRecord,
+  type BlackboardNoteKind,
+  type BlackboardNoteRecord,
   type BlackboardPort,
+  type LeaseMode,
+  type ListContractsFilter,
   type ListLeasesFilter,
+  type ListNotesFilter,
   type PathLease,
+  type PublishContractInput,
+  type PutNoteInput,
 } from '@nsym/contract-blackboard';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   EVENT_TASK_CHANGED,
   TASKS_CONTRACT,
@@ -29,7 +50,9 @@ import {
 } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import {
+  sha256Hex,
   stableHash,
+  stableJson,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
@@ -39,17 +62,31 @@ import kitManifestJson from '../kit.json' with { type: 'json' };
 
 const LOCKS_COLLECTION = 'blackboard_locks';
 const LEASES_COLLECTION = 'blackboard_leases';
+const CONTRACTS_COLLECTION = 'blackboard_contracts';
+const NOTES_COLLECTION = 'blackboard_notes';
 
 const MIN_LEASE_TTL_MS = 1_000;
 const DEFAULT_MAX_LEASE_TTL_MS = 1_800_000;
 const DEFAULT_LEASE_TTL_MS = 300_000;
 const MAX_LEASES_PER_SCOPE = 256;
 const MAX_PATHS_PER_LEASE = 64;
+const MAX_NOTES_PER_SCOPE = 256;
+const MAX_NOTE_BYTES = 16_384;
+const MAX_CONTRACT_BYTES = 32_768;
 const DEFAULT_MAX_CAS_RETRIES = 32;
 const DEFAULT_LIST_LIMIT = 200;
 const MAX_LIST_LIMIT = 1_000;
+const VALID_NOTE_KINDS: ReadonlySet<string> = new Set(['symbol_map', 'constraint', 'interface_spec', 'discovery']);
 
 interface StoredLeaseDoc extends PathLease {
+  readonly tenantId: string;
+}
+
+interface StoredContractDoc extends BlackboardContractRecord {
+  readonly tenantId: string;
+}
+
+interface StoredNoteDoc extends BlackboardNoteRecord {
   readonly tenantId: string;
 }
 
@@ -85,6 +122,18 @@ function lockDocId(resourceScope: string): string {
   return `lock_${stableHash([resourceScope])}`;
 }
 
+function contractDocId(resourceScope: string, contractKey: string): string {
+  return `ctr_${stableHash([resourceScope, contractKey])}`;
+}
+
+function noteDocId(resourceScope: string, key: string): string {
+  return `note_${stableHash([resourceScope, key])}`;
+}
+
+function effectiveModeOf(lease: Pick<PathLease, 'mode'>): LeaseMode {
+  return lease.mode ?? 'exclusive';
+}
+
 function toPublicLease(doc: PathLease | StoredLeaseDoc): PathLease {
   return {
     id: doc.id,
@@ -92,6 +141,7 @@ function toPublicLease(doc: PathLease | StoredLeaseDoc): PathLease {
     holderRunId: doc.holderRunId,
     ...(doc.holderTaskId !== undefined ? { holderTaskId: doc.holderTaskId } : {}),
     paths: [...doc.paths],
+    ...(doc.mode !== undefined ? { mode: doc.mode } : {}),
     acquiredAtMs: doc.acquiredAtMs,
     expiresAtMs: doc.expiresAtMs,
   };
@@ -104,7 +154,51 @@ function toStoredLease(tenantId: string, lease: PathLease): Record<string, unkno
   };
 }
 
-function normalizeAndDedupePaths(rawPaths: readonly string[]): string[] {
+function toPublicContract(doc: BlackboardContractRecord | StoredContractDoc): BlackboardContractRecord {
+  return {
+    id: doc.id,
+    resourceScope: doc.resourceScope,
+    contractKey: doc.contractKey,
+    boundPaths: [...doc.boundPaths],
+    summary: doc.summary,
+    schemaOrSignature: doc.schemaOrSignature,
+    frozen: doc.frozen,
+    status: doc.status,
+    version: doc.version,
+    sha256: doc.sha256,
+    authorKind: doc.authorKind,
+    ...(doc.authorActorId !== undefined ? { authorActorId: doc.authorActorId } : {}),
+    ...(doc.invalidationReason !== undefined ? { invalidationReason: doc.invalidationReason } : {}),
+    updatedAtMs: doc.updatedAtMs,
+  };
+}
+
+function toPublicNote(doc: BlackboardNoteRecord | StoredNoteDoc): BlackboardNoteRecord {
+  return {
+    id: doc.id,
+    resourceScope: doc.resourceScope,
+    key: doc.key,
+    kind: doc.kind,
+    data: doc.data,
+    ...(doc.authorRunId !== undefined ? { authorRunId: doc.authorRunId } : {}),
+    ...(doc.authorTaskId !== undefined ? { authorTaskId: doc.authorTaskId } : {}),
+    ...(doc.authorActorId !== undefined ? { authorActorId: doc.authorActorId } : {}),
+    createdAtMs: doc.createdAtMs,
+    updatedAtMs: doc.updatedAtMs,
+    ...(doc.expiresAtMs !== undefined ? { expiresAtMs: doc.expiresAtMs } : {}),
+  };
+}
+
+function parseLeaseMode(raw: unknown): LeaseMode {
+  if (raw === undefined) return 'exclusive';
+  if (raw === 'exclusive' || raw === 'shared-read' || raw === 'symbol-write') return raw;
+  throw codedError(
+    CODE_INVALID_LEASE_PATH,
+    `Invalid lease mode "${String(raw)}": expected "exclusive", "shared-read", or "symbol-write".`
+  );
+}
+
+function normalizeAndDedupeTargets(rawPaths: readonly string[], mode: LeaseMode): string[] {
   if (!Array.isArray(rawPaths) || rawPaths.length === 0) {
     throw codedError(CODE_INVALID_LEASE_PATH, 'At least one lease path is required.');
   }
@@ -117,9 +211,8 @@ function normalizeAndDedupePaths(rawPaths: readonly string[]): string[] {
   const seen = new Set<string>();
   const normalized: string[] = [];
   for (const raw of rawPaths) {
-    const norm = normalizeLeasePath(raw);
+    const norm = normalizeLeaseTarget(raw, mode);
     if (norm === '') {
-      // Whole-scope path covers every other path in the lease.
       return [''];
     }
     if (!seen.has(norm)) {
@@ -151,21 +244,40 @@ function mergeNormalizedPaths(existingGroups: readonly (readonly string[])[], ad
   return merged;
 }
 
-function leaseOverlapsPaths(lease: PathLease, requested: readonly string[]): boolean {
-  for (const a of lease.paths) {
-    for (const b of requested) {
-      if (leasePathsOverlap(a, b)) return true;
+function leaseConflictsWithRequest(
+  existing: PathLease,
+  requestedTargets: readonly string[],
+  requestedMode: LeaseMode
+): boolean {
+  const existingMode = effectiveModeOf(existing);
+  for (const a of existing.paths) {
+    for (const b of requestedTargets) {
+      if (leaseTargetsConflict(a, existingMode, b, requestedMode)) return true;
     }
   }
   return false;
 }
 
-/**
- * Whether `ctx` holds `lease`, so may renew or release it. A run is known by its run id. A caller
- * without one (a host acting for a task, a tool called outside a run) is known only by its task id,
- * and only for a lease that records that task; a caller with neither holds no lease. The task-end
- * cleanup releases without this check.
- */
+function leaseSameRunOverlaps(
+  existing: PathLease,
+  requestedTargets: readonly string[],
+  requestedMode: LeaseMode
+): boolean {
+  if (effectiveModeOf(existing) !== requestedMode) return false;
+  for (const a of existing.paths) {
+    const pa = parseLeaseTarget(a);
+    for (const b of requestedTargets) {
+      const pb = parseLeaseTarget(b);
+      if (requestedMode === 'symbol-write') {
+        if (pa.path === pb.path && pa.symbol === pb.symbol) return true;
+      } else if (leasePathsOverlap(pa.path, pb.path)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 function holdsLease(ctx: RuntimeContext, lease: PathLease): boolean {
   if (ctx.runId !== undefined) return lease.holderRunId === ctx.runId;
   return ctx.taskId !== undefined && lease.holderTaskId !== undefined && lease.holderTaskId === ctx.taskId;
@@ -181,10 +293,44 @@ function makeChangedPayload(lease: PathLease, action: BlackboardChangedAction): 
   };
 }
 
+function makeContractChangedPayload(
+  contract: BlackboardContractRecord,
+  action: BlackboardContractAction
+): BlackboardContractChangedPayload {
+  return {
+    resourceScope: contract.resourceScope,
+    contractKey: contract.contractKey,
+    version: contract.version,
+    sha256: contract.sha256,
+    action,
+  };
+}
+
+function redactRecordDeep(
+  value: unknown,
+  redactFn: ((text: string) => string) | undefined
+): unknown {
+  if (!redactFn) return value;
+  if (typeof value === 'string') return redactFn(value);
+  if (Array.isArray(value)) return value.map((item) => redactRecordDeep(item, redactFn));
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      out[k] = redactRecordDeep(v, redactFn);
+    }
+    return out;
+  }
+  return value;
+}
+
+function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).byteLength;
+}
+
 export const blackboardKit: KitDefinition = {
   manifest: kitManifestJson as unknown as KitManifest,
   contracts: {
-    ports: [BLACKBOARD_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT],
+    ports: [BLACKBOARD_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, SECRETS_CONTRACT],
     events: [...BLACKBOARD_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, rawConfig) {
@@ -203,6 +349,11 @@ export const blackboardKit: KitDefinition = {
     }
 
     const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
+
+    function getRedactor(ctx: RuntimeContext): ((text: string) => string) | undefined {
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      return secrets ? (t: string) => secrets.redactText(ctx, t) : undefined;
+    }
 
     function resolveTtlMs(ttlMs: number | undefined): number {
       const value = ttlMs ?? defaultLeaseTtlMs;
@@ -265,7 +416,6 @@ export const blackboardKit: KitDefinition = {
           }
         }
 
-        // If the lease was only in blackboard_leases (e.g. already dropped from lockDoc), check live status
         const wasLive = foundLive || (lockDoc === undefined && targetLease.expiresAtMs > now);
 
         const writes: WriteOp[] = [];
@@ -320,6 +470,39 @@ export const blackboardKit: KitDefinition = {
       return false;
     }
 
+    async function findFrozenContractConflicts(
+      ctx: RuntimeContext,
+      resourceScope: string,
+      requestedTargets: readonly string[]
+    ): Promise<readonly string[]> {
+      const store = handles.storeFor(ctx);
+      const docs = await store.query<StoredContractDoc>(CONTRACTS_COLLECTION, {
+        index: 'by_scope',
+        values: [resourceScope],
+        limit: MAX_LIST_LIMIT,
+      });
+      const blockedKeys: string[] = [];
+      for (const doc of docs) {
+        const ctr = doc.data;
+        if (ctr.status !== 'active' || !ctr.frozen) continue;
+        let overlaps = false;
+        for (const reqTarget of requestedTargets) {
+          const reqPath = parseLeaseTarget(reqTarget).path;
+          for (const boundPath of ctr.boundPaths) {
+            if (leasePathsOverlap(reqPath, boundPath)) {
+              overlaps = true;
+              break;
+            }
+          }
+          if (overlaps) break;
+        }
+        if (overlaps) {
+          blockedKeys.push(ctr.contractKey);
+        }
+      }
+      return blockedKeys.sort();
+    }
+
     const blackboardPort: BlackboardPort = {
       async acquireLease(ctx: RuntimeContext, input: AcquireLeaseInput): Promise<AcquireLeaseResult> {
         if (typeof input?.resourceScope !== 'string' || input.resourceScope.trim().length === 0) {
@@ -331,8 +514,23 @@ export const blackboardKit: KitDefinition = {
           throw codedError('HOLDER_RUN_REQUIRED', 'acquireLease requires input.holderRunId or ctx.runId.');
         }
 
-        const normalizedPaths = normalizeAndDedupePaths(input.paths);
+        const mode = parseLeaseMode(input.mode);
+        const normalizedPaths = normalizeAndDedupeTargets(input.paths, mode);
         const ttlMs = resolveTtlMs(input.ttlMs);
+
+        // Enforce frozen contracts for write leases unless allowFrozenContract === true
+        if ((mode === 'exclusive' || mode === 'symbol-write') && input.allowFrozenContract !== true) {
+          const frozenKeys = await findFrozenContractConflicts(ctx, resourceScope, normalizedPaths);
+          if (frozenKeys.length > 0) {
+            return {
+              ok: false,
+              code: CODE_CONTRACT_FROZEN,
+              conflictsWith: [],
+              frozenContractKeys: frozenKeys,
+            };
+          }
+        }
+
         const holderTaskId = await resolveHolderTaskId(ctx, holderRunId);
         const store = handles.storeFor(ctx);
         const lockId = lockDocId(resourceScope);
@@ -353,10 +551,10 @@ export const blackboardKit: KitDefinition = {
             }
           }
 
-          // Check conflicts against other runs first.
+          // Check conflicts against other runs using mode-aware conflict matrix.
           const conflicts: PathLease[] = [];
           for (const l of live) {
-            if (l.holderRunId !== holderRunId && leaseOverlapsPaths(l, normalizedPaths)) {
+            if (l.holderRunId !== holderRunId && leaseConflictsWithRequest(l, normalizedPaths, mode)) {
               conflicts.push(l);
             }
           }
@@ -368,11 +566,11 @@ export const blackboardKit: KitDefinition = {
             };
           }
 
-          // Check whether the same run already holds overlapping lease(s) to extend.
+          // Check whether the same run already holds overlapping lease(s) of the same mode to extend.
           const sameRunOverlapping: PathLease[] = [];
           const unchangedLive: PathLease[] = [];
           for (const l of live) {
-            if (l.holderRunId === holderRunId && leaseOverlapsPaths(l, normalizedPaths)) {
+            if (l.holderRunId === holderRunId && leaseSameRunOverlaps(l, normalizedPaths, mode)) {
               sameRunOverlapping.push(l);
             } else {
               unchangedLive.push(l);
@@ -400,6 +598,7 @@ export const blackboardKit: KitDefinition = {
               holderRunId,
               ...(effectiveTaskId !== undefined ? { holderTaskId: effectiveTaskId } : {}),
               paths: mergedPaths,
+              ...(input.mode !== undefined || primary.mode !== undefined ? { mode } : {}),
               acquiredAtMs: primary.acquiredAtMs,
               expiresAtMs: Math.max(maxExistingExpiry, now + ttlMs),
             };
@@ -420,6 +619,7 @@ export const blackboardKit: KitDefinition = {
               holderRunId,
               ...(holderTaskId !== undefined ? { holderTaskId } : {}),
               paths: normalizedPaths,
+              ...(input.mode !== undefined ? { mode } : {}),
               acquiredAtMs: now,
               expiresAtMs: now + ttlMs,
             };
@@ -622,6 +822,287 @@ export const blackboardKit: KitDefinition = {
 
         return results;
       },
+
+      async publishContract(ctx: RuntimeContext, input: PublishContractInput): Promise<BlackboardContractRecord> {
+        if (typeof input?.resourceScope !== 'string' || input.resourceScope.trim().length === 0) {
+          throw codedError('INVALID_RESOURCE_SCOPE', 'resourceScope must be a non-empty string.');
+        }
+        if (typeof input?.contractKey !== 'string' || input.contractKey.trim().length === 0) {
+          throw codedError('INVALID_CONTRACT_KEY', 'contractKey must be a non-empty string.');
+        }
+        if (!Array.isArray(input?.boundPaths) || input.boundPaths.length === 0) {
+          throw codedError(CODE_INVALID_LEASE_PATH, 'boundPaths must be a non-empty array of paths.');
+        }
+        if (typeof input?.summary !== 'string' || input.summary.trim().length === 0) {
+          throw codedError('INVALID_CONTRACT_SUMMARY', 'summary must be a non-empty string.');
+        }
+        if (!input?.schemaOrSignature || typeof input.schemaOrSignature !== 'object' || Array.isArray(input.schemaOrSignature)) {
+          throw codedError('INVALID_CONTRACT_SCHEMA', 'schemaOrSignature must be a plain object.');
+        }
+
+        const resourceScope = input.resourceScope.trim();
+        const contractKey = input.contractKey.trim();
+        const boundPaths = [...new Set(input.boundPaths.map((p) => normalizeLeasePath(p)))];
+        const redactor = getRedactor(ctx);
+        const safeSummary = redactor ? redactor(input.summary.trim()) : input.summary.trim();
+        const safeSchema = redactRecordDeep(
+          JSON.parse(JSON.stringify(input.schemaOrSignature)),
+          redactor
+        ) as Readonly<Record<string, unknown>>;
+
+        const serializedSize = utf8ByteLength(stableJson({ summary: safeSummary, schemaOrSignature: safeSchema }));
+        if (serializedSize > MAX_CONTRACT_BYTES) {
+          throw codedError(
+            'CONTRACT_TOO_LARGE',
+            `Blackboard contract "${contractKey}" exceeds max size of ${MAX_CONTRACT_BYTES} bytes.`
+          );
+        }
+
+        const store = handles.storeFor(ctx);
+        const id = contractDocId(resourceScope, contractKey);
+        const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
+        if (existingDoc && existingDoc.data.status === 'active' && existingDoc.data.frozen && input.allowRevision !== true) {
+          throw codedError(
+            CODE_CONTRACT_FROZEN,
+            `Contract "${contractKey}" on scope "${resourceScope}" is frozen; pass allowRevision: true to revise.`
+          );
+        }
+
+        const nextVersion = existingDoc ? existingDoc.data.version + 1 : 1;
+        const action: BlackboardContractAction = existingDoc ? 'revised' : 'published';
+        const sha256 = sha256Hex(stableJson({ resourceScope, contractKey, boundPaths, summary: safeSummary, schemaOrSignature: safeSchema }));
+        const authorKind = input.authorKind ?? (ctx.runId ? 'agent' : 'system');
+        const record: BlackboardContractRecord = {
+          id,
+          resourceScope,
+          contractKey,
+          boundPaths,
+          summary: safeSummary,
+          schemaOrSignature: safeSchema,
+          frozen: input.freeze !== false,
+          status: 'active',
+          version: nextVersion,
+          sha256,
+          authorKind,
+          ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
+          updatedAtMs: ctx.nowMs(),
+        };
+
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: CONTRACTS_COLLECTION,
+              id,
+              data: { ...record, tenantId: ctx.tenantId },
+              expectedVersion: existingDoc ? existingDoc.version : 0,
+            },
+          ],
+          events: [
+            {
+              type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
+              source: kitManifestJson.id,
+              traceId: ctx.traceId,
+              payload: makeContractChangedPayload(record, action),
+            },
+          ],
+        });
+        return record;
+      },
+
+      async listContracts(ctx: RuntimeContext, filter?: ListContractsFilter): Promise<readonly BlackboardContractRecord[]> {
+        const requestedLimit = filter?.limit ?? DEFAULT_LIST_LIMIT;
+        if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > MAX_LIST_LIMIT) {
+          throw codedError('INVALID_LIST_LIMIT', `listContracts limit must be between 1 and ${MAX_LIST_LIMIT}.`);
+        }
+        const store = handles.storeFor(ctx);
+        const index =
+          filter?.contractKey !== undefined
+            ? { index: 'by_key', values: [filter.contractKey] as const }
+            : filter?.resourceScope !== undefined
+              ? { index: 'by_scope', values: [filter.resourceScope] as const }
+              : { index: 'by_tenant', values: [ctx.tenantId] as const };
+
+        const docs = await store.query<StoredContractDoc>(CONTRACTS_COLLECTION, {
+          index: index.index,
+          values: index.values,
+          limit: MAX_LIST_LIMIT,
+        });
+        const out: BlackboardContractRecord[] = [];
+        for (const doc of docs) {
+          const ctr = toPublicContract(doc.data);
+          if (filter?.resourceScope !== undefined && ctr.resourceScope !== filter.resourceScope) continue;
+          if (filter?.contractKey !== undefined && ctr.contractKey !== filter.contractKey) continue;
+          if (!filter?.includeInvalidated && ctr.status !== 'active') continue;
+          if (filter?.frozenOnly && !ctr.frozen) continue;
+          out.push(ctr);
+          if (out.length >= requestedLimit) break;
+        }
+        return out;
+      },
+
+      async invalidateContract(
+        ctx: RuntimeContext,
+        resourceScope: string,
+        contractKey: string,
+        reason: string
+      ): Promise<BlackboardContractRecord | undefined> {
+        const scope = resourceScope.trim();
+        const key = contractKey.trim();
+        if (!scope || !key) return undefined;
+        const store = handles.storeFor(ctx);
+        const id = contractDocId(scope, key);
+        const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
+        if (!existingDoc) return undefined;
+
+        const redactor = getRedactor(ctx);
+        const safeReason = redactor ? redactor(reason.trim() || 'invalidated') : (reason.trim() || 'invalidated');
+        const nextVersion = existingDoc.data.version + 1;
+        const updated: BlackboardContractRecord = {
+          ...toPublicContract(existingDoc.data),
+          frozen: false,
+          status: 'invalidated',
+          version: nextVersion,
+          invalidationReason: safeReason,
+          updatedAtMs: ctx.nowMs(),
+        };
+
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: CONTRACTS_COLLECTION,
+              id,
+              data: { ...updated, tenantId: ctx.tenantId },
+              expectedVersion: existingDoc.version,
+            },
+          ],
+          events: [
+            {
+              type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
+              source: kitManifestJson.id,
+              traceId: ctx.traceId,
+              payload: makeContractChangedPayload(updated, 'invalidated'),
+            },
+          ],
+        });
+        return updated;
+      },
+
+      async putNote(ctx: RuntimeContext, input: PutNoteInput): Promise<BlackboardNoteRecord> {
+        if (typeof input?.resourceScope !== 'string' || input.resourceScope.trim().length === 0) {
+          throw codedError('INVALID_RESOURCE_SCOPE', 'resourceScope must be a non-empty string.');
+        }
+        if (typeof input?.key !== 'string' || input.key.trim().length === 0) {
+          throw codedError('INVALID_NOTE_KEY', 'note key must be a non-empty string.');
+        }
+        if (!VALID_NOTE_KINDS.has(input?.kind)) {
+          throw codedError('INVALID_NOTE_KIND', `Invalid blackboard note kind "${String(input?.kind)}".`);
+        }
+        if (!input?.data || typeof input.data !== 'object' || Array.isArray(input.data)) {
+          throw codedError('INVALID_NOTE_DATA', 'note data must be a plain object.');
+        }
+
+        const resourceScope = input.resourceScope.trim();
+        const key = input.key.trim();
+        const redactor = getRedactor(ctx);
+        const safeData = redactRecordDeep(JSON.parse(JSON.stringify(input.data)), redactor) as Readonly<
+          Record<string, unknown>
+        >;
+        const byteSize = utf8ByteLength(JSON.stringify(safeData));
+        if (byteSize > MAX_NOTE_BYTES) {
+          throw codedError(
+            CODE_BLACKBOARD_NOTE_LIMIT,
+            `Blackboard note "${key}" exceeds max size of ${MAX_NOTE_BYTES} bytes (got ${byteSize}).`
+          );
+        }
+
+        const store = handles.storeFor(ctx);
+        const now = ctx.nowMs();
+        const id = noteDocId(resourceScope, key);
+        const existingDoc = await store.get<StoredNoteDoc>(NOTES_COLLECTION, id);
+
+        if (!existingDoc) {
+          const scopeDocs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
+            index: 'by_scope',
+            values: [resourceScope],
+            limit: MAX_NOTES_PER_SCOPE + 1,
+          });
+          const liveCount = scopeDocs.filter((d) => d.data.expiresAtMs === undefined || d.data.expiresAtMs > now).length;
+          if (liveCount >= MAX_NOTES_PER_SCOPE) {
+            throw codedError(
+              CODE_BLACKBOARD_NOTE_LIMIT,
+              `Resource scope "${resourceScope}" reached maximum of ${MAX_NOTES_PER_SCOPE} discovery notes.`
+            );
+          }
+        }
+
+        let expiresAtMs: number | undefined;
+        if (input.ttlMs !== undefined) {
+          if (typeof input.ttlMs !== 'number' || !Number.isFinite(input.ttlMs) || input.ttlMs < MIN_LEASE_TTL_MS) {
+            throw codedError('INVALID_NOTE_TTL', `Note ttlMs must be >= ${MIN_LEASE_TTL_MS} ms.`);
+          }
+          expiresAtMs = now + Math.floor(input.ttlMs);
+        }
+
+        const record: BlackboardNoteRecord = {
+          id,
+          resourceScope,
+          key,
+          kind: input.kind,
+          data: safeData,
+          ...(ctx.runId !== undefined ? { authorRunId: ctx.runId } : {}),
+          ...(ctx.taskId !== undefined ? { authorTaskId: ctx.taskId } : {}),
+          ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
+          createdAtMs: existingDoc ? existingDoc.data.createdAtMs : now,
+          updatedAtMs: now,
+          ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        };
+
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: NOTES_COLLECTION,
+              id,
+              data: { ...record, tenantId: ctx.tenantId },
+              expectedVersion: existingDoc ? existingDoc.version : 0,
+            },
+          ],
+        });
+        return record;
+      },
+
+      async listNotes(ctx: RuntimeContext, filter?: ListNotesFilter): Promise<readonly BlackboardNoteRecord[]> {
+        const requestedLimit = filter?.limit ?? DEFAULT_LIST_LIMIT;
+        if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > MAX_LIST_LIMIT) {
+          throw codedError('INVALID_LIST_LIMIT', `listNotes limit must be between 1 and ${MAX_LIST_LIMIT}.`);
+        }
+        const store = handles.storeFor(ctx);
+        const now = ctx.nowMs();
+        const index =
+          filter?.resourceScope !== undefined
+            ? { index: 'by_scope', values: [filter.resourceScope] as const }
+            : filter?.kind !== undefined
+              ? { index: 'by_kind', values: [filter.kind] as const }
+              : { index: 'by_tenant', values: [ctx.tenantId] as const };
+
+        const docs = await store.query<StoredNoteDoc>(NOTES_COLLECTION, {
+          index: index.index,
+          values: index.values,
+          limit: MAX_LIST_LIMIT,
+        });
+        const out: BlackboardNoteRecord[] = [];
+        for (const doc of docs) {
+          const note = toPublicNote(doc.data);
+          if (note.expiresAtMs !== undefined && note.expiresAtMs <= now) continue;
+          if (filter?.resourceScope !== undefined && note.resourceScope !== filter.resourceScope) continue;
+          if (filter?.kind !== undefined && note.kind !== filter.kind) continue;
+          out.push(note);
+          if (out.length >= requestedLimit) break;
+        }
+        return out;
+      },
     };
 
     return {
@@ -635,7 +1116,7 @@ export const blackboardKit: KitDefinition = {
         if (!tools.getTool(BLACKBOARD_ACQUIRE_TOOL)) {
           tools.registerTool({
             name: BLACKBOARD_ACQUIRE_TOOL,
-            description: 'Acquire or extend a path lease on a resource scope.',
+            description: 'Acquire or extend a path or symbol lease on a resource scope.',
             effect: 'read',
             inputSchema: {
               type: 'object',
@@ -644,6 +1125,8 @@ export const blackboardKit: KitDefinition = {
               properties: {
                 resourceScope: { type: 'string', minLength: 1 },
                 paths: { type: 'array' },
+                mode: { type: 'string', enum: ['exclusive', 'shared-read', 'symbol-write'] },
+                allowFrozenContract: { type: 'boolean' },
                 ttlMs: { type: 'integer', minimum: MIN_LEASE_TTL_MS, maximum: maxLeaseTtlMs },
               },
             },
@@ -661,13 +1144,20 @@ export const blackboardKit: KitDefinition = {
               const res = await blackboardPort.acquireLease(env.ctx, {
                 resourceScope: args.resourceScope as string,
                 paths: rawPaths as string[],
+                ...(args.mode !== undefined ? { mode: args.mode as LeaseMode } : {}),
+                ...(args.allowFrozenContract === true ? { allowFrozenContract: true } : {}),
                 ...(typeof args.ttlMs === 'number' ? { ttlMs: args.ttlMs } : {}),
               });
               return {
                 untrusted: false,
                 data: res.ok
                   ? { ok: true, lease: res.lease }
-                  : { ok: false, code: res.code, conflictsWith: res.conflictsWith },
+                  : {
+                      ok: false,
+                      code: res.code,
+                      conflictsWith: res.conflictsWith,
+                      ...(res.frozenContractKeys !== undefined ? { frozenContractKeys: res.frozenContractKeys } : {}),
+                    },
               };
             },
           });
@@ -725,6 +1215,140 @@ export const blackboardKit: KitDefinition = {
               return {
                 untrusted: false,
                 data: { leases },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool(BLACKBOARD_CONTRACT_PUBLISH_TOOL)) {
+          tools.registerTool({
+            name: BLACKBOARD_CONTRACT_PUBLISH_TOOL,
+            description: 'Publish or revise a shared interface contract on a blackboard scope.',
+            effect: 'draft',
+            inputSchema: {
+              type: 'object',
+              required: ['resourceScope', 'contractKey', 'boundPaths', 'summary', 'schemaOrSignature'],
+              additionalProperties: false,
+              properties: {
+                resourceScope: { type: 'string', minLength: 1 },
+                contractKey: { type: 'string', minLength: 1 },
+                boundPaths: { type: 'array' },
+                summary: { type: 'string', minLength: 1 },
+                schemaOrSignature: { type: 'object' },
+                freeze: { type: 'boolean' },
+                allowRevision: { type: 'boolean' },
+              },
+            },
+            async execute(args, env) {
+              const boundPaths = args.boundPaths;
+              if (!Array.isArray(boundPaths) || boundPaths.length === 0 || !boundPaths.every((p) => typeof p === 'string')) {
+                throw codedError(CODE_INVALID_LEASE_PATH, 'boundPaths must be a non-empty array of strings.');
+              }
+              const contract = await blackboardPort.publishContract(env.ctx, {
+                resourceScope: args.resourceScope as string,
+                contractKey: args.contractKey as string,
+                boundPaths: boundPaths as string[],
+                summary: args.summary as string,
+                schemaOrSignature: args.schemaOrSignature as Readonly<Record<string, unknown>>,
+                ...(typeof args.freeze === 'boolean' ? { freeze: args.freeze } : {}),
+                ...(typeof args.allowRevision === 'boolean' ? { allowRevision: args.allowRevision } : {}),
+                authorKind: 'agent',
+              });
+              return {
+                untrusted: true,
+                data: { contract },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool(BLACKBOARD_CONTRACT_LIST_TOOL)) {
+          tools.registerTool({
+            name: BLACKBOARD_CONTRACT_LIST_TOOL,
+            description: 'List active interface contracts for a blackboard scope.',
+            effect: 'read',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                resourceScope: { type: 'string', minLength: 1 },
+                contractKey: { type: 'string', minLength: 1 },
+                frozenOnly: { type: 'boolean' },
+                limit: { type: 'integer', minimum: 1, maximum: MAX_LIST_LIMIT },
+              },
+            },
+            async execute(args, env) {
+              const contracts = await blackboardPort.listContracts(env.ctx, {
+                ...(typeof args.resourceScope === 'string' ? { resourceScope: args.resourceScope } : {}),
+                ...(typeof args.contractKey === 'string' ? { contractKey: args.contractKey } : {}),
+                ...(typeof args.frozenOnly === 'boolean' ? { frozenOnly: args.frozenOnly } : {}),
+                ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+              });
+              const allSystemFrozen = contracts.length > 0 && contracts.every((c) => c.authorKind === 'system' && c.frozen);
+              return {
+                untrusted: !allSystemFrozen,
+                data: { contracts },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool(BLACKBOARD_NOTE_PUT_TOOL)) {
+          tools.registerTool({
+            name: BLACKBOARD_NOTE_PUT_TOOL,
+            description: 'Store a bounded shared discovery note on a blackboard scope.',
+            effect: 'draft',
+            inputSchema: {
+              type: 'object',
+              required: ['resourceScope', 'key', 'kind', 'data'],
+              additionalProperties: false,
+              properties: {
+                resourceScope: { type: 'string', minLength: 1 },
+                key: { type: 'string', minLength: 1 },
+                kind: { type: 'string', enum: ['symbol_map', 'constraint', 'interface_spec', 'discovery'] },
+                data: { type: 'object' },
+                ttlMs: { type: 'integer', minimum: MIN_LEASE_TTL_MS },
+              },
+            },
+            async execute(args, env) {
+              const note = await blackboardPort.putNote(env.ctx, {
+                resourceScope: args.resourceScope as string,
+                key: args.key as string,
+                kind: args.kind as BlackboardNoteKind,
+                data: args.data as Readonly<Record<string, unknown>>,
+                ...(typeof args.ttlMs === 'number' ? { ttlMs: args.ttlMs } : {}),
+              });
+              return {
+                untrusted: true,
+                data: { note },
+              };
+            },
+          });
+        }
+
+        if (!tools.getTool(BLACKBOARD_NOTE_LIST_TOOL)) {
+          tools.registerTool({
+            name: BLACKBOARD_NOTE_LIST_TOOL,
+            description: 'List shared discovery notes on a blackboard scope.',
+            effect: 'read',
+            inputSchema: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                resourceScope: { type: 'string', minLength: 1 },
+                kind: { type: 'string', enum: ['symbol_map', 'constraint', 'interface_spec', 'discovery'] },
+                limit: { type: 'integer', minimum: 1, maximum: MAX_LIST_LIMIT },
+              },
+            },
+            async execute(args, env) {
+              const notes = await blackboardPort.listNotes(env.ctx, {
+                ...(typeof args.resourceScope === 'string' ? { resourceScope: args.resourceScope } : {}),
+                ...(typeof args.kind === 'string' ? { kind: args.kind as BlackboardNoteKind } : {}),
+                ...(typeof args.limit === 'number' ? { limit: args.limit } : {}),
+              });
+              return {
+                untrusted: true,
+                data: { notes },
               };
             },
           });

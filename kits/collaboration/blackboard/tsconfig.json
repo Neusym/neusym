@@ -12,6 +12,9 @@
       "path": "../../../contracts/blackboard"
     },
     {
+      "path": "../../../contracts/secrets"
+    },
+    {
       "path": "../../../contracts/tasks"
     },
     {

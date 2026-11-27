@@ -12,18 +12,28 @@ export const BLACKBOARD_CONTRACT: PortContract = {
 };
 
 export const EVENT_BLACKBOARD_CHANGED = 'blackboard.changed' as const;
+export const EVENT_BLACKBOARD_CONTRACT_CHANGED = 'blackboard.contract_changed' as const;
 
 export const BLACKBOARD_EVENTS: readonly EventContract[] =
   contractJson.events as readonly EventContract[];
 
 export const CODE_RESOURCE_LOCK_CONFLICT = 'RESOURCE_LOCK_CONFLICT' as const;
 export const CODE_INVALID_LEASE_PATH = 'INVALID_LEASE_PATH' as const;
+export const CODE_CONTRACT_FROZEN = 'CONTRACT_FROZEN' as const;
+export const CODE_BLACKBOARD_NOTE_LIMIT = 'BLACKBOARD_NOTE_LIMIT' as const;
 
 export const BLACKBOARD_ACQUIRE_TOOL = 'blackboard.acquire' as const;
 export const BLACKBOARD_RELEASE_TOOL = 'blackboard.release' as const;
 export const BLACKBOARD_LIST_TOOL = 'blackboard.list' as const;
+export const BLACKBOARD_CONTRACT_PUBLISH_TOOL = 'blackboard.contract_publish' as const;
+export const BLACKBOARD_CONTRACT_LIST_TOOL = 'blackboard.contract_list' as const;
+export const BLACKBOARD_NOTE_PUT_TOOL = 'blackboard.note_put' as const;
+export const BLACKBOARD_NOTE_LIST_TOOL = 'blackboard.note_list' as const;
 
+export type LeaseMode = 'exclusive' | 'shared-read' | 'symbol-write';
 export type BlackboardChangedAction = 'acquired' | 'renewed' | 'released';
+export type BlackboardContractAction = 'published' | 'revised' | 'invalidated';
+export type BlackboardNoteKind = 'symbol_map' | 'constraint' | 'interface_spec' | 'discovery';
 
 /**
  * Payload for `blackboard.changed`. Carries the scope, holder and action — never leased paths.
@@ -36,13 +46,23 @@ export interface BlackboardChangedPayload {
   readonly action: BlackboardChangedAction;
 }
 
+export interface BlackboardContractChangedPayload {
+  readonly resourceScope: string;
+  readonly contractKey: string;
+  readonly version: number;
+  readonly sha256: string;
+  readonly action: BlackboardContractAction;
+}
+
 export interface PathLease {
   readonly id: string;
   readonly resourceScope: string;
   readonly holderRunId: string;
   readonly holderTaskId?: string;
-  /** Normalized case-sensitive paths. An empty string represents the whole scope. */
+  /** Normalized case-sensitive paths (or `<path>#<symbol>` for `symbol-write`). An empty string represents the whole scope. */
   readonly paths: readonly string[];
+  /** Lock mode (defaults to `'exclusive'` when omitted). */
+  readonly mode?: LeaseMode;
   readonly acquiredAtMs: number;
   readonly expiresAtMs: number;
 }
@@ -50,6 +70,8 @@ export interface PathLease {
 export interface AcquireLeaseInput {
   readonly resourceScope: string;
   readonly paths: readonly string[];
+  readonly mode?: LeaseMode;
+  readonly allowFrozenContract?: boolean;
   readonly ttlMs?: number;
   /** Defaults to `ctx.runId`; a call with neither is refused. */
   readonly holderRunId?: string;
@@ -59,8 +81,9 @@ export type AcquireLeaseResult =
   | { readonly ok: true; readonly lease: PathLease }
   | {
       readonly ok: false;
-      readonly code: typeof CODE_RESOURCE_LOCK_CONFLICT;
+      readonly code: typeof CODE_RESOURCE_LOCK_CONFLICT | typeof CODE_CONTRACT_FROZEN;
       readonly conflictsWith: readonly PathLease[];
+      readonly frozenContractKeys?: readonly string[];
     };
 
 export interface ListLeasesFilter {
@@ -69,11 +92,85 @@ export interface ListLeasesFilter {
   readonly limit?: number;
 }
 
+export interface BlackboardContractRecord {
+  readonly id: string;
+  readonly resourceScope: string;
+  readonly contractKey: string;
+  readonly boundPaths: readonly string[];
+  readonly summary: string;
+  readonly schemaOrSignature: Readonly<Record<string, unknown>>;
+  readonly frozen: boolean;
+  readonly status: 'active' | 'invalidated';
+  readonly version: number;
+  readonly sha256: string;
+  readonly authorKind: 'system' | 'agent';
+  readonly authorActorId?: string;
+  readonly invalidationReason?: string;
+  readonly updatedAtMs: number;
+}
+
+export interface PublishContractInput {
+  readonly resourceScope: string;
+  readonly contractKey: string;
+  readonly boundPaths: readonly string[];
+  readonly summary: string;
+  readonly schemaOrSignature: Readonly<Record<string, unknown>>;
+  readonly freeze?: boolean;
+  readonly allowRevision?: boolean;
+  readonly authorKind?: 'system' | 'agent';
+}
+
+export interface ListContractsFilter {
+  readonly resourceScope?: string;
+  readonly contractKey?: string;
+  readonly frozenOnly?: boolean;
+  readonly includeInvalidated?: boolean;
+  readonly limit?: number;
+}
+
+export interface BlackboardNoteRecord {
+  readonly id: string;
+  readonly resourceScope: string;
+  readonly key: string;
+  readonly kind: BlackboardNoteKind;
+  readonly data: Readonly<Record<string, unknown>>;
+  readonly authorRunId?: string;
+  readonly authorTaskId?: string;
+  readonly authorActorId?: string;
+  readonly createdAtMs: number;
+  readonly updatedAtMs: number;
+  readonly expiresAtMs?: number;
+}
+
+export interface PutNoteInput {
+  readonly resourceScope: string;
+  readonly key: string;
+  readonly kind: BlackboardNoteKind;
+  readonly data: Readonly<Record<string, unknown>>;
+  readonly ttlMs?: number;
+}
+
+export interface ListNotesFilter {
+  readonly resourceScope?: string;
+  readonly kind?: BlackboardNoteKind;
+  readonly limit?: number;
+}
+
 export interface BlackboardPort {
   acquireLease(ctx: RuntimeContext, input: AcquireLeaseInput): Promise<AcquireLeaseResult>;
   renewLease(ctx: RuntimeContext, leaseId: string, ttlMs?: number): Promise<PathLease | undefined>;
   releaseLease(ctx: RuntimeContext, leaseId: string): Promise<boolean>;
   listLeases(ctx: RuntimeContext, filter: ListLeasesFilter): Promise<readonly PathLease[]>;
+  publishContract(ctx: RuntimeContext, input: PublishContractInput): Promise<BlackboardContractRecord>;
+  listContracts(ctx: RuntimeContext, filter?: ListContractsFilter): Promise<readonly BlackboardContractRecord[]>;
+  invalidateContract(
+    ctx: RuntimeContext,
+    resourceScope: string,
+    contractKey: string,
+    reason: string
+  ): Promise<BlackboardContractRecord | undefined>;
+  putNote(ctx: RuntimeContext, input: PutNoteInput): Promise<BlackboardNoteRecord>;
+  listNotes(ctx: RuntimeContext, filter?: ListNotesFilter): Promise<readonly BlackboardNoteRecord[]>;
 }
 
 function invalidLeasePath(message: string): Error & { code: typeof CODE_INVALID_LEASE_PATH } {
@@ -133,6 +230,83 @@ export function leasePathsOverlap(a: string, b: string): boolean {
   if (na === '' || nb === '') return true;
   if (na === nb) return true;
   return na.startsWith(`${nb}/`) || nb.startsWith(`${na}/`);
+}
+
+const SYMBOL_NAME_RE = /^[A-Za-z_$][A-Za-z0-9_$.-]{0,127}$/;
+
+export interface ParsedLeaseTarget {
+  readonly path: string;
+  readonly symbol?: string;
+}
+
+/**
+ * Parses a lease target in `<normalizedPath>` or `<normalizedPath>#<symbolName>` format.
+ * Rejects `#symbolName` on whole-scope `''` (`*`) or malformed symbol names with `INVALID_LEASE_PATH`.
+ */
+export function parseLeaseTarget(raw: string): ParsedLeaseTarget {
+  if (typeof raw !== 'string') {
+    throw invalidLeasePath('Lease target must be a string.');
+  }
+  const hashIdx = raw.indexOf('#');
+  if (hashIdx === -1) {
+    return { path: normalizeLeasePath(raw) };
+  }
+  if (raw.indexOf('#', hashIdx + 1) !== -1) {
+    throw invalidLeasePath(`Lease target "${raw}" may contain at most one "#" symbol separator.`);
+  }
+  const rawPath = raw.slice(0, hashIdx);
+  const symbol = raw.slice(hashIdx + 1).trim();
+  const path = normalizeLeasePath(rawPath);
+  if (path === '') {
+    throw invalidLeasePath(`Symbol-scoped lease target "${raw}" cannot target the whole scope.`);
+  }
+  if (!SYMBOL_NAME_RE.test(symbol)) {
+    throw invalidLeasePath(`Invalid lease symbol name "${symbol}" in "${raw}".`);
+  }
+  return { path, symbol };
+}
+
+/**
+ * Validates and normalizes a lease target according to the requested `LeaseMode`.
+ * - `exclusive`: rejects `#symbolName`.
+ * - `symbol-write`: requires `#symbolName` on a non-empty file path.
+ * - `shared-read`: accepts either plain path or `path#symbolName`.
+ */
+export function normalizeLeaseTarget(raw: string, mode: LeaseMode = 'exclusive'): string {
+  const parsed = parseLeaseTarget(raw);
+  if (mode === 'exclusive' && parsed.symbol !== undefined) {
+    throw invalidLeasePath(`Exclusive lease "${raw}" cannot specify a "#symbol" suffix.`);
+  }
+  if (mode === 'symbol-write' && (parsed.symbol === undefined || parsed.path === '')) {
+    throw invalidLeasePath(`symbol-write lease "${raw}" must specify "<filePath>#<symbolName>".`);
+  }
+  return parsed.symbol !== undefined ? `${parsed.path}#${parsed.symbol}` : parsed.path;
+}
+
+/**
+ * Pure conflict matrix between two lease targets held by different runs.
+ */
+export function leaseTargetsConflict(
+  aTarget: string,
+  aMode: LeaseMode,
+  bTarget: string,
+  bMode: LeaseMode
+): boolean {
+  const a = parseLeaseTarget(aTarget);
+  const b = parseLeaseTarget(bTarget);
+  if (!leasePathsOverlap(a.path, b.path)) return false;
+
+  if (aMode === 'shared-read' && bMode === 'shared-read') {
+    return false;
+  }
+  if (aMode === 'symbol-write' && bMode === 'symbol-write') {
+    // Different symbols on the exact same file are compatible!
+    if (a.path === b.path && a.symbol !== undefined && b.symbol !== undefined && a.symbol !== b.symbol) {
+      return false;
+    }
+    return true;
+  }
+  return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +530,209 @@ export function buildBlackboardContractCases(
             ttlMs: 5_000,
           });
           assert.equal(reacquired.ok, true);
+        } finally {
+          await f.cleanup();
+        }
+      },
+    },
+    {
+      name: 'supports shared-read concurrency, symbol-write non-overlapping symbols in the same file, and exclusive blocking',
+      async run() {
+        const f = await setup();
+        try {
+          // shared-read + shared-read -> compatible
+          const rA = await f.blackboard.acquireLease(f.ctxRunA, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js'],
+            mode: 'shared-read',
+            ttlMs: 10_000,
+          });
+          assert.equal(rA.ok, true);
+          const rB = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js'],
+            mode: 'shared-read',
+            ttlMs: 10_000,
+          });
+          assert.equal(rB.ok, true);
+
+          // symbol-write conflicts with shared-read on same file
+          const swBlocked = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js#estimateCheckout'],
+            mode: 'symbol-write',
+            ttlMs: 10_000,
+          });
+          assert.equal(swBlocked.ok, false);
+          assert.equal(swBlocked.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+          await f.blackboard.releaseLease(f.ctxRunA, rA.lease.id);
+          await f.blackboard.releaseLease(f.ctxRunB, rB.lease.id);
+
+          // symbol-write on disjoint symbols in the SAME file -> compatible!
+          const symA = await f.blackboard.acquireLease(f.ctxRunA, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js#estimateCheckout'],
+            mode: 'symbol-write',
+            ttlMs: 10_000,
+          });
+          assert.equal(symA.ok, true);
+          assert.equal(symA.lease.mode, 'symbol-write');
+
+          const symB = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js#summarizeOrder'],
+            mode: 'symbol-write',
+            ttlMs: 10_000,
+          });
+          assert.equal(symB.ok, true);
+
+          // Same symbol in same file -> conflicts!
+          const symSameConflict = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js#estimateCheckout'],
+            mode: 'symbol-write',
+            ttlMs: 10_000,
+          });
+          assert.equal(symSameConflict.ok, false);
+          assert.equal(symSameConflict.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+          // exclusive blocks symbol-write
+          const exclConflict = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:modes',
+            paths: ['src/checkout.js'],
+            mode: 'exclusive',
+            ttlMs: 10_000,
+          });
+          assert.equal(exclConflict.ok, false);
+
+          // Invalid symbol syntax rejected
+          await assert.rejects(
+            f.blackboard.acquireLease(f.ctxRunA, {
+              resourceScope: 'scope:modes',
+              paths: ['src/checkout.js'],
+              mode: 'symbol-write',
+            }),
+            (err: unknown) => (err as { code?: string }).code === CODE_INVALID_LEASE_PATH
+          );
+          await assert.rejects(
+            f.blackboard.acquireLease(f.ctxRunA, {
+              resourceScope: 'scope:modes',
+              paths: ['src/checkout.js#foo'],
+              mode: 'exclusive',
+            }),
+            (err: unknown) => (err as { code?: string }).code === CODE_INVALID_LEASE_PATH
+          );
+        } finally {
+          await f.cleanup();
+        }
+      },
+    },
+    {
+      name: 'enforces frozen contracts against write leases and manages revision, invalidation, and shared discovery notes',
+      async run() {
+        const f = await setup();
+        try {
+          const published = await f.blackboard.publishContract(f.ctxRunA, {
+            resourceScope: 'scope:contracts',
+            contractKey: 'discount-api',
+            boundPaths: ['src/domain/discount.js'],
+            summary: 'calculateDiscount returns { effectivePct, discountAmount, discountedSubtotal }',
+            schemaOrSignature: { calculateDiscount: '(subtotal, opts) => {discountAmount,discountedSubtotal,effectivePct}' },
+            freeze: true,
+          });
+          assert.equal(published.frozen, true);
+          assert.equal(published.version, 1);
+
+          // Write lease on bound path refused with CODE_CONTRACT_FROZEN
+          const blocked = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:contracts',
+            paths: ['src/domain/discount.js'],
+            mode: 'exclusive',
+          });
+          assert.equal(blocked.ok, false);
+          assert.equal(blocked.code, CODE_CONTRACT_FROZEN);
+
+          // shared-read is still allowed on frozen contract path
+          const readOk = await f.blackboard.acquireLease(f.ctxRunB, {
+            resourceScope: 'scope:contracts',
+            paths: ['src/domain/discount.js'],
+            mode: 'shared-read',
+          });
+          assert.equal(readOk.ok, true);
+
+          // allowFrozenContract overrides the freeze guard
+          const overrideOk = await f.blackboard.acquireLease(f.ctxRunA, {
+            resourceScope: 'scope:contracts',
+            paths: ['src/domain/discount.js#calculateDiscount'],
+            mode: 'symbol-write',
+            allowFrozenContract: true,
+          });
+          assert.equal(overrideOk.ok, false); // blocked by runB shared-read, not contract freeze
+          assert.equal(overrideOk.code, CODE_RESOURCE_LOCK_CONFLICT);
+          await f.blackboard.releaseLease(f.ctxRunB, readOk.lease.id);
+          const overrideAfterRead = await f.blackboard.acquireLease(f.ctxRunA, {
+            resourceScope: 'scope:contracts',
+            paths: ['src/domain/discount.js#calculateDiscount'],
+            mode: 'symbol-write',
+            allowFrozenContract: true,
+          });
+          assert.equal(overrideAfterRead.ok, true);
+
+          // Revision bumps version; invalidation lifts freeze
+          const revised = await f.blackboard.publishContract(f.ctxRunA, {
+            resourceScope: 'scope:contracts',
+            contractKey: 'discount-api',
+            boundPaths: ['src/domain/discount.js'],
+            summary: 'v2 discount signature',
+            schemaOrSignature: { calculateDiscount: '(subtotal, opts) => {discountTotal}' },
+            freeze: true,
+            allowRevision: true,
+          });
+          assert.equal(revised.version, 2);
+
+          const invalidated = await f.blackboard.invalidateContract(
+            f.ctxRunA,
+            'scope:contracts',
+            'discount-api',
+            'superseded'
+          );
+          assert.equal(invalidated?.status, 'invalidated');
+          assert.equal(invalidated?.version, 3);
+
+          const activeContracts = await f.blackboard.listContracts(f.ctxRunA, {
+            resourceScope: 'scope:contracts',
+            frozenOnly: true,
+          });
+          assert.equal(activeContracts.length, 0);
+
+          // Shared discovery notes: put, list, expiry, tenant isolation
+          const note = await f.blackboard.putNote(f.ctxRunA, {
+            resourceScope: 'scope:notes',
+            key: 'symbol-map-checkout',
+            kind: 'symbol_map',
+            data: { exports: ['processCheckout'] },
+            ttlMs: 5_000,
+          });
+          assert.equal(note.key, 'symbol-map-checkout');
+
+          const listed = await f.blackboard.listNotes(f.ctxRunB, {
+            resourceScope: 'scope:notes',
+            kind: 'symbol_map',
+          });
+          assert.equal(listed.length, 1);
+          assert.deepEqual(listed[0]?.data, { exports: ['processCheckout'] });
+
+          // Tenant isolation
+          const otherTenantNotes = await f.blackboard.listNotes(f.otherTenantCtx, {
+            resourceScope: 'scope:notes',
+          });
+          assert.equal(otherTenantNotes.length, 0);
+
+          // Expiry
+          f.advanceMs(6_000);
+          const expiredNotes = await f.blackboard.listNotes(f.ctxRunA, { resourceScope: 'scope:notes' });
+          assert.equal(expiredNotes.length, 0);
         } finally {
           await f.cleanup();
         }

@@ -93,6 +93,8 @@ export const CODE_INVALID_STEP_RETRY = 'INVALID_STEP_RETRY' as const;
 export const PLAN_RETRY_CONTEXT_KIND = 'plan.retry' as const;
 /** The `kind` of context items projected from ancestor steps via `contextFromSteps`. */
 export const PLAN_STEP_CONTEXT_KIND = 'plan.step_context' as const;
+/** The `kind` of context items injected from frozen `blackboard@1` contracts via `blackboardContractsScope`. */
+export const PLAN_CONTRACT_CONTEXT_KIND = 'plan.contract' as const;
 
 /**
  * What a step does when its task does not complete (it fails, halts or is blocked): while it has
@@ -147,6 +149,8 @@ export interface PlanStep {
   readonly when?: StepCondition;
   /** Optional bounded context items projected from completed ancestor steps. */
   readonly contextFromSteps?: readonly StepContextRef[];
+  /** Optional blackboard resource scope whose active frozen contracts are injected as `plan.contract` context items. */
+  readonly blackboardContractsScope?: string;
   /**
    * Why a `failed` step has no task: the code `createTask` refused it with (a
    * `TASK_CREATE_REFUSAL_CODES` code such as `WORKER_ROLE_NOT_CREATABLE`). Retrying the same step
@@ -172,6 +176,7 @@ export interface PlanStepInput {
   readonly mandatory?: boolean;
   readonly when?: StepCondition;
   readonly contextFromSteps?: readonly StepContextRef[];
+  readonly blackboardContractsScope?: string;
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
   readonly retry?: PlanStepRetry;
 }

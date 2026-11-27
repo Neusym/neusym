@@ -707,6 +707,21 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       async listLeases(_ctx, filter) {
         return filter.holderTaskId === 't-root' ? [leaseRec] : [];
       },
+      async publishContract() {
+        throw new Error('read-only');
+      },
+      async listContracts() {
+        return [];
+      },
+      async invalidateContract() {
+        return undefined;
+      },
+      async putNote() {
+        throw new Error('read-only');
+      },
+      async listNotes() {
+        return [];
+      },
     };
 
     const diagnosticsStub: Partial<DiagnosticsPort> = {

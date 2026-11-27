@@ -11,11 +11,14 @@
     "tasks@1"
   ],
   "optional": [
-    "tools@1"
+    "tools@1",
+    "secrets@1"
   ],
   "owns": [
     "blackboard_lock",
-    "blackboard_lease"
+    "blackboard_lease",
+    "blackboard_contract",
+    "blackboard_note"
   ],
   "collections": [
     {
@@ -44,13 +47,60 @@
           ]
         }
       ]
+    },
+    {
+      "name": "blackboard_contracts",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "resourceScope"
+          ]
+        },
+        {
+          "name": "by_key",
+          "fields": [
+            "contractKey"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "blackboard_notes",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "resourceScope"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "kind"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
     }
   ],
   "runs": [],
   "contributes": [],
   "events": {
     "publishes": [
-      "blackboard.changed"
+      "blackboard.changed",
+      "blackboard.contract_changed"
     ],
     "listens": [
       "task.changed"
