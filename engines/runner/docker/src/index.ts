@@ -37,6 +37,7 @@ import {
   type RunnerExecResult,
   type RunnerFilePatch,
   type RunnerMountSpec,
+  type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
@@ -48,6 +49,7 @@ import {
   DEFAULT_SESSION_TTL_MS,
   type RelaySocketCleanupFn,
   type RelaySocketProvider,
+  type SessionVcsExecFn,
 } from './sessions.js';
 
 export {
@@ -154,6 +156,10 @@ export interface DockerRunnerOptions {
   sessionTtlMs?: number;
   maxSessionArchiveBytes?: number;
   maxSessionFiles?: number;
+  snapshotStrategy?: RunnerSnapshotStrategy;
+  snapshotPoolDir?: string;
+  snapshotPoolMaxEntries?: number;
+  vcsExecFn?: SessionVcsExecFn;
   allowedRelaySocketDirs?: readonly string[];
   /** Optional host-side provider allocating a per-session Unix socket bound to run/claim identity. */
   relaySocketProvider?: RelaySocketProvider;
@@ -871,6 +877,12 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         : {}),
       ...(options.relaySocketProvider !== undefined ? { relaySocketProvider: options.relaySocketProvider } : {}),
       ...(options.onSessionClosed !== undefined ? { onSessionClosed: options.onSessionClosed } : {}),
+      ...(options.snapshotStrategy !== undefined ? { snapshotStrategy: options.snapshotStrategy } : {}),
+      ...(options.snapshotPoolDir !== undefined ? { snapshotPoolDir: options.snapshotPoolDir } : {}),
+      ...(options.snapshotPoolMaxEntries !== undefined
+        ? { snapshotPoolMaxEntries: options.snapshotPoolMaxEntries }
+        : {}),
+      ...(options.vcsExecFn !== undefined ? { vcsExecFn: options.vcsExecFn } : {}),
       workspaces: configuredWorkspaces,
       clock: sessionClock,
     },
@@ -1372,6 +1384,13 @@ export const dockerRunnerEngine: EngineDefinition<RunnerEngine> = {
         ? { maxSessionArchiveBytes: config.maxSessionArchiveBytes }
         : {}),
       ...(typeof config.maxSessionFiles === 'number' ? { maxSessionFiles: config.maxSessionFiles } : {}),
+      ...(typeof config.snapshotStrategy === 'string'
+        ? { snapshotStrategy: config.snapshotStrategy as RunnerSnapshotStrategy }
+        : {}),
+      ...(typeof config.snapshotPoolDir === 'string' ? { snapshotPoolDir: config.snapshotPoolDir } : {}),
+      ...(typeof config.snapshotPoolMaxEntries === 'number'
+        ? { snapshotPoolMaxEntries: config.snapshotPoolMaxEntries }
+        : {}),
       ...(Array.isArray(config.allowedRelaySocketDirs)
         ? { allowedRelaySocketDirs: config.allowedRelaySocketDirs as readonly string[] }
         : {}),

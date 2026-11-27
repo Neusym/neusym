@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import {
   existsSync,
@@ -21,6 +22,7 @@ import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RELAY_SOCKET_UNAVAILABLE,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
+  CODE_RUNNER_VCS_UNAVAILABLE,
   CODE_SESSION_BASE_CHANGED,
   CODE_SESSION_BUSY,
   CODE_SESSION_EXPIRED,
@@ -40,7 +42,9 @@ import {
   type RunnerSessionHandle,
   type RunnerSessionProcess,
   type RunnerSessionSpawnRequest,
+  type RunnerSnapshotStrategy,
   type RunnerTreeEntry,
+  type RunnerVcsMode,
   type RunnerWorkspaceSpec,
 } from '@nsym/contract-runner';
 import type { Clock } from '@nsym/sdk';
@@ -51,6 +55,7 @@ import {
   scanTree,
   snapshotTree,
 } from './session-tree.js';
+import { materializeFromSnapshotPool } from './snapshot-pool.js';
 
 export const DEFAULT_SESSION_TTL_MS = 3_600_000;
 export const DEFAULT_MAX_SESSION_ARCHIVE_BYTES = 33_554_432;
@@ -79,6 +84,8 @@ export interface StoredSessionMeta {
   readonly relaySocketClaimEpoch?: number;
   readonly expiresAtMs: number;
   readonly createdAtMs: number;
+  readonly vcsMode?: RunnerVcsMode;
+  readonly jjInitialOpId?: string;
   /**
    * Set while a higher epoch takes the session over: `claimEpoch` already names the new holder (so
    * every call of the old epoch is refused from that moment on), but its reset or adopt has not
@@ -119,6 +126,12 @@ export interface RelaySocketCloseContext {
 /** Optional host-side cleanup hook invoked after a session is closed, reaped, taken over, or fails to open. */
 export type RelaySocketCleanupFn = (ctx: RelaySocketCloseContext) => Promise<void> | void;
 
+export type SessionVcsExecFn = (
+  command: string,
+  args: readonly string[],
+  cwd: string
+) => { readonly status: number | null; readonly stdout: string; readonly stderr: string; readonly errorCode?: string };
+
 export interface SessionManagerConfig {
   readonly sessionRootDir?: string;
   readonly sessionTtlMs: number;
@@ -134,6 +147,10 @@ export interface SessionManagerConfig {
   readonly allowedRelaySocketDirs?: readonly string[];
   readonly relaySocketProvider?: RelaySocketProvider;
   readonly onSessionClosed?: RelaySocketCleanupFn;
+  readonly snapshotStrategy?: RunnerSnapshotStrategy;
+  readonly snapshotPoolDir?: string;
+  readonly snapshotPoolMaxEntries?: number;
+  readonly vcsExecFn?: SessionVcsExecFn;
   readonly workspaces: Readonly<Record<string, RunnerWorkspaceSpec>>;
   readonly clock: Clock;
   readonly validateMounts?: (mounts: readonly RunnerMountSpec[], requireRootCheck: boolean) => void;
@@ -680,8 +697,35 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       wsSpec?.replaceDefaultPatchIgnores === true
         ? (wsSpec.patchIgnoreDirs ?? [])
         : [...basePatchIgnores, ...(wsSpec?.patchIgnoreDirs ?? [])];
+    const effectiveVcsMode: RunnerVcsMode = request.vcsMode ?? wsSpec?.vcsMode ?? 'none';
+    if (effectiveVcsMode !== 'none' && effectiveVcsMode !== 'jj') {
+      throw sourceInvalid(`openSession vcsMode must be "none" or "jj" (got "${String(effectiveVcsMode)}").`);
+    }
+    const runVcs: SessionVcsExecFn =
+      config.vcsExecFn ??
+      ((command, args, cwd) => {
+        const res = spawnSync(command, [...args], {
+          cwd,
+          shell: false,
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH ?? '/usr/bin:/bin' },
+          timeout: 15_000,
+        });
+        const errCode = (res.error as { code?: unknown } | undefined)?.code;
+        return {
+          status: res.status,
+          stdout: res.stdout ?? '',
+          stderr: res.stderr ?? '',
+          ...(typeof errCode === 'string' ? { errorCode: errCode } : {}),
+        };
+      });
+
     const exportIgnoreDirs = [
-      ...new Set([...(request.exportIgnoreDirs ?? wsPatchIgnores), ...excludeDirs]),
+      ...new Set([
+        ...(request.exportIgnoreDirs ?? wsPatchIgnores),
+        ...excludeDirs,
+        ...(effectiveVcsMode === 'jj' ? ['.jj', '.git'] : []),
+      ]),
     ];
 
     const ttlMs = Math.max(1, Math.min(finiteOr(request.ttlMs, config.sessionTtlMs), config.sessionTtlMs));
@@ -771,6 +815,39 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
             expiresAtMs: adopted.expiresAtMs,
           };
         }
+        // Fast jj operation restore on reset when jjInitialOpId exists and no expectedBaseDigest / archive re-apply is needed
+        if (
+          effectiveVcsMode === 'jj' &&
+          claimed.vcsMode === 'jj' &&
+          claimed.jjInitialOpId !== undefined &&
+          request.expectedBaseDigestSha256 === undefined &&
+          archivesToApply.length === 0 &&
+          existsSync(paths.workDir)
+        ) {
+          const restoreRes = runVcs('jj', ['op', 'restore', claimed.jjInitialOpId], paths.workDir);
+          if (restoreRes.status === 0) {
+            const { takeoverPending: _pending, ...kept } = claimed;
+            const restoredMeta: StoredSessionMeta = {
+              ...kept,
+              expiresAtMs,
+              ...(resolvedRelaySocket !== undefined
+                ? {
+                    relaySocketPath: resolvedRelaySocket,
+                    ...(providedRelaySocket !== undefined ? { relaySocketProvidedPath: providedRelaySocket } : {}),
+                    relaySocketClaimEpoch: request.claimEpoch,
+                  }
+                : {}),
+            };
+            writeJsonAtomic(paths.metaPath, restoredMeta);
+            return {
+              sessionId: restoredMeta.sessionId,
+              sessionKey: restoredMeta.sessionKey,
+              claimEpoch: restoredMeta.claimEpoch,
+              baseDigestSha256: restoredMeta.baseDigestSha256,
+              expiresAtMs: restoredMeta.expiresAtMs,
+            };
+          }
+        }
         // Reset: wipe work/ and re-snapshot from base. Until the new meta is written the claim stays
         // pending, so a failed reset is finished by opening again at this epoch.
         rmSync(paths.workDir, { recursive: true, force: true });
@@ -779,12 +856,25 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
       mkdirSync(paths.workDir, { recursive: true });
       const snapshotAndPersist = (): RunnerSessionHandle => {
         if (effectiveBaseDir !== undefined) {
-          snapshotTree(effectiveBaseDir, paths.workDir, {
-            excludeDirs: new Set(excludeDirs),
-            excludePatterns,
-            relativeMountTargets,
-            maxFiles: config.maxSessionFiles,
-          });
+          const strategy = config.snapshotStrategy ?? 'copy';
+          if (strategy === 'cow' || strategy === 'auto') {
+            materializeFromSnapshotPool(effectiveBaseDir, paths.workDir, {
+              strategy,
+              poolDir: config.snapshotPoolDir ?? join(rootDir, '.snapshot-pool'),
+              maxEntries: Math.max(1, Math.min(config.snapshotPoolMaxEntries ?? 8, 64)),
+              excludeDirs: new Set(excludeDirs),
+              excludePatterns,
+              relativeMountTargets,
+              maxFiles: config.maxSessionFiles,
+            });
+          } else {
+            snapshotTree(effectiveBaseDir, paths.workDir, {
+              excludeDirs: new Set(excludeDirs),
+              excludePatterns,
+              relativeMountTargets,
+              maxFiles: config.maxSessionFiles,
+            });
+          }
         }
         for (const relTarget of relativeMountTargets) {
           rmSync(join(paths.workDir, relTarget), { recursive: true, force: true });
@@ -844,6 +934,30 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
             throw err;
           }
         }
+        let jjInitialOpId: string | undefined;
+        if (effectiveVcsMode === 'jj') {
+          const ver = runVcs('jj', ['--version'], paths.workDir);
+          if (ver.status !== 0) {
+            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
+            throw Object.assign(
+              new Error(`Jujutsu ("jj") binary is unavailable for vcsMode "jj": ${ver.stderr || ver.errorCode || 'not found'}`),
+              { code: CODE_RUNNER_VCS_UNAVAILABLE }
+            );
+          }
+          const initRes = runVcs('jj', ['git', 'init', '--colocate'], paths.workDir);
+          if (initRes.status !== 0) {
+            if (!existing) rmSync(paths.dir, { recursive: true, force: true });
+            throw Object.assign(
+              new Error(`Failed to initialize jj workspace in session "${sessionId}": ${initRes.stderr}`),
+              { code: CODE_RUNNER_VCS_UNAVAILABLE }
+            );
+          }
+          const opLogRes = runVcs('jj', ['op', 'log', '--no-graph', '-T', 'id ++ "\\n"', '-n', '1'], paths.workDir);
+          if (opLogRes.status === 0) {
+            const firstLine = opLogRes.stdout.trim().split(/\r?\n/)[0]?.trim();
+            if (firstLine) jjInitialOpId = firstLine;
+          }
+        }
         const meta: StoredSessionMeta = {
           sessionId,
           tenantId,
@@ -856,6 +970,8 @@ export function createSessionManager(config: SessionManagerConfig, hooks: Sessio
           exportIgnoreDirs,
           mounts: validatedMounts,
           relativeMountTargets: [...relativeMountTargets],
+          ...(effectiveVcsMode !== 'none' ? { vcsMode: effectiveVcsMode } : {}),
+          ...(jjInitialOpId !== undefined ? { jjInitialOpId } : {}),
           ...(resolvedRelaySocket !== undefined
             ? {
                 relaySocketPath: resolvedRelaySocket,

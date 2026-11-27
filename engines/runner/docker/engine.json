@@ -220,6 +220,28 @@
           "type": "string",
           "minLength": 1
         }
+      },
+      "snapshotStrategy": {
+        "description": "How base workspace directories are materialized into session workDirs ('copy', 'cow' kernel reflink, or 'auto' CoW with fallback).",
+        "type": "string",
+        "enum": [
+          "copy",
+          "cow",
+          "auto"
+        ],
+        "default": "copy"
+      },
+      "snapshotPoolDir": {
+        "description": "Directory storing pre-warmed base tree snapshots (defaults to <sessionRootDir>/.snapshot-pool).",
+        "type": "string",
+        "minLength": 1
+      },
+      "snapshotPoolMaxEntries": {
+        "description": "Maximum LRU base tree entries retained in the snapshot pool.",
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 64,
+        "default": 8
       }
     }
   },
