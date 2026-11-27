@@ -2,8 +2,11 @@ import {
   CODE_MCP_SCHEMA_DRIFT,
   CODE_MCP_TOOL_ERROR,
   computeMcpSchemaSha256,
+  EVENT_MCP_SCHEMA_DRIFT,
   MCP_TRANSPORT_CONTRACT,
+  MCP_TRANSPORT_EVENTS,
   MCP_TRANSPORT_PORT,
+  type McpSchemaDriftPayload,
   type McpTransportEngine,
 } from '@nsym/contract-mcp-transport';
 import {
@@ -205,6 +208,7 @@ export const mcpBridgeKit: KitDefinition = {
   manifest: MCP_BRIDGE_KIT,
   contracts: {
     ports: [TOOLS_CONTRACT, MCP_TRANSPORT_CONTRACT],
+    events: MCP_TRANSPORT_EVENTS,
   },
   create(handles, config) {
     const defaultTimeoutMs = (config.defaultTimeoutMs as number | undefined) ?? 30_000;
@@ -317,21 +321,50 @@ export const mcpBridgeKit: KitDefinition = {
           } catch (err) {
             throw notStarted(err);
           }
+          const emitDrift = async (
+            reason: McpSchemaDriftPayload['reason'],
+            actualSha256?: string
+          ): Promise<void> => {
+            const payload: McpSchemaDriftPayload = {
+              server,
+              remoteName,
+              expectedSha256,
+              ...(actualSha256 !== undefined ? { actualSha256 } : {}),
+              reason,
+            };
+            await handles
+              .storeFor(ctx)
+              .commit({
+                events: [
+                  {
+                    type: EVENT_MCP_SCHEMA_DRIFT,
+                    source: MCP_BRIDGE_KIT.id,
+                    traceId: ctx.traceId,
+                    payload,
+                  },
+                ],
+              })
+              .catch(() => undefined);
+          };
+
           const remote = listed.find((t) => t.name === remoteName);
           if (!remote) {
             verifiedPins.delete(pinKey);
+            await emitDrift('tool_missing');
             throw driftError(`MCP tool "${remoteName}" was not advertised by server "${server}".`);
           }
           // Recompute canonical SHA-256 directly from the remote schema; never trust a driver-claimed hash alone.
           const computedSha256 = computeMcpSchemaSha256(remote.inputSchema);
           if (computedSha256 !== expectedSha256) {
             verifiedPins.delete(pinKey);
+            await emitDrift('schema_changed', computedSha256);
             throw driftError(
               `MCP schema drift detected for "${server}/${remoteName}": expected ${expectedSha256}, computed ${computedSha256} from remote schema.`
             );
           }
           if (remote.schemaSha256.toLowerCase() !== computedSha256) {
             verifiedPins.delete(pinKey);
+            await emitDrift('driver_hash_mismatch', computedSha256);
             throw driftError(
               `MCP schema hash mismatch for "${server}/${remoteName}": driver reported ${remote.schemaSha256}, remote schema hashes to ${computedSha256}.`
             );

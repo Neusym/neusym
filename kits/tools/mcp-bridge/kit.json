@@ -15,7 +15,9 @@
   "runs": [],
   "contributes": [],
   "events": {
-    "publishes": [],
+    "publishes": [
+      "mcp.schema_drift"
+    ],
     "listens": []
   },
   "configSchema": {
