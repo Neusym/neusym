@@ -550,6 +550,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
     limits: () => ({ maxTimeoutMs }),
     openSession: (req) => getSessionManager().openSession(req),
     execInSession: (req) => getSessionManager().execInSession(req),
+    readSessionFiles: (req) => getSessionManager().readSessionFiles(req),
     exportSessionArchive: (req) => getSessionManager().exportSessionArchive(req),
     closeSession: (req) => getSessionManager().closeSession(req),
     reapExpiredSessions: () => getSessionManager().reapExpiredSessions(),
