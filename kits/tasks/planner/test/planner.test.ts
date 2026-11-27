@@ -1242,4 +1242,82 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       await h.stop();
     }
   });
+
+  it('resolves array $fromStep references inside procedureInput for parallel fan-in steps', async () => {
+    const eng = engines();
+    eng.set('blobs', memoryBlobsEngine);
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: eng,
+      kits: [tasksKit, goalsKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, plannerKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+      kitConfigs: {
+        planner: { maxParallelSteps: 4 },
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+
+      tasks.registerExecutor(async (execCtx, task) => {
+        if (task.prompt.startsWith('worker-')) {
+          await artifacts.saveArtifact(execCtx, {
+            key: `delta/${task.prompt}`,
+            kind: 'data',
+            content: JSON.stringify({ worker: task.prompt }),
+            contentType: 'application/vnd.nsym.tree-delta+json',
+            taskId: task.id,
+          });
+        }
+        const done = await tasks.completeTask(execCtx, task.id, { output: `done:${task.prompt}` });
+        return done.task;
+      });
+
+      const goal = await goals.createGoal(ctx, {
+        title: 'Parallel fan-in array refs',
+        kind: 'finite',
+        requireEvidence: false,
+      });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'worker-a', title: 'Worker A', prompt: 'worker-a' },
+          { id: 'worker-b', title: 'Worker B', prompt: 'worker-b' },
+          {
+            id: 'integrate',
+            title: 'Integrate fan-in',
+            prompt: 'integrate',
+            dependsOn: ['worker-a', 'worker-b'],
+            procedureInput: {
+              archiveArtifactIds: [
+                { $fromStep: 'worker-a', select: 'artifactId', contentType: 'application/vnd.nsym.tree-delta+json' },
+                { $fromStep: 'worker-b', select: 'artifactId', contentType: 'application/vnd.nsym.tree-delta+json' },
+              ],
+            },
+          },
+        ],
+      });
+
+      const stepA = plan.steps.find((s) => s.id === 'worker-a')!;
+      const stepB = plan.steps.find((s) => s.id === 'worker-b')!;
+      assert.ok(stepA.taskId && stepB.taskId);
+      await Promise.all([tasks.runTask(ctx, stepA.taskId), tasks.runTask(ctx, stepB.taskId)]);
+      await h.kernel.drainEvents('t1');
+
+      const updated = (await planner.getPlan(ctx, plan.id))!;
+      const integrateStep = updated.steps.find((s) => s.id === 'integrate')!;
+      assert.ok(integrateStep.taskId, 'integrate step should have started after both workers completed');
+      const integrateTask = (await tasks.getTask(ctx, integrateStep.taskId))!;
+      const resolvedIds = (integrateTask.procedureInput as { archiveArtifactIds: string[] }).archiveArtifactIds;
+      assert.equal(resolvedIds.length, 2);
+      assert.ok(resolvedIds.every((id) => typeof id === 'string' && id.length > 0));
+      assert.notEqual(resolvedIds[0], resolvedIds[1]);
+    } finally {
+      await h.stop();
+    }
+  });
 });
