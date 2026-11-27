@@ -1,0 +1,20 @@
+# @nsym/engine-a2a-transport-scripted
+
+Deterministic offline scripted A2A v1.0 transport engine driver (`a2a-transport@1`) for unit, contract, and acceptance testing.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Engine ID** | `a2a-transport-scripted` |
+| **Package** | `@nsym/engine-a2a-transport-scripted@0.1.0` |
+| **Port** | `a2a-transport@1` |
+| **Target Profile** | `test` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Network Access** | No (`network: false`) |
+| **Capabilities** | `test-only` |
+
+## Purpose
+
+Provides deterministic in-memory peer Agent Cards and scripted `sendTask` / `getTask` / `cancelTask` handlers injected via `runtimeOverrides['a2a-transport']` with zero network I/O.
