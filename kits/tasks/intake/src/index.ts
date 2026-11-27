@@ -1,4 +1,5 @@
 import {
+  EVENT_EXTERNAL_EVENT_RECEIVED,
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
   CODE_EVENT_TIMESTAMP_IN_FUTURE,
@@ -8,6 +9,9 @@ import {
   INTAKE_PORT,
   POINT_TRIGGER_ADMIT,
   TRIGGER_CONTEXT_SOURCE_PREFIX,
+  type ExternalEventDecision,
+  type ExternalEventInput,
+  type ExternalEventReceivedPayload,
   type IntakeAcceptedPayload,
   type IntakeDecision,
   type IntakePort,
@@ -30,31 +34,51 @@ import {
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
+  type StoredEvent,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import {
+  envelopeOnlyContextItem,
   eventContextItem,
   EVENT_TRIGGER_SOURCE_PREFIX,
+  extractTriggerEventTimestampMs,
+  extractTriggerGroupKey,
+  extractTriggerIntentKey,
   matchesTrigger,
   parseTriggerRules,
   renderTriggerPrompt,
+  type TriggerRule,
 } from './triggers.js';
 
-export { EVENT_TRIGGER_SOURCE_PREFIX, type TriggerRule } from './triggers.js';
+export { EVENT_TRIGGER_SOURCE_PREFIX, type TriggerRateLimit, type TriggerRule } from './triggers.js';
 
 export const INTAKE_KIT: KitManifest = kitJson as KitManifest;
 
 /** The span of one admission (accepted, deduplicated or refused). */
 const ADMIT_SPAN = 'intake.admit';
+const INGEST_SPAN = 'intake.ingest_event';
+const TRIGGER_STATE_COLLECTION = 'trigger_state' as const;
+const MAX_THROTTLE_CAS_RETRIES = 6;
 
 interface StoredIntakeRecord {
   id: string;
+  kind?: 'task' | 'external_event';
   source: string;
   eventId: string;
   intentKey: string;
   eventTimestampMs: number;
   acceptedAtMs: number;
-  taskId: string;
+  taskId?: string;
+  storedEventId?: string;
+}
+
+interface StoredTriggerState {
+  readonly id: string;
+  readonly ruleId: string;
+  readonly groupKey: string;
+  readonly lastFiredAtMs: number;
+  readonly windowStartMs: number;
+  readonly windowCount: number;
 }
 
 /**
@@ -64,6 +88,14 @@ interface StoredIntakeRecord {
  */
 function intakeRecordId(source: string, eventId: string): string {
   return JSON.stringify([source, eventId]);
+}
+
+function externalEventRecordId(source: string, eventId: string): string {
+  return JSON.stringify(['ext', source, eventId]);
+}
+
+function triggerStateId(ruleId: string, groupKey: string): string {
+  return JSON.stringify([ruleId, groupKey]);
 }
 
 /** Compares without stopping at the first difference, so timing does not reveal the token. */
@@ -82,6 +114,12 @@ function isCasConflict(err: unknown): boolean {
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
+}
+
+interface AdmitInternalOptions {
+  readonly verifyProducer: boolean;
+  /** True ONLY when an internal `envelope_only` trigger rule attaches strictly kernel-stamped scalar metadata. */
+  readonly allowCleanEnvelope?: boolean;
 }
 
 export const intakeKit: KitDefinition = {
@@ -115,9 +153,14 @@ export const intakeKit: KitDefinition = {
      * but only when they authenticated with their registered token: a name alone proves nothing
      * (with `requireTrustedProducer: false`, anyone can send under any unregistered name).
      */
-    const stampContextItems = (trigger: TriggerInput, authenticated: boolean): ContextItem[] =>
+    const stampContextItems = (
+      trigger: TriggerInput,
+      authenticated: boolean,
+      allowCleanEnvelope: boolean
+    ): ContextItem[] =>
       (trigger.contextItems ?? []).map((item) =>
-        authenticated && trustedContextProducers.has(trigger.source)
+        (authenticated && trustedContextProducers.has(trigger.source)) ||
+        (allowCleanEnvelope && item.kind === 'event_envelope' && item.tainted === false)
           ? item
           : {
               ...item,
@@ -127,9 +170,102 @@ export const intakeKit: KitDefinition = {
             }
       );
 
-    const intakePort: Omit<IntakePort, 'admit'> & {
-      /** `verifyProducer: false` only for this kit's own trigger rules (their source is the event log). */
-      admit(ctx: RuntimeContext, trigger: TriggerInput, verifyProducer: boolean): Promise<IntakeDecision>;
+    /**
+     * Checks and updates durable per-rule `cooldownMs` and `rateLimit` state. Returns `true` if
+     * the rule may fire for `(rule, ev)` at `ctx.nowMs()`, or `false` if throttled.
+     */
+    const claimTriggerThrottleSlot = async (
+      ctx: RuntimeContext,
+      rule: TriggerRule,
+      ev: StoredEvent
+    ): Promise<boolean> => {
+      if (rule.cooldownMs === undefined && rule.rateLimit === undefined) return true;
+      const store = handles.storeFor(ctx);
+      const groupKey = extractTriggerGroupKey(rule, ev);
+      const stateId = triggerStateId(rule.id, groupKey);
+      const nowMs = ctx.nowMs();
+
+      for (let attempt = 0; attempt < MAX_THROTTLE_CAS_RETRIES; attempt++) {
+        const existing = await store.get<StoredTriggerState>(TRIGGER_STATE_COLLECTION, stateId);
+        const prev = existing?.data;
+
+        if (prev && rule.cooldownMs !== undefined && rule.cooldownMs > 0) {
+          if (nowMs - prev.lastFiredAtMs < rule.cooldownMs) return false;
+        }
+
+        let nextWindowStart = nowMs;
+        let nextWindowCount = 1;
+        if (rule.rateLimit !== undefined) {
+          if (prev && nowMs - prev.windowStartMs < rule.rateLimit.windowMs) {
+            if (prev.windowCount >= rule.rateLimit.maxEvents) return false;
+            nextWindowStart = prev.windowStartMs;
+            nextWindowCount = prev.windowCount + 1;
+          }
+        }
+
+        const nextState: StoredTriggerState = {
+          id: stateId,
+          ruleId: rule.id,
+          groupKey,
+          lastFiredAtMs: nowMs,
+          windowStartMs: nextWindowStart,
+          windowCount: nextWindowCount,
+        };
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: TRIGGER_STATE_COLLECTION,
+                id: stateId,
+                data: nextState as unknown as Record<string, unknown>,
+                expectedVersion: existing?.version ?? 0,
+              },
+            ],
+          });
+          return true;
+        } catch (err) {
+          if (!isCasConflict(err) || attempt + 1 >= MAX_THROTTLE_CAS_RETRIES) throw err;
+        }
+      }
+      return false;
+    };
+
+    const verifyProducerAuth = (
+      source: string,
+      producerToken: unknown
+    ): { ok: true; authenticated: boolean } | { ok: false; code: string; reason: string } => {
+      if (source.startsWith(EVENT_TRIGGER_SOURCE_PREFIX)) {
+        return {
+          ok: false,
+          code: 'RESERVED_SOURCE',
+          reason: `Source "${source}" is reserved for intake's own event triggers.`,
+        };
+      }
+      const expectedToken = trustedProducers.get(source);
+      if (expectedToken === undefined) {
+        if (requireTrustedProducer) {
+          return {
+            ok: false,
+            code: 'UNKNOWN_PRODUCER',
+            reason: `Event producer "${source}" is not a registered producer.`,
+          };
+        }
+        return { ok: true, authenticated: false };
+      }
+      if (typeof producerToken !== 'string' || !constantTimeEqual(producerToken, expectedToken)) {
+        return {
+          ok: false,
+          code: 'SPOOFED_PRODUCER',
+          reason: `Event producer "${source}" failed authentication.`,
+        };
+      }
+      return { ok: true, authenticated: true };
+    };
+
+    const intakePort: Omit<IntakePort, 'admit' | 'ingestEvent'> & {
+      admit(ctx: RuntimeContext, trigger: TriggerInput, opts: AdmitInternalOptions): Promise<IntakeDecision>;
+      ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
     } = {
       registerTrustedProducer(producerId, token) {
         if (!isNonEmptyString(producerId) || !isNonEmptyString(token)) {
@@ -138,7 +274,11 @@ export const intakeKit: KitDefinition = {
         trustedProducers.set(producerId, token);
       },
 
-      async admit(ctx: RuntimeContext, trigger: TriggerInput, verifyProducer: boolean): Promise<IntakeDecision> {
+      async admit(
+        ctx: RuntimeContext,
+        trigger: TriggerInput,
+        opts: AdmitInternalOptions
+      ): Promise<IntakeDecision> {
         const store = handles.storeFor(ctx);
         const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
         /** Set once the producer presented its registered token (never for event triggers). */
@@ -172,11 +312,12 @@ export const intakeKit: KitDefinition = {
         const taskInput = (taskId?: string): CreateTaskInput => ({
           ...(taskId !== undefined ? { id: taskId } : {}),
           prompt: trigger.prompt,
-          contextItems: stampContextItems(trigger, authenticated),
+          contextItems: stampContextItems(trigger, authenticated, opts.allowCleanEnvelope === true),
           goalId: trigger.goalId,
           ...(trigger.workerRole !== undefined ? { workerRole: trigger.workerRole } : {}),
           ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
           ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
+          ...(trigger.outputSchema !== undefined ? { outputSchema: trigger.outputSchema } : {}),
         });
 
         const createTaskOnce = async (taskId: string): Promise<TaskRecord> => {
@@ -193,9 +334,10 @@ export const intakeKit: KitDefinition = {
 
         /** Answers a duplicate delivery, creating the task first if an earlier attempt stopped short of it. */
         const deduplicated = async (record: StoredIntakeRecord): Promise<IntakeDecision> => {
-          if (!(await tasks.getTask(ctx, record.taskId))) {
+          const recTaskId = record.taskId;
+          if (recTaskId !== undefined && !(await tasks.getTask(ctx, recTaskId))) {
             try {
-              await createTaskOnce(record.taskId);
+              await createTaskOnce(recTaskId);
             } catch (err) {
               // An event claimed before its input was checked: redelivering it fails the same way.
               if (isTaskCreateRefusal(err)) return reject(err.code, err.message);
@@ -204,9 +346,9 @@ export const intakeKit: KitDefinition = {
           }
           return {
             status: 'deduplicated',
-            taskId: record.taskId,
+            ...(recTaskId !== undefined ? { taskId: recTaskId } : {}),
             code: 'DUPLICATE_EVENT',
-            reason: `Duplicate event "${trigger.source}:${trigger.eventId}" already accepted as task "${record.taskId}".`,
+            reason: `Duplicate event "${trigger.source}:${trigger.eventId}" already accepted as task "${recTaskId ?? ''}".`,
           };
         };
 
@@ -235,26 +377,10 @@ export const intakeKit: KitDefinition = {
         // 1. Producer identity check (unknown or spoofed producer rejected; v5-13). Admissions by this
         //    kit's own trigger rules come from the event log, not a producer, and skip it; an outside
         //    producer can never use their reserved source.
-        if (verifyProducer) {
-          if (trigger.source.startsWith(EVENT_TRIGGER_SOURCE_PREFIX)) {
-            return reject(
-              'RESERVED_SOURCE',
-              `Source "${trigger.source}" is reserved for intake's own event triggers.`
-            );
-          }
-          const expectedToken = trustedProducers.get(trigger.source);
-          if (expectedToken === undefined) {
-            if (requireTrustedProducer) {
-              return reject('UNKNOWN_PRODUCER', `Event producer "${trigger.source}" is not a registered producer.`);
-            }
-          } else if (
-            typeof trigger.producerToken !== 'string' ||
-            !constantTimeEqual(trigger.producerToken, expectedToken)
-          ) {
-            return reject('SPOOFED_PRODUCER', `Event producer "${trigger.source}" failed authentication.`);
-          } else {
-            authenticated = true;
-          }
+        if (opts.verifyProducer) {
+          const auth = verifyProducerAuth(trigger.source, trigger.producerToken);
+          if (!auth.ok) return reject(auth.code, auth.reason);
+          authenticated = auth.authenticated;
         }
 
         // 2. Run `trigger.admit` guards (tenancy check, admission rules; v5-13). The producer's token
@@ -295,7 +421,7 @@ export const intakeKit: KitDefinition = {
             values: [trigger.intentKey],
           });
           const newest = intentDocs
-            .filter((d) => d.data.source === trigger.source)
+            .filter((d) => d.data.source === trigger.source && d.data.kind !== 'external_event')
             .reduce((max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max), -Infinity);
           if (eventTs < newest) {
             return reject(
@@ -320,6 +446,7 @@ export const intakeKit: KitDefinition = {
         const taskId = ctx.nextId('task');
         const record: StoredIntakeRecord = {
           id: recId,
+          kind: 'task',
           source: trigger.source,
           eventId: trigger.eventId,
           intentKey,
@@ -370,15 +497,192 @@ export const intakeKit: KitDefinition = {
           taskId,
         };
       },
+
+      async ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision> {
+        const store = handles.storeFor(ctx);
+
+        const reject = async (
+          code: string,
+          reason: string | undefined,
+          status: 'rejected_guard' | 'rejected_stale' = 'rejected_guard'
+        ): Promise<ExternalEventDecision> => {
+          const payload: IntakeRejectedPayload = {
+            source: event?.source,
+            eventId: event?.eventId,
+            intentKey: event?.intentKey,
+            code,
+            reason,
+          };
+          await store.commit({
+            events: [
+              {
+                type: EVENT_INTAKE_REJECTED,
+                source: INTAKE_KIT.id,
+                traceId: ctx.traceId,
+                payload,
+              },
+            ],
+          });
+          return { status, code, reason };
+        };
+
+        if (
+          event === null ||
+          typeof event !== 'object' ||
+          !isNonEmptyString(event.source) ||
+          !isNonEmptyString(event.eventId) ||
+          !isNonEmptyString(event.eventType) ||
+          !isNonEmptyString(event.declaredTenantId) ||
+          (event.eventTimestampMs !== undefined && !Number.isFinite(event.eventTimestampMs))
+        ) {
+          return reject(
+            'MALFORMED_EXTERNAL_EVENT',
+            'External event must carry non-empty source, eventId, eventType, declaredTenantId, and a finite eventTimestampMs if any.'
+          );
+        }
+
+        const auth = verifyProducerAuth(event.source, event.producerToken);
+        if (!auth.ok) return reject(auth.code, auth.reason);
+
+        const admitInput: TriggerAdmitInput = {
+          source: event.source,
+          eventId: event.eventId,
+          declaredTenantId: event.declaredTenantId,
+          ...(event.intentKey !== undefined ? { intentKey: event.intentKey } : {}),
+          ...(event.eventTimestampMs !== undefined ? { eventTimestampMs: event.eventTimestampMs } : {}),
+          prompt: `external:${event.eventType}`,
+          ...(event.meta !== undefined ? { meta: event.meta } : {}),
+        };
+        const guardRes = await handles.runGuards<TriggerAdmitInput>(POINT_TRIGGER_ADMIT, ctx, admitInput);
+        if (guardRes.decision !== 'allow') {
+          return reject(guardRes.code ?? 'TRIGGER_REJECTED', guardRes.reason);
+        }
+
+        const nowMs = ctx.nowMs();
+        const eventTs = event.eventTimestampMs ?? nowMs;
+        const recId = externalEventRecordId(event.source, event.eventId);
+
+        const existing = await store.get<StoredIntakeRecord>('intake_records', recId);
+        if (existing) {
+          return {
+            status: 'deduplicated',
+            ...(existing.data.storedEventId !== undefined ? { storedEventId: existing.data.storedEventId } : {}),
+            code: 'DUPLICATE_EVENT',
+            reason: `Duplicate external event "${event.source}:${event.eventId}" was already ingested.`,
+          };
+        }
+
+        if (event.eventTimestampMs !== undefined && event.eventTimestampMs > nowMs + maxEventClockSkewMs) {
+          return reject(
+            CODE_EVENT_TIMESTAMP_IN_FUTURE,
+            `Event timestamp ${event.eventTimestampMs} is more than ${maxEventClockSkewMs} ms ahead of the receiver.`
+          );
+        }
+
+        const intentKey = event.intentKey ?? `${event.source}:${event.eventId}`;
+        if (event.intentKey) {
+          const intentDocs = await store.query<StoredIntakeRecord>('intake_records', {
+            index: 'by_intent',
+            values: [event.intentKey],
+          });
+          const newest = intentDocs
+            .filter((d) => d.data.source === event.source && d.data.kind === 'external_event')
+            .reduce((max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max), -Infinity);
+          if (eventTs < newest) {
+            return reject(
+              'STALE_EVENT',
+              `Stale external event timestamp ${eventTs} < latest accepted ${newest} for intent "${event.intentKey}".`,
+              'rejected_stale'
+            );
+          }
+        }
+
+        const trustedContext = auth.authenticated && trustedContextProducers.has(event.source);
+        const receivedPayload: ExternalEventReceivedPayload = {
+          intakeId: recId,
+          source: event.source,
+          eventId: event.eventId,
+          eventType: event.eventType,
+          ...(event.intentKey !== undefined ? { intentKey: event.intentKey } : {}),
+          ...(event.eventTimestampMs !== undefined ? { eventTimestampMs: event.eventTimestampMs } : {}),
+          ...(event.subjectId !== undefined ? { subjectId: event.subjectId } : {}),
+          trustedContext,
+          ...(event.payload !== undefined ? { payload: event.payload } : {}),
+          ...(event.meta !== undefined ? { meta: event.meta } : {}),
+        };
+        const record: StoredIntakeRecord = {
+          id: recId,
+          kind: 'external_event',
+          source: event.source,
+          eventId: event.eventId,
+          intentKey,
+          eventTimestampMs: eventTs,
+          acceptedAtMs: nowMs,
+        };
+
+        try {
+          const committed = await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: 'intake_records',
+                id: recId,
+                data: record as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_EXTERNAL_EVENT_RECEIVED,
+                source: INTAKE_KIT.id,
+                traceId: ctx.traceId,
+                payload: receivedPayload,
+              },
+            ],
+          });
+          const storedEventId = committed.events[0]?.id;
+          return {
+            status: 'accepted',
+            ...(storedEventId !== undefined ? { storedEventId } : {}),
+          };
+        } catch (err) {
+          if (!isCasConflict(err)) throw err;
+          return {
+            status: 'deduplicated',
+            code: 'DUPLICATE_EVENT',
+            reason: `Duplicate external event "${event.source}:${event.eventId}" was already ingested.`,
+          };
+        }
+      },
     };
 
     /**
      * Every admission runs in its own span, so a refused, stale or duplicate trigger shows in its
      * trace (and its session) like an admitted one, and the task it creates nests under it.
      */
-    const spannedAdmit = (ctx: RuntimeContext, trigger: TriggerInput, verifyProducer: boolean): Promise<IntakeDecision> =>
+    const spannedAdmit = (
+      ctx: RuntimeContext,
+      trigger: TriggerInput,
+      opts: AdmitInternalOptions
+    ): Promise<IntakeDecision> =>
       handles.withSpan(ctx, ADMIT_SPAN, async (span) => {
-        const decision = await intakePort.admit(span.ctx, trigger, verifyProducer);
+        const decision = await intakePort.admit(span.ctx, trigger, opts);
+        span.setAttributes({
+          status: decision.status,
+          ...(decision.code !== undefined ? { code: decision.code } : {}),
+        });
+        if (decision.status === 'rejected_guard' || decision.status === 'rejected_stale') {
+          span.setError(decision.code ?? decision.status);
+        }
+        return decision;
+      });
+
+    const spannedIngest = (
+      ctx: RuntimeContext,
+      event: ExternalEventInput
+    ): Promise<ExternalEventDecision> =>
+      handles.withSpan(ctx, INGEST_SPAN, async (span) => {
+        const decision = await intakePort.ingestEvent(span.ctx, event);
         span.setAttributes({
           status: decision.status,
           ...(decision.code !== undefined ? { code: decision.code } : {}),
@@ -391,7 +695,8 @@ export const intakeKit: KitDefinition = {
 
     const spannedPort: IntakePort = {
       ...intakePort,
-      admit: (ctx, trigger) => spannedAdmit(ctx, trigger, true),
+      admit: (ctx, trigger) => spannedAdmit(ctx, trigger, { verifyProducer: true }),
+      ingestEvent: (ctx, event) => spannedIngest(ctx, event),
     };
 
     return {
@@ -406,20 +711,28 @@ export const intakeKit: KitDefinition = {
         [EVENT_WILDCARD]: async (ev, ctx) => {
           for (const rule of triggerRules) {
             if (!matchesTrigger(rule, ev)) continue;
+            const allowedByThrottle = await claimTriggerThrottleSlot(ctx, rule, ev);
+            if (!allowedByThrottle) continue;
+            const intentKey = extractTriggerIntentKey(rule, ev);
+            const eventTimestampMs = extractTriggerEventTimestampMs(rule, ev);
+            const envelopeOnly = rule.contextMode === 'envelope_only';
             await spannedAdmit(
               ctx,
               {
                 source: `${EVENT_TRIGGER_SOURCE_PREFIX}${rule.id}`,
                 eventId: ev.id,
                 declaredTenantId: ev.tenantId,
+                ...(intentKey !== undefined ? { intentKey } : {}),
+                ...(eventTimestampMs !== undefined ? { eventTimestampMs } : {}),
                 prompt: renderTriggerPrompt(rule, ev),
-                contextItems: [eventContextItem(rule, ev)],
+                contextItems: [envelopeOnly ? envelopeOnlyContextItem(rule, ev) : eventContextItem(rule, ev)],
                 ...(rule.goalId !== undefined ? { goalId: rule.goalId } : {}),
                 ...(rule.workerRole !== undefined ? { workerRole: rule.workerRole } : {}),
                 ...(rule.agentDefId !== undefined ? { agentDefId: rule.agentDefId } : {}),
                 ...(rule.procedureInput !== undefined ? { procedureInput: rule.procedureInput } : {}),
+                ...(rule.outputSchema !== undefined ? { outputSchema: rule.outputSchema } : {}),
               },
-              false
+              { verifyProducer: false, allowCleanEnvelope: envelopeOnly }
             );
           }
         },

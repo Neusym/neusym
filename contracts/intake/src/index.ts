@@ -1,5 +1,12 @@
 import assert from 'node:assert/strict';
-import type { ContextItem, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type {
+  ContextItem,
+  EventContract,
+  ExtensionPointContract,
+  JsonSchema,
+  PortContract,
+  RuntimeContext,
+} from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INTAKE_PORT = 'intake@1' as const;
@@ -15,6 +22,7 @@ export const INTAKE_CONTRACT: PortContract = {
 export const POINT_TRIGGER_ADMIT = 'trigger.admit' as const;
 export const EVENT_INTAKE_ACCEPTED = 'intake.accepted' as const;
 export const EVENT_INTAKE_REJECTED = 'intake.rejected' as const;
+export const EVENT_EXTERNAL_EVENT_RECEIVED = 'external.event.received' as const;
 
 /** The extension points this contract owns. */
 export const INTAKE_POINTS: readonly ExtensionPointContract[] =
@@ -62,8 +70,13 @@ export interface TriggerInput {
   agentDefId?: string;
   /** Optional structured executor input forwarded to `tasks@1.createTask`. */
   procedureInput?: Readonly<Record<string, unknown>>;
+  /** Optional JSON Schema enforced by `tasks@1.completeTask` on the created task's structured output. */
+  outputSchema?: JsonSchema;
   meta?: Record<string, unknown>;
 }
+
+/** How an internal `intake` event trigger rule attaches the triggering event to the admitted task. */
+export type TriggerContextMode = 'tainted_payload' | 'envelope_only';
 
 export type IntakeStatus = 'accepted' | 'deduplicated' | 'rejected_stale' | 'rejected_guard';
 
@@ -75,6 +88,54 @@ export interface IntakeDecision {
   taskId?: string;
   reason?: string;
   code?: string;
+}
+
+/**
+ * An authenticated external domain event ingested directly onto the event bus (`external.event.received`)
+ * so multiple trigger rules, projections, or semantic routers can evaluate it independently.
+ */
+export interface ExternalEventInput {
+  /** Event producer identifier (verified against registered producer tokens). */
+  source: string;
+  /** Producer-unique event identifier used for permanent `(source, eventId)` deduplication. */
+  eventId: string;
+  /** External domain event type (for example `invoice.updated`, `alert.fired`, `order.settled`). */
+  eventType: string;
+  /** Declared tenant on the incoming envelope (must match `ctx.tenantId`). */
+  declaredTenantId: string;
+  /** Optional business-intent key for per-producer stale out-of-order rejection. */
+  intentKey?: string;
+  /** Optional producer-side event timestamp (ms) checked against clock skew and `intentKey` order. */
+  eventTimestampMs?: number;
+  /** Optional cryptographic or shared-secret signature token from producer. */
+  producerToken?: string;
+  /** Optional scalar business entity/subject identifier. */
+  subjectId?: string;
+  /** Untrusted external event payload carried on the emitted `external.event.received` event. */
+  payload?: unknown;
+  meta?: Record<string, unknown>;
+}
+
+export interface ExternalEventDecision {
+  status: IntakeStatus;
+  /** Committed `external.event.received` event id when accepted. */
+  storedEventId?: string;
+  reason?: string;
+  code?: string;
+}
+
+export interface ExternalEventReceivedPayload {
+  readonly intakeId: string;
+  readonly source: string;
+  readonly eventId: string;
+  readonly eventType: string;
+  readonly intentKey?: string;
+  readonly eventTimestampMs?: number;
+  readonly subjectId?: string;
+  /** True only when the producer authenticated with its registered token AND is listed in `trustedContextProducers`. */
+  readonly trustedContext: boolean;
+  readonly payload?: unknown;
+  readonly meta?: Record<string, unknown>;
 }
 
 /**
@@ -107,6 +168,11 @@ export interface IntakePort {
    * trusted nor pass it off as an untainted tool result.
    */
   admit(ctx: RuntimeContext, trigger: TriggerInput): Promise<IntakeDecision>;
+  /**
+   * Authenticates, deduplicates, checks ordering/guards, and publishes an external domain event
+   * onto the event bus as `external.event.received` without forcing a 1:1 hardcoded task.
+   */
+  ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
   /**
    * Registers the expected token of a trusted event producer. Held in memory only: the host
    * registers its producers at every boot.
@@ -355,6 +421,62 @@ export function buildIntakeContractCases(
           { requireTrustedProducer: false }
         );
       },
+    },
+    {
+      name: 'ingestEvent authenticates, deduplicates, checks stale intent order, and emits external.event.received',
+      run: () =>
+        withFixture(async ({ intake, ctx }) => {
+          const unknown = await intake.ingestEvent(ctx, {
+            source: 'unregistered-feed',
+            eventId: 'ext-1',
+            eventType: 'invoice.updated',
+            declaredTenantId: ctx.tenantId,
+            payload: { amount: 1200 },
+          });
+          assert.equal(unknown.status, 'rejected_guard');
+          assert.equal(unknown.code, 'UNKNOWN_PRODUCER');
+
+          intake.registerTrustedProducer('erp', 'tok-erp');
+          const now = ctx.nowMs();
+          const ok = await intake.ingestEvent(ctx, {
+            source: 'erp',
+            eventId: 'ext-2',
+            eventType: 'invoice.updated',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-erp',
+            intentKey: 'invoice:42',
+            eventTimestampMs: now,
+            subjectId: 'invoice:42',
+            payload: { amount: 1200 },
+          });
+          assert.equal(ok.status, 'accepted');
+          assert.ok(ok.storedEventId);
+
+          const dup = await intake.ingestEvent(ctx, {
+            source: 'erp',
+            eventId: 'ext-2',
+            eventType: 'invoice.updated',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-erp',
+            intentKey: 'invoice:42',
+            eventTimestampMs: now,
+            payload: { amount: 1200 },
+          });
+          assert.equal(dup.status, 'deduplicated');
+
+          const stale = await intake.ingestEvent(ctx, {
+            source: 'erp',
+            eventId: 'ext-1-old',
+            eventType: 'invoice.updated',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-erp',
+            intentKey: 'invoice:42',
+            eventTimestampMs: now - 10,
+            payload: { amount: 900 },
+          });
+          assert.equal(stale.status, 'rejected_stale');
+          assert.equal(stale.code, 'STALE_EVENT');
+        }),
     },
   ];
 }

@@ -12,7 +12,8 @@
   ],
   "optional": [],
   "owns": [
-    "intake_record"
+    "intake_record",
+    "trigger_state"
   ],
   "collections": [
     {
@@ -32,6 +33,17 @@
           ]
         }
       ]
+    },
+    {
+      "name": "trigger_state",
+      "indexes": [
+        {
+          "name": "by_rule",
+          "fields": [
+            "ruleId"
+          ]
+        }
+      ]
     }
   ],
   "runs": [
@@ -41,7 +53,8 @@
   "events": {
     "publishes": [
       "intake.accepted",
-      "intake.rejected"
+      "intake.rejected",
+      "external.event.received"
     ],
     "listens": [
       "*"
@@ -73,7 +86,7 @@
         "default": 300
       },
       "triggers": {
-        "description": "Event triggers: each rule admits a task when a live event of type `on` matching every `where` path is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}); the payload reaches the task as a tainted context item.",
+        "description": "Event triggers: each rule admits a task when a live event matching `on` / `onAny` (exact, `<prefix>.*`, or `*`) and symbolic `where` predicates is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}).",
         "type": "array",
         "default": [],
         "items": {
@@ -81,7 +94,6 @@
           "additionalProperties": false,
           "required": [
             "id",
-            "on",
             "prompt"
           ],
           "properties": {
@@ -92,6 +104,13 @@
             "on": {
               "type": "string",
               "minLength": 1
+            },
+            "onAny": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
             },
             "prompt": {
               "type": "string",
@@ -116,6 +135,51 @@
             "procedureInput": {
               "type": "object",
               "additionalProperties": true
+            },
+            "outputSchema": {
+              "type": "object",
+              "additionalProperties": true
+            },
+            "intentKeyPath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "eventTimestampPath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "contextMode": {
+              "type": "string",
+              "enum": [
+                "tainted_payload",
+                "envelope_only"
+              ]
+            },
+            "cooldownMs": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "rateLimit": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "maxEvents",
+                "windowMs"
+              ],
+              "properties": {
+                "maxEvents": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "windowMs": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            },
+            "groupByPath": {
+              "type": "string",
+              "minLength": 1
             }
           }
         }

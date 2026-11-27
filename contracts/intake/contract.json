@@ -26,6 +26,10 @@
     {
       "type": "intake.rejected",
       "description": "Emitted when an incoming trigger is rejected."
+    },
+    {
+      "type": "external.event.received",
+      "description": "Emitted when an authenticated external domain event is ingested onto the event bus for rule or semantic routing."
     }
   ]
 }
