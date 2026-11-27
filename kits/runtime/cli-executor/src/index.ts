@@ -69,7 +69,7 @@ import {
   CODE_UNKNOWN_RUNNER_WORKSPACE,
   RUNNER_CONTRACT,
   RUNNER_PORT,
-  diffExportedSymbols,
+  checkSymbolWriteScope,
   validateSessionArchive,
   type ArchiveConflictStrategy,
   type RunnerArchiveEntry,
@@ -1533,17 +1533,16 @@ export const cliExecutorKit: KitDefinition = {
                   continue;
                 }
                 const afterEntry = exportedByPath.get(entryPath);
+                const deleted = !afterEntry || afterEntry.kind === 'deleted';
                 const beforeText = preRunSymbolLeaseFiles[entryPath] ?? '';
                 const afterText =
                   afterEntry && afterEntry.kind === 'file' && afterEntry.contentBase64 !== undefined
                     ? (decodeBase64Utf8(afterEntry.contentBase64) ?? '')
                     : '';
-                const diffs = diffExportedSymbols(entryPath, beforeText, afterText);
-                for (const diff of diffs) {
-                  if (!allowedSymbols.has(diff.name)) {
-                    violations.push(`${entryPath}#${diff.name}`);
-                  }
-                }
+                const scopeViolations = checkSymbolWriteScope(entryPath, beforeText, afterText, allowedSymbols, {
+                  deleted,
+                });
+                violations.push(...scopeViolations);
               }
               leaseViolations = violations;
             } else {
