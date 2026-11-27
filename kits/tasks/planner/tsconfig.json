@@ -8,6 +8,7 @@
     { "path": "../../../core/sdk" },
     { "path": "../../../core/testkit" },
     { "path": "../../../contracts/artifacts" },
+    { "path": "../../../contracts/blackboard" },
     { "path": "../../../contracts/budget" },
     { "path": "../../../contracts/constraints" },
     { "path": "../../../contracts/convergence" },

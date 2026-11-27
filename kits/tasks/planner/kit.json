@@ -18,7 +18,8 @@
     "artifacts@1",
     "secrets@1",
     "convergence@1",
-    "constraints@1"
+    "constraints@1",
+    "blackboard@1"
   ],
   "owns": [
     "plan"

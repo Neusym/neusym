@@ -14,6 +14,7 @@ import {
   type GoalsPort,
 } from '@nsym/contract-goals';
 import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { BLACKBOARD_CONTRACT, BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
 import { CONSTRAINTS_CONTRACT, CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
 import { CONVERGENCE_CONTRACT, CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
 import {
@@ -29,6 +30,7 @@ import {
   CODE_STEP_REFERENCE_UNRESOLVED,
   HALT_PLAN_CANCELLED,
   HALT_PLAN_REVISED,
+  PLAN_CONTRACT_CONTEXT_KIND,
   PLAN_RETRY_CONTEXT_KIND,
   PLAN_STEP_CONTEXT_KIND,
   PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -432,6 +434,14 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       });
     }
 
+    let blackboardContractsScope: string | undefined;
+    if (s.blackboardContractsScope !== undefined) {
+      if (typeof s.blackboardContractsScope !== 'string' || s.blackboardContractsScope.trim().length === 0) {
+        throw codedError('INVALID_PLAN', `Plan step "${id}" blackboardContractsScope must be a non-empty string.`);
+      }
+      blackboardContractsScope = s.blackboardContractsScope.trim();
+    }
+
     return {
       id,
       title,
@@ -444,6 +454,7 @@ function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): PlanSte
       ...(s.mandatory === true ? { mandatory: true } : {}),
       ...(when !== undefined ? { when } : {}),
       ...(contextFromSteps !== undefined ? { contextFromSteps } : {}),
+      ...(blackboardContractsScope !== undefined ? { blackboardContractsScope } : {}),
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
       ...(retry !== undefined ? { retry } : {}),
     };
@@ -656,6 +667,7 @@ export const plannerKit: KitDefinition = {
       SECRETS_CONTRACT,
       TOOLS_CONTRACT,
       ARTIFACTS_CONTRACT,
+      BLACKBOARD_CONTRACT,
       CONVERGENCE_CONTRACT,
       CONSTRAINTS_CONTRACT,
     ],
@@ -844,6 +856,7 @@ export const plannerKit: KitDefinition = {
       readonly agentDefId?: string;
       readonly procedureInput?: Readonly<Record<string, unknown>>;
       readonly contextFromSteps?: readonly StepContextRef[];
+      readonly blackboardContractsScope?: string;
       readonly acceptanceCriteria?: PlanStep['acceptanceCriteria'];
       readonly lastFailure?: PlanStepFailure;
     }
@@ -1116,6 +1129,9 @@ export const plannerKit: KitDefinition = {
               ...(s.agentDefId !== undefined ? { agentDefId: s.agentDefId } : {}),
               ...(s.procedureInput !== undefined ? { procedureInput: s.procedureInput } : {}),
               ...(s.contextFromSteps !== undefined ? { contextFromSteps: s.contextFromSteps } : {}),
+              ...(s.blackboardContractsScope !== undefined
+                ? { blackboardContractsScope: s.blackboardContractsScope }
+                : {}),
               ...(s.acceptanceCriteria !== undefined ? { acceptanceCriteria: s.acceptanceCriteria } : {}),
               ...(s.lastFailure !== undefined ? { lastFailure: s.lastFailure } : {}),
             });
@@ -1152,6 +1168,33 @@ export const plannerKit: KitDefinition = {
             const stepContextItems: ContextItem[] = [];
             if (spec.contextFromSteps !== undefined && spec.contextFromSteps.length > 0) {
               stepContextItems.push(...(await resolveStepContextItems(ctx, claimed, spec.stepId, spec.contextFromSteps)));
+            }
+            if (spec.blackboardContractsScope !== undefined) {
+              const bb = handles.getPort<BlackboardPort>(BLACKBOARD_PORT);
+              if (bb) {
+                const frozenContracts = await bb.listContracts(ctx, {
+                  resourceScope: spec.blackboardContractsScope,
+                  frozenOnly: true,
+                });
+                for (const ctr of frozenContracts) {
+                  stepContextItems.push({
+                    id: ctx.nextId('ctx'),
+                    tenantId: ctx.tenantId,
+                    kind: PLAN_CONTRACT_CONTEXT_KIND,
+                    content: JSON.stringify({
+                      resourceScope: ctr.resourceScope,
+                      contractKey: ctr.contractKey,
+                      boundPaths: ctr.boundPaths,
+                      summary: ctr.summary,
+                      schemaOrSignature: ctr.schemaOrSignature,
+                      version: ctr.version,
+                      sha256: ctr.sha256,
+                    }),
+                    source: `blackboard:contract:${ctr.contractKey}`,
+                    tainted: ctr.authorKind !== 'system',
+                  });
+                }
+              }
             }
             if (spec.lastFailure !== undefined) {
               stepContextItems.push(retryContextItem(ctx, spec.stepId, spec.lastFailure));
