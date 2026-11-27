@@ -471,6 +471,9 @@
     },
     {
       "path": "./contracts/a2a-transport"
+    },
+    {
+      "path": "./contracts/a2a"
     }
   ]
 }

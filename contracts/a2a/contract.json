@@ -1,0 +1,18 @@
+{
+  "port": "a2a@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "A2A v1.0 protocol bridge governing inbound Agent Card/task admission and outbound pinned peer delegation.",
+  "capabilities": [],
+  "events": [
+    {
+      "type": "a2a.task_dispatched",
+      "description": "Emitted when an inbound or outbound A2A task exchange is admitted or dispatched. Payload: { exchangeId, direction, peerId, externalTaskId, localTaskId?, state }."
+    },
+    {
+      "type": "a2a.task_settled",
+      "description": "Emitted when an A2A task exchange reaches a terminal state. Payload: { exchangeId, direction, peerId, externalTaskId, localTaskId?, state }."
+    }
+  ]
+}
