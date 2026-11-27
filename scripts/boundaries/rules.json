@@ -133,5 +133,18 @@
     "crypto.getRandomValues",
     "performance.now",
     "process.hrtime"
-  ]
+  ],
+  "kitLayout": {
+    "description": "Kit source layout guard (scripts/ci/kit-layout.mjs, kits/README.md \"Source Layout Inside a Kit\"). allowFileLines caps the few files that are still long by design: the two executors' executeTask (moved whole; splitting it is a separate, reviewed change) and evals' port object.",
+    "maxIndexLines": 500,
+    "maxFileLines": 1000,
+    "allowFileLines": {
+      "kits/assurance/evals/src/port.ts": 1050,
+      "kits/runtime/cli-executor/src/execute-task.ts": 1150,
+      "kits/runtime/harness/src/execute-task.ts": 1700
+    },
+    "allowIndexImports": [
+      "kits/model/skills/src/skill-md.ts"
+    ]
+  }
 }
