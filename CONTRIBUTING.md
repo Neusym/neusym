@@ -1,20 +1,20 @@
 # Contributing to Neusym
 
-Thank you for your interest in contributing to **Neusym**, the modular neuro-symbolic agent runtime.
+Thank you for your interest in contributing to **Neusym**, the governed autonomous agent runtime (modular neuro-symbolic architecture).
 
 ## Open Source & Licensing Model
 
-Neusym uses an **Open-Core** model with strict architectural separation:
+Neusym uses an **Open-Core** model with strict architectural separation (see [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md)):
 
-- **Open Source Core (`Apache-2.0`, see [LICENSE](./LICENSE)):**
-  - `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/testkit`)
-  - All `contracts/*` and `schemas/*`
-  - `apps/cli` (`@nsym/cli`) and headless `apps/server` (`@nsym/server`)
-  - Local/dev profiles (`test`, `local`) and single-node/connectivity engines (`sqlite`, `memory`, `fs`, `docker`, `openai-compat`, `ai-sdk`, `mcp-transport-stdio/http`)
-  - Core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, and all 5 authority-level safety kits (`empty` → `commit`)
-- **Neusym Enterprise Edition (Commercial, separate distribution):**
-  - Multi-process HA & enterprise self-host infrastructure drivers (`postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`)
-  - Automated self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance (`policy-engine`, `supply-chain`), graph/simulation/routing kits, the Operator & Learning Web Cockpit, and vertical domain environments
+- **Open Source Core (`Apache-2.0`, `139` packages, see [LICENSE](./LICENSE)):**
+  - `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`, `@nsym/testkit`)
+  - All `60` `contracts/*` packages and `schemas/*`
+  - `apps/cli` (`@nsym/cli`) and headless `apps/server` (`@nsym/server`, `125` closed-policy routes)
+  - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol engines (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
+  - `44` core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, reliability (`working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`), and all 5 authority-level safety kits (`empty` → `commit`)
+- **Neusym Enterprise Edition (Commercial, `30` packages, separate distribution):**
+  - Multi-process HA & enterprise self-host infrastructure drivers (`@nsym-ee/profiles`, `postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`, `a2a-transport-http`)
+  - Automated self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`, plus frozen optional scaffolds)
 
 All external packs, connectors, and Enterprise packages interoperate strictly through the open Apache-2.0 `contracts/*` interfaces.
 
