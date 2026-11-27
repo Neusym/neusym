@@ -1,0 +1,109 @@
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import {
+  EVENT_ACTION_COMPLETED,
+  type ActionCompletedPayload,
+  type ToolInvocationRequest,
+  type ToolInvocationResult,
+  type ToolsPort,
+} from '@nsym/contract-tools';
+import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@nsym/sdk';
+import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
+import { describeTool } from './helpers.js';
+import { invokeTool, readTarget } from './invoke.js';
+import type { ToolGatewayRuntime } from './types.js';
+import { assertValidToolDefinition } from './validation.js';
+
+export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
+  const { handles, registry } = rt;
+  const toolsPort: ToolsPort = {
+    registerTool(tool) {
+      assertValidToolDefinition(tool);
+      if (registry.has(tool.name)) {
+        // A second registration could silently swap a tool's effect or implementation.
+        throw new Error(`Tool "${tool.name}" is already registered.`);
+      }
+      registry.set(tool.name, {
+        descriptor: describeTool(tool),
+        execute: tool.execute.bind(tool),
+        ...(typeof tool.readTargetState === 'function' ? { readTargetState: tool.readTargetState.bind(tool) } : {}),
+      });
+    },
+    listTools() {
+      return [...registry.values()].map((r) => r.descriptor);
+    },
+    getTool(name) {
+      return registry.get(name)?.descriptor;
+    },
+    async readTargetState(ctx, toolName, args) {
+      const registered = registry.get(toolName);
+      if (!registered || validateJsonValue(registered.descriptor.inputSchema as unknown as JsonSchema, args).length > 0) {
+        return undefined;
+      }
+      const reading = await readTarget(rt, ctx, registered, args);
+      if (!reading) return undefined;
+      // The person deciding sees the state; leased secret values in it are redacted, the hash is not.
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      return { state: secrets ? secrets.redactValue(ctx, reading.state) : reading.state, hash: reading.hash };
+    },
+    invoke(ctx: RuntimeContext, request: ToolInvocationRequest): Promise<ToolInvocationResult> {
+      return handles.withSpan(
+        ctx,
+        TOOL_CALL_SPAN,
+        async (span) => {
+          const startedMs = span.ctx.nowMs();
+          const registered = registry.get(request.toolName);
+          const result = await invokeTool(rt, span.ctx, registered, request);
+          const effect = registered?.descriptor.effect;
+          span.setAttributes({
+            status: result.status,
+            ...(effect !== undefined ? { effect } : {}),
+            ...(result.code !== undefined ? { code: result.code } : {}),
+            ...(result.decidedBy !== undefined ? { decidedBy: result.decidedBy } : {}),
+            ...(result.declassified === true ? { declassified: true } : {}),
+          });
+          // A pending approval is a pause, not a failure; every other refusal marks the span failed.
+          if (result.status !== 'ok' && result.status !== 'require_approval') {
+            span.setError(result.code ?? result.status);
+          }
+
+          // Every exit is recorded, so refused and failed calls are as visible as successful ones.
+          const outcome: ActionCompletedPayload = {
+            toolName: request.toolName,
+            ...(effect !== undefined ? { effect } : {}),
+            status: result.status,
+            ...(result.code !== undefined ? { code: result.code } : {}),
+            ...(result.decidedBy !== undefined ? { decidedBy: result.decidedBy } : {}),
+            ...(request.callId !== undefined ? { callId: request.callId } : {}),
+            ...(span.ctx.taskId !== undefined ? { taskId: span.ctx.taskId } : {}),
+            ...(span.ctx.runId !== undefined ? { runId: span.ctx.runId } : {}),
+            durationMs: Math.max(0, span.ctx.nowMs() - startedMs),
+            ...(result.declassified === true ? { declassified: true } : {}),
+          };
+          try {
+            await handles.storeFor(span.ctx).commit({
+              events: [
+                {
+                  type: EVENT_ACTION_COMPLETED,
+                  source: TOOL_GATEWAY_KIT.id,
+                  traceId: span.ctx.traceId,
+                  payload: outcome,
+                },
+              ],
+            });
+          } catch (err) {
+            // During store restore recovery mode normal event writes are blocked; return the
+            // tool outcome (denied write or inspection read) without masking it.
+            if (err instanceof StoreError && err.code === 'RESTORE_MODE_BLOCKED') {
+              span.setAttributes({ outcomeRecorded: false });
+            } else {
+              throw err;
+            }
+          }
+          return result;
+        },
+        { tool: request.toolName }
+      );
+    },
+  };
+  return toolsPort;
+}

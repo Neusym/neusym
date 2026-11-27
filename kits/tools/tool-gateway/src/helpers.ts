@@ -1,0 +1,50 @@
+import { ACTION_OUTCOME_NOT_STARTED, type ToolDefinition, type ToolDescriptor } from '@nsym/contract-tools';
+
+/**
+ * A refusal raised before the tool was called: nothing happened, so a stage before this one (a
+ * write-ahead operation journal) forgets the attempt instead of recording an unknown outcome that
+ * would lock its operation key. The message and code are kept.
+ */
+export function notStarted(err: unknown): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  return Object.assign(new Error(message, { cause: err }), {
+    ...(code !== undefined ? { code } : {}),
+    outcome: ACTION_OUTCOME_NOT_STARTED,
+  });
+}
+
+export function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+export function deepFreeze<T>(value: T): T {
+  if (value !== null && typeof value === 'object' && !Object.isFrozen(value)) {
+    for (const nested of Object.values(value)) deepFreeze(nested);
+    Object.freeze(value);
+  }
+  return value;
+}
+
+/**
+ * Copies everything but `execute` into a frozen descriptor. Validation reads this copy, so neither
+ * a caller holding a descriptor nor the registrant mutating its original object can change it.
+ */
+export function describeTool(tool: ToolDefinition): ToolDescriptor {
+  const descriptor: ToolDescriptor = {
+    name: tool.name,
+    description: tool.description,
+    effect: tool.effect,
+    inputSchema: structuredClone(tool.inputSchema),
+    ...(tool.dataContract ? { dataContract: structuredClone(tool.dataContract) } : {}),
+    ...(tool.credentialTarget ? { credentialTarget: tool.credentialTarget } : {}),
+    ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
+    ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
+    ...(tool.declassifies ? { declassifies: structuredClone(tool.declassifies) } : {}),
+    ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
+  };
+  return deepFreeze(descriptor);
+}

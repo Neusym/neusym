@@ -1,0 +1,423 @@
+import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import {
+  CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  findDisallowedDeclassifiedContent,
+  findUnsafeDeclassificationSchema,
+  POINT_ACTION_AUTHORIZE,
+  POINT_ACTION_EXECUTE,
+  type ActionExecuteOutput,
+  type ToolDescriptor,
+  type ToolInvocationRequest,
+  type ToolInvocationResult,
+} from '@nsym/contract-tools';
+import {
+  sha256Hex,
+  stableJson,
+  validateJsonValue,
+  type ActionProposal,
+  type JsonSchema,
+  type RuntimeContext,
+} from '@nsym/sdk';
+import { deepFreeze, isPlainObject, notStarted } from './helpers.js';
+import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
+
+/**
+ * A commit that needs approval gets a request a person can decide, and the result names it as
+ * what to wait for. Only for commit tools (what approvals@1 decides), only for live work (a replay
+ * or a simulation never asks a person), and only when an approvals@1 provider is bound. A call
+ * refused again for the same reason gets the same request back (`ensureApproval`).
+ */
+/**
+ * Reads the current state of what a commit tool's call would change, and its digest. Only for
+ * commit tools that can read it, and only in live work: a replay or a simulation never reaches the
+ * system the tool acts on. The credential the tool declares is leased for the read and released
+ * after it, like any call's.
+ */
+export const readTarget = async (
+  rt: ToolGatewayRuntime,
+  ctx: RuntimeContext,
+  registered: RegisteredTool,
+  args: Record<string, unknown>,
+  callId?: string
+): Promise<{ state: unknown; hash: string } | undefined> => {
+  const { handles } = rt;
+  if (
+    !registered.readTargetState ||
+    (registered.descriptor.effect !== 'commit' && registered.descriptor.effect !== 'execute') ||
+    (ctx.mode ?? 'live') !== 'live'
+  ) {
+    return undefined;
+  }
+  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const credentialTarget = registered.descriptor.credentialTarget;
+  if (credentialTarget && !secrets) {
+    throw new Error(`Tool "${registered.descriptor.name}" requires ${SECRETS_PORT} for "${credentialTarget}".`);
+  }
+  const lease = credentialTarget ? await secrets!.leaseForTarget(ctx, credentialTarget) : undefined;
+  try {
+    const state = await registered.readTargetState(structuredClone(args), {
+      ctx,
+      ...(lease !== undefined ? { secretValue: lease.secretValue } : {}),
+      ...(callId !== undefined ? { callId } : {}),
+    });
+    return { state, hash: sha256Hex(stableJson(state ?? null)) };
+  } finally {
+    if (lease !== undefined && secrets?.releaseLease !== undefined) {
+      await secrets.releaseLease(ctx, lease.leaseId).catch(() => undefined);
+    }
+  }
+};
+
+export const withApprovalWait = async (
+  rt: ToolGatewayRuntime,
+  ctx: RuntimeContext,
+  tool: ToolDescriptor,
+  request: ToolInvocationRequest,
+  refused: ToolInvocationResult,
+  targetStateHash?: string
+): Promise<ToolInvocationResult> => {
+  const { handles } = rt;
+  const approvals = handles.getPort<ApprovalsPort>(APPROVALS_PORT);
+  if (!approvals || tool.effect === 'read' || (ctx.mode ?? 'live') !== 'live') return refused;
+  try {
+    const approval = await approvals.ensureApproval(ctx, {
+      toolName: tool.name,
+      effect: tool.effect,
+      args: request.args,
+      ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+      ...(request.goalId !== undefined ? { goalId: request.goalId } : {}),
+      ...(request.goalRevision !== undefined ? { goalRevision: request.goalRevision } : {}),
+      ...(targetStateHash !== undefined ? { targetStateHash } : {}),
+    });
+    if (approval.status !== 'pending') return refused;
+    return { ...refused, wait: { kind: APPROVAL_SIGNAL_KIND, ref: approval.id } };
+  } catch (err) {
+    // The call still needs approval but has no request to wait on (its goal is no longer active,
+    // or it names a revision the goal has moved past): the refusal is final and says why.
+    const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+    const raw = err instanceof Error ? err.message : String(err);
+    const why = secrets ? secrets.redactText(ctx, raw) : raw;
+    return { ...refused, reason: `${refused.reason ?? 'Approval required.'} No approval request could be opened: ${why}` };
+  }
+};
+
+/** Validates, authorizes and executes one tool call; never publishes (see `invoke`). */
+export const invokeTool = async (
+  rt: ToolGatewayRuntime,
+  ctx: RuntimeContext,
+  registered: RegisteredTool | undefined,
+  request: ToolInvocationRequest
+): Promise<ToolInvocationResult> => {
+    const { handles, enforceFreshness, maxClockSkewMs, declassificationAllowlist, maxDeclassifiedStringLength, maxDeclassifiedBytes } = rt;
+    const tool = registered?.descriptor;
+    if (!registered || !tool) {
+      return {
+        status: 'invalid_args',
+        code: 'UNKNOWN_TOOL',
+        reason: `Unknown tool "${request.toolName}".`,
+      };
+    }
+
+    // 1. Validate malformed tool arguments BEFORE authorization or execution (v5-25)
+    const argErrors = validateJsonValue(tool.inputSchema as unknown as JsonSchema, request.args);
+    if (argErrors.length > 0) {
+      return {
+        status: 'invalid_args',
+        code: 'INVALID_TOOL_ARGS',
+        reason: argErrors.join(' '),
+      };
+    }
+
+    // 2. Run 2-phase action.authorize guards (level ceiling, taint guard, tenant scope, budget, etc.)
+    // review #3: guards see one deeply frozen copy of the arguments, so no guard can change what
+    // the others (or the tool) see, and what executes is compared against exactly this copy.
+    const authorizedArgs = deepFreeze(structuredClone(request.args));
+    const authorizedArgsJson = stableJson(authorizedArgs);
+    const baseProposal: ActionProposal = {
+      toolName: tool.name,
+      effect: tool.effect,
+      args: authorizedArgs,
+      opKey: request.opKey,
+      ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
+      goalId: request.goalId,
+      goalRevision: request.goalRevision,
+      scopeId: request.scopeId,
+      tainted: request.tainted,
+      ...(request.callId !== undefined ? { callId: request.callId } : {}),
+    };
+    // A commit that can read its target is authorized for the state it finds now: an approval
+    // given for another state does not answer it. Run a read-only authorization precheck FIRST
+    // so level ceilings, kill switches, taint guards, revoked grants, budgets, and policy denials
+    // block the call BEFORE any credential is leased or live external target read occurs.
+    let targetStateHash: string | undefined;
+    if (
+      registered.readTargetState &&
+      (tool.effect === 'commit' || tool.effect === 'execute') &&
+      (ctx.mode ?? 'live') === 'live'
+    ) {
+      const precheck = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, baseProposal, {
+        dryRun: true,
+        recordDeny: true,
+      });
+      if (precheck.decision === 'deny') {
+        return {
+          status: 'denied',
+          code: precheck.code ?? 'ACTION_DENIED',
+          reason: precheck.reason,
+          ...(precheck.decidedBy !== undefined ? { decidedBy: precheck.decidedBy } : {}),
+        };
+      }
+      try {
+        targetStateHash = (await readTarget(rt, ctx, registered, authorizedArgs as Record<string, unknown>, request.callId))?.hash;
+      } catch (err) {
+        const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+        const raw = err instanceof Error ? err.message : String(err);
+        return {
+          status: 'error',
+          code: 'TARGET_STATE_UNREADABLE',
+          reason: `The state of what "${tool.name}" would change could not be read: ${secrets ? secrets.redactText(ctx, raw) : raw}`,
+        };
+      }
+    }
+    const proposal: ActionProposal = {
+      ...baseProposal,
+      ...(targetStateHash !== undefined ? { targetStateHash } : {}),
+    };
+    const auth = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal);
+    if (auth.decision === 'deny') {
+      return {
+        status: 'denied',
+        code: auth.code ?? 'ACTION_DENIED',
+        reason: auth.reason,
+        ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
+      };
+    }
+    if (auth.decision === 'require_approval') {
+      return withApprovalWait(
+        rt,
+        ctx,
+        tool,
+        request,
+        {
+          status: 'require_approval',
+          code: auth.code ?? 'APPROVAL_REQUIRED',
+          reason: auth.reason,
+          ...(auth.decidedBy !== undefined ? { decidedBy: auth.decidedBy } : {}),
+        },
+        targetStateHash
+      );
+    }
+
+    // 3. Execute mediated through `action.execute` intercepts with short-lived credential lease
+    const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+    try {
+      const rawResult = await handles.runIntercepts<ActionProposal, ActionExecuteOutput>(
+        POINT_ACTION_EXECUTE,
+        ctx,
+        proposal,
+        async (execCtx, execInput) => {
+          // What executes is exactly what was authorized: the same tool and effect, and the same
+          // argument values (review #3). An intercept that wants different arguments must make
+          // a new call, which is authorized on its own.
+          // Every refusal before `registered.execute` is marked not started (see `notStarted`).
+          if (execInput.toolName !== tool.name || execInput.effect !== tool.effect) {
+            throw notStarted(
+              new Error(
+                `An action.execute intercept changed the call from "${tool.name}" (${tool.effect}) to "${String(execInput.toolName)}" (${String(execInput.effect)}); refused.`
+              )
+            );
+          }
+          if (stableJson(execInput.args) !== authorizedArgsJson) {
+            throw notStarted(
+              Object.assign(
+                new Error(
+                  `An action.execute intercept changed the arguments of "${tool.name}" after they were authorized; refused.`
+                ),
+                { code: 'ACTION_ARGS_CHANGED' }
+              )
+            );
+          }
+          let secretValue: string | undefined;
+          let leaseId: string | undefined;
+          if (tool.credentialTarget) {
+            if (!secrets) {
+              throw notStarted(new Error(`Tool "${tool.name}" requires ${SECRETS_PORT} for "${tool.credentialTarget}".`));
+            }
+            try {
+              // A refused lease (VAULT_KEY_NOT_ALLOWED, an unknown target, an unreachable vault).
+              const lease = await secrets.leaseForTarget(execCtx, tool.credentialTarget);
+              secretValue = lease.secretValue;
+              leaseId = lease.leaseId;
+            } catch (err) {
+              throw notStarted(err);
+            }
+          }
+          try {
+            // The tool gets its own copy: it may change it without touching the authorized one.
+            return await registered.execute(structuredClone(authorizedArgs) as Record<string, unknown>, {
+              ctx: execCtx,
+              secretValue,
+              ...(request.callId !== undefined ? { callId: request.callId } : {}),
+              ...(request.opKey !== undefined ? { opKey: request.opKey } : {}),
+            });
+          } finally {
+            // contract review #15: the credential was leased for this one call. A dynamic one is
+            // revoked now instead of living out its lease. Failing to release never fails a call
+            // that already ran: the lease still ends on its own.
+            if (leaseId !== undefined && secrets?.releaseLease !== undefined) {
+              await secrets.releaseLease(execCtx, leaseId).catch(() => undefined);
+            }
+          }
+        }
+      );
+
+      // 4. Enforce R1 data contract (shape, freshness & required fields) (v5-32)
+      if (!isPlainObject(rawResult) || !isPlainObject(rawResult.data)) {
+        return {
+          status: 'quarantined',
+          code: 'CONTRACT_BREAKING_PAYLOAD',
+          reason: 'Connector payload must be an object with an object "data" field.',
+        };
+      }
+      if (tool.dataContract) {
+        if (enforceFreshness && tool.dataContract.maxAgeMs !== undefined) {
+          // A freshness contract cannot be checked without a timestamp: missing means not fresh.
+          if (typeof rawResult.fetchedAtMs !== 'number' || !Number.isFinite(rawResult.fetchedAtMs)) {
+            return {
+              status: 'quarantined',
+              code: 'MISSING_FETCH_TIMESTAMP',
+              reason: `Connector payload carries no "fetchedAtMs" but the tool declares maxAgeMs ${tool.dataContract.maxAgeMs}ms.`,
+            };
+          }
+          const rawAgeMs = ctx.nowMs() - rawResult.fetchedAtMs;
+          // A timestamp slightly ahead is clock skew (an upstream server's clock, a stepped wall
+          // clock) and counts as age 0; one further ahead than the tolerance cannot be trusted.
+          if (rawAgeMs < -maxClockSkewMs) {
+            return {
+              status: 'quarantined',
+              code: 'FUTURE_FETCH_TIMESTAMP',
+              reason: `Connector payload fetchedAtMs (${rawResult.fetchedAtMs}) is ${-rawAgeMs}ms in the future (now ${ctx.nowMs()}), beyond the ${maxClockSkewMs}ms clock-skew tolerance.`,
+            };
+          }
+          const ageMs = Math.max(0, rawAgeMs);
+          if (ageMs > tool.dataContract.maxAgeMs) {
+            return {
+              status: 'quarantined',
+              code: 'STALE_CONNECTOR_PAYLOAD',
+              reason: `Connector payload age ${ageMs}ms exceeds maxAgeMs ${tool.dataContract.maxAgeMs}ms.`,
+            };
+          }
+        }
+        for (const reqField of tool.dataContract.requiredFields ?? []) {
+          if (!Object.hasOwn(rawResult.data, reqField) || rawResult.data[reqField] === undefined) {
+            return {
+              status: 'quarantined',
+              code: 'CONTRACT_BREAKING_PAYLOAD',
+              reason: `Connector payload missing required field "${reqField}".`,
+            };
+          }
+        }
+      }
+
+      if (rawResult.wait !== undefined) {
+        if (
+          !isPlainObject(rawResult.wait) ||
+          typeof rawResult.wait.kind !== 'string' ||
+          rawResult.wait.kind.length === 0 ||
+          typeof rawResult.wait.ref !== 'string' ||
+          rawResult.wait.ref.length === 0
+        ) {
+          return {
+            status: 'quarantined',
+            code: 'CONTRACT_BREAKING_PAYLOAD',
+            reason: 'Tool payload carried a malformed wait target: expected non-empty string "kind" and "ref".',
+          };
+        }
+      }
+
+      // 5. Scrub any accidental leased secret echo before returning to model or traces (v5-30)
+      const safeData = secrets ? secrets.redactValue(ctx, rawResult.data) : rawResult.data;
+
+      const fetchedAtMs =
+        typeof rawResult.fetchedAtMs === 'number' && Number.isFinite(rawResult.fetchedAtMs)
+          ? rawResult.fetchedAtMs
+          : undefined;
+      const wait =
+        (ctx.mode ?? 'live') === 'live' && rawResult.wait !== undefined
+          ? { kind: rawResult.wait.kind, ref: rawResult.wait.ref }
+          : undefined;
+      // 6. Enforce structured taint declassification if declared on this read tool.
+      if (tool.declassifies !== undefined) {
+        if (wait !== undefined) {
+          // Waiting stubs carry no final extracted payload and cannot be declassified.
+          return {
+            status: 'ok',
+            data: safeData,
+            ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+            wait,
+            untrusted: true,
+          };
+        }
+        if (declassificationAllowlist.has(tool.name)) {
+          const policyIssues = findUnsafeDeclassificationSchema(tool.declassifies.outputSchema, {
+            maxStringLength: maxDeclassifiedStringLength,
+          });
+          const valueErrors =
+            policyIssues.length > 0
+              ? policyIssues
+              : [
+                  ...validateJsonValue(tool.declassifies.outputSchema, safeData),
+                  ...findDisallowedDeclassifiedContent(safeData, maxDeclassifiedBytes),
+                ];
+          if (valueErrors.length > 0) {
+            return {
+              status: 'quarantined',
+              code: CODE_DECLASSIFICATION_SCHEMA_FAILED,
+              reason: `Tool "${tool.name}" declassification output failed validation: ${valueErrors.join(' ')}`,
+              untrusted: true,
+            };
+          }
+          return {
+            status: 'ok',
+            data: safeData,
+            ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+            untrusted: false,
+            declassified: true,
+          };
+        }
+        // A tool declaring `declassifies` processes untrusted external data: unless the
+        // workspace explicitly allowlists it, its output fails safe as untrusted even if the
+        // connector claimed `untrusted: false`.
+        return {
+          status: 'ok',
+          data: safeData,
+          ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+          untrusted: true,
+        };
+      }
+
+      return {
+        status: 'ok',
+        data: safeData,
+        ...(fetchedAtMs !== undefined ? { fetchedAtMs } : {}),
+        ...(wait !== undefined ? { wait } : {}),
+        // Fails safe: connector content is untrusted unless the connector says otherwise.
+        untrusted: rawResult.untrusted !== false,
+      };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const safeMsg = secrets ? secrets.redactText(ctx, msg) : msg;
+      const errCode =
+        err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string' && (err as { code: string }).code.length > 0
+          ? (err as { code: string }).code
+          : 'TOOL_EXECUTION_ERROR';
+      return {
+        status: 'error',
+        code: errCode,
+        reason: safeMsg,
+        // The error text comes from the connector, so it is connector-controlled content.
+        untrusted: true,
+      };
+    }
+};
