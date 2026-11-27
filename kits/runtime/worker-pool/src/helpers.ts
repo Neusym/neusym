@@ -1,0 +1,29 @@
+import type { TaskOrigin } from '@nsym/contract-workers';
+import type { StoredEvent } from '@nsym/sdk';
+
+export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+export const codeOf = (err: unknown): string | undefined => {
+  const code = (err as { code?: unknown } | undefined)?.code;
+  return typeof code === 'string' && code.length > 0 ? code : undefined;
+};
+export const isLeaseLost = (err: unknown): boolean => codeOf(err) === 'LEASE_LOST';
+export const isFenceStale = (err: unknown): boolean => codeOf(err) === 'FENCE_STALE';
+export const isNonRetryable = (err: unknown): boolean => (err as { retryable?: unknown } | undefined)?.retryable === false;
+export const retryAfterMsOf = (err: unknown): number | undefined => {
+  const v = (err as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
+  return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+};
+
+/** The origin a queued task's run continues: the kernel-stamped envelope of its `queued` event. */
+export function originOf(ev: StoredEvent): TaskOrigin {
+  return {
+    traceId: ev.traceId,
+    depth: ev.depth ?? 0,
+    ...(ev.actorId !== undefined ? { actorId: ev.actorId } : {}),
+    ...(ev.causationId !== undefined ? { causationId: ev.causationId } : {}),
+    ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+    ...(ev.capture !== undefined ? { capture: ev.capture } : {}),
+  };
+}
+
+export const wakeKey = (tenantId: string, taskId: string): string => `${tenantId}\u0000${taskId}`;
