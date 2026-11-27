@@ -5,11 +5,13 @@ import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
   DIAGNOSTICS_PORT,
+  EVENT_DEFECT_TAGGED,
   EVENT_FEEDBACK_RECORDED,
   FEEDBACK_SOURCES,
   RUN_DEFECT_SOURCES,
   isFailedCategory,
   type DefectDefinition,
+  type DefectTaggedPayload,
   type FeedbackRecordedPayload,
   type DiagnosticsPort,
   type FailureReport,
@@ -1015,6 +1017,16 @@ export const diagnosticsKit: KitDefinition = {
           ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
         };
 
+        const defectTaggedPayload: DefectTaggedPayload = {
+          recordId,
+          defectId: defDoc.data.id,
+          runId: run.runId,
+          ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+          severity: defDoc.data.severity,
+          ...(defDoc.data.ownerLayer !== undefined ? { ownerLayer: defDoc.data.ownerLayer } : {}),
+          source: input.source,
+        };
+
         try {
           // The key and the record in one commit, the key at version 0: of two concurrent tags with
           // one identity, one writes both and the other finds its record through the key.
@@ -1033,6 +1045,14 @@ export const diagnosticsKit: KitDefinition = {
                 id: recordId,
                 data: stored as unknown as Record<string, unknown>,
                 expectedVersion: 0,
+              },
+            ],
+            events: [
+              {
+                type: EVENT_DEFECT_TAGGED,
+                source: DIAGNOSTICS_KIT.id,
+                traceId: run.traceId,
+                payload: defectTaggedPayload,
               },
             ],
           });

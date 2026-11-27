@@ -97,7 +97,8 @@
   "contributes": [],
   "events": {
     "publishes": [
-      "feedback.recorded"
+      "feedback.recorded",
+      "defect.tagged"
     ],
     "listens": [
       "action.completed",
