@@ -64,6 +64,9 @@
   "events": {
     "publishes": [
       "approval.requested",
+      "approval.decided",
+      "approval.expired",
+      "approval.stale",
       "signal.resolved"
     ],
     "listens": [

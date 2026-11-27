@@ -3,11 +3,17 @@ import {
   APPROVALS_CONTRACT,
   APPROVALS_EVENTS,
   APPROVALS_PORT,
+  EVENT_APPROVAL_DECIDED,
+  EVENT_APPROVAL_EXPIRED,
   EVENT_APPROVAL_REQUESTED,
+  EVENT_APPROVAL_STALE,
   approvalBindingHash,
   approvalParamsHash,
+  type ApprovalDecidedPayload,
+  type ApprovalExpiredPayload,
   type ApprovalRecord,
   type ApprovalRequestedPayload,
+  type ApprovalStalePayload,
   type ApprovalsPort,
   type DecideApprovalInput,
   type ListApprovalsFilter,
@@ -122,9 +128,9 @@ export const approvalsKit: KitDefinition = {
                 expectedVersion: existing.version,
               },
             ],
-            ...(wasPending
-              ? {
-                  events: [
+            events: [
+              ...(wasPending
+                ? [
                     {
                       type: EVENT_SIGNAL_RESOLVED,
                       source: APPROVALS_KIT.id,
@@ -136,9 +142,21 @@ export const approvalsKit: KitDefinition = {
                         outcome: 'stale',
                       } satisfies SignalResolvedPayload,
                     },
-                  ],
-                }
-              : {}),
+                  ]
+                : []),
+              {
+                type: EVENT_APPROVAL_STALE,
+                source: APPROVALS_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  approvalId,
+                  toolName: existing.data.toolName,
+                  ...(existing.data.goalId !== undefined ? { goalId: existing.data.goalId } : {}),
+                  ...(existing.data.taskId !== undefined ? { taskId: existing.data.taskId } : {}),
+                  ...(existing.data.runId !== undefined ? { runId: existing.data.runId } : {}),
+                } satisfies ApprovalStalePayload,
+              },
+            ],
           });
           if (existing.data.grantId !== undefined) {
             await grants.revokeGrant(ctx, existing.data.grantId, staleReason).catch(() => undefined);
@@ -360,6 +378,18 @@ export const approvalsKit: KitDefinition = {
                   byClock: true,
                 } satisfies SignalResolvedPayload,
               },
+              {
+                type: EVENT_APPROVAL_EXPIRED,
+                source: APPROVALS_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  approvalId,
+                  toolName: a.toolName,
+                  ...(a.goalId !== undefined ? { goalId: a.goalId } : {}),
+                  ...(a.taskId !== undefined ? { taskId: a.taskId } : {}),
+                  ...(a.runId !== undefined ? { runId: a.runId } : {}),
+                } satisfies ApprovalExpiredPayload,
+              },
             ],
           });
           // The inbox announced the request, so it is told the request is gone: once, by the
@@ -576,6 +606,21 @@ export const approvalsKit: KitDefinition = {
                 source: APPROVALS_KIT.id,
                 traceId: ctx.traceId,
                 payload: signalPayload,
+              },
+              {
+                type: EVENT_APPROVAL_DECIDED,
+                source: APPROVALS_KIT.id,
+                traceId: ctx.traceId,
+                payload: {
+                  approvalId,
+                  toolName: existing.toolName,
+                  decision: input.decision,
+                  ...(ctx.actorId !== undefined ? { decidedBy: ctx.actorId } : {}),
+                  ...(issuedGrantId !== undefined ? { grantId: issuedGrantId } : {}),
+                  ...(existing.goalId !== undefined ? { goalId: existing.goalId } : {}),
+                  ...(existing.taskId !== undefined ? { taskId: existing.taskId } : {}),
+                  ...(existing.runId !== undefined ? { runId: existing.runId } : {}),
+                } satisfies ApprovalDecidedPayload,
               },
             ],
           });
