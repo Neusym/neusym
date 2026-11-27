@@ -6,12 +6,15 @@ import {
   type QueuePlatformKitPort,
 } from '@nsym/contract-queue';
 import {
+  EVENT_SCHEDULE_TICK,
   SCHEDULER_CONTRACT,
+  SCHEDULER_EVENTS,
   SCHEDULER_PORT,
   SCHEDULER_WAIT_TOOL,
   TIMER_FIRED,
   TIMER_SIGNAL_KIND,
   type ListTimersFilter,
+  type ScheduleTickPayload,
   type ScheduleTimerInput,
   type SchedulerPort,
   type TimerRecord,
@@ -26,7 +29,7 @@ import {
   type TimersPort,
 } from '@nsym/contract-timers';
 import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { StoreError, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+import { StoreError, type EventInput, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const SCHEDULER_KIT: KitManifest = kitJson as KitManifest;
@@ -80,7 +83,7 @@ export const schedulerKit: KitDefinition = {
   manifest: SCHEDULER_KIT,
   contracts: {
     ports: [SCHEDULER_CONTRACT, TIMERS_CONTRACT, QUEUE_CONTRACT, TOOLS_CONTRACT],
-    events: TASKS_EVENTS,
+    events: [...TASKS_EVENTS, ...SCHEDULER_EVENTS],
   },
   create(handles, config) {
     const fireBatchSize = config.fireBatchSize as number;
@@ -123,6 +126,18 @@ export const schedulerKit: KitDefinition = {
         if (input.id !== undefined && (typeof input.id !== 'string' || input.id.trim().length === 0)) {
           throw codedError('INVALID_TIMER', 'A timer id must be a non-empty string.');
         }
+        if (
+          input.intervalMs !== undefined &&
+          (typeof input.intervalMs !== 'number' || !Number.isFinite(input.intervalMs) || input.intervalMs < 1)
+        ) {
+          throw codedError('INVALID_TIMER', 'Recurring intervalMs must be a positive finite number.');
+        }
+        if (
+          input.maxTicks !== undefined &&
+          (typeof input.maxTicks !== 'number' || !Number.isInteger(input.maxTicks) || input.maxTicks < 1)
+        ) {
+          throw codedError('INVALID_TIMER', 'Recurring maxTicks must be a positive integer.');
+        }
 
         const store = handles.storeFor(ctx);
         const id = input.id ?? handles.ids.next('tmr');
@@ -134,6 +149,13 @@ export const schedulerKit: KitDefinition = {
         }
 
         const now = ctx.nowIso();
+        const intervalMs = input.intervalMs !== undefined ? Math.floor(input.intervalMs) : undefined;
+        const scheduleKey =
+          intervalMs !== undefined
+            ? input.scheduleKey !== undefined && input.scheduleKey.trim().length > 0
+              ? input.scheduleKey.trim()
+              : id
+            : undefined;
         const timer: StoredTimer = {
           id,
           tenantId: ctx.tenantId,
@@ -141,6 +163,8 @@ export const schedulerKit: KitDefinition = {
           dueAtMs,
           ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
           ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+          ...(intervalMs !== undefined ? { intervalMs, scheduleKey, tickCount: 0 } : {}),
+          ...(input.maxTicks !== undefined ? { maxTicks: input.maxTicks } : {}),
           ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
           createdAt: now,
           updatedAt: now,
@@ -248,7 +272,29 @@ export const schedulerKit: KitDefinition = {
           ...(origin !== undefined ? { traceId: origin.traceId, eventDepth: origin.eventDepth + 1 } : {}),
         });
         const now = fireCtx.nowIso();
-        const fired: StoredTimer = { ...doc.data, status: 'fired', firedAt: now, updatedAt: now };
+        const isRecurring = doc.data.intervalMs !== undefined && doc.data.intervalMs > 0;
+        const nextTickCount = (doc.data.tickCount ?? 0) + 1;
+        const hasMoreTicks =
+          isRecurring && (doc.data.maxTicks === undefined || nextTickCount < doc.data.maxTicks);
+        const nextDueAtMs = hasMoreTicks
+          ? Math.max(doc.data.dueAtMs + doc.data.intervalMs!, fireCtx.nowMs() + doc.data.intervalMs!)
+          : doc.data.dueAtMs;
+        const updatedRecord: StoredTimer = hasMoreTicks
+          ? {
+              ...doc.data,
+              status: 'scheduled',
+              dueAtMs: nextDueAtMs,
+              tickCount: nextTickCount,
+              firedAt: now,
+              updatedAt: now,
+            }
+          : {
+              ...doc.data,
+              status: 'fired',
+              ...(isRecurring ? { tickCount: nextTickCount } : {}),
+              firedAt: now,
+              updatedAt: now,
+            };
         const payload: SignalResolvedPayload = {
           kind: TIMER_SIGNAL_KIND,
           ref: timerId,
@@ -256,19 +302,40 @@ export const schedulerKit: KitDefinition = {
           outcome: TIMER_FIRED,
           byClock: true,
         };
+        const events: EventInput[] = [
+          { type: EVENT_SIGNAL_RESOLVED, source: SCHEDULER_KIT.id, traceId: fireCtx.traceId, payload },
+        ];
+        if (isRecurring) {
+          const tickPayload: ScheduleTickPayload = {
+            scheduleId: timerId,
+            scheduleKey: doc.data.scheduleKey ?? timerId,
+            tickCount: nextTickCount,
+            dueAtMs: doc.data.dueAtMs,
+            ...(doc.data.purpose !== undefined ? { purpose: doc.data.purpose } : {}),
+          };
+          events.push({
+            type: EVENT_SCHEDULE_TICK,
+            source: SCHEDULER_KIT.id,
+            traceId: fireCtx.traceId,
+            payload: tickPayload,
+          });
+        }
         await handles.storeFor(fireCtx).commit({
           writes: [
             {
               kind: 'put',
               collection: TIMERS_COLLECTION,
               id: timerId,
-              data: fired as unknown as Record<string, unknown>,
+              data: updatedRecord as unknown as Record<string, unknown>,
               expectedVersion: doc.version,
             },
           ],
-          events: [{ type: EVENT_SIGNAL_RESOLVED, source: SCHEDULER_KIT.id, traceId: fireCtx.traceId, payload }],
+          events,
         });
         await queue.complete(sweep, lease).catch(() => undefined);
+        if (hasMoreTicks) {
+          await ensureJob(fireCtx, updatedRecord).catch(() => undefined);
+        }
         return { tenantId, timerId, outcome: 'fired' };
       } catch (err) {
         // Cancelled in between (a CAS conflict), a store refusal, a lost lease: try again later. The
