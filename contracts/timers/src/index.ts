@@ -29,7 +29,8 @@ export interface FireDueOptions {
 
 /**
  * - `fired`: the timer went off and its `signal.resolved` was committed;
- * - `skipped`: nothing to fire (the timer was cancelled, already fired, or is gone);
+ * - `skipped`: nothing to fire (the timer was cancelled, already fired, or is gone), or nothing to
+ *   fire yet (its job came back before the timer is due, and is held until then);
  * - `retry`: firing failed; the timer is tried again on a later call.
  */
 export type FireOutcomeKind = 'fired' | 'skipped' | 'retry';
