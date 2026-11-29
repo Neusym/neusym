@@ -39,6 +39,7 @@ export const CODE_UNDO_TIER_NO_UNDO = 'UNDO_TIER_NO_UNDO' as const;
 export const CODE_UNDO_TIER_REVIEW_REQUIRED = 'UNDO_TIER_REVIEW_REQUIRED' as const;
 export const CODE_UNDO_TIER_EVIDENCE_REQUIRED = 'UNDO_TIER_EVIDENCE_REQUIRED' as const;
 export const CODE_UNDO_TIER_TRACE_REQUIRED = 'UNDO_TIER_TRACE_REQUIRED' as const;
+export const CODE_UNDO_TIER_TWIN_VIOLATION = 'UNDO_TIER_TWIN_VIOLATION' as const;
 
 export interface ReversibilityRule {
   readonly id: string;
