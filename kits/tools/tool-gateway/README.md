@@ -1,6 +1,6 @@
 # @nsym/kit-tool-gateway
 
-Mediated tool registration and invocation gateway (`tools@1`) validating schemas, running `action.authorize` guards and `action.execute` intercepts, enforcing freshness `dataContract`s, opening commit approvals, executing allowlisted structured taint declassification, and redacting outputs.
+Mediated tool registration and invocation gateway (`tools@1`) validating schemas, running `action.authorize` guards and `action.execute` intercepts, enforcing freshness `dataContract`s, opening commit approvals, executing allowlisted structured taint declassification, redacting outputs, and running a tool's read-only `probeOperation` hook (live mode only, with credential leasing, redaction, and optional `probeDeclassifies`) so `operation-journal` can settle `UNKNOWN` operations.
 
 ## Manifest Overview
 
