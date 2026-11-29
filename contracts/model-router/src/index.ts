@@ -33,7 +33,12 @@ export interface ModelRouteRule {
 
 export interface RouteSelectInput {
   readonly routeId?: string;
-  /** Optional task category key for online contextual bandit (`ucb1`) model selection. */
+  /**
+   * Optional task category key for online contextual bandit (`ucb1`) model selection; when absent,
+   * the provider derives one from the task (for `kit-model-router`: its `workerRole`, else the
+   * default route). Inside a run, the first selection fixes the category for the whole run, and the
+   * run's samples are recorded under it.
+   */
   readonly taskCategory?: string;
   /** Model explicitly requested by an agent definition or caller; tried first when present. */
   readonly requestedModel?: string;
