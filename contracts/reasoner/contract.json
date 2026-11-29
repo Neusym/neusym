@@ -1,0 +1,11 @@
+{
+  "port": "reasoner@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Deterministic stratified Datalog rule chaining producing derived facts and verifiable proof traces.",
+  "capabilities": [
+    "datalog",
+    "proof_trace"
+  ]
+}

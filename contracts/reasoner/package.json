@@ -1,0 +1,24 @@
+{
+  "name": "@nsym/contract-reasoner",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./contract.json": "./contract.json"
+  },
+  "description": "Stratified Datalog/Horn rule derivation and proof-trace port contract (reasoner@1).",
+  "dependencies": {
+    "@nsym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/contract.json",
+    "contract.json"
+  ]
+}
