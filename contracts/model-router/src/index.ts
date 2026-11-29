@@ -59,6 +59,13 @@ export interface RouteSelectInput {
  */
 export type ModelRouteRequirement = 'tools' | 'json_schema' | 'context_window' | 'max_cost';
 
+/**
+ * Halt code for an executor step whose route had candidates but none met the call's hard
+ * requirements (`ModelRouteDecision.unmetRequirements`). The step fails rather than falling back
+ * to a default model that may not support what the call needs.
+ */
+export const CODE_MODEL_ROUTE_REQUIREMENTS_UNMET = 'MODEL_ROUTE_REQUIREMENTS_UNMET' as const;
+
 export interface ModelRouteDecision {
   readonly routeId: string;
   /** Deterministic hash of the active route rule and requested model, pinned on the run manifest. */
