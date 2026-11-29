@@ -219,10 +219,10 @@ export const effectiveTablesFor = async (
   fallbackTaskId?: string
 ): Promise<readonly DeclarativeRuleTable[]> => {
   const { handles, staticTables, shadowOverrides } = rt;
+  // Stored versions replace each other by name (active, then a trial or shadow candidate), but
+  // never a workspace-configured table: those are the workspace's floor and always apply, and a
+  // stored table of the same name is evaluated beside it (deny still wins).
   const merged = new Map<string, DeclarativeRuleTable>();
-  for (const table of staticTables) {
-    merged.set(table.id, table);
-  }
   for (const active of await listActiveRuleTables(rt, ctx)) {
     merged.set(active.name, { id: active.name, domain: active.domain, rules: active.rules });
   }
@@ -255,7 +255,7 @@ export const effectiveTablesFor = async (
       }
     }
   }
-  return [...merged.values()];
+  return [...staticTables, ...merged.values()];
 };
 
 /**

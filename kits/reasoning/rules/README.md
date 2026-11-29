@@ -44,6 +44,10 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 |---|---|---|---|---|
 | `tables` | `object[]` | `[]` | No | — |
 
+### Which tables apply
+
+Workspace-configured `tables` always apply and cannot be replaced at runtime. Stored tables (`registerRuleTable` + `setActiveRuleTable`) replace each other by name: the active version, replaced by a live trial target or a shadow override of the same name. A stored table that shares a configured table's name is evaluated beside it, never instead of it, and deny takes precedence over `require_approval` across all of them.
+
 ### Condition keys per point
 
 Every point checks `actorId`, `actorIn`, `goalId` and the combinators `all`, `any`, `not`. Beyond those, `trigger.admit` checks `source`, `promptIncludes`, `promptExcludes`; `action.authorize` checks `toolName`, `effect` and the `arg*` keys; `task.complete` checks `outputIncludes`, `outputMissing`, `minEvidenceIds`. A rule (configured or registered) whose condition, at any depth, names a key its point never checks is refused (`INVALID_RULE_TABLE` on `registerRuleTable`, a boot error for `tables`), since that key would be ignored and the rule would match more, or under `not` less, than it says.
