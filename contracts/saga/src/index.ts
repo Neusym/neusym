@@ -59,7 +59,12 @@ export interface SagaRecord {
   readonly blockedOpKey?: string;
   /** Lease expiration (epoch ms) guarding concurrent `compensateSaga` / sweeper takeovers. */
   readonly compensationLeaseExpiresAtMs?: number;
-  /** Number of compensation execution passes attempted so far. */
+  /**
+   * Passes claimed in the current compensation run. Taking over a pass that did not finish (it
+   * crashed, stalled past its lease, or was superseded) adds one; a run that starts, or resumes from
+   * `needs_reconciliation` or `compensation_failed`, starts again at 1. Past `maxCompensationAttempts`
+   * the saga ends `compensation_failed`.
+   */
   readonly compensationAttempts?: number;
   readonly createdAt: string;
   readonly updatedAt: string;
@@ -157,6 +162,11 @@ export interface SagaPort {
   ): Promise<{ readonly saga: SagaRecord; readonly steps: readonly SagaStepRecord[] } | undefined>;
   listSagas(ctx: RuntimeContext, filter?: ListSagasFilter): Promise<readonly SagaRecord[]>;
   completeSaga(ctx: RuntimeContext, sagaId: string): Promise<SagaRecord>;
+  /**
+   * Runs (or resumes) the saga's compensation. A pass that meets an operation still `PREPARED` or
+   * `UNKNOWN` stops in `needs_reconciliation` (`blockedOpKey`); the provider resumes it by itself
+   * once that operation settles (`operation.changed` to `CONFIRMED` or `REJECTED`).
+   */
   compensateSaga(ctx: RuntimeContext, sagaId: string, input?: CompensateSagaInput): Promise<CompensateSagaResult>;
   /**
    * Sweeps `compensating` sagas whose lease has expired, taking over via CAS fence and completing
@@ -308,7 +318,12 @@ export function buildSagaContractCases(
             status: 'CONFIRMED',
             note: 'Verified applied externally',
           });
-          await f.drainEvents?.(f.ctx.tenantId);
+          if (f.drainEvents) {
+            // Settling the blocking operation resumes the compensation without another call.
+            await f.drainEvents(f.ctx.tenantId);
+            assert.equal((await f.saga.getSaga(f.ctx, s.id))?.saga.status, 'compensated');
+            assert.deepEqual(f.getCompensatedLabels(), ['U2', 'U1']);
+          }
 
           const resumed = await f.saga.compensateSaga(f.ctx, s.id, { reason: 'resume after reconcile' });
           assert.equal(resumed.saga.status, 'compensated');
