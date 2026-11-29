@@ -466,6 +466,12 @@
     },
     {
       "path": "../kits/reasoning/reasoner"
+    },
+    {
+      "path": "../contracts/digital-twin"
+    },
+    {
+      "path": "../kits/knowledge/digital-twin"
     }
   ],
   "include": [
