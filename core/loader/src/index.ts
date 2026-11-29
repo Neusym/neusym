@@ -62,14 +62,34 @@ import {
   parseYaml,
   type ParsedMarkdownDocument,
 } from './yaml.js';
+import {
+  canonicalPackageDigestLockPayload,
+  CODE_LOCK_SIGNATURE_INVALID,
+  CODE_PACKAGE_UNTRUSTED,
+  deriveEd25519KeyId,
+  generateEd25519SigningKeyPair,
+  parseTrustedPublicKeys,
+  signPackageDigestLock,
+  verifyPackageDigestLockSignature,
+  type GeneratedSigningKeyPair,
+  type PackageDigestLockSignature,
+} from './signing.js';
 
 export {
+  canonicalPackageDigestLockPayload,
+  CODE_LOCK_SIGNATURE_INVALID,
+  CODE_PACKAGE_UNTRUSTED,
+  deriveEd25519KeyId,
+  generateEd25519SigningKeyPair,
   parseMarkdownFrontmatter,
+  parseTrustedPublicKeys,
   parseYaml,
   readConfigFile,
   resolveDomainConfig,
   resolveSafeDomainAssetPath,
   resolveWorkspaceDomain,
+  signPackageDigestLock,
+  verifyPackageDigestLockSignature,
   type DomainActorScopeSeed,
   type DomainAgentDefSeed,
   type DomainBudgetScopeSeed,
@@ -80,6 +100,8 @@ export {
   type DomainVersionedModelRouteSeed,
   type DomainVersionedRuleTableSeed,
   type DomainVersionedSkillSeed,
+  type GeneratedSigningKeyPair,
+  type PackageDigestLockSignature,
   type ParsedMarkdownDocument,
   type ResolvedDomainBundle,
   type ResolvedDomainSeeds,
@@ -661,11 +683,13 @@ export interface PackageDigestLock {
   readonly packages: Readonly<Record<string, string>>;
   /** Optional SHA-256 digests of local declarative domain asset files (relative to workspaceDir). */
   readonly domainFiles?: Readonly<Record<string, string>>;
+  /** Optional Ed25519 cryptographic signature over the canonical `{ packages, domainFiles }` payload. */
+  readonly signature?: PackageDigestLockSignature;
 }
 
 const LOCK_DIGEST_RE = /^sha256:[0-9a-f]{64}$/;
 
-/** Reads and validates a `PackageDigestLock` JSON file (`{ "packages": { "<name>@<version>": "sha256:..." }, "domainFiles"?: { ... } }`). */
+/** Reads and validates a `PackageDigestLock` JSON file (`{ "packages": { "<name>@<version>": "sha256:..." }, "domainFiles"?: { ... }, "signature"?: { ... } }`). */
 export function readPackageDigestLock(lockPath: string): PackageDigestLock {
   const raw = readJsonFile<unknown>(lockPath);
   if (!isPlainObject(raw) || !isPlainObject(raw.packages)) {
@@ -691,9 +715,31 @@ export function readPackageDigestLock(lockPath: string): PackageDigestLock {
       domainFiles[relPath] = val;
     }
   }
+  let signature: PackageDigestLockSignature | undefined;
+  if (raw.signature !== undefined) {
+    if (
+      !isPlainObject(raw.signature) ||
+      raw.signature.alg !== 'ed25519' ||
+      typeof raw.signature.keyId !== 'string' ||
+      raw.signature.keyId.trim().length === 0 ||
+      typeof raw.signature.sigBase64 !== 'string' ||
+      raw.signature.sigBase64.trim().length === 0
+    ) {
+      throw Object.assign(
+        new Error(`Invalid "signature" in package digest lock "${lockPath}".`),
+        { code: CODE_LOCK_SIGNATURE_INVALID }
+      );
+    }
+    signature = {
+      alg: 'ed25519',
+      keyId: raw.signature.keyId.trim(),
+      sigBase64: raw.signature.sigBase64.trim(),
+    };
+  }
   return {
     packages,
     ...(domainFiles !== undefined ? { domainFiles } : {}),
+    ...(signature !== undefined ? { signature } : {}),
   };
 }
 

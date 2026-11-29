@@ -28,7 +28,8 @@
         "node:fs",
         "node:path",
         "node:url",
-        "node:module"
+        "node:module",
+        "node:crypto"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,

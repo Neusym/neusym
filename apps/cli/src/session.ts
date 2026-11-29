@@ -19,8 +19,10 @@ import {
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
   loadWorkspacePackManifests,
+  parseTrustedPublicKeys,
   readPackageDigestLock,
   resolveWorkspaceDomain,
+  verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
   type ResolvedDomainSeeds,
@@ -76,6 +78,8 @@ export interface OpenWorkspaceOptions {
   verifyPackage?: VerifyPackageFn;
   /** Path to a `PackageDigestLock` JSON file (also read from `NSYM_PACKAGE_LOCK`). */
   packageLockPath?: string;
+  /** Optional trusted Ed25519 public keys keyed by `keyId` (also read from `NSYM_TRUSTED_PUBKEYS`). */
+  trustedPublicKeys?: Readonly<Record<string, string>>;
   /** Tenant context used when automatically verifying pack connectors via loaded `supply-chain@1` (default `'default'`). */
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
@@ -130,6 +134,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   const env = options.env ?? process.env;
   const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
   const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
+  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS);
+  verifyPackageDigestLockSignature(parsedLock, trustedKeys);
   const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
   const verifiedContracts = new Set<string>();

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { realpathSync, writeFileSync } from 'node:fs';
+import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
@@ -19,12 +19,15 @@ import {
   loadWorkspaceContracts,
   loadWorkspacePackManifests,
   mergeProfileBinding,
+  parseTrustedPublicKeys,
   planWorkspacePacks,
   readConfigFile,
   readPackageDigestLock,
   resolvePackageEntry,
   resolveWorkspaceDomain,
   selectNeededEnginePorts,
+  signPackageDigestLock,
+  verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
   type VerifyPackageFn,
@@ -52,6 +55,7 @@ export interface WorkspacePlanSummary {
 export interface PlanWorkspaceDirOptions {
   readonly verifyPackage?: VerifyPackageFn;
   readonly packageLockPath?: string;
+  readonly trustedPublicKeys?: Readonly<Record<string, string>>;
   readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
@@ -72,6 +76,8 @@ export async function planWorkspaceDir(
   const env = options.env ?? process.env;
   const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
   const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
+  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS);
+  verifyPackageDigestLockSignature(parsedLock, trustedKeys);
   const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
 
@@ -202,7 +208,7 @@ export async function planWorkspaceDir(
 export const USAGE = [
   'Usage:',
   '  nsym plan <dir>',
-  '  nsym lock <dir> [--write]',
+  '  nsym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
   '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]',
   '  nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]',
   '  nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]',
@@ -314,6 +320,7 @@ export async function runCli(
     const summary = await planWorkspaceDir(dir, fallbackRoot, {
       ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
       ...(options.packageLockPath ? { packageLockPath: options.packageLockPath } : {}),
+      ...(options.trustedPublicKeys ? { trustedPublicKeys: options.trustedPublicKeys } : {}),
       ...(options.env ? { env: options.env } : {}),
     });
     const out = JSON.stringify(
@@ -330,16 +337,45 @@ export async function runCli(
     return { exitCode: 0, stdout: out };
   }
   if (cmd === 'lock') {
-    const write = afterCmd.includes('--write');
-    const positional = afterCmd.filter((a) => a !== '--write');
+    let write = false;
+    let signKeySpec: string | undefined;
+    let keyId: string | undefined;
+    const positional: string[] = [];
+    for (let i = 0; i < afterCmd.length; i++) {
+      const arg = afterCmd[i]!;
+      if (arg === '--write') {
+        write = true;
+      } else if (arg === '--sign-key') {
+        signKeySpec = afterCmd[++i];
+        if (!signKeySpec) throw new Error('--sign-key requires a PEM file path or env:VAR.');
+      } else if (arg === '--key-id') {
+        keyId = afterCmd[++i];
+        if (!keyId) throw new Error('--key-id requires a value.');
+      } else {
+        positional.push(arg);
+      }
+    }
     const dir = positional[0] ?? '.';
     const wsDir = resolve(dir);
-    const lock = computeWorkspaceDigestLock({
+    let lock = computeWorkspaceDigestLock({
       workspaceDir: wsDir,
       levelPolicy: PLATFORM_LEVEL_POLICY,
       fallbackDirs: fallbackRoot ? [resolve(fallbackRoot)] : [],
       extraPorts: ['identity'],
     });
+    if (signKeySpec !== undefined) {
+      const env = options.env ?? process.env;
+      const privateKeyPem = signKeySpec.startsWith('env:')
+        ? env[signKeySpec.slice('env:'.length)]
+        : readFileSync(resolve(signKeySpec), 'utf8');
+      if (!privateKeyPem || privateKeyPem.trim().length === 0) {
+        throw new Error(`Signing key "${signKeySpec}" could not be loaded or is empty.`);
+      }
+      lock = signPackageDigestLock(lock, {
+        privateKeyPem,
+        ...(keyId !== undefined ? { keyId } : {}),
+      });
+    }
     const out = JSON.stringify(lock, null, 2);
     if (write) {
       writeFileSync(join(wsDir, 'nsym.lock.json'), out + '\n', 'utf8');

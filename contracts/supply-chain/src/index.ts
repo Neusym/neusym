@@ -20,9 +20,15 @@ export interface PackageInstallInput {
   readonly version?: string;
   readonly digest?: string;
   readonly registry?: string;
+  readonly keyId?: string;
+  readonly signature?: string;
 }
 
 export type PackageVettingStatus = 'vetted' | 'revoked' | 'blocked';
+
+export const CODE_PACKAGE_SIGNATURE_REQUIRED = 'SIGNATURE_REQUIRED' as const;
+export const CODE_PACKAGE_SIGNATURE_INVALID = 'SIGNATURE_INVALID' as const;
+export const CODE_PACKAGE_KEY_UNTRUSTED = 'PACKAGE_UNTRUSTED' as const;
 
 /**
  * `registerVetting` for a package version whose vetting was revoked or blocked: refused. A revoked
@@ -43,6 +49,8 @@ export interface PackageVettingRecord {
   readonly version: string;
   readonly digest: string;
   readonly registry?: string;
+  readonly keyId?: string;
+  readonly signature?: string;
   readonly status: PackageVettingStatus;
   readonly vettedBy?: string;
   readonly vettedAt: string;
@@ -55,6 +63,8 @@ export interface RegisterVettingInput {
   readonly version: string;
   readonly digest: string;
   readonly registry?: string;
+  readonly keyId?: string;
+  readonly signature?: string;
   readonly status?: PackageVettingStatus;
   readonly reason?: string;
 }
