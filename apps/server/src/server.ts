@@ -770,6 +770,7 @@ function reserveRefusal(code: string, reason: string): HttpError {
     case 'BUDGET_COST_UNPRICED':
     case 'BUDGET_SCOPE_NOT_FOUND':
     case 'BUDGET_TOKENS_EXCEEDED':
+    case 'BUDGET_VELOCITY_EXCEEDED':
     case 'FENCE_STALE':
     case 'FENCE_UNVERIFIABLE':
     case 'KILL_SWITCH_ACTIVE':
