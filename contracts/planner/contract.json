@@ -16,7 +16,7 @@
     },
     {
       "type": "plan.budget_exhausted",
-      "description": "Emitted when a plan pauses because it exhausted its subtask budget limit. Payload: { planId, goalId, goalKind, subtasksCreated, maxSubtasksPerGoal }."
+      "description": "Emitted when a plan pauses because it exhausted its subtask budget limit (haltCode MAX_SUBTASKS_EXCEEDED), or because the goal's budget or the kill switch blocks it with nothing running (haltCode PLAN_BUDGET_BLOCKED). Payload: { planId, goalId, goalKind, subtasksCreated, maxSubtasksPerGoal, haltCode? }."
     }
   ]
 }

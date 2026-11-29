@@ -32,6 +32,11 @@ export interface PlanBudgetExhaustedPayload {
   readonly goalKind: GoalKind;
   readonly subtasksCreated: number;
   readonly maxSubtasksPerGoal: number;
+  /**
+   * Which limit paused the plan: `PLAN_BUDGET_LIMIT_EXCEEDED` (its subtask allowance) or
+   * `PLAN_BUDGET_BLOCKED` (the goal's budget or the tenant kill switch).
+   */
+  readonly haltCode?: string;
 }
 
 export const PLANNER_CONTRACT: PortContract = {
@@ -48,6 +53,13 @@ export const PLAN_INACTIVE = 'PLAN_INACTIVE' as const;
  * `haltCode`, and refuses to resume with it (contract review #18).
  */
 export const PLAN_BUDGET_LIMIT_EXCEEDED = 'MAX_SUBTASKS_EXCEEDED' as const;
+/**
+ * Nothing of the plan is running and it may not start more: the goal's budget scope is spent, or
+ * the tenant kill switch is on. The plan is paused with this `haltCode` (and `plan.budget_exhausted`
+ * is published) instead of waiting unseen. It resumes on its own when the kill switch is turned off,
+ * or with `setPlanStatus(..., 'active')` once the budget allows; still blocked, it pauses again.
+ */
+export const PLAN_BUDGET_BLOCKED = 'PLAN_BUDGET_BLOCKED' as const;
 /**
  * A finite plan's step failed: its task did not complete, or the tasks kit refused to create it
  * (the step's `failureCode` says why). The plan is paused with this `haltCode`.
