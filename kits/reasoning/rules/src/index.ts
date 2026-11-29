@@ -32,7 +32,7 @@ export const rulesKit: KitDefinition = {
     const staticTables = (config.tables ?? []) as readonly DeclarativeRuleTable[];
     for (const table of staticTables) {
       for (const rule of table.rules) {
-        validateCondition(rule.when, `rules.${table.id}.${rule.id}.when`);
+        validateCondition(rule.when, `rules.${table.id}.${rule.id}.when`, rule.point);
       }
     }
 

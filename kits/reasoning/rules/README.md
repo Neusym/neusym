@@ -44,6 +44,10 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 |---|---|---|---|---|
 | `tables` | `object[]` | `[]` | No | — |
 
+### Condition keys per point
+
+Every point checks `actorId`, `actorIn`, `goalId` and the combinators `all`, `any`, `not`. Beyond those, `trigger.admit` checks `source`, `promptIncludes`, `promptExcludes`; `action.authorize` checks `toolName`, `effect` and the `arg*` keys; `task.complete` checks `outputIncludes`, `outputMissing`, `minEvidenceIds`. A rule (configured or registered) whose condition, at any depth, names a key its point never checks is refused (`INVALID_RULE_TABLE` on `registerRuleTable`, a boot error for `tables`), since that key would be ignored and the rule would match more, or under `not` less, than it says.
+
 ### Live trial pinning
 
 When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `rule_table` (set by `evals.startTrialRun`), that exact version is used for the same logical name for that task only, in any workspace sharing the store; active pointers never change. A missing version fails closed with `TRIAL_TARGET_NOT_FOUND` (not retried). Shadow replays keep using their per-trace overrides.
