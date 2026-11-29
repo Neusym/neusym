@@ -456,6 +456,9 @@
       "path": "../apps/server"
     },
     {
+      "path": "../apps/cli"
+    },
+    {
       "path": "../contracts/solver"
     },
     {

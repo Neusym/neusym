@@ -29,7 +29,8 @@
         "node:path",
         "node:url",
         "node:module",
-        "node:crypto"
+        "node:crypto",
+        "node:worker_threads"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,

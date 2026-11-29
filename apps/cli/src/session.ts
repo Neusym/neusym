@@ -146,6 +146,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
     ws.kits.map((spec) =>
       loadKitDefinition(spec, wsDir, fallbackDirs, {
         ...(packageVerifier ? { verifyPackage: packageVerifier, verifiedContracts } : {}),
+        ...(ws.isolation ? { isolation: ws.isolation } : {}),
       })
     )
   );

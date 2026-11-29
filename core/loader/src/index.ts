@@ -74,9 +74,17 @@ import {
   type GeneratedSigningKeyPair,
   type PackageDigestLockSignature,
 } from './signing.js';
+import {
+  CODE_ISOLATE_CRASHED,
+  CODE_ISOLATE_TIMEOUT,
+  createWorkerIsolatedKitDefinition,
+  type WorkerKitIsolateOptions,
+} from './worker-kit-host.js';
 
 export {
   canonicalPackageDigestLockPayload,
+  CODE_ISOLATE_CRASHED,
+  CODE_ISOLATE_TIMEOUT,
   CODE_LOCK_SIGNATURE_INVALID,
   CODE_PACKAGE_UNTRUSTED,
   deriveEd25519KeyId,
@@ -90,6 +98,7 @@ export {
   resolveWorkspaceDomain,
   signPackageDigestLock,
   verifyPackageDigestLockSignature,
+  createWorkerIsolatedKitDefinition,
   type DomainActorScopeSeed,
   type DomainAgentDefSeed,
   type DomainBudgetScopeSeed,
@@ -102,6 +111,7 @@ export {
   type DomainVersionedSkillSeed,
   type GeneratedSigningKeyPair,
   type PackageDigestLockSignature,
+  type WorkerKitIsolateOptions,
   type ParsedMarkdownDocument,
   type ResolvedDomainBundle,
   type ResolvedDomainSeeds,
@@ -855,6 +865,12 @@ export interface LoadPackageOptions {
    * joins it only after its check passed; loaders sharing the set wait on a check in progress.
    */
   readonly verifiedContracts?: Set<string>;
+  /** Explicit execution isolation mode for a kit (`'inproc'` default or `'worker'` thread isolate). */
+  readonly isolationMode?: 'inproc' | 'worker';
+  /** Per-kit isolation map from `workspace.json#isolation`, keyed by kit manifest `id`. */
+  readonly isolation?: Readonly<Record<string, 'inproc' | 'worker'>>;
+  /** Optional resource and RPC timeout limits forwarded when `worker` isolation is selected. */
+  readonly isolateOptions?: Omit<WorkerKitIsolateOptions, 'contracts'>;
 }
 
 const PACKAGE_DIGEST_SKIP_DIRS = new Set(['node_modules', '.git']);
@@ -978,15 +994,40 @@ export async function loadKitDefinition(
   const manifest = readJsonFile<KitManifest>(manifestPath);
   assertSpecVersion(spec, manifest.version, 'Kit');
   const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Kit');
+  const pkgDir = dirname(manifestPath);
+  const verifiedContracts = options.verifiedContracts ?? new Set<string>();
   if (options.verifyPackage) {
-    const pkgDir = dirname(manifestPath);
-    await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
+    await verifyContractDependencies(pkgDir, options.verifyPackage, verifiedContracts);
     await runPackageVerification(options.verifyPackage, {
       kind: 'kit',
       packageName: parsePackageSpec(spec).name,
       version: manifest.version,
       digest: computePackageDigest(pkgDir, entry),
       entryPath: entry,
+    });
+  }
+  const effectiveIsolation = options.isolationMode ?? options.isolation?.[manifest.id] ?? 'inproc';
+  if (effectiveIsolation === 'worker') {
+    const pkgJsonPath = join(pkgDir, 'package.json');
+    const contractSources: ContractSource[] = [];
+    if (existsSync(pkgJsonPath)) {
+      const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(pkgJsonPath);
+      const seenPaths = new Set<string>();
+      for (const dep of Object.keys(pkg.dependencies ?? {})) {
+        const found = await readContractPackage(dep, pkgDir, options.verifyPackage, verifiedContracts);
+        if (!found || seenPaths.has(found.path)) continue;
+        seenPaths.add(found.path);
+        contractSources.push(found.source);
+      }
+    }
+    const merged = mergeContractBundles(contractSources);
+    return createWorkerIsolatedKitDefinition(entry, manifest, {
+      ...options.isolateOptions,
+      contracts: {
+        ports: [...merged.portContracts.values()],
+        points: [...merged.points.values()],
+        events: [...merged.events.values()],
+      },
     });
   }
   const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };

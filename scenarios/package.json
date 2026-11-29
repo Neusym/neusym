@@ -153,6 +153,7 @@
     "@nsym/kit-convergence": "^0.1.0",
     "@nsym/kit-independent-review": "^0.1.0",
     "@nsym/kit-reversibility-gate": "^0.1.0",
+    "@nsym/cli": "^0.1.0",
     "@nsym/loader": "^0.1.0",
     "@nsym/sdk": "^0.1.0",
     "@nsym/server": "^0.1.0",
