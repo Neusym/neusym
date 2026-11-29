@@ -36,7 +36,7 @@ import {
   NOTES_COLLECTION,
   VALID_NOTE_KINDS,
 } from './constants.js';
-import { findFrozenContractConflicts } from './contracts.js';
+import { findFrozenContractConflicts, foreignWriteLeasesOn } from './contracts.js';
 import { clearWaitEdgesForRun, evaluateConflictOrDeadlock } from './deadlock-and-sync.js';
 import {
   casRetryDelay,
@@ -82,19 +82,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
       const mode = parseLeaseMode(input.mode);
       const normalizedPaths = normalizeAndDedupeTargets(input.paths, mode);
       const ttlMs = resolveTtlMs(rt, input.ttlMs);
-
-      // Enforce frozen contracts for write leases unless allowFrozenContract === true
-      if ((mode === 'exclusive' || mode === 'symbol-write') && input.allowFrozenContract !== true) {
-        const frozenKeys = await findFrozenContractConflicts(rt, ctx, resourceScope, normalizedPaths);
-        if (frozenKeys.length > 0) {
-          return {
-            ok: false,
-            code: CODE_CONTRACT_FROZEN,
-            conflictsWith: [],
-            frozenContractKeys: frozenKeys,
-          };
-        }
-      }
+      const checksFrozen = (mode === 'exclusive' || mode === 'symbol-write') && input.allowFrozenContract !== true;
 
       const holderTaskId = await resolveHolderTaskId(rt, ctx, holderRunId);
       const store = handles.storeFor(ctx);
@@ -104,6 +92,21 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
         const now = ctx.nowMs();
         const lockDoc = await store.get<LockDoc>(LOCKS_COLLECTION, lockId);
         const expectedVersion = lockDoc ? lockDoc.version : 0;
+
+        // Enforce frozen contracts for write leases unless allowFrozenContract === true. Checked on
+        // every attempt: a freeze commits through this scope's lock doc, so a freeze that lands
+        // while this attempt runs fails its commit and the retry sees the contract.
+        if (checksFrozen) {
+          const frozenKeys = await findFrozenContractConflicts(rt, ctx, resourceScope, normalizedPaths);
+          if (frozenKeys.length > 0) {
+            return {
+              ok: false,
+              code: CODE_CONTRACT_FROZEN,
+              conflictsWith: [],
+              frozenContractKeys: frozenKeys,
+            };
+          }
+        }
         const existing = lockDoc ? lockDoc.data.leases.map(toPublicLease) : [];
 
         const live: PathLease[] = [];
@@ -422,44 +425,46 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
 
       const store = handles.storeFor(ctx);
       const id = contractDocId(resourceScope, contractKey);
-      const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
+      const lockId = lockDocId(resourceScope);
       const authorKind = input.authorKind ?? (ctx.runId ? 'agent' : 'system');
-      if (existingDoc && existingDoc.data.status === 'active' && existingDoc.data.frozen) {
-        if (existingDoc.data.authorKind === 'system' && authorKind !== 'system') {
-          throw codedError(
-            CODE_CONTRACT_FROZEN,
-            `Contract "${contractKey}" on scope "${resourceScope}" is system-frozen and cannot be revised by an agent.`
-          );
-        }
-        if (input.allowRevision !== true) {
-          throw codedError(
-            CODE_CONTRACT_FROZEN,
-            `Contract "${contractKey}" on scope "${resourceScope}" is frozen; pass allowRevision: true to revise.`
-          );
-        }
-      }
-
-      const nextVersion = existingDoc ? existingDoc.data.version + 1 : 1;
-      const action: BlackboardContractAction = existingDoc ? 'revised' : 'published';
+      const frozen = input.freeze !== false;
       const sha256 = sha256Hex(stableJson({ resourceScope, contractKey, boundPaths, summary: safeSummary, schemaOrSignature: safeSchema }));
-      const record: BlackboardContractRecord = {
-        id,
-        resourceScope,
-        contractKey,
-        boundPaths,
-        summary: safeSummary,
-        schemaOrSignature: safeSchema,
-        frozen: input.freeze !== false,
-        status: 'active',
-        version: nextVersion,
-        sha256,
-        authorKind,
-        ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
-        updatedAtMs: ctx.nowMs(),
-      };
 
-      await store.commit({
-        writes: [
+      for (let attempt = 0; attempt < maxCasRetries; attempt++) {
+        const existingDoc = await store.get<StoredContractDoc>(CONTRACTS_COLLECTION, id);
+        if (existingDoc && existingDoc.data.status === 'active' && existingDoc.data.frozen) {
+          if (existingDoc.data.authorKind === 'system' && authorKind !== 'system') {
+            throw codedError(
+              CODE_CONTRACT_FROZEN,
+              `Contract "${contractKey}" on scope "${resourceScope}" is system-frozen and cannot be revised by an agent.`
+            );
+          }
+          if (input.allowRevision !== true) {
+            throw codedError(
+              CODE_CONTRACT_FROZEN,
+              `Contract "${contractKey}" on scope "${resourceScope}" is frozen; pass allowRevision: true to revise.`
+            );
+          }
+        }
+
+        const nextVersion = existingDoc ? existingDoc.data.version + 1 : 1;
+        const action: BlackboardContractAction = existingDoc ? 'revised' : 'published';
+        const record: BlackboardContractRecord = {
+          id,
+          resourceScope,
+          contractKey,
+          boundPaths,
+          summary: safeSummary,
+          schemaOrSignature: safeSchema,
+          frozen,
+          status: 'active',
+          version: nextVersion,
+          sha256,
+          authorKind,
+          ...(ctx.actorId !== undefined ? { authorActorId: ctx.actorId } : {}),
+          updatedAtMs: ctx.nowMs(),
+        };
+        const writes: WriteOp[] = [
           {
             kind: 'put',
             collection: CONTRACTS_COLLECTION,
@@ -467,17 +472,55 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
             data: { ...record, tenantId: ctx.tenantId },
             expectedVersion: existingDoc ? existingDoc.version : 0,
           },
-        ],
-        events: [
-          {
-            type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
-            source: kitManifestJson.id,
-            traceId: ctx.traceId,
-            payload: makeContractChangedPayload(record, action),
-          },
-        ],
-      });
-      return record;
+        ];
+        if (frozen) {
+          // A freeze and a write lease on the same paths are decided one at a time: the freeze
+          // commits through the scope's lock doc, which every acquire also writes. Another run's
+          // live write lease on the bound paths refuses the freeze (the caller's own leases do not:
+          // the publisher may freeze what it is writing).
+          const lockDoc = await store.get<LockDoc>(LOCKS_COLLECTION, lockId);
+          const writers = foreignWriteLeasesOn(ctx, lockDoc?.data.leases ?? [], boundPaths, ctx.nowMs());
+          if (writers.length > 0) {
+            const holders = [...new Set(writers.map((l) => l.holderRunId))].sort().join(', ');
+            throw codedError(
+              CODE_RESOURCE_LOCK_CONFLICT,
+              `Contract "${contractKey}" on scope "${resourceScope}" cannot be frozen while run(s) ${holders} hold write leases on its bound paths; freeze it once they release them.`
+            );
+          }
+          writes.push({
+            kind: 'put',
+            collection: LOCKS_COLLECTION,
+            id: lockId,
+            data: { resourceScope, leases: lockDoc?.data.leases ?? [] },
+            expectedVersion: lockDoc ? lockDoc.version : 0,
+          });
+        }
+
+        try {
+          await store.commit({
+            writes,
+            events: [
+              {
+                type: EVENT_BLACKBOARD_CONTRACT_CHANGED,
+                source: kitManifestJson.id,
+                traceId: ctx.traceId,
+                payload: makeContractChangedPayload(record, action),
+              },
+            ],
+          });
+          return record;
+        } catch (err) {
+          if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
+            await casRetryDelay(attempt, `${ctx.runId ?? ctx.taskId ?? ctx.traceId}:${id}`);
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw codedError(
+        'CAS_CONFLICT',
+        `Unable to publish contract "${contractKey}" on scope "${resourceScope}" after ${maxCasRetries} retries.`
+      );
     },
 
     async listContracts(ctx: RuntimeContext, filter?: ListContractsFilter): Promise<readonly BlackboardContractRecord[]> {

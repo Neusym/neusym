@@ -5,6 +5,7 @@ import {
   BLACKBOARD_LIST_TOOL,
   BLACKBOARD_PORT,
   BLACKBOARD_RELEASE_TOOL,
+  CODE_CONTRACT_FROZEN,
   CODE_INVALID_LEASE_PATH,
   CODE_RESOURCE_LOCK_CONFLICT,
   EVENT_BLACKBOARD_CHANGED,
@@ -423,6 +424,70 @@ describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () =
       assert.equal(contracts.length, 1);
       assert.equal(contracts[0]!.version, 1);
       assert.equal(contracts[0]!.authorKind, 'system');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a freeze never leaves another run holding a write lease on the frozen paths', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const ctxA = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' });
+      const ctxB = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-b', runId: 'run-b', taskId: 'task-b' });
+      const contract = (boundPaths: string[], contractKey = 'pricing-api') => ({
+        resourceScope: 'scope:freeze',
+        contractKey,
+        boundPaths,
+        summary: 'price(sku) => { amount, currency }',
+        schemaOrSignature: { price: '(sku) => {amount,currency}' },
+        freeze: true,
+      });
+
+      // 1. B is writing src/pricing.ts: A cannot freeze it under B's feet.
+      const held = await blackboard.acquireLease(ctxB, { resourceScope: 'scope:freeze', paths: ['src/pricing.ts'] });
+      assert.equal(held.ok, true);
+      await assert.rejects(
+        () => blackboard.publishContract(ctxA, contract(['src/pricing.ts'])),
+        (err: unknown) => (err as { code?: string }).code === CODE_RESOURCE_LOCK_CONFLICT
+      );
+      assert.equal((await blackboard.listContracts(ctxA, { resourceScope: 'scope:freeze' })).length, 0);
+      // A shared-read lease does not stand in the way of a freeze.
+      const read = await blackboard.acquireLease(ctxB, {
+        resourceScope: 'scope:freeze',
+        paths: ['src/catalog.ts'],
+        mode: 'shared-read',
+      });
+      assert.equal(read.ok, true);
+      await blackboard.publishContract(ctxA, contract(['src/catalog.ts'], 'catalog-api'));
+
+      // 2. Once B lets go, the freeze goes through and B cannot take the paths back.
+      if (held.ok) assert.equal(await blackboard.releaseLease(ctxB, held.lease.id), true);
+      await blackboard.publishContract(ctxA, contract(['src/pricing.ts']));
+      const again = await blackboard.acquireLease(ctxB, { resourceScope: 'scope:freeze', paths: ['src/pricing.ts'] });
+      assert.equal(again.ok, false);
+      if (!again.ok) assert.equal(again.code, CODE_CONTRACT_FROZEN);
+
+      // 3. The publisher may freeze paths it is writing itself.
+      const own = await blackboard.acquireLease(ctxA, { resourceScope: 'scope:freeze', paths: ['src/tax.ts'] });
+      assert.equal(own.ok, true);
+      await blackboard.publishContract(ctxA, contract(['src/tax.ts'], 'tax-api'));
+
+      // 4. A write lease racing a freeze: exactly one of the two wins.
+      for (let i = 0; i < 10; i++) {
+        const path = `src/race-${i}.ts`;
+        const [acq, pub] = await Promise.allSettled([
+          blackboard.acquireLease(ctxB, { resourceScope: 'scope:freeze', paths: [path] }),
+          blackboard.publishContract(ctxA, contract([path], `race-${i}`)),
+        ]);
+        const leaseWon = acq.status === 'fulfilled' && acq.value.ok;
+        const freezeWon = pub.status === 'fulfilled';
+        assert.equal(leaseWon !== freezeWon, true, `race ${i}: lease ${leaseWon}, freeze ${freezeWon}`);
+      }
     } finally {
       await h.stop();
     }

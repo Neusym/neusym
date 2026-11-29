@@ -1,7 +1,30 @@
-import { leasePathsOverlap, parseLeaseTarget } from '@nsym/contract-blackboard';
+import { leasePathsOverlap, parseLeaseTarget, type PathLease } from '@nsym/contract-blackboard';
 import type { RuntimeContext } from '@nsym/sdk';
 import { CONTRACTS_COLLECTION, MAX_LIST_LIMIT } from './constants.js';
+import { toPublicLease } from './helpers.js';
+import { effectiveModeOf, holdsLease } from './lease-rules.js';
 import type { BlackboardRuntime, StoredContractDoc } from './types.js';
+
+/**
+ * The live write leases (`exclusive` / `symbol-write`) held by runs other than the caller's that
+ * touch any of `boundPaths`: the leases that would keep writing under a freeze of those paths.
+ */
+export function foreignWriteLeasesOn(
+  ctx: RuntimeContext,
+  leases: readonly PathLease[],
+  boundPaths: readonly string[],
+  nowMs: number
+): PathLease[] {
+  return leases
+    .map(toPublicLease)
+    .filter(
+      (l) =>
+        l.expiresAtMs > nowMs &&
+        effectiveModeOf(l) !== 'shared-read' &&
+        !holdsLease(ctx, l) &&
+        l.paths.some((target) => boundPaths.some((bound) => leasePathsOverlap(parseLeaseTarget(target).path, bound)))
+    );
+}
 
 export async function findFrozenContractConflicts(
   rt: BlackboardRuntime,
