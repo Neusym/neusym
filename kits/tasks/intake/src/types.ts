@@ -5,7 +5,7 @@ import type {
   IntakePort,
   TriggerInput,
 } from '@nsym/contract-intake';
-import type { RuntimeContext, RuntimeHandles } from '@nsym/sdk';
+import type { RuntimeContext, RuntimeHandles, WriteOp } from '@nsym/sdk';
 import type { TriggerRule } from './triggers.js';
 
 export interface StoredIntakeRecord {
@@ -44,10 +44,20 @@ export interface ProducerRateLimitConfig {
   readonly debounceMs?: number;
 }
 
+/** A trigger rule's throttle decision: the writes that record the firing, or the refusal. */
+export type TriggerThrottlePlan =
+  | { readonly allowed: true; readonly writes: readonly WriteOp[] }
+  | { readonly allowed: false; readonly code: string; readonly reason: string };
+
 export interface AdmitInternalOptions {
   readonly verifyProducer: boolean;
   /** True ONLY when an internal `envelope_only` trigger rule attaches strictly kernel-stamped scalar metadata. */
   readonly allowCleanEnvelope?: boolean;
+  /**
+   * A trigger rule's throttle, decided after every other check and committed with the event's claim,
+   * so only an admitted firing uses a slot. A redelivery of a claimed event skips it.
+   */
+  readonly throttle?: () => Promise<TriggerThrottlePlan>;
 }
 
 export type InternalIntakePort = Omit<IntakePort, 'admit' | 'ingestEvent'> & {

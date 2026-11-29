@@ -24,7 +24,7 @@ import {
 } from '@nsym/contract-tasks';
 import type { RuntimeContext } from '@nsym/sdk';
 import { claimRateBucketSlot, stampContextItems, verifyProducerAuth } from './auth.js';
-import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT } from './constants.js';
+import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT, MAX_THROTTLE_CAS_RETRIES } from './constants.js';
 import { externalEventRecordId, intakeRecordId, isCasConflict, isNonEmptyString } from './helpers.js';
 import type { AdmitInternalOptions, IntakeRuntime, InternalIntakePort, StoredIntakeRecord } from './types.js';
 
@@ -258,32 +258,41 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         source: trigger.source,
         eventId: trigger.eventId,
       };
-      try {
-        await store.commit({
-          writes: [
-            {
-              kind: 'put',
-              collection: 'intake_records',
-              id: recId,
-              data: record as unknown as Record<string, unknown>,
-              expectedVersion: 0,
-            },
-          ],
-          events: [
-            {
-              type: EVENT_INTAKE_ACCEPTED,
-              source: INTAKE_KIT.id,
-              traceId: ctx.traceId,
-              payload: acceptedPayload,
-            },
-          ],
-        });
-      } catch (err) {
-        if (!isCasConflict(err)) throw err;
-        // Another delivery of the same event claimed it between our read and our write.
-        const winner = await store.get<StoredIntakeRecord>('intake_records', recId);
-        if (!winner) throw err;
-        return deduplicated(winner.data);
+      // A trigger rule's throttle is decided now, after every check that could refuse the event, and
+      // its slot is taken in the same commit as the claim: a refused or failed admission uses none.
+      for (let attempt = 0; ; attempt++) {
+        const throttle = opts.throttle !== undefined ? await opts.throttle() : undefined;
+        if (throttle !== undefined && !throttle.allowed) return reject(throttle.code, throttle.reason);
+        try {
+          await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: 'intake_records',
+                id: recId,
+                data: record as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+              ...(throttle?.writes ?? []),
+            ],
+            events: [
+              {
+                type: EVENT_INTAKE_ACCEPTED,
+                source: INTAKE_KIT.id,
+                traceId: ctx.traceId,
+                payload: acceptedPayload,
+              },
+            ],
+          });
+          break;
+        } catch (err) {
+          if (!isCasConflict(err)) throw err;
+          // Another delivery of the same event claimed it between our read and our write.
+          const winner = await store.get<StoredIntakeRecord>('intake_records', recId);
+          if (winner) return deduplicated(winner.data);
+          // Otherwise the rule's throttle state moved (another match of it was admitted): decide again.
+          if (throttle === undefined || attempt + 1 >= MAX_THROTTLE_CAS_RETRIES) throw err;
+        }
       }
 
       // 6. Create the task under the claimed id. If the process stops here, the next delivery of

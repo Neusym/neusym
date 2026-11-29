@@ -1,5 +1,5 @@
 import { EVENT_WILDCARD, type KitInstance } from '@nsym/sdk';
-import { claimTriggerThrottleSlot } from './auth.js';
+import { planTriggerThrottle } from './auth.js';
 import { spannedAdmit } from './port.js';
 import {
   envelopeOnlyContextItem,
@@ -19,13 +19,14 @@ export function createIntakeEvents(rt: IntakeRuntime, intakePort: InternalIntake
      * Event triggers: each rule matching a committed live event admits one task, with the event id
      * as the delivery id, so a repeated delivery is deduplicated like any producer's. The handler
      * runs in the event's delivery context: the task acts for the event's actor, names the event as
-     * its cause, and sits one hop deeper in the chain (the kernel's depth limit ends loops).
+     * its cause, and sits one hop deeper in the chain (the kernel's depth limit ends loops). A
+     * rule's throttles are decided last and taken with the admission itself: a refused or failed
+     * admission uses no slot, a redelivery of an admitted match is never throttled, and a throttled
+     * match is refused visibly (`intake.rejected`).
      */
     [EVENT_WILDCARD]: async (ev, ctx) => {
       for (const rule of triggerRules) {
         if (!matchesTrigger(rule, ev)) continue;
-        const allowedByThrottle = await claimTriggerThrottleSlot(rt, ctx, rule, ev);
-        if (!allowedByThrottle) continue;
         const intentKey = extractTriggerIntentKey(rule, ev);
         const eventTimestampMs = extractTriggerEventTimestampMs(rule, ev);
         const envelopeOnly = rule.contextMode === 'envelope_only';
@@ -49,7 +50,11 @@ export function createIntakeEvents(rt: IntakeRuntime, intakePort: InternalIntake
             ...(rule.procedureInput !== undefined ? { procedureInput: rule.procedureInput } : {}),
             ...(rule.outputSchema !== undefined ? { outputSchema: rule.outputSchema } : {}),
           },
-          { verifyProducer: false, allowCleanEnvelope: envelopeOnly }
+          {
+            verifyProducer: false,
+            allowCleanEnvelope: envelopeOnly,
+            throttle: () => planTriggerThrottle(rt, ctx, rule, ev),
+          }
         );
       }
     },

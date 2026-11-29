@@ -342,3 +342,114 @@ describe('@nsym/kit-intake (standalone + intake@1 contract suite)', () => {
     }
   });
 });
+
+describe('@nsym/kit-intake trigger throttles', () => {
+  // A rule following up each admission of producer "hook", at most once a minute.
+  const followUpRule = {
+    id: 'follow-up',
+    on: 'intake.accepted',
+    where: { 'payload.source': 'hook' },
+    prompt: 'Follow up {{id}}',
+    cooldownMs: 60_000,
+  };
+  const isFollowUp = (input: CreateTaskInput) => input.prompt.startsWith('Follow up');
+
+  const boot = async (fakeTasks: ReturnType<typeof makeFakeTasksPort>) => {
+    const h = await bootKitInIsolation(intakeKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      kitConfig: { requireTrustedProducer: false, triggers: [followUpRule] },
+    });
+    const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const admitHook = (eventId: string) =>
+      intake.admit(ctx, { source: 'hook', eventId, declaredTenantId: 't1', prompt: 'build it' });
+    const followUps = () => [...fakeTasks.created.values()].filter((t) => t.prompt.startsWith('Follow up'));
+    const rejections = async () =>
+      (await h.store.readEvents({ tenantId: 't1', types: ['intake.rejected'] })).map(
+        (e) => e.payload as { source?: string; eventId?: string; code: string }
+      );
+    return { h, admitHook, followUps, rejections };
+  };
+
+  it('a refused admission does not use up the cooldown', async () => {
+    const fakeTasks = makeFakeTasksPort();
+    let refuseFollowUps = true;
+    fakeTasks.port.checkCreateTask = async (_ctx, input) => {
+      if (refuseFollowUps && isFollowUp(input)) {
+        throw Object.assign(new Error('not creatable now'), { code: 'WORKER_ROLE_NOT_CREATABLE' });
+      }
+    };
+    const t = await boot(fakeTasks);
+    try {
+      assert.equal((await t.admitHook('e1')).status, 'accepted');
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 0);
+      assert.deepEqual(
+        (await t.rejections()).map((r) => r.code),
+        ['WORKER_ROLE_NOT_CREATABLE']
+      );
+
+      // Within the minute, the next match is the rule's first real firing: it is admitted.
+      refuseFollowUps = false;
+      assert.equal((await t.admitHook('e2')).status, 'accepted');
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 1);
+    } finally {
+      await t.h.stop();
+    }
+  });
+
+  it('a redelivered match whose task could not be created gets its task inside the cooldown', async () => {
+    const fakeTasks = makeFakeTasksPort();
+    let failNextFollowUp = true;
+    const origCreate = fakeTasks.port.createTask;
+    fakeTasks.port.createTask = async (ctx, input) => {
+      if (failNextFollowUp && isFollowUp(input)) {
+        failNextFollowUp = false;
+        throw new Error('store briefly unavailable');
+      }
+      return origCreate(ctx, input);
+    };
+    const t = await boot(fakeTasks);
+    try {
+      assert.equal((await t.admitHook('e1')).status, 'accepted');
+      // First delivery claims the match, then creating its task fails and the handler fails.
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 0);
+      // Redelivery finds the claimed match and creates the missing task, cooldown or not.
+      await t.h.kernel.drainEvents('t1');
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 1);
+    } finally {
+      await t.h.stop();
+    }
+  });
+
+  it('a throttled match is refused visibly with intake.rejected, and refires after the cooldown', async () => {
+    const fakeTasks = makeFakeTasksPort();
+    const t = await boot(fakeTasks);
+    try {
+      await t.admitHook('e1');
+      await t.h.kernel.drainEvents('t1');
+      await t.admitHook('e2');
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 1);
+      const hookAdmissions = (await t.h.store.readEvents({ tenantId: 't1', types: ['intake.accepted'] })).filter(
+        (e) => (e.payload as { source: string }).source === 'hook'
+      );
+      const rejected = await t.rejections();
+      assert.equal(rejected.length, 1);
+      assert.equal(rejected[0]!.source, 'event:follow-up');
+      assert.equal(rejected[0]!.eventId, hookAdmissions[1]!.id);
+      assert.equal(rejected[0]!.code, 'TRIGGER_COOLDOWN');
+
+      t.h.clock.advance(60_000);
+      await t.admitHook('e3');
+      await t.h.kernel.drainEvents('t1');
+      assert.equal(t.followUps().length, 2);
+    } finally {
+      await t.h.stop();
+    }
+  });
+});
