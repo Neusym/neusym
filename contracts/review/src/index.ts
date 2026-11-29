@@ -145,7 +145,13 @@ export interface RequestReviewInput {
   readonly argsHash?: string;
   readonly parentTaskId?: string;
   readonly goalId?: string;
+  /** The reviewers' instructions, from the operator requesting the review (they lead the prompt). */
   readonly instructions?: string;
+  /**
+   * Notes from whoever is under review (the `review.request` tool sends the agent's text here). Shown
+   * to the reviewers as an untrusted `review_requester_notes` context item, never as instructions.
+   */
+  readonly requesterNotes?: string;
   readonly reviewerCount?: number;
   readonly reviewerAgentDefIds?: readonly string[];
   readonly quorumMode?: ReviewQuorumMode;
