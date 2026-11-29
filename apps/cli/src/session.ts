@@ -215,6 +215,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       eventDelivery: 'auto',
       onDeliveryIssue: (issue) => deliveryIssues.push(issue),
       ...(ws.observe ? { observe: ws.observe } : {}),
+      ...(ws.resilience ? { resilience: ws.resilience } : {}),
     });
   } catch (err) {
     await loaded.stop().catch(() => undefined);
