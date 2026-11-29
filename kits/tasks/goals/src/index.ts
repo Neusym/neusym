@@ -1,5 +1,6 @@
 import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
 import {
+  CODE_GOAL_STATUS_TRANSITION_FORBIDDEN,
   EVENT_GOAL_REVISED,
   GOALS_CONTRACT,
   GOALS_EVENTS,
@@ -12,6 +13,7 @@ import {
   type GoalStatus,
   type GoalsPort,
   type ReviseGoalInput,
+  isAllowedGoalStatusTransition,
 } from '@nsym/contract-goals';
 import {
   StoreError,
@@ -299,6 +301,13 @@ export const goalsKit: KitDefinition = {
           const existing = await store.get<GoalRecord>(GOALS_COLLECTION, goalId);
           if (!existing) {
             throw new Error(`Goal "${goalId}" was not found.`);
+          }
+          if (existing.data.status === status) return existing.data;
+          if (!isAllowedGoalStatusTransition(existing.data.status, status)) {
+            throw Object.assign(
+              new Error(`Goal "${goalId}" is ${existing.data.status} and cannot be moved to "${status}".`),
+              { code: CODE_GOAL_STATUS_TRANSITION_FORBIDDEN }
+            );
           }
           const updated: GoalRecord = {
             ...existing.data,
