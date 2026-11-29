@@ -175,10 +175,42 @@ describe('@nsym/kit-reversibility-gate characterization: port', () => {
       assert.equal(fromMeta.effectiveTier, 'cleanup');
       const fromDelta = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactIds: ['arc-2'] } });
       assert.equal(fromDelta.effectiveTier, 'cleanup');
-      const unparseable = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { artifactIds: ['arc-3', 'missing'] } });
-      assert.equal(unparseable.effectiveTier, 'one_click');
+      // An archive whose changes cannot be read is treated as one that cannot be undone: the path
+      // rules it might hit cannot be ruled out.
+      const unparseable = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { artifactIds: ['arc-3'] } });
+      assert.equal(unparseable.effectiveTier, 'no_undo');
+      assert.deepEqual(unparseable.unreadableArchiveIds, ['arc-3']);
+      const missing = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'missing' } });
+      assert.equal(missing.effectiveTier, 'no_undo');
+      assert.deepEqual(missing.unreadableArchiveIds, ['missing']);
+      const readable = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactIds: ['arc-2'] } });
+      assert.equal(readable.unreadableArchiveIds, undefined);
     } finally {
       await h.stop();
+    }
+  });
+
+  it('escalates an unreadable archive to no_undo only when a rule looks at mutated paths', async () => {
+    // Without artifacts@1 no archive can be read.
+    const noArtifacts = await boot({ staticPolicies: [cleanupPolicy()] });
+    try {
+      const ctx = noArtifacts.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const res = await noArtifacts.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'arc-1' } });
+      assert.equal(res.decision, 'require_approval');
+      assert.equal(res.code, CODE_UNDO_TIER_NO_UNDO);
+      assert.match(res.reason ?? '', /arc-1/);
+    } finally {
+      await noArtifacts.stop();
+    }
+    // A policy whose rules never look at paths cannot be changed by them: no escalation.
+    const toolOnly = await boot({ staticPolicies: [{ name: 'by-tool', rules: [{ id: 'other', tier: 'cleanup', toolNames: ['y.apply'] }] }] });
+    try {
+      const port = toolOnly.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
+      const ctx = toolOnly.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const res = await port.evaluateAction(ctx, { toolName: 'x.apply', effect: 'execute', args: { archiveArtifactId: 'arc-1' } });
+      assert.equal(res.effectiveTier, 'one_click');
+    } finally {
+      await toolOnly.stop();
     }
   });
 });

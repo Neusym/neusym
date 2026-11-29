@@ -75,7 +75,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         }
       }
 
-      const { paths, digests } = await collectMutatedPathsAndDigests(rt, ctx, proposal.args);
+      const { paths, digests, unreadable } = await collectMutatedPathsAndDigests(rt, ctx, proposal.args);
       // The archives the action applies: evidence and traces must be about these, not any others.
       const archiveIds = extractArchiveArtifactIds(proposal.args);
       const evaluation = evaluateWithPolicies(policies, {
@@ -83,7 +83,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         effect: proposal.effect,
         args: proposal.args,
         mutatedPaths: paths,
-      }, paths);
+      }, paths, unreadable);
 
       const evaluatedEvent = {
         type: EVENT_REVERSIBILITY_EVALUATED,
@@ -180,7 +180,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       return {
         decision: 'require_approval',
         code: CODE_UNDO_TIER_NO_UNDO,
-        reason: `Action "${proposal.toolName}" classified as no_undo (rules: ${evaluation.matchedRuleIds.join(', ') || 'default'}) and requires explicit human approval.`,
+        reason: `Action "${proposal.toolName}" classified as no_undo (rules: ${evaluation.matchedRuleIds.join(', ') || 'default'}${evaluation.unreadableArchiveIds ? `; unreadable archive(s): ${evaluation.unreadableArchiveIds.join(', ')}` : ''}) and requires explicit human approval.`,
       };
     },
   };

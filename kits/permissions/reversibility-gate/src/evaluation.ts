@@ -41,7 +41,12 @@ export const collectMutatedPathsAndDigests = async (
   ctx: RuntimeContext,
   args: Readonly<Record<string, unknown>> | undefined,
   explicitPaths?: readonly string[]
-): Promise<{ readonly paths: readonly string[]; readonly digests: readonly ReviewArtifactDigest[] }> => {
+): Promise<{
+  readonly paths: readonly string[];
+  readonly digests: readonly ReviewArtifactDigest[];
+  /** Named archives whose changed paths could not be read: missing, no artifacts@1, or a bad tree delta. */
+  readonly unreadable: readonly string[];
+}> => {
   const { handles } = rt;
   const paths = new Set<string>();
   for (const p of explicitPaths ?? []) {
@@ -53,12 +58,17 @@ export const collectMutatedPathsAndDigests = async (
     }
   }
   const digests: ReviewArtifactDigest[] = [];
+  const unreadable: string[] = [];
   const artifactIds = extractArchiveArtifactIds(args);
   const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
+  if (!artifacts) unreadable.push(...artifactIds);
   if (artifacts && artifactIds.length > 0) {
     for (const id of artifactIds) {
       const art = await artifacts.getArtifact(ctx, id);
-      if (!art) continue;
+      if (!art) {
+        unreadable.push(id);
+        continue;
+      }
       digests.push({ artifactId: art.id, sha256: art.sha256 });
       if (Array.isArray(art.metadata?.mutatedPaths)) {
         for (const mp of art.metadata.mutatedPaths as unknown[]) {
@@ -68,6 +78,7 @@ export const collectMutatedPathsAndDigests = async (
       const mime = art.contentType.split(';', 1)[0]!.trim().toLowerCase();
       if (mime === TREE_DELTA_CONTENT_TYPE) {
         const loaded = await artifacts.getArtifactContent(ctx, id);
+        if (!loaded) unreadable.push(id);
         if (loaded) {
           try {
             const rawText =
@@ -81,21 +92,25 @@ export const collectMutatedPathsAndDigests = async (
                   paths.add(entry.path.trim());
                 }
               }
+            } else {
+              unreadable.push(id);
             }
           } catch {
-            // Ignore unparseable archives here; sandbox/caller validates archives.
+            // What an unparseable archive changes is unknown: the caller escalates its tier.
+            unreadable.push(id);
           }
         }
       }
     }
   }
-  return { paths: [...paths].sort(compareText), digests };
+  return { paths: [...paths].sort(compareText), digests, unreadable: [...new Set(unreadable)].sort(compareText) };
 };
 
 export const evaluateWithPolicies = (
   policies: readonly ReversibilityPolicyRecord[],
   input: EvaluateReversibilityInput,
-  mutatedPaths: readonly string[]
+  mutatedPaths: readonly string[],
+  unreadableArchiveIds: readonly string[] = []
 ): ReversibilityEvaluation => {
   const args = input.args ?? {};
   const labels = extractChangeLabels(args, input.changeLabels);
@@ -123,6 +138,13 @@ export const evaluateWithPolicies = (
     }
   }
 
+  // An archive whose changes could not be read might touch any path a rule names, so when a rule
+  // looks at mutated paths the action is classified as one that cannot be undone (fail closed).
+  const unreadable =
+    unreadableArchiveIds.length > 0 &&
+    policies.some((p) => p.rules.some((r) => (r.mutatedPathPrefixes?.length ?? 0) > 0));
+  if (unreadable) baseTier = 'no_undo';
+
   // Hard invariant: model-supplied labels may ONLY escalate, NEVER downgrade `baseTier`.
   const effectiveTier = labelTier !== undefined ? maxUndoTier(baseTier, labelTier) : baseTier;
   return {
@@ -132,6 +154,7 @@ export const evaluateWithPolicies = (
     matchedRuleIds: [...new Set(matchedRuleIds)],
     labels,
     policyNames: policies.map((p) => p.name),
+    ...(unreadable ? { unreadableArchiveIds: [...unreadableArchiveIds] } : {}),
   };
 };
 

@@ -105,8 +105,8 @@ export function createReversibilityPort(rt: ReversibilityGateRuntime): Reversibi
 
     async evaluateAction(ctx: RuntimeContext, input: EvaluateReversibilityInput): Promise<ReversibilityEvaluation> {
       const policies = await loadActivePolicies(rt, ctx, handles.storeFor(ctx));
-      const { paths } = await collectMutatedPathsAndDigests(rt, ctx, input.args, input.mutatedPaths);
-      return evaluateWithPolicies(policies, input, paths);
+      const { paths, unreadable } = await collectMutatedPathsAndDigests(rt, ctx, input.args, input.mutatedPaths);
+      return evaluateWithPolicies(policies, input, paths, unreadable);
     },
   };
   return reversibilityPort;
