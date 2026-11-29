@@ -214,7 +214,7 @@ export interface RaiseDisputeInput {
   readonly arbiterId?: string;
   /** When true, parks the running task waiting on `{ kind: 'dispute', ref: dispute.id }`. */
   readonly parkTask?: boolean;
-  /** Optional wall-clock expiry timestamp (ms); when `scheduler@1` is bound, resolves with `timeoutDecision`. */
+  /** Optional wall-clock expiry timestamp (ms): the dispute then resolves with `timeoutDecision`. Needs `scheduler@1`; a deadline that cannot be scheduled refuses the dispute with `CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE` and nothing is recorded. */
   readonly expiresAtMs?: number;
   /** Decision text used if the dispute times out (default `'timeout'`). */
   readonly timeoutDecision?: string;
