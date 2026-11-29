@@ -18,4 +18,4 @@ Contract for `constraints@1`: versioned, scope-matched deterministic constraints
 
 | Event Type | Publisher | Description |
 |---|---|---|
-| `constraints.changed` | Kit provider | Emitted when a constraint set version is registered or activated. Payload carries name, versionId, version, and action only. |
+| `constraints.changed` | Kit provider | Emitted when a constraint set version is registered, activated, or deactivated. Payload carries name, versionId, version, action, and releaseId only. |

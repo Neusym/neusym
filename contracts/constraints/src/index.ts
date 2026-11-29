@@ -100,7 +100,8 @@ export interface ConstraintResolveScope {
 }
 
 export interface ConstraintsChangedPayload {
-  readonly action: 'registered' | 'activated';
+  /** `deactivated` names the version whose activation was removed. */
+  readonly action: 'registered' | 'activated' | 'deactivated';
   readonly name: string;
   readonly constraintSetVersionId: string;
   readonly version: number;
@@ -164,6 +165,12 @@ export interface ConstraintsPort {
   setActiveConstraintSet(ctx: RuntimeContext, input: ActivateConstraintSetInput): Promise<ActiveConstraintSetPointer>;
   getActiveConstraintSet(ctx: RuntimeContext, name: string): Promise<ActiveConstraintSetPointer | undefined>;
   listActiveConstraintSets(ctx: RuntimeContext): Promise<readonly ConstraintSetVersionRecord[]>;
+  /**
+   * Switches the tenant's active version of `name` off, so none of its entries apply any more.
+   * Returns the pointer that was removed, or `undefined` when nothing was active (no event then).
+   * A static set of the same name from kit config is not tenant state and applies again.
+   */
+  deactivateConstraintSet?(ctx: RuntimeContext, name: string): Promise<ActiveConstraintSetPointer | undefined>;
   resolveMatchingConstraints(ctx: RuntimeContext, scope?: ConstraintResolveScope): Promise<readonly ConstraintEntry[]>;
   setShadowConstraintSetOverride?(ctx: RuntimeContext, versionId: string | undefined): Promise<void>;
 }
