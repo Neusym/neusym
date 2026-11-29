@@ -18,7 +18,6 @@ Full-text BM25 retrieval collector querying `index@1` with fail-closed scope int
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `retrieval.search` | `collect` | `keyword-search` | `retrieve` | No |
