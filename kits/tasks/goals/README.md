@@ -18,7 +18,6 @@ Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to 
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `context.build` | `collect` | `goal-summary` | `goal` | Yes |
