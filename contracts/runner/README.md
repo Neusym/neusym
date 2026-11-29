@@ -12,7 +12,7 @@ Isolated offline container execution with patch extraction and bounded inline ou
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
-| **Capabilities** | `offline-container`, `microvm`, `test-only`, `sessions` |
+| **Capabilities** | `offline-container`, `microvm`, `test-only`, `sessions`, `interactive-sessions` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
 ## Engine Port Members & Tenant Binding
@@ -22,6 +22,8 @@ Isolated offline container execution with patch extraction and bounded inline ou
 | `exec` | No | `"none"` |
 | `openSession` | No | `{"arg":0,"field":"tenantId"}` |
 | `execInSession` | No | `{"arg":0,"field":"tenantId"}` |
+| `spawnInSession` | No | `{"arg":0,"field":"tenantId"}` |
+| `readSessionFiles` | Yes | `{"arg":0,"field":"tenantId"}` |
 | `exportSessionArchive` | No | `{"arg":0,"field":"tenantId"}` |
 | `closeSession` | No | `{"arg":0,"field":"tenantId"}` |
 | `reapExpiredSessions` | No | `"platform"` |
