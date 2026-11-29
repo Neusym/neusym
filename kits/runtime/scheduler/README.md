@@ -41,6 +41,10 @@ Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; r
 | `waitTool` | `boolean` | `false` | No | Registers the scheduler.wait tool (with tools@1 loaded): an agent pauses its own run for a number of seconds, and the run goes on when the timer fires. |
 | `maxWaitSeconds` | `integer` | `604800` | No | The longest pause scheduler.wait accepts. *(min: 1)* |
 
+## Repeating Schedules
+
+A timer with `intervalMs` is a repeating schedule: each firing commits its `signal.resolved` and `schedule.tick` together with the record's next `dueAtMs` and `tickCount`, and the same queue job is given back (not counted as an attempt) until the next tick is due, so a schedule is never left without a job between ticks. A job that comes back before its timer is due (its lease ran out before it was answered) is held until then (outcome `skipped`), so no timer ever fires early. After `maxTicks` firings the timer turns `fired` and its job is done.
+
 ## Workspace Wiring
 
 ```yaml

@@ -8,16 +8,16 @@ import {
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import type { FireDueOptions, FireOutcome, FireReport, TimersPort } from '@nsym/contract-timers';
 import type { EventInput, RuntimeContext } from '@nsym/sdk';
-import { SCHEDULER_KIT, TIMER_QUEUE, TIMERS_COLLECTION } from './constants.js';
+import { NOT_DUE_YET, SCHEDULER_KIT, TIMER_QUEUE, TIMERS_COLLECTION } from './constants.js';
 import { isCasConflict } from './helpers.js';
-import { ensureJob } from './scheduler-port.js';
 import type { SchedulerRuntime, StoredTimer, TimerJobPayload } from './types.js';
 
 /**
- * Fires one leased timer in its own tenant: the record turns `fired` and its `signal.resolved` is
- * committed with that change, then the job is done. A timer that is no longer scheduled (cancelled,
- * fired by an earlier attempt, gone) is let go. The job is answered under `sweep`, the context
- * its lease was taken with.
+ * Fires one leased timer in its own tenant: the record turns `fired` (or, for a repeating schedule,
+ * moves to its next tick) and its `signal.resolved` is committed with that change, then the job is
+ * done (or given back until the next tick). A timer that is no longer scheduled (cancelled, fired
+ * by an earlier attempt, gone) is let go; one not due yet keeps its job until it is. The job is
+ * answered under `sweep`, the context its lease was taken with.
  */
 export const fireOne = async (rt: SchedulerRuntime, sweep: RuntimeContext, lease: JobLease<TimerJobPayload>): Promise<FireOutcome> => {
   const { handles, retryAfterMs, issueContext, queue } = rt;
@@ -28,6 +28,13 @@ export const fireOne = async (rt: SchedulerRuntime, sweep: RuntimeContext, lease
     const doc = await handles.storeFor(lookup).get<StoredTimer>(TIMERS_COLLECTION, timerId);
     if (!doc || doc.data.status !== 'scheduled') {
       await queue.complete(sweep, lease);
+      return { tenantId, timerId, outcome: 'skipped' };
+    }
+    // A job that comes back before its timer is due (its lease ran out after a tick was recorded
+    // but before the job was answered) is held until then: a timer never fires early.
+    const waitMs = doc.data.dueAtMs - lookup.nowMs();
+    if (waitMs > 0) {
+      await queue.fail(sweep, lease, { error: NOT_DUE_YET, retryAfterMs: waitMs, requeue: true }).catch(() => undefined);
       return { tenantId, timerId, outcome: 'skipped' };
     }
     // contract review #19: a firing continues the work of the actor who scheduled the timer, as
@@ -101,10 +108,17 @@ export const fireOne = async (rt: SchedulerRuntime, sweep: RuntimeContext, lease
       ],
       events,
     });
-    await queue.complete(sweep, lease).catch(() => undefined);
-    if (hasMoreTicks) {
-      await ensureJob(rt, fireCtx, updatedRecord).catch(() => undefined);
-    }
+    // The next tick rides on this same job, given back until it is due: one call, so the schedule
+    // is never left without a job. If the call is lost, the lease runs out and the job comes back,
+    // to be held until the tick is due (above).
+    const answered = hasMoreTicks
+      ? queue.fail(sweep, lease, {
+          error: NOT_DUE_YET,
+          retryAfterMs: Math.max(0, nextDueAtMs - fireCtx.nowMs()),
+          requeue: true,
+        })
+      : queue.complete(sweep, lease);
+    await answered.catch(() => undefined);
     return { tenantId, timerId, outcome: 'fired' };
   } catch (err) {
     // Cancelled in between (a CAS conflict), a store refusal, a lost lease: try again later. The

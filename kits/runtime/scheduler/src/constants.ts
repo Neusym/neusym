@@ -6,3 +6,9 @@ export const SCHEDULER_KIT: KitManifest = kitJson as KitManifest;
 export const TIMERS_COLLECTION = 'timers';
 /** The `queue@1` queue whose delayed jobs make timers fire (one job per timer, keyed by its id). */
 export const TIMER_QUEUE = 'timers';
+/**
+ * `lastError` of a timer's job given back (not a failure, so no attempt is used) because the timer
+ * is not due yet: the job came back early (its lease ran out) or the next tick of a repeating
+ * schedule is armed on the same job.
+ */
+export const NOT_DUE_YET = 'timer not due yet';
