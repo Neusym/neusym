@@ -358,7 +358,9 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
               },
             });
             return {
-              untrusted: false,
+              // The conflict path and drift findings name files, symbols and signatures from
+              // agent-written code: only a result without them is trusted.
+              untrusted: conflictPath !== undefined || symbolDriftFindings.length > 0,
               data: {
                 passed: false,
                 status: 'conflict',
@@ -460,7 +462,8 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
             : 'verify_failed';
 
           return {
-            untrusted: false,
+            // Drift findings quote module paths, symbol names and signatures from agent-written code.
+            untrusted: symbolDriftFindings.length > 0,
             data: {
               passed,
               status,

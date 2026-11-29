@@ -1000,7 +1000,8 @@ console.log('ext mounted check passed');
           },
         });
         assert.equal(resConflict.status, 'ok', resConflict.reason ?? '');
-        assert.equal(resConflict.untrusted, false);
+        // The conflict path names a file the agents wrote, so the result is untrusted.
+        assert.equal(resConflict.untrusted, true);
         assert.equal(resConflict.data?.passed, false);
         assert.equal(resConflict.data?.status, 'conflict');
         assert.equal(resConflict.data?.conflictPath, 'src/service.mjs');
@@ -1048,7 +1049,8 @@ console.log('ext mounted check passed');
           },
         });
         assert.equal(resDrift.status, 'ok', resDrift.reason ?? '');
-        assert.equal(resDrift.untrusted, false);
+        // Drift findings quote module paths, symbol names and signatures from agent-written code.
+        assert.equal(resDrift.untrusted, true);
         assert.equal(resDrift.data?.passed, false);
         assert.equal(resDrift.data?.status, 'verify_failed');
         assert.equal(resDrift.data?.symbolDriftDetected, true);
