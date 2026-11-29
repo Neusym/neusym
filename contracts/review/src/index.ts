@@ -33,6 +33,11 @@ export const CODE_INDEPENDENT_REVIEW_TIMED_OUT = 'INDEPENDENT_REVIEW_TIMED_OUT' 
 export const CODE_REVIEW_DIVERSITY_UNSATISFIED = 'REVIEW_DIVERSITY_UNSATISFIED' as const;
 export const CODE_REVIEW_NOT_FOUND = 'REVIEW_NOT_FOUND' as const;
 export const CODE_REVIEW_ALREADY_SETTLED = 'REVIEW_ALREADY_SETTLED' as const;
+/**
+ * `resolveDisagreement` called by someone other than the review's arbiter (its `arbiterId`), or,
+ * for a review without one, by a context that names no actor.
+ */
+export const CODE_REVIEW_ARBITER_MISMATCH = 'REVIEW_ARBITER_MISMATCH' as const;
 
 export type ReviewSubjectKind = 'task' | 'action' | 'artifact';
 export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'disagreed' | 'timed_out';
