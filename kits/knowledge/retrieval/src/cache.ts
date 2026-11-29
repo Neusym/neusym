@@ -1,5 +1,5 @@
 import type { RuntimeContext, WriteOp } from '@nsym/sdk';
-import { CACHE_COLLECTION, STATS_DOC_ID } from './constants.js';
+import { CACHE_COLLECTION, CACHE_WRITE_FENCE, STATS_DOC_ID } from './constants.js';
 import { isCasConflict } from './helpers.js';
 import type { CacheDepDoc, CacheEntryDoc, CacheStatsDoc, RetrievalRuntime } from './types.js';
 
@@ -94,6 +94,9 @@ export const invalidateKeysByFilter = async (
 ): Promise<number> => {
   const { handles } = rt;
   const store = handles.storeFor(ctx);
+  // First, even when nothing is cached yet: a search still running may have read what this
+  // invalidation is about, and must not cache it once this has run.
+  await store.acquireFence(CACHE_WRITE_FENCE);
   const cacheKeys = new Set<string>();
 
   if (!filter || (!filter.sourceId && !filter.actorId && !filter.scopeId)) {

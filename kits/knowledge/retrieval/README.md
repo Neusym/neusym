@@ -1,6 +1,6 @@
 # @nsym/kit-retrieval
 
-Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, graph, and vector collectors with `Z11–Z12` fail-closed permission filtering and automatic cache invalidation on `scope.revoked`, `source.changed`, `derived.invalidated`, and `memory.changed`.
+Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, graph, and vector collectors with `Z11–Z12` fail-closed permission filtering and automatic cache invalidation on `scope.revoked`, `source.changed`, `derived.invalidated`, and `memory.changed`. Every invalidation first advances the kit's `cache-write` store fence; a search reads the fence before it reads any hit and writes its cache entry under it, so hits read before an invalidation are never cached after it (the search still returns them).
 
 ## Manifest Overview
 

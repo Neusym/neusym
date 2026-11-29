@@ -60,7 +60,8 @@ function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string):
   };
 }
 
-function collectorKit(): KitDefinition {
+/** `afterSearch` runs once the retriever has read its hits, before it returns them. */
+function collectorKit(opts: { afterSearch?: () => Promise<void> } = {}): KitDefinition {
   return {
     manifest: {
       id: 'stub-keyword-retriever',
@@ -98,6 +99,7 @@ function collectorKit(): KitDefinition {
                 }
               : undefined,
           });
+          await opts.afterSearch?.();
           return hits.map((h) => ({
             id: h.id,
             source: 'kw',
@@ -511,6 +513,50 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
         query: 'deploy freeze policy',
       });
       assert.deepEqual(items.map((i) => i.id), ['ret:mem:verified']);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a search does not cache hits that an invalidation during the search made stale', async () => {
+    let duringSearch: (() => Promise<void>) | undefined;
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [
+        collectorKit({
+          afterSearch: async () => {
+            const run = duringSearch;
+            duringSearch = undefined;
+            await run?.();
+          },
+        }),
+      ],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+      kitConfig: { cacheTtlSeconds: 0 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      await index.upsert([{ id: 'c-old', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-old', text: 'legacy payroll runbook' }]);
+
+      // The source is deleted, and its source.changed invalidation runs, after this search read the
+      // chunk but before it wrote its cache entry.
+      duringSearch = async () => {
+        await index.delete('tenant-a', ['c-old']);
+        await retrieval.invalidateCache(ctx, { sourceId: 'src-old' });
+      };
+      const inFlight = await retrieval.search(ctx, { query: 'payroll runbook' });
+      assert.equal(duringSearch, undefined, 'the invalidation ran during the search');
+      assert.deepEqual(inFlight.hits.map((hit) => hit.id), ['c-old']);
+
+      // With no TTL, a stale entry would serve the deleted chunk forever.
+      const next = await retrieval.search(ctx, { query: 'payroll runbook' });
+      assert.equal(next.fromCache, false);
+      assert.deepEqual(next.hits, []);
+      // Searches with no invalidation in between cache as before.
+      assert.equal((await retrieval.search(ctx, { query: 'payroll runbook' })).fromCache, true);
     } finally {
       await h.stop();
     }

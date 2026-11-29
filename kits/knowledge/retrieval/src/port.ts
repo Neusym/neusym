@@ -10,8 +10,8 @@ import {
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { stableHash, type RuntimeContext, type StoredDoc, type WriteOp } from '@nsym/sdk';
 import { bumpStats, invalidateKeysByFilter, isExpired } from './cache.js';
-import { CACHE_COLLECTION, DEFAULT_LIMIT, STATS_DOC_ID } from './constants.js';
-import { isCasConflict, scopeGroupsOf, stringList } from './helpers.js';
+import { CACHE_COLLECTION, CACHE_WRITE_FENCE, DEFAULT_LIMIT, STATS_DOC_ID } from './constants.js';
+import { isCasConflict, isFenceStale, scopeGroupsOf, stringList } from './helpers.js';
 import type { CacheDepDoc, CacheEntryDoc, CacheStatsDoc, RetrievalRuntime } from './types.js';
 
 export function createRetrievalPort(rt: RetrievalRuntime): RetrievalPort {
@@ -65,6 +65,8 @@ export function createRetrievalPort(rt: RetrievalRuntime): RetrievalPort {
         }
       }
 
+      // Read before any hit is: an invalidation from here on refuses this search's cache write.
+      const writeEpoch = cacheEnabled ? await store.getFenceEpoch(CACHE_WRITE_FENCE) : 0;
       const collected = await handles.runContextPipeline(
         POINT_RETRIEVAL_SEARCH,
         ctx,
@@ -315,11 +317,12 @@ export function createRetrievalPort(rt: RetrievalRuntime): RetrievalPort {
         }
 
         try {
-          await store.commit({ writes });
+          await store.commit({ writes, fence: { scope: CACHE_WRITE_FENCE, epoch: writeEpoch } });
         } catch (err) {
-          // review #75: another search wrote or evicted these cache documents first. The cache is
-          // best-effort; this search's hits stand, and a later search caches them again.
-          if (!isCasConflict(err)) throw err;
+          // review #75: another search wrote or evicted these cache documents first. Or an
+          // invalidation ran while this search read its hits, which may be stale now. The cache is
+          // best-effort; this search's hits stand, and a later search caches afresh.
+          if (!isCasConflict(err) && !isFenceStale(err)) throw err;
         }
       }
 

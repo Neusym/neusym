@@ -5,6 +5,11 @@ export function isCasConflict(err: unknown): boolean {
   return err instanceof StoreError && err.code === 'CAS_CONFLICT';
 }
 
+/** A cache write refused because an invalidation ran since its search read its hits. */
+export function isFenceStale(err: unknown): boolean {
+  return err instanceof StoreError && err.code === 'FENCE_STALE';
+}
+
 export const stringList = (value: unknown): string[] | undefined =>
   Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : undefined;
 
