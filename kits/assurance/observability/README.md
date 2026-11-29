@@ -1,6 +1,6 @@
 # @nsym/kit-observability
 
-Event-to-telemetry forwarding kit exporting kernel spans, redacted event payloads (respecting capture ceilings), and model/action cost metrics to `telemetry@1`.
+Event-to-telemetry forwarding kit exporting every event as a telemetry event (carrying its run, task and span ids so it joins the run's span tree), redacted event payloads (respecting capture ceilings), and one cost record per `model.called` event to `telemetry@1`.
 
 ## Manifest Overview
 
