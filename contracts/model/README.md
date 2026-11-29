@@ -19,7 +19,8 @@ LLM proposal interface (structured output + tool-call proposals; applies nothing
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|
-| `id` | Yes | *(unbound)* |
+| `id` | Yes | — |
 | `propose` | No | `{"ctx":1}` |
 | `pricing` | Yes | `{"ctx":0}` |
 | `describeModel` | Yes | `{"ctx":0}` |
+| `countTokens` | Yes | `{"ctx":1}` |
