@@ -70,7 +70,7 @@
         "default": 0.15
       },
       "maxScanDocs": {
-        "description": "Maximum number of stored embeddings scanned per query within the tenant.",
+        "description": "How many stored embeddings a query reads at a time. Every embedding of the tenant is scored, one page of this size after another.",
         "type": "integer",
         "minimum": 1,
         "default": 5000

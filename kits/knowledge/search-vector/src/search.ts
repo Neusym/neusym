@@ -25,57 +25,64 @@ export const executeVectorSearch = async (
   if (scopeFilter?.revoked) return [];
 
   const store = handles.storeFor(ctx);
-  const rawDocs =
+  const filter =
     options.sourceIds?.length === 1
-      ? await store.query<VectorEmbeddingDoc>(COLLECTION, {
-          index: 'by_source',
-          values: [options.sourceIds[0]!],
-          limit: maxScanDocs,
-        })
-      : await store.query<VectorEmbeddingDoc>(COLLECTION, {
-          index: 'by_tenant',
-          values: [ctx.tenantId],
-          limit: maxScanDocs,
-        });
-
-  // Z11-Z12 fail-closed permission filtering BEFORE embedding/scoring so hidden documents
-  // never enter vector ranking or leak existence via side channels.
-  const visible: VectorEmbeddingDoc[] = [];
-  for (const entry of rawDocs) {
-    const doc = entry.data;
-    if (doc.tenantId !== ctx.tenantId) continue;
-    if (doc.metadata?.status === 'invalidated') continue;
-    if (options.kinds && options.kinds.length > 0 && !options.kinds.includes(doc.kind)) continue;
-    if (options.sourceIds && options.sourceIds.length > 0) {
-      if (!doc.sourceId || !options.sourceIds.includes(doc.sourceId)) continue;
-    }
-    if (!isDocumentVisibleToScope(doc, scopeFilter)) continue;
-    visible.push(doc);
-  }
-
-  if (visible.length === 0) return [];
-
+      ? { index: 'by_source', values: [options.sourceIds[0]!] }
+      : { index: 'by_tenant', values: [ctx.tenantId] };
   const embedding = handles.requirePort<EmbeddingEngine>(EMBEDDING_PORT);
-  const queryResp = await embedding.embed(
-    {
-      texts: [query],
-      ...(configuredModel !== undefined ? { model: configuredModel } : {}),
-    },
-    ctx
-  );
-  const rawQueryVec = queryResp.vectors[0];
-  if (!rawQueryVec || rawQueryVec.length === 0) return [];
-  const queryVec = normalizeVector(rawQueryVec);
-
+  let queryVec: number[] | undefined;
   const scored: Array<{ readonly doc: VectorEmbeddingDoc; readonly score: number }> = [];
-  for (const doc of visible) {
-    if (doc.dimensions !== queryVec.length) continue;
-    const sim = cosineSimilarity(queryVec, doc.vector);
-    if (sim < minSimilarity) continue;
-    scored.push({ doc, score: sim });
+  const byRank = (a: { doc: VectorEmbeddingDoc; score: number }, b: { doc: VectorEmbeddingDoc; score: number }) =>
+    b.score - a.score || compareText(a.doc.id, b.doc.id);
+
+  // Every stored embedding is scored, read `maxScanDocs` at a time in id order: a fixed cap left
+  // every document past it unmatchable, silently. Only the best `limit` so far are kept between pages.
+  let afterId: string | undefined;
+  for (;;) {
+    const page = await store.query<VectorEmbeddingDoc>(COLLECTION, {
+      ...filter,
+      order: 'asc',
+      limit: maxScanDocs,
+      ...(afterId !== undefined ? { afterId } : {}),
+    });
+    for (const entry of page) {
+      const doc = entry.data;
+      // Z11-Z12 fail-closed permission filtering BEFORE embedding/scoring so hidden documents
+      // never enter vector ranking or leak existence via side channels.
+      if (doc.tenantId !== ctx.tenantId) continue;
+      if (doc.metadata?.status === 'invalidated') continue;
+      if (options.kinds && options.kinds.length > 0 && !options.kinds.includes(doc.kind)) continue;
+      if (options.sourceIds && options.sourceIds.length > 0) {
+        if (!doc.sourceId || !options.sourceIds.includes(doc.sourceId)) continue;
+      }
+      if (!isDocumentVisibleToScope(doc, scopeFilter)) continue;
+      // The query is embedded once, and only when some document is visible.
+      if (queryVec === undefined) {
+        const queryResp = await embedding.embed(
+          {
+            texts: [query],
+            ...(configuredModel !== undefined ? { model: configuredModel } : {}),
+          },
+          ctx
+        );
+        const rawQueryVec = queryResp.vectors[0];
+        if (!rawQueryVec || rawQueryVec.length === 0) return [];
+        queryVec = normalizeVector(rawQueryVec);
+      }
+      if (doc.dimensions !== queryVec.length) continue;
+      const sim = cosineSimilarity(queryVec, doc.vector);
+      if (sim < minSimilarity) continue;
+      scored.push({ doc, score: sim });
+    }
+    if (scored.length > limit) {
+      scored.sort(byRank);
+      scored.length = limit;
+    }
+    if (page.length < maxScanDocs) break;
+    afterId = page[page.length - 1]!.id;
   }
 
-  scored.sort((a, b) => b.score - a.score || compareText(a.doc.id, b.doc.id));
+  scored.sort(byRank);
   return scored.slice(0, limit).map(
     ({ doc, score }): ContextItem => ({
       id: doc.id,

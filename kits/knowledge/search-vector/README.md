@@ -40,7 +40,7 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `minSimilarity` | `number` | `0.15` | No | Minimum cosine similarity threshold in [-1, 1] for returning a vector match. *(min: -1, max: 1)* |
-| `maxScanDocs` | `integer` | `5000` | No | Maximum number of stored embeddings scanned per query within the tenant. *(min: 1)* |
+| `maxScanDocs` | `integer` | `5000` | No | How many stored embeddings a query reads at a time. Every embedding of the tenant is scored, one page of this size after another. *(min: 1)* |
 | `model` | `string` | — | No | Optional embedding model id override forwarded to embedding@1. *(minLength: 1)* |
 
 ## Workspace Wiring

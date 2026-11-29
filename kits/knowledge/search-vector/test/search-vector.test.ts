@@ -261,3 +261,51 @@ describe('@nsym/kit-search-vector query tool', () => {
     }
   });
 });
+
+describe('@nsym/kit-search-vector scan', () => {
+  it('scores every stored embedding, however many there are, reading maxScanDocs at a time', async () => {
+    const registered = new Map<string, ToolDefinition>();
+    const tools = {
+      getTool: (name: string) => registered.get(name),
+      registerTool: (def: ToolDefinition) => void registered.set(def.name, def),
+    } as unknown as ToolsPort;
+    const h = await bootKitInIsolation(searchVectorKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['index', memoryIndexEngine],
+        ['embedding', openAiCompatEmbeddingEngine],
+      ]),
+      extraKits: [ingestionKit],
+      stubPorts: { [SCOPES_PORT]: makeScopesPort(), [TOOLS_PORT]: tools },
+      bindingOverrides: {
+        embedding: { config: { baseUrl: 'https://embeddings.example.test/v1', defaultModel: 'text-embedding-3-small' } },
+      },
+      runtimeOverrides: { embedding: { fetchFn: semanticFetch() } },
+      kitConfig: { minSimilarity: 0.7, maxScanDocs: 2 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      for (let i = 0; i < 4; i++) {
+        await ingestion.ingestSource(ctx, {
+          externalId: `doc:onboarding-${i}`,
+          title: `Onboarding ${i}`,
+          content: `Workspace setup and onboarding checklist, part ${i}.`,
+        });
+      }
+      const billing = await ingestion.ingestSource(ctx, {
+        externalId: 'doc:refunds',
+        title: 'Refunds',
+        content: 'Refund a duplicate invoice charge through billing.',
+      });
+      await h.kernel.drainEvents('t1');
+      const res = await registered.get('search_vector.query')!.execute({ query: 'refund duplicate charge' }, { ctx });
+      const hits = (res.data as { hits: { meta?: { sourceId?: string } }[] }).hits;
+      // Five embeddings, two read at a time: the only match is in the last page.
+      assert.deepEqual(hits.map((hit) => hit.meta?.sourceId), [billing.doc.id]);
+    } finally {
+      await h.stop();
+    }
+  });
+});
