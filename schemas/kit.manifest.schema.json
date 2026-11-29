@@ -26,6 +26,11 @@
     "version": {
       "type": "string"
     },
+    "dataSchemaVersion": {
+      "description": "Optional persisted collection schema version (>= 1) managed by kernel kit migrations.",
+      "type": "integer",
+      "minimum": 1
+    },
     "needs": {
       "description": "Minimum workspace level and required port capabilities.",
       "type": "object",
