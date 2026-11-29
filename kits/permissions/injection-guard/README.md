@@ -18,7 +18,6 @@ Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger 
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `context.build` | `filter` | `taint-external-text` | `taint` | Yes |
@@ -30,6 +29,7 @@ Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger 
 |---|---|---|---|---|
 | `blockTaintedWrites` | `boolean` | `true` | No | — |
 | `allowDeclassifiedOutputs` | `boolean` | `true` | No | Whether tool-gateway-validated declassified read-tool outputs may remain untainted for downstream governed writes. |
+| `taintedDraftAllowlist` | `string[]` | `[]` | No | Exact draft-effect tool names allowed to execute while a run is tainted (e.g. sandbox.exec, working_state.update). Never applies to execute or commit tools. |
 
 ## Workspace Wiring
 
