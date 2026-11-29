@@ -43,6 +43,7 @@ export interface DeriveFactsInput {
   readonly rules: readonly DatalogRule[];
   /** Optional goal query pattern (constants + `?var` wildcards) to filter matched derived/base facts. */
   readonly query?: DatalogAtom;
+  /** Evaluation rounds allowed per stratum; the round that finds nothing new counts. */
   readonly maxIterations?: number;
 }
 
@@ -51,6 +52,12 @@ export interface DeriveFactsResult {
   readonly matchedQueryFacts: readonly DatalogAtom[];
   readonly proofTrace: readonly ProofStep[];
   readonly iterations: number;
+  /**
+   * `false` when a stratum used up `maxIterations` while still deriving facts. Evaluation then
+   * stops there: every returned fact is still sound (it has a proof), but the result is
+   * incomplete, and no rule of a higher stratum ran, since its negation would read incomplete facts.
+   */
+  readonly converged: boolean;
 }
 
 export interface ReasonerPort {
