@@ -3,7 +3,7 @@ import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations'
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import type { WorkspaceTaskActivityRecord, WorkspaceWaitingView } from '@nsym/contract-workspace-ui';
 import type { RuntimeContext } from '@nsym/sdk';
-import { ACTIVITY_COLLECTION } from './constants.js';
+import { ACTIVITY_COLLECTION, MAX_WAITING_TASKS, WAITING_TASKS_PAGE } from './constants.js';
 import type { WorkspaceUiRuntime } from './types.js';
 
 export const loadTaskActivity = async (
@@ -17,6 +17,28 @@ export const loadTaskActivity = async (
     values: [taskId],
   });
   return docs.map((d) => d.data).sort((a, b) => a.seq - b.seq);
+};
+
+/**
+ * Every task now `waiting` (live sandbox trials included), read page by page from the tasks port's
+ * status index and capped at `MAX_WAITING_TASKS`; `undefined` when the port cannot list tasks.
+ */
+const listWaitingTasks = async (tasksPort: TasksPort, ctx: RuntimeContext): Promise<readonly TaskRecord[] | undefined> => {
+  if (!tasksPort.listTasks) return undefined;
+  const out: TaskRecord[] = [];
+  let afterId: string | undefined;
+  while (out.length < MAX_WAITING_TASKS) {
+    const page = await tasksPort.listTasks(ctx, {
+      status: 'waiting',
+      includeTrials: true,
+      limit: WAITING_TASKS_PAGE,
+      ...(afterId !== undefined ? { afterId } : {}),
+    });
+    out.push(...page.filter((t) => t.status === 'waiting'));
+    if (page.length < WAITING_TASKS_PAGE) break;
+    afterId = page[page.length - 1]!.id;
+  }
+  return out.slice(0, MAX_WAITING_TASKS);
 };
 
 export const loadWaitingView = async (
@@ -57,9 +79,18 @@ export const loadWaitingView = async (
     operations = operations ?? [...unknownOps, ...preparedOps];
   }
 
+  // The tasks port's status index is the authoritative list of waiting tasks: a task parked on a
+  // delegation barrier or a dispute (no approval or operation) is found however long ago it parked.
+  // Only a tasks port without `listTasks` falls back to recent `waiting` activity rows.
+  const listed = await listWaitingTasks(tasksPort, ctx);
   let waitingTasks: TaskRecord[];
   if (preloaded?.hydratedTasks) {
-    waitingTasks = preloaded.hydratedTasks.filter((t) => t.status === 'waiting');
+    const byId = new Map<string, TaskRecord>();
+    for (const t of preloaded.hydratedTasks) if (t.status === 'waiting') byId.set(t.id, t);
+    for (const t of listed ?? []) if (!byId.has(t.id)) byId.set(t.id, t);
+    waitingTasks = [...byId.values()];
+  } else if (listed !== undefined) {
+    waitingTasks = [...listed];
   } else {
     // Bound waiting lookup to recent `waiting` activity records rather than scanning all tenant history.
     const waitingActivityDocs = await handles

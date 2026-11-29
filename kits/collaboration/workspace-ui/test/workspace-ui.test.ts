@@ -825,4 +825,72 @@ describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
       await h.stop();
     }
   });
+
+  it('lists a task that has waited long, however much newer waiting activity other tasks left', async () => {
+    const parked: TaskRecord = {
+      id: 'task-parked',
+      tenantId: 'tenant-a',
+      status: 'waiting',
+      prompt: 'Parked on a delegation barrier',
+      contextItems: [],
+      waitingFor: { kind: 'delegation_barrier', ref: 'bar-1' },
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    };
+    const others: TaskRecord[] = Array.from({ length: 250 }, (_, i) => ({
+      ...parked,
+      id: `task-busy-${String(i).padStart(3, '0')}`,
+      status: 'completed' as const,
+      waitingFor: undefined,
+      updatedAt: '2026-01-02T00:00:00.000Z',
+    }));
+    const all = [parked, ...others];
+    const base = stubTasks({ tasks: all, runs: [] });
+    const tasksPort: TasksPort = {
+      ...base,
+      async listTasks(ctx, filter) {
+        const limit = Math.min(filter?.limit ?? 50, 200);
+        return all
+          .filter((t) => t.tenantId === ctx.tenantId && (filter?.status === undefined || t.status === filter.status))
+          .filter((t) => filter?.afterId === undefined || t.id < filter.afterId)
+          .sort((a, b) => (a.id < b.id ? 1 : -1))
+          .slice(0, limit);
+      },
+    };
+    const h = await bootKitInIsolation(workspaceUiKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: tasksPort },
+      extraContracts: { events: [...TASKS_EVENTS] },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
+      // The parked task's 'waiting' row is the oldest; 250 busier tasks waited (and moved on) since.
+      const events = [parked, ...others].map((t) => ({
+        type: EVENT_TASK_CHANGED,
+        source: 'tasks',
+        traceId: ctx.traceId,
+        payload: { taskId: t.id, status: 'waiting' },
+      }));
+      for (let i = 0; i < events.length; i += 50) {
+        await h.store.commit({ tenantId: 'tenant-a', events: events.slice(i, i + 50) });
+        await h.kernel.drainEvents('tenant-a');
+      }
+
+      const view = await ui.getWaitingView(ctx);
+      assert.deepEqual(
+        view.waitingTasks.map((t) => t.id),
+        ['task-parked']
+      );
+      const snap = await ui.getWorkspaceSnapshot(ctx, { limit: 5 });
+      assert.deepEqual(
+        snap.waiting.waitingTasks.map((t) => t.id),
+        ['task-parked']
+      );
+      assert.equal(snap.counts.waitingTasks, 1);
+    } finally {
+      await h.stop();
+    }
+  });
 });

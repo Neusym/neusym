@@ -1,6 +1,6 @@
 # @nsym/kit-workspace-ui
 
-Pure, zero-network operator projection kit (`workspace-ui@1`) rendering tenant snapshots, run views, waiting queues, and bounded breadth-first delegation task trees with optional artifact, lease, and defect enrichments.
+Pure, zero-network operator projection kit (`workspace-ui@1`) rendering tenant snapshots, run views, waiting queues, and bounded breadth-first delegation task trees with optional artifact, lease, and defect enrichments. The waiting queue lists waiting tasks from the tasks port's status index (`listTasks`, up to 1,000), so a task parked on a delegation barrier or dispute stays listed however long it waits; only a tasks port without `listTasks` falls back to the 200 most recent `waiting` activity rows.
 
 ## Manifest Overview
 
