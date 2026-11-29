@@ -18,9 +18,11 @@ export const BLACKBOARD_EVENTS: readonly EventContract[] =
   contractJson.events as readonly EventContract[];
 
 export const CODE_RESOURCE_LOCK_CONFLICT = 'RESOURCE_LOCK_CONFLICT' as const;
+export const CODE_DEADLOCK_YIELD = 'DEADLOCK_YIELD' as const;
 export const CODE_INVALID_LEASE_PATH = 'INVALID_LEASE_PATH' as const;
 export const CODE_CONTRACT_FROZEN = 'CONTRACT_FROZEN' as const;
 export const CODE_BLACKBOARD_NOTE_LIMIT = 'BLACKBOARD_NOTE_LIMIT' as const;
+export const BLACKBOARD_LIVE_SYNC_CONTEXT_KIND = 'blackboard.live_sync' as const;
 
 export const BLACKBOARD_ACQUIRE_TOOL = 'blackboard.acquire' as const;
 export const BLACKBOARD_RELEASE_TOOL = 'blackboard.release' as const;
@@ -81,9 +83,13 @@ export type AcquireLeaseResult =
   | { readonly ok: true; readonly lease: PathLease }
   | {
       readonly ok: false;
-      readonly code: typeof CODE_RESOURCE_LOCK_CONFLICT | typeof CODE_CONTRACT_FROZEN;
+      readonly code:
+        | typeof CODE_RESOURCE_LOCK_CONFLICT
+        | typeof CODE_CONTRACT_FROZEN
+        | typeof CODE_DEADLOCK_YIELD;
       readonly conflictsWith: readonly PathLease[];
       readonly frozenContractKeys?: readonly string[];
+      readonly deadlockCycleRunIds?: readonly string[];
     };
 
 export interface ListLeasesFilter {
