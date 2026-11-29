@@ -242,6 +242,67 @@ describe('@nsym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', 
     }
   });
 
+  it('reads the marker registry again only after it changed, on any kernel sharing the store', async () => {
+    // One store shared by two kernels; count the registry scans (the by_kind query of every tenant's markers).
+    const base = createMemoryStore({ clock: new FakeClock(), ids: new SeqIdGenerator() });
+    let scans = 0;
+    const store = new Proxy(base, {
+      get(target, prop) {
+        if (prop === 'query') {
+          return async (...args: Parameters<StoreSlot['query']>) => {
+            if (args[1] === 'dlp_markers') scans++;
+            return target.query(...args);
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    }) as StoreSlot;
+    const shared = (): Map<string, EngineDefinition> =>
+      new Map<string, EngineDefinition>([
+        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
+        ['bus', inprocBusEngine],
+      ]);
+    const h1 = await bootKitInIsolation(tenancyKit, { engineDefinitions: shared(), grants: TENANCY_GRANTS });
+    const h2 = await bootKitInIsolation(tenancyKit, { engineDefinitions: shared(), grants: TENANCY_GRANTS });
+    try {
+      const dlp1 = h1.kernel.requirePort<DlpPort>(DLP_PORT);
+      const dlp2 = h2.kernel.requirePort<DlpPort>(DLP_PORT);
+      await dlp1.registerTenantMarkers(h1.kernel.createContext({ tenantId: 'tenant-b' }), ['TENANT_B_SECRET_42']);
+      const ctxA = h1.kernel.createContext({ tenantId: 'tenant-a' });
+      const release = async (text: string) => (await h1.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxA, { text })).decision;
+      const visible = async (content: string) =>
+        (await h1.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctxA, {}, [
+          { id: '1', source: 'system', tenantId: 'tenant-a', kind: 'note', content },
+        ])).length === 1;
+
+      assert.equal(await release('leaks TENANT_B_SECRET_42'), 'deny');
+      const afterFirst = scans;
+      // Unchanged registry: further checks, of either kind, do not scan it again.
+      for (let i = 0; i < 5; i++) {
+        assert.equal(await release('leaks TENANT_B_SECRET_42'), 'deny');
+        assert.equal(await release('harmless'), 'allow');
+        assert.equal(await visible('has TENANT_B_SECRET_42'), false);
+        assert.equal(await visible('a regex-looking (.*) note'), true);
+      }
+      assert.equal(scans, afterFirst);
+
+      // A marker registered through the other kernel is enforced at once here.
+      await dlp2.registerTenantMarkers(h2.kernel.createContext({ tenantId: 'tenant-c' }), ['C_LEDGER_(77)*']);
+      assert.equal(await release('copied C_LEDGER_(77)* here'), 'deny');
+      assert.equal(await release('C_LEDGER_777'), 'allow');
+      // A removed marker stops blocking at once too.
+      await dlp2.removeTenantMarkers(h2.kernel.createContext({ tenantId: 'tenant-b' }), ['TENANT_B_SECRET_42']);
+      assert.equal(await release('leaks TENANT_B_SECRET_42'), 'allow');
+      // A tenant's own markers never block its own output.
+      const ctxC = h1.kernel.createContext({ tenantId: 'tenant-c' });
+      assert.equal((await h1.kernel.runGuards(POINT_OUTPUT_RELEASE, ctxC, { text: 'C_LEDGER_(77)*' })).decision, 'allow');
+    } finally {
+      await h1.stop();
+      await h2.stop();
+    }
+  });
+
   it('registers DLP markers one registration at a time, so racing registrations of one marker cannot both succeed', async () => {
     // Every commit waits a turn of the event loop, so both registrations finish their checks before
     // either one writes: the second must notice the first when it commits.

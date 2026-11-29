@@ -3,19 +3,16 @@ import { StoreError, type RuntimeContext } from '@nsym/sdk';
 import {
   MARKERS_COLLECTION,
   MARKERS_KIND,
+  MAX_CACHED_MATCHERS,
   MAX_MARKER_WRITE_ATTEMPTS,
   PLATFORM_TENANT_ID,
   REGISTRY_HEAD_ID,
   REGISTRY_HEAD_KIND,
   RESERVED_TENANT_IDS,
 } from './constants.js';
+import { compileForeignMatcher } from './helpers.js';
 import type { RegistryHeadDoc, TenancyRuntime, TenantMarkersDoc } from './types.js';
 
-/**
- * Markers live in the store (not in process memory), so the cross-tenant checks hold after
- * a restart and for every kernel that shares the store. Read on each check: the registry
- * is small and a stale copy would silently let another tenant's data through.
- */
 export const loadAllMarkers = async (rt: TenancyRuntime): Promise<TenantMarkersDoc[]> => {
   const { registry } = rt;
   const docs = await registry.query<TenantMarkersDoc>(PLATFORM_TENANT_ID, MARKERS_COLLECTION, {
@@ -24,8 +21,29 @@ export const loadAllMarkers = async (rt: TenancyRuntime): Promise<TenantMarkersD
   });
   return docs.map((d) => d.data);
 };
-export const loadForeignMarkers = async (rt: TenancyRuntime, currentTenantId: string): Promise<TenantMarkersDoc[]> =>
-  (await loadAllMarkers(rt)).filter((d) => d.tenantId !== currentTenantId);
+
+/**
+ * The matcher for every other tenant's markers, as of now. Markers live in the store (not in
+ * process memory), so the cross-tenant checks hold after a restart and for every kernel that shares
+ * the store; a stale copy would let another tenant's data through. So each check reads the
+ * registry head (one point read): every marker write rewrites the head in the same commit, and the
+ * full registry is read again, and matchers rebuilt, only when the head's version moved. The head is
+ * read before the markers, so a copy is never tagged with a version newer than what it holds.
+ */
+export const foreignMarkerMatcher = async (rt: TenancyRuntime, tenantId: string): Promise<RegExp | null> => {
+  const head = await rt.registry.get<RegistryHeadDoc>(PLATFORM_TENANT_ID, MARKERS_COLLECTION, REGISTRY_HEAD_ID);
+  const headVersion = head?.version ?? 0;
+  if (rt.markerCache?.headVersion !== headVersion) {
+    rt.markerCache = { headVersion, docs: await loadAllMarkers(rt), foreignMatchers: new Map() };
+  }
+  const cache = rt.markerCache;
+  const known = cache.foreignMatchers.get(tenantId);
+  if (known !== undefined) return known;
+  const matcher = compileForeignMatcher(cache.docs, tenantId);
+  if (cache.foreignMatchers.size >= MAX_CACHED_MATCHERS) cache.foreignMatchers.clear();
+  cache.foreignMatchers.set(tenantId, matcher);
+  return matcher;
+};
 
 /** The tenant a host-supplied context belongs to; refuses a context the kernel did not issue. */
 export const tenantOf = (rt: TenancyRuntime, ctx: RuntimeContext): string => {
@@ -37,19 +55,32 @@ export const tenantOf = (rt: TenancyRuntime, ctx: RuntimeContext): string => {
   return ctx.tenantId;
 };
 
-/** Rewrites one tenant's marker document, retrying when another writer got there first. */
+/**
+ * Rewrites one tenant's marker document, retrying when another writer got there first. It rewrites
+ * the registry head in the same commit, as a registration does, so every kernel's cached copy of
+ * the registry is replaced on its next check.
+ */
 export const updateMarkers = async (rt: TenancyRuntime, tenantId: string, change: (current: readonly string[]) => string[]): Promise<void> => {
   const { registry } = rt;
   for (let attempt = 1; ; attempt++) {
+    const head = await registry.get<RegistryHeadDoc>(PLATFORM_TENANT_ID, MARKERS_COLLECTION, REGISTRY_HEAD_ID);
     const existing = await registry.get<TenantMarkersDoc>(PLATFORM_TENANT_ID, MARKERS_COLLECTION, tenantId);
     const current = existing?.data.markers ?? [];
     const next = [...new Set(change(current))].sort();
     if (JSON.stringify(next) === JSON.stringify(current)) return;
     const doc: TenantMarkersDoc = { tenantId, kind: MARKERS_KIND, markers: next };
+    const nextHead: RegistryHeadDoc = { kind: REGISTRY_HEAD_KIND, registrations: head?.data.registrations ?? 0 };
     try {
       await registry.commit({
         tenantId: PLATFORM_TENANT_ID,
         writes: [
+          {
+            kind: 'put',
+            collection: MARKERS_COLLECTION,
+            id: REGISTRY_HEAD_ID,
+            data: nextHead as unknown as Record<string, unknown>,
+            expectedVersion: head?.version ?? 0,
+          },
           {
             kind: 'put',
             collection: MARKERS_COLLECTION,

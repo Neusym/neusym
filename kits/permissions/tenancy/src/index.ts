@@ -33,6 +33,7 @@ export const tenancyKit: KitDefinition = {
     const rt: TenancyRuntime = {
       handles,
       registry,
+      markerCache: undefined,
     };
     const dlpPort = createDlpPort(rt);
 

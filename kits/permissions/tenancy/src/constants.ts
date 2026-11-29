@@ -20,3 +20,5 @@ export const REGISTRY_HEAD_KIND = 'registry_head';
 export const MAX_MARKER_WRITE_ATTEMPTS = 5;
 /** Reserved internal tenant identifiers that no user tenant may use. */
 export const RESERVED_TENANT_IDS: ReadonlySet<string> = new Set([PLATFORM_TENANT_ID, REGISTRY_HEAD_ID, '__queue__']);
+/** The most per-tenant foreign-marker matchers kept between registry changes (then rebuilt on demand). */
+export const MAX_CACHED_MATCHERS = 1024;

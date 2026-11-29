@@ -3,7 +3,7 @@ import type { OutputReleaseInput } from '@nsym/contract-tasks';
 import type { ActionAuthorizeInput } from '@nsym/contract-tools';
 import { collectStrings, type ContextItem, type KitInstance, type RuntimeContext } from '@nsym/sdk';
 import { RESERVED_TENANT_IDS } from './constants.js';
-import { loadForeignMarkers } from './dlp-port.js';
+import { foreignMarkerMatcher } from './dlp-port.js';
 import { containsForeignMarker, scopeVerdict } from './helpers.js';
 import { actorScopes } from './scopes-port.js';
 import type { TenancyRuntime } from './types.js';
@@ -81,8 +81,8 @@ export function createTenancyExtensions(rt: TenancyRuntime): Pick<KitInstance, '
             reason: `Tenant id "${ctx.tenantId}" is reserved for the platform.`,
           };
         }
-        const foreignTenants = await loadForeignMarkers(rt, ctx.tenantId);
-        if (containsForeignMarker(foreignTenants, collectStrings([output.text ?? '', output.structured]))) {
+        const foreign = await foreignMarkerMatcher(rt, ctx.tenantId);
+        if (containsForeignMarker(foreign, collectStrings([output.text ?? '', output.structured]))) {
           // The reason is stored on the task, which this tenant can read: it never names the other
           // tenant, nor which of its markers matched.
           return {
@@ -98,10 +98,9 @@ export function createTenancyExtensions(rt: TenancyRuntime): Pick<KitInstance, '
       'tenant-filter': async (ctx: RuntimeContext, _input: unknown, items: readonly ContextItem[]) => {
         // A reserved tenant has no context of its own to show a model.
         if (RESERVED_TENANT_IDS.has(ctx.tenantId)) return [];
-        const foreignTenants = await loadForeignMarkers(rt, ctx.tenantId);
+        const foreign = await foreignMarkerMatcher(rt, ctx.tenantId);
         return items.filter(
-          (item) =>
-            item.tenantId === ctx.tenantId && !containsForeignMarker(foreignTenants, collectStrings(item.content))
+          (item) => item.tenantId === ctx.tenantId && !containsForeignMarker(foreign, collectStrings(item.content))
         );
       },
     },

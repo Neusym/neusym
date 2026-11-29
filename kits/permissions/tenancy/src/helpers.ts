@@ -10,10 +10,23 @@ export function assertNotReservedTenant(ctx: RuntimeContext, what: string): void
   }
 }
 
-export function containsForeignMarker(foreignTenants: readonly TenantMarkersDoc[], texts: readonly string[]): boolean {
-  return foreignTenants.some((tenant) =>
-    tenant.markers.some((marker) => marker.length > 0 && texts.some((text) => text.includes(marker)))
-  );
+/**
+ * One matcher for every marker of the tenants other than `tenantId`: a literal alternation, so each
+ * text is scanned once instead of once per marker. `null` when no other tenant has a marker.
+ */
+export function compileForeignMatcher(docs: readonly TenantMarkersDoc[], tenantId: string): RegExp | null {
+  const markers = [
+    ...new Set(docs.filter((d) => d.tenantId !== tenantId).flatMap((d) => d.markers).filter((m) => m.length > 0)),
+  ];
+  if (markers.length === 0) return null;
+  // Longest first, so a marker inside another never shadows it (either still counts as a match).
+  markers.sort((a, b) => b.length - a.length);
+  return new RegExp(markers.map((m) => m.replace(/[.*+?^${}()|[\]\\/-]/g, '\\$&')).join('|'));
+}
+
+/** Whether any text contains any marker the matcher was compiled from (plain substring semantics). */
+export function containsForeignMarker(matcher: RegExp | null, texts: readonly string[]): boolean {
+  return matcher !== null && texts.some((text) => matcher.test(text));
 }
 
 export function scopeVerdict(scopes: readonly ScopeRecord[], producer?: string, checkProducer = false): ScopeVerdict {
