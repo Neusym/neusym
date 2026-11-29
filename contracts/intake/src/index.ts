@@ -44,7 +44,10 @@ export interface TriggerInput {
    * pair is a repeat of the event, deduplicated however late it arrives.
    */
   eventId: string;
-  /** Declared tenant on the incoming envelope (must match `ctx.tenantId`). */
+  /**
+   * Declared tenant on the incoming envelope. It must be `ctx.tenantId`: the provider refuses any
+   * other value (or none) with `CODE_TENANT_MISMATCH`, whether or not a tenancy guard is loaded.
+   */
   declaredTenantId: string;
   /**
    * Optional business-intent key for stale out-of-order event detection. Ordering is per producer
@@ -88,6 +91,19 @@ export type IntakeStatus = 'accepted' | 'deduplicated' | 'rejected_stale' | 'rej
 
 /** A trigger dated further ahead of the receiver than the allowed clock skew (contract review #9). */
 export const CODE_EVENT_TIMESTAMP_IN_FUTURE = 'EVENT_TIMESTAMP_IN_FUTURE' as const;
+/** A trigger or external event whose `declaredTenantId` is not the tenant it is admitted into. */
+export const CODE_TENANT_MISMATCH = 'TENANT_MISMATCH' as const;
+
+/** How `registerTrustedProducer` binds a producer's token. */
+export interface TrustedProducerOptions {
+  /**
+   * The tenants the token authenticates the producer in. In any other tenant the producer counts as
+   * not registered (`UNKNOWN_PRODUCER`, unless `requireTrustedProducer` is off, when it is admitted
+   * as unauthenticated), so a token issued for one tenant's webhook proves nothing in another.
+   * Absent: every tenant (a host-wide producer such as the CLI).
+   */
+  readonly tenantIds?: readonly string[];
+}
 
 export interface IntakeDecision {
   status: IntakeStatus;
@@ -107,7 +123,10 @@ export interface ExternalEventInput {
   eventId: string;
   /** External domain event type (for example `invoice.updated`, `alert.fired`, `order.settled`). */
   eventType: string;
-  /** Declared tenant on the incoming envelope (must match `ctx.tenantId`). */
+  /**
+   * Declared tenant on the incoming envelope. It must be `ctx.tenantId`: the provider refuses any
+   * other value (or none) with `CODE_TENANT_MISMATCH`, whether or not a tenancy guard is loaded.
+   */
   declaredTenantId: string;
   /** Optional business-intent key for per-producer stale out-of-order rejection. */
   intentKey?: string;
@@ -180,12 +199,13 @@ export interface IntakePort {
    */
   ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
   /**
-   * Registers the expected token of a trusted event producer. Held in memory only: the host
-   * registers its producers at every boot.
+   * Registers the expected token of a trusted event producer, replacing any earlier registration
+   * of that producer. Held in memory only: the host registers its producers at every boot. A host
+   * that serves a producer for one tenant (a webhook source) passes `options.tenantIds`.
    *
    * @hostSetup Called by the host while it wires the workspace, not per tenant.
    */
-  registerTrustedProducer(producerId: string, token: string): void;
+  registerTrustedProducer(producerId: string, token: string, options?: TrustedProducerOptions): void;
 }
 
 export interface IntakeContractFixtureOptions {
@@ -482,6 +502,72 @@ export function buildIntakeContractCases(
           });
           assert.equal(stale.status, 'rejected_stale');
           assert.equal(stale.code, 'STALE_EVENT');
+        }),
+    },
+    {
+      name: 'refuses a trigger or external event declaring another tenant, and a producer token bound to another tenant',
+      run: () =>
+        withFixture(async ({ intake, ctx }) => {
+          intake.registerTrustedProducer('hook', 'tok-h');
+          for (const declaredTenantId of ['someone-else', '']) {
+            const trigger = await intake.admit(ctx, {
+              source: 'hook',
+              eventId: `cross-${declaredTenantId.length}`,
+              declaredTenantId,
+              producerToken: 'tok-h',
+              prompt: 'hello',
+            });
+            assert.equal(trigger.status, 'rejected_guard');
+            assert.equal(trigger.code, CODE_TENANT_MISMATCH);
+            assert.equal(trigger.taskId, undefined);
+          }
+          const event = await intake.ingestEvent(ctx, {
+            source: 'hook',
+            eventId: 'cross-ext',
+            eventType: 'invoice.updated',
+            declaredTenantId: 'someone-else',
+            producerToken: 'tok-h',
+          });
+          assert.equal(event.status, 'rejected_guard');
+          assert.equal(event.code, CODE_TENANT_MISMATCH);
+          // A refused envelope claims nothing: the same event declaring the right tenant is admitted.
+          const admitted = await intake.admit(ctx, {
+            source: 'hook',
+            eventId: 'cross-14',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-h',
+            prompt: 'hello',
+          });
+          assert.equal(admitted.status, 'accepted');
+
+          // A token bound to other tenants does not authenticate its producer here.
+          intake.registerTrustedProducer('tenant-hook', 'tok-t', { tenantIds: ['someone-else'] });
+          const elsewhere = await intake.admit(ctx, {
+            source: 'tenant-hook',
+            eventId: 'bound-1',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-t',
+            prompt: 'hello',
+          });
+          assert.equal(elsewhere.status, 'rejected_guard');
+          assert.equal(elsewhere.code, 'UNKNOWN_PRODUCER');
+          const elsewhereEvent = await intake.ingestEvent(ctx, {
+            source: 'tenant-hook',
+            eventId: 'bound-ext',
+            eventType: 'invoice.updated',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-t',
+          });
+          assert.equal(elsewhereEvent.code, 'UNKNOWN_PRODUCER');
+          intake.registerTrustedProducer('tenant-hook', 'tok-t', { tenantIds: ['someone-else', ctx.tenantId] });
+          const here = await intake.admit(ctx, {
+            source: 'tenant-hook',
+            eventId: 'bound-2',
+            declaredTenantId: ctx.tenantId,
+            producerToken: 'tok-t',
+            prompt: 'hello',
+          });
+          assert.equal(here.status, 'accepted');
         }),
     },
   ];
