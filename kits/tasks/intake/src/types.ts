@@ -20,6 +20,16 @@ export interface StoredIntakeRecord {
   storedEventId?: string;
 }
 
+/** The newest accepted event timestamp of one producer's intent, kept so ordering reads one document. */
+export interface StoredIntentHead {
+  readonly id: string;
+  readonly kind: 'task' | 'external_event';
+  readonly source: string;
+  readonly intentKey: string;
+  readonly newestEventTimestampMs: number;
+  readonly updatedAtMs: number;
+}
+
 export interface StoredTriggerState {
   readonly id: string;
   readonly ruleId: string;

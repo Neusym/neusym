@@ -14,7 +14,8 @@
   "owns": [
     "intake_record",
     "trigger_state",
-    "intake_rate_bucket"
+    "intake_rate_bucket",
+    "intake_intent_head"
   ],
   "collections": [
     {
@@ -56,6 +57,10 @@
           ]
         }
       ]
+    },
+    {
+      "name": "intake_intent_heads",
+      "indexes": []
     }
   ],
   "runs": [

@@ -24,7 +24,8 @@ import {
 } from '@nsym/contract-tasks';
 import type { RuntimeContext } from '@nsym/sdk';
 import { claimRateBucketSlot, stampContextItems, verifyProducerAuth } from './auth.js';
-import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT, MAX_THROTTLE_CAS_RETRIES } from './constants.js';
+import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT, INTAKE_RECORDS_COLLECTION, MAX_CLAIM_CAS_RETRIES } from './constants.js';
+import { intentHeadWrite, readIntentHead } from './intent.js';
 import { externalEventRecordId, intakeRecordId, isCasConflict, isNonEmptyString } from './helpers.js';
 import type { AdmitInternalOptions, IntakeRuntime, InternalIntakePort, StoredIntakeRecord } from './types.js';
 
@@ -212,23 +213,21 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
 
       // 4. Stale out-of-order event check for the same intentKey (v5-06). contract review #9: only
       //    against the same producer's events, whose timestamps come from the same clock.
+      //    The intent's head document holds its newest accepted timestamp, so the check reads one
+      //    document however many events the intent has had; the claim moves the head.
       const intentKey = trigger.intentKey ?? `${trigger.source}:${trigger.eventId}`;
-      if (trigger.intentKey) {
-        const intentDocs = await store.query<StoredIntakeRecord>('intake_records', {
-          index: 'by_intent',
-          values: [trigger.intentKey],
-        });
-        const newest = intentDocs
-          .filter((d) => d.data.source === trigger.source && d.data.kind !== 'external_event')
-          .reduce((max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max), -Infinity);
-        if (eventTs < newest) {
-          return reject(
-            'STALE_EVENT',
-            `Stale event timestamp ${eventTs} < latest accepted ${newest} for intent "${trigger.intentKey}".`,
-            'rejected_stale'
-          );
-        }
-      }
+      const readHead = () =>
+        trigger.intentKey !== undefined && trigger.intentKey.length > 0
+          ? readIntentHead(rt, ctx, 'task', trigger.source, trigger.intentKey)
+          : Promise.resolve(undefined);
+      const rejectStale = (newest: number) =>
+        reject(
+          'STALE_EVENT',
+          `Stale event timestamp ${eventTs} < latest accepted ${newest} for intent "${trigger.intentKey}".`,
+          'rejected_stale'
+        );
+      let head = await readHead();
+      if (head !== undefined && eventTs < head.newestMs) return rejectStale(head.newestMs);
 
       // The task input must be creatable before the event is claimed: a refusal found after the claim
       // would leave an accepted event with no task, failing again on every redelivery.
@@ -261,6 +260,10 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
       // A trigger rule's throttle is decided now, after every check that could refuse the event, and
       // its slot is taken in the same commit as the claim: a refused or failed admission uses none.
       for (let attempt = 0; ; attempt++) {
+        if (attempt > 0 && head !== undefined) {
+          head = await readHead();
+          if (head !== undefined && eventTs < head.newestMs) return rejectStale(head.newestMs);
+        }
         const throttle = opts.throttle !== undefined ? await opts.throttle() : undefined;
         if (throttle !== undefined && !throttle.allowed) return reject(throttle.code, throttle.reason);
         try {
@@ -268,11 +271,14 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
             writes: [
               {
                 kind: 'put',
-                collection: 'intake_records',
+                collection: INTAKE_RECORDS_COLLECTION,
                 id: recId,
                 data: record as unknown as Record<string, unknown>,
                 expectedVersion: 0,
               },
+              ...(head !== undefined
+                ? [intentHeadWrite(ctx, head, 'task', trigger.source, trigger.intentKey!, eventTs)]
+                : []),
               ...(throttle?.writes ?? []),
             ],
             events: [
@@ -290,8 +296,9 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
           // Another delivery of the same event claimed it between our read and our write.
           const winner = await store.get<StoredIntakeRecord>('intake_records', recId);
           if (winner) return deduplicated(winner.data);
-          // Otherwise the rule's throttle state moved (another match of it was admitted): decide again.
-          if (throttle === undefined || attempt + 1 >= MAX_THROTTLE_CAS_RETRIES) throw err;
+          // Otherwise the intent's head or the rule's throttle state moved (another event of the
+          // intent, or another match of the rule, was admitted): decide again.
+          if ((throttle === undefined && head === undefined) || attempt + 1 >= MAX_CLAIM_CAS_RETRIES) throw err;
         }
       }
 
@@ -405,22 +412,18 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
       }
 
       const intentKey = event.intentKey ?? `${event.source}:${event.eventId}`;
-      if (event.intentKey) {
-        const intentDocs = await store.query<StoredIntakeRecord>('intake_records', {
-          index: 'by_intent',
-          values: [event.intentKey],
-        });
-        const newest = intentDocs
-          .filter((d) => d.data.source === event.source && d.data.kind === 'external_event')
-          .reduce((max, d) => (d.data.eventTimestampMs > max ? d.data.eventTimestampMs : max), -Infinity);
-        if (eventTs < newest) {
-          return reject(
-            'STALE_EVENT',
-            `Stale external event timestamp ${eventTs} < latest accepted ${newest} for intent "${event.intentKey}".`,
-            'rejected_stale'
-          );
-        }
-      }
+      const readHead = () =>
+        event.intentKey !== undefined && event.intentKey.length > 0
+          ? readIntentHead(rt, ctx, 'external_event', event.source, event.intentKey)
+          : Promise.resolve(undefined);
+      const rejectStale = (newest: number) =>
+        reject(
+          'STALE_EVENT',
+          `Stale external event timestamp ${eventTs} < latest accepted ${newest} for intent "${event.intentKey}".`,
+          'rejected_stale'
+        );
+      let head = await readHead();
+      if (head !== undefined && eventTs < head.newestMs) return rejectStale(head.newestMs);
 
       const trustedContext = auth.authenticated && trustedContextProducers.has(event.source);
       const receivedPayload: ExternalEventReceivedPayload = {
@@ -445,38 +448,53 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         acceptedAtMs: nowMs,
       };
 
-      try {
-        const committed = await store.commit({
-          writes: [
-            {
-              kind: 'put',
-              collection: 'intake_records',
-              id: recId,
-              data: record as unknown as Record<string, unknown>,
-              expectedVersion: 0,
-            },
-          ],
-          events: [
-            {
-              type: EVENT_EXTERNAL_EVENT_RECEIVED,
-              source: INTAKE_KIT.id,
-              traceId: ctx.traceId,
-              payload: receivedPayload,
-            },
-          ],
-        });
-        const storedEventId = committed.events[0]?.id;
-        return {
-          status: 'accepted',
-          ...(storedEventId !== undefined ? { storedEventId } : {}),
-        };
-      } catch (err) {
-        if (!isCasConflict(err)) throw err;
-        return {
-          status: 'deduplicated',
-          code: 'DUPLICATE_EVENT',
-          reason: `Duplicate external event "${event.source}:${event.eventId}" was already ingested.`,
-        };
+      for (let attempt = 0; ; attempt++) {
+        if (attempt > 0 && head !== undefined) {
+          head = await readHead();
+          if (head !== undefined && eventTs < head.newestMs) return rejectStale(head.newestMs);
+        }
+        try {
+          const committed = await store.commit({
+            writes: [
+              {
+                kind: 'put',
+                collection: INTAKE_RECORDS_COLLECTION,
+                id: recId,
+                data: record as unknown as Record<string, unknown>,
+                expectedVersion: 0,
+              },
+              ...(head !== undefined
+                ? [intentHeadWrite(ctx, head, 'external_event', event.source, event.intentKey!, eventTs)]
+                : []),
+            ],
+            events: [
+              {
+                type: EVENT_EXTERNAL_EVENT_RECEIVED,
+                source: INTAKE_KIT.id,
+                traceId: ctx.traceId,
+                payload: receivedPayload,
+              },
+            ],
+          });
+          const storedEventId = committed.events[0]?.id;
+          return {
+            status: 'accepted',
+            ...(storedEventId !== undefined ? { storedEventId } : {}),
+          };
+        } catch (err) {
+          if (!isCasConflict(err)) throw err;
+          const winner = await store.get<StoredIntakeRecord>(INTAKE_RECORDS_COLLECTION, recId);
+          if (winner || head === undefined) {
+            return {
+              status: 'deduplicated',
+              ...(winner?.data.storedEventId !== undefined ? { storedEventId: winner.data.storedEventId } : {}),
+              code: 'DUPLICATE_EVENT',
+              reason: `Duplicate external event "${event.source}:${event.eventId}" was already ingested.`,
+            };
+          }
+          // The intent's head moved (another event of the intent was ingested): check it again.
+          if (attempt + 1 >= MAX_CLAIM_CAS_RETRIES) throw err;
+        }
       }
     },
   };

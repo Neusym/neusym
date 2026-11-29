@@ -4,7 +4,7 @@ import { buildIntakeContractCases, INTAKE_PORT, type IntakePort } from '@nsym/co
 import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
+import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
 import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import intakeKit from '../src/index.js';
 import { matchesTrigger, parseTriggerRules } from '../src/triggers.js';
@@ -450,6 +450,129 @@ describe('@nsym/kit-intake trigger throttles', () => {
       assert.equal(t.followUps().length, 2);
     } finally {
       await t.h.stop();
+    }
+  });
+});
+
+describe('@nsym/kit-intake intent ordering cost', () => {
+  /** A memory store that counts reads of an intent's records (the `by_intent` index). */
+  const countingStore = (counter: { intentQueries: number }): EngineDefinition => ({
+    ...memoryStoreEngine,
+    async create(env, config) {
+      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      return new Proxy(inner, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver) as unknown;
+          if (typeof value !== 'function') return value;
+          const bound = (value as (...args: unknown[]) => unknown).bind(target);
+          if (prop !== 'query') return bound;
+          return async (tenantId: string, collection: string, filter: { index: string }) => {
+            if (collection === 'intake_records' && filter.index === 'by_intent') counter.intentQueries++;
+            return bound(tenantId, collection, filter);
+          };
+        },
+      });
+    },
+  });
+
+  it('checks an intent for stale events without reading its past records, for triggers and external events', async () => {
+    const counter = { intentQueries: 0 };
+    const fakeTasks = makeFakeTasksPort();
+    const h = await bootKitInIsolation(intakeKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore(counter)]]),
+      stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      kitConfig: { requireTrustedProducer: false },
+    });
+    try {
+      const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const t0 = ctx.nowMs();
+      for (let i = 0; i < 6; i++) {
+        const admitted = await intake.admit(ctx, {
+          source: 'crm',
+          eventId: `e${i}`,
+          declaredTenantId: 't1',
+          intentKey: 'invoice:7',
+          eventTimestampMs: t0 + i,
+          prompt: 'sync invoice',
+        });
+        assert.equal(admitted.status, 'accepted');
+        const ingested = await intake.ingestEvent(ctx, {
+          source: 'crm',
+          eventId: `x${i}`,
+          eventType: 'invoice.updated',
+          declaredTenantId: 't1',
+          intentKey: 'invoice:7',
+          eventTimestampMs: t0 + i,
+        });
+        assert.equal(ingested.status, 'accepted');
+      }
+      // Ordering still holds for both kinds, per producer.
+      const stale = await intake.admit(ctx, {
+        source: 'crm',
+        eventId: 'late',
+        declaredTenantId: 't1',
+        intentKey: 'invoice:7',
+        eventTimestampMs: t0 + 2,
+        prompt: 'sync invoice',
+      });
+      assert.equal(stale.code, 'STALE_EVENT');
+      const staleEvent = await intake.ingestEvent(ctx, {
+        source: 'crm',
+        eventId: 'x-late',
+        eventType: 'invoice.updated',
+        declaredTenantId: 't1',
+        intentKey: 'invoice:7',
+        eventTimestampMs: t0 + 2,
+      });
+      assert.equal(staleEvent.code, 'STALE_EVENT');
+      const otherProducer = await intake.admit(ctx, {
+        source: 'erp',
+        eventId: 'p1',
+        declaredTenantId: 't1',
+        intentKey: 'invoice:7',
+        eventTimestampMs: t0,
+        prompt: 'sync invoice',
+      });
+      assert.equal(otherProducer.status, 'accepted');
+      // At most one read of an intent's records per producer and kind: the first, for records
+      // stored before intent heads existed; the rest read one head document.
+      assert.ok(counter.intentQueries <= 3, `read the intent's records ${counter.intentQueries} times`);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('still orders an intent against records stored before intent heads existed', async () => {
+    const fakeTasks = makeFakeTasksPort();
+    const h = await bootKitInIsolation(intakeKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: fakeTasks.port },
+      kitConfig: { requireTrustedProducer: false },
+    });
+    try {
+      const intake = h.kernel.requirePort<IntakePort>(INTAKE_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const t0 = ctx.nowMs();
+      const legacyId = JSON.stringify(['crm', 'old']);
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'intake_records',
+            id: legacyId,
+            data: { id: legacyId, kind: 'task', source: 'crm', eventId: 'old', intentKey: 'invoice:9', eventTimestampMs: t0, acceptedAtMs: t0, taskId: 'task-old' },
+            expectedVersion: 0,
+          },
+        ],
+      });
+      const older = { source: 'crm', declaredTenantId: 't1', intentKey: 'invoice:9', prompt: 'sync' };
+      assert.equal((await intake.admit(ctx, { ...older, eventId: 'a', eventTimestampMs: t0 - 1 })).code, 'STALE_EVENT');
+      assert.equal((await intake.admit(ctx, { ...older, eventId: 'b', eventTimestampMs: t0 + 1 })).status, 'accepted');
+      assert.equal((await intake.admit(ctx, { ...older, eventId: 'c', eventTimestampMs: t0 })).code, 'STALE_EVENT');
+    } finally {
+      await h.stop();
     }
   });
 });

@@ -13,6 +13,10 @@ export function externalEventRecordId(source: string, eventId: string): string {
   return JSON.stringify(['ext', source, eventId]);
 }
 
+export function intentHeadId(kind: 'task' | 'external_event', source: string, intentKey: string): string {
+  return JSON.stringify([kind, source, intentKey]);
+}
+
 export function triggerStateId(ruleId: string, groupKey: string): string {
   return JSON.stringify([ruleId, groupKey]);
 }
