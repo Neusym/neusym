@@ -20,7 +20,11 @@ export const POLICY_EVENTS: readonly EventContract[] = (contractJson.events ?? [
 
 export interface PolicyChangedPayload {
   readonly ruleId: string;
-  readonly action: 'added' | 'updated' | 'activated' | 'revoked';
+  /**
+   * `revoke_requested`: under the provider's dual control, a first actor asked to revoke an
+   * enforced deny rule, which stays in force until a second distinct actor confirms (`revoked`).
+   */
+  readonly action: 'added' | 'updated' | 'activated' | 'revoke_requested' | 'revoked';
   readonly resourceType: string;
   readonly relation: string;
   readonly actorId: string;
@@ -147,7 +151,15 @@ export interface PolicyRuleRecord {
   readonly activatedBy?: string;
   readonly activatedAt?: string;
   readonly createdAt: string;
+  /**
+   * Under dual control, the actor who asked to revoke this enforced deny rule (and when): the rule
+   * stays in force until a different actor's `revokeRule` completes the revocation.
+   */
+  readonly revocationRequestedBy?: string;
+  readonly revocationRequestedAt?: string;
+  /** Set once revoked; a revoked rule is never re-activated, and its id is never reused. */
   readonly revokedAt?: string;
+  readonly revokedBy?: string;
 }
 
 export interface AddPolicyRuleInput {
@@ -185,8 +197,20 @@ export interface PolicyDecision {
 }
 
 export interface PolicyPort {
+  /**
+   * Adds a rule, or replaces the one with the same id. A revoked rule is never brought back: adding
+   * under its id returns the revoked record unchanged (use a new id). Under the provider's dual
+   * control, replacing an active enforced deny rule is refused (`POLICY_DUAL_CONTROL_REQUIRED`),
+   * since it would lift that protection at once.
+   */
   addRule(ctx: RuntimeContext, input: AddPolicyRuleInput): Promise<PolicyRuleRecord>;
   activateRule?(ctx: RuntimeContext, ruleId: string): Promise<PolicyRuleRecord>;
+  /**
+   * Revokes a rule (`undefined` when this tenant has none by that id). Under the provider's dual
+   * control, revoking an active enforced deny rule takes two distinct actors: the first call records
+   * `revocationRequestedBy` and returns the rule still active; the same actor asking again is
+   * refused (`POLICY_DUAL_CONTROL_REQUIRED`); a different actor's call revokes it.
+   */
   revokeRule(ctx: RuntimeContext, ruleId: string): Promise<PolicyRuleRecord | undefined>;
   listRules(
     ctx: RuntimeContext,
