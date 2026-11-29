@@ -31,8 +31,12 @@ export function createApprovalsEvents(rt: ApprovalsRuntime, approvalsPort: Appro
     [EVENT_GOAL_REVISED]: async (ev, ctx) => {
       const payload = (ev.payload ?? {}) as Partial<GoalRevisedPayload>;
       if (typeof payload.goalId !== 'string' || typeof payload.revision !== 'number') return;
-      const all = await approvalsPort.listApprovals(ctx, { goalId: payload.goalId });
-      for (const a of all) {
+      // Only this goal's open approvals can go stale: two index lookups, whatever else the tenant holds.
+      const open = [
+        ...(await approvalsPort.listApprovals(ctx, { goalId: payload.goalId, status: 'pending' })),
+        ...(await approvalsPort.listApprovals(ctx, { goalId: payload.goalId, status: 'approved' })),
+      ];
+      for (const a of open) {
         if (
           (a.status === 'pending' || a.status === 'approved') &&
           a.goalRevision !== undefined &&

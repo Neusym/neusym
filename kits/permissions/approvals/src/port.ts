@@ -17,8 +17,8 @@ import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
-import { APPROVALS_COLLECTION, APPROVALS_KIT } from './constants.js';
+import type { IndexScalar, RuntimeContext, StoredDoc } from '@nsym/sdk';
+import { APPROVAL_STATUSES, APPROVALS_COLLECTION, APPROVALS_KIT } from './constants.js';
 import { codedError } from './helpers.js';
 import { buildRequest, expireIfDue, markStale, openRequest } from './requests.js';
 import type { ApprovalsRuntime } from './types.js';
@@ -348,16 +348,24 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
       filter?: ListApprovalsFilter
     ): Promise<readonly ApprovalRecord[]> {
       const store = handles.storeFor(ctx);
-      const docs =
+      const byIndex = (index: string, values: readonly IndexScalar[]) =>
+        store.query<ApprovalRecord>(APPROVALS_COLLECTION, { index, values });
+      // The narrowest index for the filter, so a lookup by goal or task (a goal revision, a task's
+      // approval check) reads that goal's or task's approvals, not every approval the tenant has.
+      const keyed = async (index: string, key: string): Promise<readonly StoredDoc<ApprovalRecord>[]> =>
         filter?.status !== undefined
-          ? await store.query<ApprovalRecord>(APPROVALS_COLLECTION, {
-              index: 'by_status',
-              values: [filter.status],
-            })
-          : await store.query<ApprovalRecord>(APPROVALS_COLLECTION, {
-              index: 'by_tenant',
-              values: [ctx.tenantId],
-            });
+          ? byIndex(index, [key, filter.status])
+          : (await Promise.all(APPROVAL_STATUSES.map((s) => byIndex(index, [key, s]))))
+              .flat()
+              .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+      const docs =
+        filter?.goalId !== undefined
+          ? await keyed('by_goal_status', filter.goalId)
+          : filter?.taskId !== undefined
+            ? await keyed('by_task_status', filter.taskId)
+            : filter?.status !== undefined
+              ? await byIndex('by_status', [filter.status])
+              : await byIndex('by_tenant', [ctx.tenantId]);
 
       return docs
         .map((d) => d.data)

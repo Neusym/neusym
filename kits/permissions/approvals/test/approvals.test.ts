@@ -5,6 +5,7 @@ import {
   buildApprovalsContractCases,
   type ApprovalsPort,
 } from '@nsym/contract-approvals';
+import { EVENT_GOAL_REVISED, GOALS_EVENTS } from '@nsym/contract-goals';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@nsym/contract-grants';
 import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine, type NotifierKitPort } from '@nsym/contract-notifier';
 import { EVENT_SIGNAL_RESOLVED } from '@nsym/contract-tasks';
@@ -232,6 +233,103 @@ describe('@nsym/kit-approvals (standalone isolation & approvals@1 contract)', ()
         expiresAtMs: requester.nowMs() + 5,
       });
       assert.equal(named.expiresAtMs, requester.nowMs() + 5);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("a goal revision reads only that goal's open approvals, and every list filter is answered from an index", async () => {
+    let reviser!: RuntimeHandles;
+    const reviserKit: KitDefinition = {
+      manifest: {
+        id: 'goal-reviser',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [EVENT_GOAL_REVISED], listens: [] },
+        configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { events: GOALS_EVENTS },
+      create(handles) {
+        reviser = handles;
+        return {};
+      },
+    };
+    const h = await bootKitInIsolation(approvalsKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      stubPorts: { [GRANTS_PORT]: stubGrants() },
+      extraKits: [reviserKit],
+    });
+    try {
+      const requester = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-1' });
+      const approver = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
+      const ask = (goalId: string | undefined, amount: number, taskId = 'task-1') =>
+        approvals.requestApproval(requester, {
+          toolName: 'bank.wire',
+          args: { amount },
+          taskId,
+          ...(goalId !== undefined ? { goalId, goalRevision: 1 } : {}),
+        });
+      const g1Pending = await ask('goal-1', 1);
+      const g1Approved = await ask('goal-1', 2);
+      await approvals.decideApproval(approver, g1Approved.id, { decision: 'approved' });
+      const g1Rejected = await ask('goal-1', 3);
+      await approvals.decideApproval(approver, g1Rejected.id, { decision: 'rejected' });
+      const g2Pending = await ask('goal-2', 4, 'task-2');
+      const noGoal = await ask(undefined, 5, 'task-2');
+
+      // Every approvals document a store query returns while the revision is handled.
+      const read: string[] = [];
+      const query = h.store.query.bind(h.store);
+      h.store.query = (async (tenantId: string, collection: string, filter: Parameters<typeof query>[2]) => {
+        const docs = await query(tenantId, collection, filter);
+        if (collection === 'approvals') read.push(...docs.map((d) => d.id));
+        return docs;
+      }) as typeof h.store.query;
+      const reviserStore = reviser.storeFor(h.kernel.createContext({ tenantId: 'tenant-a' }));
+      await reviserStore.commit({
+        writes: [],
+        events: [
+          {
+            type: EVENT_GOAL_REVISED,
+            source: 'goal-reviser',
+            traceId: 'trace-revise',
+            payload: { goalId: 'goal-1', revision: 2, previousRevision: 1 },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      h.store.query = query;
+
+      const status = async (id: string) => (await approvals.getApproval(requester, id))?.status;
+      assert.equal(await status(g1Pending.id), 'stale');
+      assert.equal(await status(g1Approved.id), 'stale');
+      assert.equal(await status(g1Rejected.id), 'rejected');
+      assert.equal(await status(g2Pending.id), 'pending');
+      assert.equal(await status(noGoal.id), 'pending');
+      // Only goal-1's open approvals were read: not its decided one, nor any other goal's.
+      assert.deepEqual([...new Set(read)].sort(), [g1Pending.id, g1Approved.id].sort());
+
+      // Each filter combination returns exactly its approvals, in id order.
+      const ids = async (filter: Parameters<ApprovalsPort['listApprovals']>[1]) =>
+        (await approvals.listApprovals(requester, filter)).map((a) => a.id);
+      const sorted = (...xs: string[]) => [...xs].sort();
+      assert.deepEqual(await ids({ goalId: 'goal-1' }), sorted(g1Pending.id, g1Approved.id, g1Rejected.id));
+      assert.deepEqual(await ids({ goalId: 'goal-1', status: 'stale' }), sorted(g1Pending.id, g1Approved.id));
+      assert.deepEqual(await ids({ taskId: 'task-2' }), sorted(g2Pending.id, noGoal.id));
+      assert.deepEqual(await ids({ taskId: 'task-2', status: 'pending' }), sorted(g2Pending.id, noGoal.id));
+      assert.deepEqual(await ids({ taskId: 'task-1', status: 'pending' }), []);
+      assert.deepEqual(await ids({ goalId: 'goal-2', taskId: 'task-2' }), [g2Pending.id]);
+      assert.deepEqual(await ids({ status: 'pending' }), sorted(g2Pending.id, noGoal.id));
+      assert.equal((await ids(undefined)).length, 5);
     } finally {
       await h.stop();
     }

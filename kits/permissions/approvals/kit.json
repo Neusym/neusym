@@ -32,10 +32,17 @@
           ]
         },
         {
-          "name": "by_goal_rev",
+          "name": "by_goal_status",
           "fields": [
             "goalId",
-            "goalRevision"
+            "status"
+          ]
+        },
+        {
+          "name": "by_task_status",
+          "fields": [
+            "taskId",
+            "status"
           ]
         },
         {

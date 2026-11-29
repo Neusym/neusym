@@ -33,7 +33,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 
 | Collection | Indexes |
 |---|---|
-| `approvals` | `by_status` (`status`), `by_goal_rev` (`goalId`, `goalRevision`), `by_params` (`paramsHash`), `by_tenant` (`tenantId`) |
+| `approvals` | `by_status` (`status`), `by_goal_status` (`goalId`, `status`), `by_task_status` (`taskId`, `status`), `by_params` (`paramsHash`), `by_tenant` (`tenantId`) |
 
 ## Configuration (`configSchema`)
 
