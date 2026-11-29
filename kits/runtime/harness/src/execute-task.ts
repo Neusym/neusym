@@ -35,7 +35,12 @@ import {
   type ModelResponse,
   type ModelStreamChunk,
 } from '@nsym/contract-model';
-import { MODEL_ROUTER_PORT, type ModelRouteDecision, type ModelRouterPort } from '@nsym/contract-model-router';
+import {
+  CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
+  MODEL_ROUTER_PORT,
+  type ModelRouteDecision,
+  type ModelRouterPort,
+} from '@nsym/contract-model-router';
 import { RELEASES_PORT, type ReleasesPort } from '@nsym/contract-releases';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
@@ -646,6 +651,8 @@ export const executeTask = async (
       ? { prices: { inputUsdPerToken: maxInput, outputUsdPerToken: maxOutput }, unpriced }
       : { unpriced: true };
   };
+  const unmetReason = (route: ModelRouteDecision): string =>
+    `No model on route "${route.routeId}" meets this call's requirements (${(route.unmetRequirements ?? []).join(', ')}).`;
   const selectStepRoute = async (
     stepCtx: RuntimeContext,
     opts: { synthesis?: boolean; requireTools: boolean; requireJsonSchema: boolean; estimatedInputTokens?: number }
@@ -1381,6 +1388,8 @@ export const executeTask = async (
       requireJsonSchema: task.outputSchema !== undefined,
       estimatedInputTokens,
     });
+    // A route whose candidates all miss the call's needs is not an unconfigured route: never fall back.
+    if (stepRoute?.unmetRequirements?.length) return fail(CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(stepRoute));
     const stepPrices = await pricingForStep(stepCtx, stepRoute);
     const refused = await checkStep(span, estimatedInputTokens, stepPrices);
     if (refused) return refused;
@@ -1576,6 +1585,9 @@ export const executeTask = async (
           requireJsonSchema: task.outputSchema !== undefined,
           estimatedInputTokens: synthEstimate,
         });
+        if (synthRoute?.unmetRequirements?.length) {
+          return failStep(span, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET, unmetReason(synthRoute));
+        }
         const synthPrices = await pricingForStep(stepCtx, synthRoute);
         // review #48: the synthesis step is a step: token contention requeues it like any other.
         const refused = await checkStep(span, synthEstimate, synthPrices);

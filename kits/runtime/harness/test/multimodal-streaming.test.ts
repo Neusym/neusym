@@ -7,6 +7,12 @@ import {
   type ExecutorPort,
   type ExecutorStreamEvent,
 } from '@nsym/contract-executor';
+import {
+  CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
+  MODEL_ROUTER_PORT,
+  type ModelRouteDecision,
+  type ModelRouterPort,
+} from '@nsym/contract-model-router';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   TASKS_PORT,
@@ -273,6 +279,41 @@ describe('@nsym/kit-harness multimodal attachments and streaming (R1-5A)', () =>
     assert.equal(failed.haltCode, 'ATTACHMENT_TOO_LARGE');
     const model = h.kernel.requirePort<ScriptedModel>('model@1');
     assert.equal(model.getCalls().length, 0);
+  });
+
+  it('fails the step when model-router finds no model that meets the call, instead of using the default model', async () => {
+    const stubs = makeStubs();
+    const unmet: ModelRouteDecision = {
+      routeId: 'route-a',
+      policyHash: 'p1',
+      primaryModel: '',
+      candidates: [],
+      skippedInCooldown: [],
+      unmetRequirements: ['json_schema'],
+    };
+    const router = {
+      async selectRoute() {
+        return unmet;
+      },
+      async recordOutcome() {},
+    } as unknown as ModelRouterPort;
+    const h = await bootKitInIsolation(harnessKit, {
+      engineDefinitions: makeEngines(),
+      stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [MODEL_ROUTER_PORT]: router },
+      runtimeOverrides: { model: { turns: [{ text: 'should not run' }] } },
+    });
+    stubs.bind(h);
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Answer in JSON' });
+      const failed = await stubs.tasksPort.runTask(ctx, task.id);
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.haltCode, CODE_MODEL_ROUTE_REQUIREMENTS_UNMET);
+      assert.match(String(failed.haltReason), /json_schema/);
+      assert.equal(h.kernel.requirePort<ScriptedModel>('model@1').getCalls().length, 0);
+    } finally {
+      await h.stop();
+    }
   });
 
   it('redacts streamed deltas via secrets@1 and still enforces output.release on completion', async () => {
