@@ -2,7 +2,7 @@ import type { EventHandler } from './bus.js';
 import type { ActionEffectKind, RuntimeContext, RuntimeHandles } from './context.js';
 import type { ConnectorManifest, EngineManifest, KitManifest } from './manifests.js';
 import type { ContractBundle, PortContract } from './rules.js';
-import type { EventInput, ReadOnlyTenantStoreView, WriteOp } from './store.js';
+import type { EventInput, ReadOnlyTenantStoreView, TenantStoreView, WriteOp } from './store.js';
 import type { Clock, IdGenerator } from './time.js';
 
 export type GuardDecision = 'allow' | 'abstain' | 'deny' | 'require_approval';
@@ -141,6 +141,19 @@ export interface KitInstance {
   stop?(): Promise<void> | void;
 }
 
+export interface KitMigration {
+  readonly fromVersion: number;
+  readonly toVersion: number;
+  readonly description?: string;
+  migrate(store: TenantStoreView, ctx: RuntimeContext): Promise<void> | void;
+}
+
+export interface ContractVersionAdapter<TLegacy = unknown, TCurrent = unknown> {
+  readonly legacyPort: string;
+  readonly targetPort: string;
+  adapt(currentInstance: TCurrent): TLegacy;
+}
+
 /**
  * A kit package's default export: its manifest (`kit.json`), the contracts it uses,
  * and the function that creates its running instance from validated config.
@@ -148,6 +161,10 @@ export interface KitInstance {
 export interface KitDefinition {
   readonly manifest: KitManifest;
   readonly contracts?: ContractBundle;
+  /** Ordered sequential schema migrations (`fromVersion -> toVersion`) applied before `start()`. */
+  readonly migrations?: readonly KitMigration[];
+  /** Optional multi-version port adapters exposing legacy `@N` facades backed by a newer `@M` port. */
+  readonly contractAdapters?: readonly ContractVersionAdapter[];
   create(handles: RuntimeHandles, config: Record<string, unknown>): KitInstance | Promise<KitInstance>;
 }
 

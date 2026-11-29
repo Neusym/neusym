@@ -98,6 +98,8 @@ export interface KitEventDelivery {
 export interface KitManifest {
   id: string;
   version: string;
+  /** Optional persisted collection schema version (>= 1) managed by kernel migrations. */
+  dataSchemaVersion?: number;
   /** Minimum workspace level and required port capabilities. */
   needs: KitNeeds;
   /** Set only on a kit that is planned but not built: added when its need shows up, or shelved. */
