@@ -163,7 +163,7 @@ describe('@nsym/kit-independent-review characterization: listener', () => {
       assert.equal(approved?.reviewerVerdicts.length, 2);
       assert.ok(approved?.settledAt);
 
-      const r = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'tr' });
+      const r = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 'tr', parentTaskId: 'producer-1' });
       await settle(r.reviewerTaskIds, [reject]);
       assert.equal((await review.getReview(ctx, r.id))?.status, 'rejected');
 
@@ -178,6 +178,8 @@ describe('@nsym/kit-independent-review characterization: listener', () => {
         [a.id, 'approved'],
         [r.id, 'rejected'],
       ]);
+      // The requesting task rides on the event: its envelope names the reviewer's work, not it.
+      assert.deepEqual(completed.map((e) => (e.payload as { parentTaskId?: string }).parentTaskId), [undefined, 'producer-1']);
       assert.deepEqual((await eventsOf(EVENT_REVIEW_DISAGREED)).map((e) => (e.payload as { reviewId: string }).reviewId), [d.id]);
 
       const resolved = await review.resolveDisagreement(ctx, d.id, { decision: 'rejected', note: `  ${'n'.repeat(1200)}  ` });

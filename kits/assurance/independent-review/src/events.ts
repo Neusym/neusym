@@ -290,6 +290,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
                   status: 'approved',
                   reviewerCount: curr.reviewerCount,
                   resolvedByHuman: false,
+                  ...(curr.parentTaskId !== undefined ? { parentTaskId: curr.parentTaskId } : {}),
                 } satisfies ReviewCompletedPayload,
               },
               {
@@ -319,6 +320,7 @@ export function createIndependentReviewEvents(rt: IndependentReviewRuntime): Non
                   status: 'rejected',
                   reviewerCount: curr.reviewerCount,
                   resolvedByHuman: false,
+                  ...(curr.parentTaskId !== undefined ? { parentTaskId: curr.parentTaskId } : {}),
                 } satisfies ReviewCompletedPayload,
               },
               {

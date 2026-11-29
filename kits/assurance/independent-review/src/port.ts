@@ -298,6 +298,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           status: input.decision,
           reviewerCount: next.reviewerCount,
           resolvedByHuman: true,
+          ...(next.parentTaskId !== undefined ? { parentTaskId: next.parentTaskId } : {}),
         };
         const signalPayload: SignalResolvedPayload = {
           kind: REVIEW_SIGNAL_KIND,
