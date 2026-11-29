@@ -2,6 +2,7 @@ import {
   CODE_BUDGET_SCOPE_NOT_FOUND,
   EVENT_KILL_SWITCH_CHANGED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_VELOCITY_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   type AttemptReservation,
@@ -15,7 +16,7 @@ import {
 import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { StoreError } from '@nsym/sdk';
 import { BUDGET_KIT, KILL_SWITCH_DOC_ID, MAX_LEDGER_WRITE_ATTEMPTS } from './constants.js';
-import { casRetryDelay, isDurationExceeded } from './helpers.js';
+import { casRetryDelay, isDurationExceeded, isVelocityExceeded } from './helpers.js';
 import {
   chargeUsage,
   held,
@@ -209,6 +210,13 @@ export function createBudgetPort(rt: BudgetRuntime): BudgetPort {
             ok: false,
             code: HALT_BUDGET_DURATION_EXCEEDED,
             reason: `Scope "${input.scopeId}" exceeded maxDurationMs (${swept.limits.maxDurationMs}ms).`,
+          };
+        }
+        if (isVelocityExceeded(swept, nowMs, input.maxCostUsd ?? 0)) {
+          return {
+            ok: false,
+            code: HALT_BUDGET_VELOCITY_EXCEEDED,
+            reason: `Scope "${input.scopeId}" exceeded rolling spend velocity limit ($${swept.limits.maxSpendPerWindowUsd}).`,
           };
         }
         if (swept.limits.maxCostUsd !== undefined && (input.maxCostUsd === undefined || input.maxCostUsd <= 0)) {

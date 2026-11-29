@@ -126,6 +126,14 @@
           "maxDurationMs": {
             "type": "integer",
             "minimum": 1
+          },
+          "maxSpendPerWindowUsd": {
+            "type": "number",
+            "minimum": 0
+          },
+          "velocityWindowMs": {
+            "type": "integer",
+            "minimum": 100
           }
         }
       }

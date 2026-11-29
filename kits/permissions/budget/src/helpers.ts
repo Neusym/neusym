@@ -1,4 +1,4 @@
-import type { BudgetLedger, BudgetLimits } from '@nsym/contract-budget';
+import type { BudgetLedger, BudgetLimits, SpendVelocityBucket } from '@nsym/contract-budget';
 import type { HarnessStepInput } from '@nsym/contract-executor';
 import { stableHash } from '@nsym/sdk';
 import type { ModelPrices } from './types.js';
@@ -31,7 +31,8 @@ export function hasAnyLimit(limits: BudgetLimits): boolean {
     limits.maxActions !== undefined ||
     limits.maxTokens !== undefined ||
     limits.maxCostUsd !== undefined ||
-    limits.maxDurationMs !== undefined
+    limits.maxDurationMs !== undefined ||
+    limits.maxSpendPerWindowUsd !== undefined
   );
 }
 
@@ -41,4 +42,62 @@ export function isDurationExceeded(l: BudgetLedger, nowMs: number): boolean {
     l.firstActivityAtMs !== undefined &&
     nowMs - l.firstActivityAtMs >= l.limits.maxDurationMs
   );
+}
+
+const DEFAULT_VELOCITY_WINDOW_MS = 60_000;
+const VELOCITY_BUCKET_SLOTS = 10;
+
+export function effectiveVelocityWindowMs(limits: BudgetLimits): number {
+  return limits.velocityWindowMs !== undefined && limits.velocityWindowMs > 0
+    ? limits.velocityWindowMs
+    : DEFAULT_VELOCITY_WINDOW_MS;
+}
+
+export function recordVelocitySpend(
+  buckets: readonly SpendVelocityBucket[] | undefined,
+  limits: BudgetLimits,
+  nowMs: number,
+  addedCostUsd: number
+): readonly SpendVelocityBucket[] | undefined {
+  const windowMs = effectiveVelocityWindowMs(limits);
+  const slotMs = Math.max(1, Math.floor(windowMs / VELOCITY_BUCKET_SLOTS));
+  const cutoff = nowMs - windowMs;
+  const active = (buckets ?? []).filter((b) => b.windowStartMs + slotMs > cutoff);
+  if (addedCostUsd <= 0) {
+    return active.length > 0 ? active : undefined;
+  }
+  const slotStart = Math.floor(nowMs / slotMs) * slotMs;
+  const next = [...active];
+  const existingIdx = next.findIndex((b) => b.windowStartMs === slotStart);
+  if (existingIdx >= 0) {
+    const prev = next[existingIdx]!;
+    next[existingIdx] = {
+      windowStartMs: slotStart,
+      costUsd: Math.round((prev.costUsd + addedCostUsd) * 1e12) / 1e12,
+    };
+  } else {
+    next.push({ windowStartMs: slotStart, costUsd: Math.round(addedCostUsd * 1e12) / 1e12 });
+  }
+  return next.length > 0 ? next : undefined;
+}
+
+export function windowSpentUsd(l: BudgetLedger, nowMs: number): number {
+  if (!l.spendWindowBuckets || l.spendWindowBuckets.length === 0) return 0;
+  const windowMs = effectiveVelocityWindowMs(l.limits);
+  const slotMs = Math.max(1, Math.floor(windowMs / VELOCITY_BUCKET_SLOTS));
+  const cutoff = nowMs - windowMs;
+  let total = 0;
+  for (const b of l.spendWindowBuckets) {
+    if (b.windowStartMs + slotMs > cutoff) {
+      total += b.costUsd;
+    }
+  }
+  return total;
+}
+
+export function isVelocityExceeded(l: BudgetLedger, nowMs: number, extraCostUsd = 0): boolean {
+  const cap = l.limits.maxSpendPerWindowUsd;
+  if (cap === undefined) return false;
+  const spent = windowSpentUsd(l, nowMs);
+  return extraCostUsd > 0 ? spent + extraCostUsd > cap + 1e-12 : spent >= cap - 1e-12;
 }

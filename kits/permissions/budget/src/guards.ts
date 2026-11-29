@@ -2,6 +2,7 @@ import {
   budgetScopeFor,
   EVENT_BUDGET_EXCEEDED,
   HALT_BUDGET_DURATION_EXCEEDED,
+  HALT_BUDGET_VELOCITY_EXCEEDED,
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   type BudgetExceededPayload,
@@ -13,7 +14,7 @@ import type { HarnessStepInput } from '@nsym/contract-executor';
 import type { ActionAuthorizeInput } from '@nsym/contract-tools';
 import type { KitInstance } from '@nsym/sdk';
 import { BUDGET_KIT, KILL_SWITCH_DOC_ID } from './constants.js';
-import { estimatedInputOf, hasAnyLimit, isDurationExceeded, modelPricesOf } from './helpers.js';
+import { estimatedInputOf, hasAnyLimit, isDurationExceeded, isVelocityExceeded, modelPricesOf } from './helpers.js';
 import { held, ledgerFor, outputCap, sweepAttempts, withoutReservation, withReservations } from './ledger.js';
 import type { BudgetRuntime, KillSwitchDoc } from './types.js';
 
@@ -65,6 +66,13 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
           decision: 'deny',
           code: HALT_BUDGET_DURATION_EXCEEDED,
           reason: `Scope "${scopeId}" reached maxDurationMs (${l.limits.maxDurationMs}).`,
+        };
+      }
+      if (isVelocityExceeded(l, ctx.nowMs())) {
+        return {
+          decision: 'deny',
+          code: HALT_BUDGET_VELOCITY_EXCEEDED,
+          reason: `Scope "${scopeId}" reached rolling spend velocity limit ($${l.limits.maxSpendPerWindowUsd}).`,
         };
       }
 
@@ -210,6 +218,13 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
           reason: `Scope "${scopeId}" reached maxDurationMs (${l.limits.maxDurationMs}).`,
         };
       }
+      if (isVelocityExceeded(l, ctx.nowMs())) {
+        return {
+          decision: 'deny',
+          code: HALT_BUDGET_VELOCITY_EXCEEDED,
+          reason: `Scope "${scopeId}" reached rolling spend velocity limit ($${l.limits.maxSpendPerWindowUsd}).`,
+        };
+      }
 
       if ((ctx.mode ?? 'live') !== 'live') {
         return { decision: 'abstain' };
@@ -273,6 +288,13 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
           decision: 'deny',
           code: HALT_BUDGET_DURATION_EXCEEDED,
           reason: `Parent scope "${scopeId}" wall-clock duration budget exhausted; sub-task admission blocked.`,
+        };
+      }
+      if (isVelocityExceeded(l, ctx.nowMs())) {
+        return {
+          decision: 'deny',
+          code: HALT_BUDGET_VELOCITY_EXCEEDED,
+          reason: `Parent scope "${scopeId}" rolling spend velocity limit exceeded; sub-task admission blocked.`,
         };
       }
       if (

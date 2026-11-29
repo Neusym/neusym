@@ -13,7 +13,7 @@ import {
 } from '@nsym/contract-budget';
 import { StoreError, type EventInput, type RuntimeContext } from '@nsym/sdk';
 import { BUDGET_KIT, MAX_LEDGER_WRITE_ATTEMPTS, USAGE_DEDUPE_TTL_MS } from './constants.js';
-import { casRetryDelay } from './helpers.js';
+import { casRetryDelay, isVelocityExceeded, recordVelocitySpend } from './helpers.js';
 import type { BudgetRuntime, ModelPrices } from './types.js';
 
 /**
@@ -45,6 +45,9 @@ export const validateLimits = (limits: BudgetLimits): void => {
     }
     if (name === 'maxDurationMs' && value <= 0) {
       throw new Error(`Budget limit "maxDurationMs" must be a positive finite number, got ${value}.`);
+    }
+    if (name === 'velocityWindowMs' && value <= 0) {
+      throw new Error(`Budget limit "velocityWindowMs" must be a positive finite number, got ${value}.`);
     }
   }
 };
@@ -289,12 +292,15 @@ export const chargeUsage = async (
     if (!doc) return undefined;
     const nowMs = ctx.nowMs();
     const swept = sweepAttempts(doc.data, nowMs);
+    const nextVelocityBuckets = recordVelocitySpend(swept.spendWindowBuckets, swept.limits, nowMs, counted.costUsd);
+    const { spendWindowBuckets: _prevBuckets, ...sweptWithoutBuckets } = swept;
     let next: BudgetLedger = withReservations(
       {
-        ...swept,
+        ...sweptWithoutBuckets,
         usedTokens: swept.usedTokens + counted.inputTokens + counted.outputTokens,
         usedCostUsd: swept.usedCostUsd + counted.costUsd,
         firstActivityAtMs: swept.firstActivityAtMs ?? nowMs,
+        ...(nextVelocityBuckets !== undefined ? { spendWindowBuckets: nextVelocityBuckets } : {}),
       },
       withoutReservation(swept.reservations, settleRunId)
     );
@@ -304,8 +310,8 @@ export const chargeUsage = async (
         withoutAttemptReservation(next.attemptReservations, settleAttemptId)
       );
     }
-    const wasExceeded = isUsageExceeded(swept);
-    const exceeded = !wasExceeded && isUsageExceeded(next);
+    const wasExceeded = isUsageExceeded(swept) || isVelocityExceeded(swept, nowMs);
+    const exceeded = !wasExceeded && (isUsageExceeded(next) || isVelocityExceeded(next, nowMs));
     const exceededPayload: BudgetExceededPayload = {
       scopeId,
       usedTokens: next.usedTokens,
