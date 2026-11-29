@@ -140,6 +140,14 @@ export interface StepForEachSpec {
   readonly itemVar?: string;
 }
 
+/** The element a `forEach` shard handles (see `PlanStep.forEachItem`). */
+export interface StepForEachItem {
+  readonly fromStep: string;
+  readonly path: string;
+  readonly itemVar: string;
+  readonly index: number;
+}
+
 /**
  * What a step does when its task does not complete (it fails, halts or is blocked): while it has
  * attempts left, the step and the steps named in `rerun` go back to `pending` instead of the plan
@@ -196,6 +204,12 @@ export interface PlanStep {
   readonly forEach?: StepForEachSpec;
   /** Template step id when this step was dynamically expanded from a `forEach` step. */
   readonly expandedFromStepId?: string;
+  /**
+   * For a step expanded from a `forEach`: the element it handles, `procedureInput[itemVar]`. The
+   * element comes from an upstream task's output, so its task gets it as an untrusted
+   * `plan.step_context` item, never inside its prompt.
+   */
+  readonly forEachItem?: StepForEachItem;
   /** Action taken when this step fails with no retries remaining (`'pause'` default or `'replan'`). */
   readonly onExhausted?: StepExhaustedAction;
   /** Optional bounded context items projected from completed ancestor steps. */
