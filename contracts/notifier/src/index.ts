@@ -20,7 +20,8 @@ export type NoticeKind =
   /** A request nobody decided in time; the task waiting on it was woken and told so. */
   | 'approval_expired'
   | 'escalation'
-  | 'reconciliation_needed';
+  | 'reconciliation_needed'
+  | 'audit_witness';
 
 export interface NoticeInput {
   id?: string;
