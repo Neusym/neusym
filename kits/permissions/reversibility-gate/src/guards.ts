@@ -1,4 +1,3 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
   DIGITAL_TWIN_PORT,
   type DigitalTwinPort,
@@ -101,13 +100,18 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       const needsEvidence = policies.some(
         (p) => p.requireTrustedEvidenceTiers?.includes(evaluation.effectiveTier) === true
       );
-      if (needsEvidence && ctx.taskId !== undefined && handles.getPort<ArtifactsPort>(ARTIFACTS_PORT)) {
-        const ok = await hasPassingTrustedEvidence(rt, ctx, ctx.taskId);
+      // Evidence is a task's artifact: a call outside any task, or a workspace without artifacts@1,
+      // has none to show, so the tier that requires it is refused (as task.complete is).
+      if (needsEvidence) {
+        const ok = ctx.taskId !== undefined && (await hasPassingTrustedEvidence(rt, ctx, ctx.taskId));
         if (!ok) {
           return {
             decision: 'deny',
             code: CODE_UNDO_TIER_EVIDENCE_REQUIRED,
-            reason: `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true.`,
+            reason:
+              ctx.taskId === undefined
+                ? `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true, which is looked up per task; this call has no task.`
+                : `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true.`,
           };
         }
       }
@@ -121,9 +125,12 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         const requiredTraceTools = [
           ...new Set(policies.flatMap((p) => p.requiredTraceToolsForCleanup ?? [])),
         ];
-        if (requiredTraceTools.length > 0 && ctx.taskId !== undefined) {
-          const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
-          const run = await tasks.getLatestRunForTask(ctx, ctx.taskId);
+        // A trace is an observation of the task's latest run: a call outside any task has none.
+        if (requiredTraceTools.length > 0) {
+          const run =
+            ctx.taskId !== undefined
+              ? await handles.requirePort<TasksPort>(TASKS_PORT).getLatestRunForTask(ctx, ctx.taskId)
+              : undefined;
           const okTools = new Set(
             (run?.checkpoint.observations ?? []).filter((o) => o.status === 'ok').map((o) => o.toolName)
           );
@@ -132,7 +139,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
             return {
               decision: 'deny',
               code: CODE_UNDO_TIER_TRACE_REQUIRED,
-              reason: `Action "${proposal.toolName}" (tier cleanup) requires ok trace observation(s) of: ${missing.join(', ')}.`,
+              reason: `Action "${proposal.toolName}" (tier cleanup) requires ok trace observation(s) of: ${missing.join(', ')}${ctx.taskId === undefined ? ' in its task run; this call has no task' : ''}.`,
             };
           }
         }

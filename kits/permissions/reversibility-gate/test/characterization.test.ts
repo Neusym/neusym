@@ -284,6 +284,54 @@ describe('@nsym/kit-reversibility-gate characterization: undo-tier-gate guard', 
     }
   });
 
+  it('fails closed when evidence or a trace is required but the call has no task, or evidence cannot be read', async () => {
+    const input = { toolName: 'x.apply', effect: 'execute' as const, args: { paths: ['data/a.json'] } };
+    const okEvidence: StubArtifact = { id: 'ev-ok', sha256: '3', contentType: 'application/json', sizeBytes: 15, trusted: true, kind: 'evidence', taskId: 'task-1', text: '{"passed":true}' };
+
+    // Evidence is looked up per task: a call outside any task has none, so it is refused.
+    const withArtifacts = await boot(
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { [ARTIFACTS_PORT]: artifactsStub([okEvidence]) }
+    );
+    try {
+      const noTask = withArtifacts.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const denied = await withArtifacts.kernel.runGuards(POINT_ACTION_AUTHORIZE, noTask, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      const inTask = withArtifacts.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      assert.equal((await withArtifacts.kernel.runGuards(POINT_ACTION_AUTHORIZE, inTask, input)).decision, 'allow');
+    } finally {
+      await withArtifacts.stop();
+    }
+
+    // Without artifacts@1 no evidence can be read, so a tier that requires it is refused, as task.complete is.
+    const noArtifacts = await boot({ staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] });
+    try {
+      const inTask = noArtifacts.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      const denied = await noArtifacts.kernel.runGuards(POINT_ACTION_AUTHORIZE, inTask, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+    } finally {
+      await noArtifacts.stop();
+    }
+
+    // A required trace is a task run's observation: a call outside any task has none.
+    const trace = await boot(
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.backup'] })] },
+      { [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations: [{ toolName: 'check.backup', status: 'ok' }] } }) } }
+    );
+    try {
+      const noTask = trace.kernel.createContext({ tenantId: 't1', actorId: 'agent-1' });
+      const denied = await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, noTask, input);
+      assert.equal(denied.decision, 'deny');
+      assert.equal(denied.code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      const inTask = trace.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      assert.equal((await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, inTask, input)).decision, 'allow');
+    } finally {
+      await trace.stop();
+    }
+  });
+
   it('no_undo tier: requires approval unless an unused matching approval exists', async () => {
     const args = { paths: ['data/a.json'] };
     let approvals: Array<Record<string, unknown>> = [];
