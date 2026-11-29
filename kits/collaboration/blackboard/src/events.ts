@@ -1,6 +1,7 @@
 import { EVENT_TASK_CHANGED, isTerminalTaskStatus, type TaskChangedPayload } from '@nsym/contract-tasks';
 import type { KitInstance } from '@nsym/sdk';
 import { LEASES_COLLECTION } from './constants.js';
+import { clearWaitEdgesForRun } from './deadlock-and-sync.js';
 import { releaseLeaseInternal } from './leases.js';
 import type { BlackboardRuntime, StoredLeaseDoc } from './types.js';
 
@@ -32,6 +33,10 @@ export function createBlackboardEvents(rt: BlackboardRuntime): NonNullable<KitIn
           }
           if (docs.length < 100) break;
           afterId = docs[docs.length - 1]!.id;
+        }
+        // A run that ended while waiting (holding nothing to release) waits for nothing any more.
+        if (typeof payload.runId === 'string' && payload.runId.length > 0) {
+          await clearWaitEdgesForRun(rt, ctx, payload.runId);
         }
       } catch {
         // Never throw on task.changed cleanup.

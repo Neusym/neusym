@@ -59,6 +59,12 @@
           ]
         },
         {
+          "name": "by_run",
+          "fields": [
+            "holderRunId"
+          ]
+        },
+        {
           "name": "by_tenant",
           "fields": [
             "tenantId"

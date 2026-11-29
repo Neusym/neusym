@@ -550,6 +550,118 @@ describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () =
     }
   });
 
+  it('finds a wait-for cycle in a tenant crowded with other runs’ leases and stale wait edges', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const older = h.kernel.createContext({ tenantId: 't1', actorId: 'w-old', runId: 'run-old', taskId: 'task-old' });
+      const younger = h.kernel.createContext({ tenantId: 't1', actorId: 'w-young', runId: 'run-young', taskId: 'task-young' });
+      const scope = 'scope:busy';
+      const now = older.nowMs();
+
+      // 600 live leases of other runs and 600 expired wait edges of runs long gone, all sorting
+      // before the rows of the two runs below.
+      for (let start = 0; start < 600; start += 100) {
+        const writes = [];
+        for (let i = start; i < start + 100; i++) {
+          const n = String(i).padStart(4, '0');
+          writes.push({
+            kind: 'put' as const,
+            collection: 'blackboard_leases',
+            id: `aaa-lease-${n}`,
+            data: {
+              id: `aaa-lease-${n}`,
+              tenantId: 't1',
+              resourceScope: 'scope:elsewhere',
+              holderRunId: `run-busy-${n}`,
+              paths: [`busy/${n}.ts`],
+              acquiredAtMs: now,
+              expiresAtMs: now + 600_000,
+            },
+          });
+          writes.push({
+            kind: 'put' as const,
+            collection: 'blackboard_wait_edges',
+            id: `aaa-wait-${n}`,
+            data: {
+              id: `aaa-wait-${n}`,
+              tenantId: 't1',
+              waiterRunId: `run-gone-${n}`,
+              holderRunIds: [`run-busy-${n}`],
+              resourceScope: 'scope:elsewhere',
+              waiterAgeMs: now,
+              expiresAtMs: now - 1,
+            },
+          });
+        }
+        await h.store.commit({ tenantId: 't1', writes });
+      }
+
+      // older takes alpha first; younger takes beta later and then waits for alpha.
+      assert.equal((await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/alpha.ts'] })).ok, true);
+      h.clock.advance(50);
+      assert.equal((await blackboard.acquireLease(younger, { resourceScope: scope, paths: ['src/beta.ts'] })).ok, true);
+      h.clock.advance(50);
+      const youngWaits = await blackboard.acquireLease(younger, { resourceScope: scope, paths: ['src/alpha.ts'] });
+      assert.equal(youngWaits.ok, false);
+      if (!youngWaits.ok) assert.equal(youngWaits.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // older closes the cycle; it is the older run, so it is not the one to yield.
+      h.clock.advance(50);
+      const oldWaits = await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/beta.ts'] });
+      assert.equal(oldWaits.ok, false);
+      if (!oldWaits.ok) assert.equal(oldWaits.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // younger asks again and is told to yield.
+      const youngAgain = await blackboard.acquireLease(younger, { resourceScope: scope, paths: ['src/alpha.ts'] });
+      assert.equal(youngAgain.ok, false);
+      if (!youngAgain.ok) {
+        assert.equal(youngAgain.code, CODE_DEADLOCK_YIELD);
+        assert.deepEqual([...new Set(youngAgain.deadlockCycleRunIds)].sort(), ['run-old', 'run-young']);
+      }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('drops the wait edges of a run whose task ended while it waited', async () => {
+    const h = await createBaseplateHarness({
+      level: 'review',
+      levelRules: [],
+      kits: [blackboardKit, tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+      engineDefinitions: engines(),
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const holder = h.kernel.createContext({ tenantId: 't1', actorId: 'holder', runId: 'run-holder' });
+      assert.equal((await blackboard.acquireLease(holder, { resourceScope: 'scope:end', paths: ['src/x.ts'] })).ok, true);
+
+      let waiterRunId = '';
+      tasks.registerExecutor(async (ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord> => {
+        waiterRunId = run.id;
+        const res = await blackboard.acquireLease(ctx, { resourceScope: 'scope:end', paths: ['src/x.ts'] });
+        assert.equal(res.ok, false);
+        return tasks.transitionTask(ctx, task.id, 'failed', { haltCode: 'GAVE_UP', haltReason: 'Path stayed locked.' });
+      });
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const task = await tasks.createTask(ctx, { prompt: 'Edit src/x.ts' });
+      assert.equal((await tasks.runTask(ctx, task.id)).status, 'failed');
+      assert.equal(
+        (await h.store.query('t1', 'blackboard_wait_edges', { index: 'by_waiter', values: [waiterRunId] })).length,
+        1
+      );
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(await h.store.query('t1', 'blackboard_wait_edges', { index: 'by_waiter', values: [waiterRunId] }), []);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('blackboard-live-sync feeds frozen contracts and other runs’ notes on the scopes the run leases', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',

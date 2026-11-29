@@ -4,6 +4,10 @@ export const CONTRACTS_COLLECTION = 'blackboard_contracts';
 export const NOTES_COLLECTION = 'blackboard_notes';
 export const WAIT_EDGES_COLLECTION = 'blackboard_wait_edges';
 export const WAIT_EDGE_TTL_MS = 60_000;
+/** Page size for reading one run's own lease or wait-edge rows. */
+export const RUN_ROWS_PAGE = 256;
+/** How many runs one deadlock search visits at most (each costs one `by_waiter` read). */
+export const MAX_CYCLE_SEARCH_RUNS = 1_024;
 
 export const MIN_LEASE_TTL_MS = 1_000;
 export const DEFAULT_MAX_LEASE_TTL_MS = 1_800_000;

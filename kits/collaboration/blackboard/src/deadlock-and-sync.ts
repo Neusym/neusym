@@ -10,7 +10,9 @@ import kitManifestJson from '../kit.json' with { type: 'json' };
 import {
   CONTRACTS_COLLECTION,
   LEASES_COLLECTION,
+  MAX_CYCLE_SEARCH_RUNS,
   NOTES_COLLECTION,
+  RUN_ROWS_PAGE,
   WAIT_EDGES_COLLECTION,
   WAIT_EDGE_TTL_MS,
 } from './constants.js';
@@ -61,10 +63,41 @@ export async function clearWaitEdgesForRun(
 }
 
 /**
+ * When `runId` acquired the oldest lease it still holds, read through the `by_run` index (only that
+ * run's own rows), or `undefined` when it holds none.
+ */
+async function oldestLiveLeaseMs(
+  store: ReturnType<BlackboardRuntime['handles']['storeFor']>,
+  runId: string,
+  now: number
+): Promise<number | undefined> {
+  let oldest: number | undefined;
+  let afterId: string | undefined;
+  for (;;) {
+    const docs = await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
+      index: 'by_run',
+      values: [runId],
+      ...(afterId !== undefined ? { afterId } : {}),
+      limit: RUN_ROWS_PAGE,
+    });
+    for (const d of docs) {
+      if (d.data.expiresAtMs <= now) continue;
+      if (oldest === undefined || d.data.acquiredAtMs < oldest) oldest = d.data.acquiredAtMs;
+    }
+    if (docs.length < RUN_ROWS_PAGE) return oldest;
+    afterId = docs[docs.length - 1]!.id;
+  }
+}
+
+/**
  * Records `holderRunId -> conflicts[*].holderRunId` wait-for edges and checks for a wait-for cycle.
  * When a cycle exists and `holderRunId` is the youngest participant in the cycle (or closes the
  * cycle with a higher `acquiredAtMs` / lexical `runId`), returns `CODE_DEADLOCK_YIELD` immediately
  * so the younger run yields its held leases instead of deadlocking until TTL expiry.
+ *
+ * The search follows edges one waiter at a time (`by_waiter`) from the runs this request waits
+ * for, and reads ages only for the runs it meets, so how many other leases and stale edges the
+ * tenant holds does not hide a cycle. Expired edges it meets are deleted on the way.
  */
 export async function evaluateConflictOrDeadlock(
   rt: BlackboardRuntime,
@@ -76,46 +109,34 @@ export async function evaluateConflictOrDeadlock(
   const store = rt.handles.storeFor(ctx);
   const now = ctx.nowMs();
 
-  // Compute earliest lease age per run in this tenant
-  const leaseDocs = await store.query<StoredLeaseDoc>(LEASES_COLLECTION, {
-    index: 'by_tenant',
-    values: [ctx.tenantId],
-    limit: 512,
-  });
-  const oldestByRun = new Map<string, number>();
-  for (const d of leaseDocs) {
-    if (d.data.expiresAtMs <= now) continue;
-    const prev = oldestByRun.get(d.data.holderRunId);
-    if (prev === undefined || d.data.acquiredAtMs < prev) {
-      oldestByRun.set(d.data.holderRunId, d.data.acquiredAtMs);
-    }
-  }
-  const waiterAgeMs = oldestByRun.get(holderRunId) ?? now;
-
-  const waitDocs = await store.query<StoredWaitEdgeDoc>(WAIT_EDGES_COLLECTION, {
-    index: 'by_tenant',
-    values: [ctx.tenantId],
-    limit: 512,
-  });
-
+  const waiterAgeMs = (await oldestLiveLeaseMs(store, holderRunId, now)) ?? now;
+  const ageByRun = new Map<string, number>([[holderRunId, waiterAgeMs]]);
+  const edgeAgeByRun = new Map<string, number>();
+  const expiredEdges: { readonly id: string; readonly version: number }[] = [];
   const adj = new Map<string, Set<string>>();
-  const ageByRun = new Map<string, number>(oldestByRun);
-  ageByRun.set(holderRunId, waiterAgeMs);
-
-  for (const wd of waitDocs) {
-    if (wd.data.expiresAtMs <= now) continue;
-    if (!ageByRun.has(wd.data.waiterRunId)) {
-      ageByRun.set(wd.data.waiterRunId, wd.data.waiterAgeMs);
+  const outgoing = async (runId: string): Promise<ReadonlySet<string>> => {
+    const known = adj.get(runId);
+    if (known) return known;
+    const next = new Set<string>();
+    const docs = await store.query<StoredWaitEdgeDoc>(WAIT_EDGES_COLLECTION, {
+      index: 'by_waiter',
+      values: [runId],
+      limit: RUN_ROWS_PAGE,
+    });
+    for (const d of docs) {
+      if (d.data.expiresAtMs <= now) {
+        expiredEdges.push({ id: d.id, version: d.version });
+        continue;
+      }
+      const prevAge = edgeAgeByRun.get(runId);
+      if (prevAge === undefined || d.data.waiterAgeMs < prevAge) edgeAgeByRun.set(runId, d.data.waiterAgeMs);
+      for (const h of d.data.holderRunIds) next.add(h);
     }
-    const set = adj.get(wd.data.waiterRunId) ?? new Set<string>();
-    for (const h of wd.data.holderRunIds) set.add(h);
-    adj.set(wd.data.waiterRunId, set);
-  }
+    adj.set(runId, next);
+    return next;
+  };
 
   const targetHolders = [...new Set(conflicts.map((c) => c.holderRunId))];
-  const myTargets = adj.get(holderRunId) ?? new Set<string>();
-  for (const h of targetHolders) myTargets.add(h);
-  adj.set(holderRunId, myTargets);
 
   // BFS from targetHolders looking for path back to holderRunId
   const parent = new Map<string, string>();
@@ -126,10 +147,11 @@ export async function evaluateConflictOrDeadlock(
   }
 
   let cycleFound: string[] | undefined;
-  while (queue.length > 0) {
+  let visited = 0;
+  while (queue.length > 0 && visited < MAX_CYCLE_SEARCH_RUNS) {
     const cur = queue.shift()!;
-    const nexts = adj.get(cur);
-    if (!nexts) continue;
+    visited += 1;
+    const nexts = await outgoing(cur);
     for (const nxt of nexts) {
       if (nxt === holderRunId) {
         // Reconstruct cycle [holderRunId, ..., cur, holderRunId]
@@ -165,8 +187,22 @@ export async function evaluateConflictOrDeadlock(
     expiresAtMs: now + WAIT_EDGE_TTL_MS,
   };
 
+  // Best effort, on its own commit, and only if each edge is still the expired one seen (its
+  // waiter may have just recorded it again).
+  const dropExpiredEdges = async (): Promise<void> => {
+    const writes = expiredEdges
+      .filter((e) => e.id !== edgeId)
+      .map((e) => ({ kind: 'delete' as const, collection: WAIT_EDGES_COLLECTION, id: e.id, expectedVersion: e.version }));
+    if (writes.length > 0) await store.commit({ writes }).catch(() => undefined);
+  };
+
   if (cycleFound) {
     const participants = [...new Set(cycleFound)];
+    // A run's age is its oldest live lease, else the age its wait edge recorded.
+    for (const p of participants) {
+      if (ageByRun.has(p)) continue;
+      ageByRun.set(p, (await oldestLiveLeaseMs(store, p, now)) ?? edgeAgeByRun.get(p) ?? now);
+    }
     // Find youngest participant (least old -> loses tie-break and yields!)
     let youngest = participants[0]!;
     for (let i = 1; i < participants.length; i++) {
@@ -178,6 +214,7 @@ export async function evaluateConflictOrDeadlock(
       }
     }
     if (youngest === holderRunId) {
+      await dropExpiredEdges();
       return {
         ok: false,
         code: CODE_DEADLOCK_YIELD,
@@ -200,6 +237,7 @@ export async function evaluateConflictOrDeadlock(
       ],
     })
     .catch(() => undefined);
+  await dropExpiredEdges();
 
   return {
     ok: false,
