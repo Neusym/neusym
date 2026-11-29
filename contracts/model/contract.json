@@ -17,9 +17,10 @@
     "id",
     "propose",
     "pricing",
-    "describeModel"
+    "describeModel",
+    "countTokens"
   ],
-  "readMembers": ["id", "pricing", "describeModel"],
+  "readMembers": ["id", "pricing", "describeModel", "countTokens"],
   "tenantBinding": {
     "propose": {
       "ctx": 1
@@ -29,6 +30,9 @@
     },
     "describeModel": {
       "ctx": 0
+    },
+    "countTokens": {
+      "ctx": 1
     }
   }
 }

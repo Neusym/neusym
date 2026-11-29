@@ -324,6 +324,14 @@ export interface ModelEngine {
    * token limits, wire capabilities and pricing.
    */
   describeModel?(ctx: RuntimeContext, modelId?: string): Promise<ModelDescriptor | undefined>;
+  /**
+   * Optional provider/tokenizer input token count for `request` before calling `propose`.
+   * Executors fall back to deterministic heuristic estimation when omitted or returning `undefined`.
+   */
+  countTokens?(
+    request: Pick<ModelRequest, 'model' | 'messages' | 'tools' | 'responseSchema'>,
+    ctx: RuntimeContext
+  ): Promise<number | undefined>;
   close?(): Promise<void>;
 }
 
