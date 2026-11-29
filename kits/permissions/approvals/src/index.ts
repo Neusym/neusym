@@ -1,9 +1,15 @@
-import { APPROVALS_CONTRACT, APPROVALS_EVENTS, APPROVALS_PORT } from '@nsym/contract-approvals';
+import {
+  APPROVALS_CONTRACT,
+  APPROVALS_EVENTS,
+  APPROVALS_PORT,
+  type ApprovalEscalationStep,
+} from '@nsym/contract-approvals';
 import { DIAGNOSTICS_CONTRACT } from '@nsym/contract-diagnostics';
 import { GOALS_CONTRACT, GOALS_EVENTS } from '@nsym/contract-goals';
 import { GRANTS_CONTRACT } from '@nsym/contract-grants';
 import { NOTIFIER_CONTRACT } from '@nsym/contract-notifier';
 import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
+import { SCOPES_CONTRACT } from '@nsym/contract-scopes';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
 import { TASKS_EVENTS } from '@nsym/contract-tasks';
 import { TOOLS_POINTS } from '@nsym/contract-tools';
@@ -45,6 +51,7 @@ export const approvalsKit: KitDefinition = {
       NOTIFIER_CONTRACT,
       DIAGNOSTICS_CONTRACT,
       SCHEDULER_CONTRACT,
+      SCOPES_CONTRACT,
       SECRETS_CONTRACT,
     ],
     points: [...TOOLS_POINTS],
@@ -53,11 +60,36 @@ export const approvalsKit: KitDefinition = {
   create(handles, config) {
     const allowSelfApprove = config.allowSelfApprove as boolean;
     const expireAfterMs = config.expireAfterMs as number;
+    const defaultRequiredApprovers = Math.min(
+      5,
+      Math.max(1, Math.floor((config.defaultRequiredApprovers as number | undefined) ?? 1))
+    );
+    const defaultAllowedApproverRoles = Array.isArray(config.defaultAllowedApproverRoles)
+      ? (config.defaultAllowedApproverRoles as readonly string[]).map((r) => r.trim()).filter(Boolean)
+      : [];
+    const rawRolesMap = config.approverRolesByActor as Record<string, unknown> | undefined;
+    const approverRolesByActor: Record<string, readonly string[]> = {};
+    if (rawRolesMap && typeof rawRolesMap === 'object' && !Array.isArray(rawRolesMap)) {
+      for (const [actor, roles] of Object.entries(rawRolesMap)) {
+        if (Array.isArray(roles)) {
+          approverRolesByActor[actor] = roles
+            .filter((r): r is string => typeof r === 'string' && r.trim().length > 0)
+            .map((r) => r.trim());
+        }
+      }
+    }
+    const defaultEscalationSteps = Array.isArray(config.escalationSteps)
+      ? (config.escalationSteps as readonly ApprovalEscalationStep[])
+      : [];
 
     const rt: ApprovalsRuntime = {
       handles,
       allowSelfApprove,
       expireAfterMs,
+      defaultRequiredApprovers,
+      defaultAllowedApproverRoles,
+      approverRolesByActor,
+      defaultEscalationSteps,
     };
     const approvalsPort = createApprovalsPort(rt);
 

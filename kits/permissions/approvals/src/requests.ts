@@ -19,6 +19,7 @@ import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import type { RuntimeContext } from '@nsym/sdk';
 import {
+  APPROVAL_ESCALATE_TIMER_PREFIX,
   APPROVAL_EXPIRY_TIMER_PREFIX,
   APPROVALS_COLLECTION,
   APPROVALS_KIT,
@@ -194,6 +195,32 @@ export const buildRequest = async (rt: ApprovalsRuntime, ctx: RuntimeContext, in
       policyVersion: input.policyVersion?.trim() || DEFAULT_POLICY_VERSION,
       ...(ctx.actorId !== undefined ? { requestedBy: ctx.actorId } : {}),
       ...(safeReason !== undefined ? { reason: safeReason } : {}),
+      ...((input.requiredApprovers ?? rt.defaultRequiredApprovers) > 1
+        ? {
+            requiredApprovers: Math.min(
+              5,
+              Math.max(1, Math.floor(input.requiredApprovers ?? rt.defaultRequiredApprovers))
+            ),
+          }
+        : {}),
+      ...((input.allowedApproverRoles ?? rt.defaultAllowedApproverRoles).length > 0
+        ? {
+            allowedApproverRoles: [
+              ...new Set(
+                (input.allowedApproverRoles ?? rt.defaultAllowedApproverRoles)
+                  .map((r) => r.trim())
+                  .filter(Boolean)
+              ),
+            ],
+          }
+        : {}),
+      ...((input.escalationSteps ?? rt.defaultEscalationSteps).length > 0
+        ? {
+            escalationSteps: [...(input.escalationSteps ?? rt.defaultEscalationSteps)].sort(
+              (a, b) => a.afterMs - b.afterMs
+            ),
+          }
+        : {}),
       ...(input.expiresAtMs !== undefined
         ? { expiresAtMs: input.expiresAtMs }
         : expireAfterMs > 0
@@ -264,17 +291,103 @@ export const openRequest = async (rt: ApprovalsRuntime, ctx: RuntimeContext, rec
     // signal makes this kit expire it, which wakes the task waiting on it. Without one, expiry is
     // noticed when someone tries to decide it.
     const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-    if (scheduler && record.expiresAtMs !== undefined) {
-      await scheduler
-        .scheduleTimer(ctx, {
-          id: `${APPROVAL_EXPIRY_TIMER_PREFIX}${record.id}`,
-          dueAtMs: record.expiresAtMs,
-          purpose: 'approval-expiry',
-        })
-        .catch(() => undefined);
+    if (scheduler) {
+      if (record.expiresAtMs !== undefined) {
+        await scheduler
+          .scheduleTimer(ctx, {
+            id: `${APPROVAL_EXPIRY_TIMER_PREFIX}${record.id}`,
+            dueAtMs: record.expiresAtMs,
+            purpose: 'approval-expiry',
+          })
+          .catch(() => undefined);
+      }
+      if (record.escalationSteps && record.escalationSteps.length > 0) {
+        const baseMs = ctx.nowMs();
+        for (let idx = 0; idx < record.escalationSteps.length; idx++) {
+          const step = record.escalationSteps[idx]!;
+          await scheduler
+            .scheduleTimer(ctx, {
+              id: `${APPROVAL_ESCALATE_TIMER_PREFIX}${record.id}:${idx}`,
+              dueAtMs: baseMs + step.afterMs,
+              purpose: 'approval-escalation',
+            })
+            .catch(() => undefined);
+        }
+      }
     }
 
     return record;
+};
+
+export const escalateIfDue = async (
+  rt: ApprovalsRuntime,
+  ctx: RuntimeContext,
+  approvalId: string,
+  stepIndex: number
+): Promise<ApprovalRecord | undefined> => {
+  const { handles } = rt;
+  const store = handles.storeFor(ctx);
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const doc = await store.get<ApprovalRecord>(APPROVALS_COLLECTION, approvalId);
+    if (!doc) return undefined;
+    const a = doc.data;
+    if (a.status !== 'pending' || !a.escalationSteps || stepIndex < 0 || stepIndex >= a.escalationSteps.length) {
+      return a;
+    }
+    if (a.escalatedStepIndex !== undefined && a.escalatedStepIndex >= stepIndex) {
+      return a;
+    }
+    const step = a.escalationSteps[stepIndex]!;
+    const createdMs = Date.parse(a.createdAt);
+    if (Number.isFinite(createdMs) && ctx.nowMs() < createdMs + step.afterMs) {
+      return a;
+    }
+    const mergedRoles =
+      a.allowedApproverRoles && a.allowedApproverRoles.length > 0
+        ? [...new Set([...a.allowedApproverRoles, ...step.escalateToRoles])]
+        : undefined;
+    const escalated: ApprovalRecord = {
+      ...a,
+      escalatedStepIndex: stepIndex,
+      ...(mergedRoles !== undefined ? { allowedApproverRoles: mergedRoles } : {}),
+      updatedAt: ctx.nowIso(),
+    };
+    try {
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: APPROVALS_COLLECTION,
+            id: approvalId,
+            data: escalated as unknown as Record<string, unknown>,
+            expectedVersion: doc.version,
+          },
+        ],
+      });
+      await handles
+        .getPort<NotifierKitPort>(NOTIFIER_PORT)
+        ?.notify(ctx, {
+          tenantId: ctx.tenantId,
+          kind: 'escalation',
+          ref: approvalId,
+          title: `Approval SLA escalation (#${stepIndex + 1}) for ${a.toolName}`,
+          summary: `Approval "${approvalId}" remains pending after ${step.afterMs}ms; escalated to roles: ${step.escalateToRoles.join(', ')}.`,
+          ...(a.taskId !== undefined ? { taskId: a.taskId } : {}),
+          ...(a.goalId !== undefined ? { goalId: a.goalId } : {}),
+          metadata: {
+            toolName: a.toolName,
+            stepIndex,
+            escalateToRoles: step.escalateToRoles,
+            ...(step.notifyChannel !== undefined ? { notifyChannel: step.notifyChannel } : {}),
+          },
+        })
+        .catch(() => undefined);
+      return escalated;
+    } catch (err) {
+      if (!isCasConflict(err)) throw err;
+    }
+  }
+  return undefined;
 };
 
 /**

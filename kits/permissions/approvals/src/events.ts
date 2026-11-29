@@ -3,19 +3,30 @@ import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goal
 import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import type { KitInstance } from '@nsym/sdk';
-import { APPROVAL_EXPIRY_TIMER_PREFIX } from './constants.js';
-import { expireIfDue, markStale } from './requests.js';
+import { APPROVAL_ESCALATE_TIMER_PREFIX, APPROVAL_EXPIRY_TIMER_PREFIX } from './constants.js';
+import { escalateIfDue, expireIfDue, markStale } from './requests.js';
 import type { ApprovalsRuntime } from './types.js';
 
 export function createApprovalsEvents(rt: ApprovalsRuntime, approvalsPort: ApprovalsPort): NonNullable<KitInstance['events']> {
   return {
-    /** An approval's expiry timer fired: the approval expires if it is still pending and due. */
+    /** An approval's expiry or escalation timer fired. */
     [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
       const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;
       if (signal.kind !== TIMER_SIGNAL_KIND || typeof signal.ref !== 'string') return;
-      if (!signal.ref.startsWith(APPROVAL_EXPIRY_TIMER_PREFIX)) return;
-      // The approval's own expiry time decides, so no timer can expire an approval early.
-      await expireIfDue(rt, ctx, signal.ref.slice(APPROVAL_EXPIRY_TIMER_PREFIX.length));
+      if (signal.ref.startsWith(APPROVAL_EXPIRY_TIMER_PREFIX)) {
+        // The approval's own expiry time decides, so no timer can expire an approval early.
+        await expireIfDue(rt, ctx, signal.ref.slice(APPROVAL_EXPIRY_TIMER_PREFIX.length));
+        return;
+      }
+      if (signal.ref.startsWith(APPROVAL_ESCALATE_TIMER_PREFIX)) {
+        const rest = signal.ref.slice(APPROVAL_ESCALATE_TIMER_PREFIX.length);
+        const sep = rest.lastIndexOf(':');
+        if (sep <= 0) return;
+        const approvalId = rest.slice(0, sep);
+        const stepIndex = Number(rest.slice(sep + 1));
+        if (!Number.isInteger(stepIndex) || stepIndex < 0) return;
+        await escalateIfDue(rt, ctx, approvalId, stepIndex);
+      }
     },
     [EVENT_GOAL_REVISED]: async (ev, ctx) => {
       const payload = (ev.payload ?? {}) as Partial<GoalRevisedPayload>;

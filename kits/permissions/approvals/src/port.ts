@@ -1,9 +1,12 @@
 import {
   APPROVAL_SIGNAL_KIND,
+  CODE_APPROVER_ROLE_FORBIDDEN,
+  CODE_DUPLICATE_APPROVER,
   EVENT_APPROVAL_DECIDED,
   type ApprovalDecidedPayload,
   type ApprovalRecord,
   type ApprovalsPort,
+  type ApproverDecisionRecord,
   type DecideApprovalInput,
   type ListApprovalsFilter,
   type RequestApprovalInput,
@@ -11,6 +14,7 @@ import {
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
 import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import type { RuntimeContext } from '@nsym/sdk';
@@ -119,6 +123,50 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
         }
       }
 
+      // Role-based approver verification when `allowedApproverRoles` is configured on the request
+      if (existing.allowedApproverRoles && existing.allowedApproverRoles.length > 0) {
+        if (!ctx.actorId) {
+          throw codedError(
+            CODE_APPROVER_ROLE_FORBIDDEN,
+            `Approval "${approvalId}" requires an authenticated actor with role(s) [${existing.allowedApproverRoles.join(', ')}].`
+          );
+        }
+        const actorRoles = new Set<string>(rt.approverRolesByActor[ctx.actorId] ?? []);
+        const scopes = handles.getPort<ScopesPort>(SCOPES_PORT);
+        if (scopes) {
+          const activeScopes = (await scopes.listActorScopes(ctx, ctx.actorId)).filter((s) => !s.revoked);
+          for (const s of activeScopes) {
+            actorRoles.add(s.id);
+            if (s.id.startsWith('role:')) actorRoles.add(s.id.slice('role:'.length));
+          }
+        }
+        const authorized = existing.allowedApproverRoles.some((r) => actorRoles.has(r));
+        if (!authorized) {
+          throw codedError(
+            CODE_APPROVER_ROLE_FORBIDDEN,
+            `Actor "${ctx.actorId}" lacks required approver role(s) [${existing.allowedApproverRoles.join(', ')}] for "${approvalId}".`
+          );
+        }
+      }
+
+      // Multi-sig duplicate-approver prevention
+      const requiredApprovers = Math.max(1, existing.requiredApprovers ?? 1);
+      const priorDecisions = existing.approverDecisions ?? [];
+      if (input.decision === 'approved' && requiredApprovers > 1) {
+        if (!ctx.actorId) {
+          throw codedError(
+            CODE_DUPLICATE_APPROVER,
+            `Multi-signature approval "${approvalId}" requires an authenticated actorId.`
+          );
+        }
+        if (priorDecisions.some((d) => d.actorId === ctx.actorId)) {
+          throw codedError(
+            CODE_DUPLICATE_APPROVER,
+            `Actor "${ctx.actorId}" has already recorded an approval signature on "${approvalId}".`
+          );
+        }
+      }
+
       // Live goal revision & status verification (catches scope changes even before bus delivery — v5-03)
       if (input.decision === 'approved' && existing.goalId !== undefined && goals) {
         const liveGoal = await goals.getGoal(ctx, existing.goalId);
@@ -159,6 +207,41 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
             ? secrets.redactText(ctx, input.reason)
             : input.reason
           : undefined;
+      const now = ctx.nowIso();
+      const nextDecisions: ApproverDecisionRecord[] =
+        ctx.actorId !== undefined
+          ? [
+              ...priorDecisions,
+              {
+                actorId: ctx.actorId,
+                decision: input.decision,
+                ...(safeReason !== undefined ? { reason: safeReason } : {}),
+                decidedAt: now,
+              },
+            ]
+          : [...priorDecisions];
+      const approvedCount = nextDecisions.filter((d) => d.decision === 'approved').length;
+
+      // Partial multi-sig approval: record this approver's signature and remain `pending` until quorum is reached.
+      if (input.decision === 'approved' && approvedCount < requiredApprovers) {
+        const partial: ApprovalRecord = {
+          ...existing,
+          approverDecisions: nextDecisions,
+          updatedAt: now,
+        };
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: APPROVALS_COLLECTION,
+              id: approvalId,
+              data: partial as unknown as Record<string, unknown>,
+              expectedVersion: existingDoc.version,
+            },
+          ],
+        });
+        return partial;
+      }
 
       let issuedGrantId: string | undefined;
       if (input.decision === 'approved') {
@@ -178,10 +261,10 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
         issuedGrantId = grant.id;
       }
 
-      const now = ctx.nowIso();
       const updated: ApprovalRecord = {
         ...existing,
         status: input.decision,
+        ...(nextDecisions.length > 0 ? { approverDecisions: nextDecisions } : {}),
         ...(issuedGrantId !== undefined ? { grantId: issuedGrantId } : {}),
         ...(ctx.actorId !== undefined ? { decidedBy: ctx.actorId } : {}),
         ...(safeReason !== undefined ? { decisionReason: safeReason } : {}),
