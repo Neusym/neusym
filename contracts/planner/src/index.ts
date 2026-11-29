@@ -115,14 +115,30 @@ export interface StepContextRef {
 
 export const STEP_OUTPUT_REF_KEY = '$fromStep' as const;
 export const CODE_INVALID_STEP_REFERENCE = 'INVALID_STEP_REFERENCE' as const;
+export const CODE_INVALID_STEP_FOREACH = 'INVALID_STEP_FOREACH' as const;
 export const CODE_STEP_REFERENCE_UNRESOLVED = 'STEP_REFERENCE_UNRESOLVED' as const;
 export const CODE_INVALID_STEP_RETRY = 'INVALID_STEP_RETRY' as const;
+export const MAX_FOREACH_ITEMS = 32 as const;
+export const MAX_PLAN_REPLANS = 2 as const;
 /** The `kind` of the context item a retried step's next task gets, describing the failure. */
 export const PLAN_RETRY_CONTEXT_KIND = 'plan.retry' as const;
+/** The `kind` of the untrusted context item supplied to a bounded live replanning task. */
+export const PLAN_REPLAN_CONTEXT_KIND = 'plan.replan' as const;
 /** The `kind` of context items projected from ancestor steps via `contextFromSteps`. */
 export const PLAN_STEP_CONTEXT_KIND = 'plan.step_context' as const;
 /** The `kind` of context items injected from frozen `blackboard@1` contracts via `blackboardContractsScope`. */
 export const PLAN_CONTRACT_CONTEXT_KIND = 'plan.contract' as const;
+
+export type StepExhaustedAction = 'pause' | 'replan';
+
+export interface StepForEachSpec {
+  readonly $fromStep: string;
+  readonly path: string;
+  /** Hard ceiling on dynamically expanded parallel shards (1..32, default 32). */
+  readonly maxItems?: number;
+  /** Variable key injected into each expanded shard's `procedureInput` (default `'item'`). */
+  readonly itemVar?: string;
+}
 
 /**
  * What a step does when its task does not complete (it fails, halts or is blocked): while it has
@@ -134,6 +150,7 @@ export interface PlanStepRetry {
   /** Attempts in all, counting the first (2 to 10). */
   readonly maxAttempts: number;
   readonly rerun?: readonly string[];
+  readonly onExhausted?: StepExhaustedAction;
 }
 
 /** The failure a retried step (and the steps it reran) carries into its next attempt. */
@@ -175,6 +192,12 @@ export interface PlanStep {
   readonly frozen?: boolean;
   /** Optional branch condition evaluated against a completed ancestor's `structuredOutput`. */
   readonly when?: StepCondition;
+  /** Optional dynamic fan-out template expanding into up to 32 parallel child shards from an ancestor array field. */
+  readonly forEach?: StepForEachSpec;
+  /** Template step id when this step was dynamically expanded from a `forEach` step. */
+  readonly expandedFromStepId?: string;
+  /** Action taken when this step fails with no retries remaining (`'pause'` default or `'replan'`). */
+  readonly onExhausted?: StepExhaustedAction;
   /** Optional bounded context items projected from completed ancestor steps. */
   readonly contextFromSteps?: readonly StepContextRef[];
   /** Optional blackboard resource scope whose active frozen contracts are injected as `plan.contract` context items. */
@@ -203,6 +226,8 @@ export interface PlanStepInput {
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly mandatory?: boolean;
   readonly when?: StepCondition;
+  readonly forEach?: StepForEachSpec;
+  readonly onExhausted?: StepExhaustedAction;
   readonly contextFromSteps?: readonly StepContextRef[];
   readonly blackboardContractsScope?: string;
   readonly acceptanceCriteria?: readonly TaskAcceptanceCriterion[];
@@ -239,6 +264,14 @@ export interface PlanRecord {
    * revision removes and a later one brings back still starts after it, so no task id is reused.
    */
   readonly stepAttempts?: Readonly<Record<string, number>>;
+  /** Number of live replanning tasks spawned so far for this plan. */
+  readonly replanCount?: number;
+  /** Maximum live replans allowed (`0..2`, default `2`). */
+  readonly maxReplans?: number;
+  readonly replanAgentDefId?: string;
+  readonly replanWorkerRole?: string;
+  /** Currently running replanning task id when `onExhausted: 'replan'` triggered. */
+  readonly activeReplanTaskId?: string;
   readonly nextTimerId?: string;
   /**
    * Why the plan paused itself (`PLAN_STEP_FAILED`, `PLAN_BUDGET_LIMIT_EXCEEDED`); absent when a
@@ -262,6 +295,10 @@ export interface CreatePlanInput {
    * branches keep running, and the plan pauses (`PLAN_STEP_FAILED`) once nothing else can run.
    */
   readonly continueOnStepFailure?: boolean;
+  /** Maximum bounded live replans when a step with `onExhausted: 'replan'` exhausts attempts (`0..2`, default `2`). */
+  readonly maxReplans?: number;
+  readonly replanAgentDefId?: string;
+  readonly replanWorkerRole?: string;
 }
 
 /**
