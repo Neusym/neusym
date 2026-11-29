@@ -460,6 +460,12 @@
     },
     {
       "path": "../kits/reasoning/solver"
+    },
+    {
+      "path": "../contracts/reasoner"
+    },
+    {
+      "path": "../kits/reasoning/reasoner"
     }
   ],
   "include": [
