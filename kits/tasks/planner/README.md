@@ -26,7 +26,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 ## Events
 
 - **Publishes:** `plan.step_failed`, `plan.completed`, `plan.budget_exhausted`
-- **Listens:** `goal.revised`, `task.changed`, `signal.resolved`, `kill_switch.changed`
+- **Listens:** `goal.revised`, `goal.status_changed`, `task.changed`, `signal.resolved`, `kill_switch.changed`
 
 ## Owned State & Collections
 
@@ -91,6 +91,12 @@ A finite plan can run a build → verify → retry loop by itself:
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.
+- **Goal status.** The planner starts no work for a goal that is not `active` (paused or achieved). On
+  `goal.status_changed` it reads the goal's current status: when the goal is `active` again (resumed or reopened),
+  each active, current plan picks up where it stopped (a finite plan dispatches its ready steps; a continuous plan
+  runs the check that came due meanwhile, unless its next check timer is still waiting); when the goal is
+  `cancelled`, each open plan is cancelled like `setPlanStatus(..., 'cancelled')`, halting its running step tasks
+  with `PLAN_CANCELLED`. A change made from a live sandbox trial task moves no plan.
 
 ## Workspace Wiring
 

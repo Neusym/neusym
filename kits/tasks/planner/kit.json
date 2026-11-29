@@ -68,6 +68,7 @@
     ],
     "listens": [
       "goal.revised",
+      "goal.status_changed",
       "task.changed",
       "signal.resolved",
       "kill_switch.changed"

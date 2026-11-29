@@ -1383,3 +1383,115 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
     }
   });
 });
+
+describe('@nsym/kit-planner reacts to goal status changes', () => {
+  const boot = () =>
+    bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+
+  it('a finite plan whose goal was paused dispatches its next step when the goal is active again', async () => {
+    const h = await boot();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+      const goal = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'one', title: 'One', prompt: 'one' },
+          { id: 'two', title: 'Two', prompt: 'two', dependsOn: ['one'] },
+        ],
+      });
+
+      // Step one finishes while the goal is paused: nothing new starts.
+      await goals.setGoalStatus(ctx, goal.id, 'paused');
+      await tasks.runTask(ctx, `${plan.id}-s-one-a1`);
+      await h.kernel.drainEvents('t1');
+      assert.equal(await tasks.getTask(ctx, `${plan.id}-s-two-a1`), undefined);
+      assert.equal((await planner.getPlan(ctx, plan.id))?.status, 'active');
+
+      // Resuming the goal picks the plan up where it stopped, once.
+      await goals.setGoalStatus(ctx, goal.id, 'active');
+      await h.kernel.drainEvents('t1');
+      await h.kernel.drainEvents('t1');
+      assert.equal((await tasks.getTask(ctx, `${plan.id}-s-two-a1`))?.status, 'queued');
+      const resumed = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(resumed.steps.find((s) => s.id === 'two')?.status, 'running');
+      assert.equal(resumed.subtasksCreated, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('a continuous plan whose check came due while its goal was paused runs that check when the goal is active again', async () => {
+    const h = await boot();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const timers = h.kernel.requirePort<TimersPort>(TIMERS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'healthy' })).task);
+      const goal = await goals.createGoal(ctx, { title: 'Watch', kind: 'continuous', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, { goalId: goal.id, checkIntervalMs: 30_000 });
+      await tasks.runTask(ctx, plan.activeTaskId!);
+      await h.kernel.drainEvents('t1');
+      assert.ok((await planner.getPlan(ctx, plan.id))?.nextTimerId);
+
+      // The next check comes due while the goal is paused: it is skipped.
+      await goals.setGoalStatus(ctx, goal.id, 'paused');
+      h.clock.advance(30_000);
+      await timers.fireDue();
+      await h.kernel.drainEvents('t1');
+      assert.equal((await planner.getPlan(ctx, plan.id))?.activeTaskId, undefined);
+
+      await goals.setGoalStatus(ctx, goal.id, 'active');
+      await h.kernel.drainEvents('t1');
+      const resumed = (await planner.getPlan(ctx, plan.id))!;
+      assert.ok(resumed.activeTaskId, 'the overdue check starts once the goal is active');
+      assert.equal(resumed.subtasksCreated, 2);
+      assert.equal((await tasks.getTask(ctx, resumed.activeTaskId!))?.status, 'queued');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('cancelling a goal cancels its open plans and halts their running step tasks', async () => {
+    const h = await boot();
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goal = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'one', title: 'One', prompt: 'one' },
+          { id: 'two', title: 'Two', prompt: 'two', dependsOn: ['one'] },
+        ],
+      });
+      const stepTask = `${plan.id}-s-one-a1`;
+      assert.equal((await tasks.getTask(ctx, stepTask))?.status, 'queued');
+
+      await goals.setGoalStatus(ctx, goal.id, 'cancelled');
+      await h.kernel.drainEvents('t1');
+
+      const cancelled = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(cancelled.status, 'cancelled');
+      assert.equal(cancelled.activeTaskId, undefined);
+      const halted = (await tasks.getTask(ctx, stepTask))!;
+      assert.equal(halted.status, 'halted');
+      assert.equal(halted.haltCode, HALT_PLAN_CANCELLED);
+    } finally {
+      await h.stop();
+    }
+  });
+});

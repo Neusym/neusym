@@ -1,5 +1,10 @@
 import { EVENT_KILL_SWITCH_CHANGED, type KillSwitchChangedPayload } from '@nsym/contract-budget';
-import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
+import {
+  EVENT_GOAL_REVISED,
+  EVENT_GOAL_STATUS_CHANGED,
+  type GoalRevisedPayload,
+  type GoalStatusChangedPayload,
+} from '@nsym/contract-goals';
 import { PLAN_BUDGET_BLOCKED, type PlannerPort, type PlanRecord } from '@nsym/contract-planner';
 import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
 import {
@@ -13,6 +18,7 @@ import { PLANS_COLLECTION } from './constants.js';
 import { handleTaskCompletedOrEnded } from './planning/advancement.js';
 import { activeIdsOf } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
+import { applyGoalStatusChange } from './planning/goal-status.js';
 import { cancelPendingTimer, hasBudgetCapacity, mutatePlan } from './store.js';
 import type { PlannerRuntime } from './types.js';
 
@@ -37,6 +43,13 @@ export function createPlannerEvents(rt: PlannerRuntime, plannerPort: PlannerPort
             : undefined
         );
       }
+    },
+
+    /** A goal was paused, resumed, achieved, reopened or cancelled: resume or cancel its plans. */
+    [EVENT_GOAL_STATUS_CHANGED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<GoalStatusChangedPayload>;
+      if (typeof payload.goalId !== 'string') return;
+      await applyGoalStatusChange(rt, plannerPort, ctx, payload as GoalStatusChangedPayload);
     },
 
     [EVENT_TASK_CHANGED]: async (ev, ctx) => {
