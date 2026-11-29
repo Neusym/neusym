@@ -1,4 +1,5 @@
-import type { ModelRequest } from '@nsym/contract-model';
+import type { ModelEngine, ModelRequest } from '@nsym/contract-model';
+import type { RuntimeContext } from '@nsym/sdk';
 
 /**
  * ASCII characters counted as one input token. Tokenizers average about 4 characters a token on
@@ -61,4 +62,26 @@ export function estimateInputTokens(request: Pick<ModelRequest, 'messages' | 'to
   }
   if (request.responseSchema !== undefined) tokens += textTokens(JSON.stringify(request.responseSchema));
   return tokens;
+}
+
+/**
+ * Resolves input token count via `model.countTokens(request, ctx)` when supported by the engine,
+ * falling back to deterministic `estimateInputTokens(request)`.
+ */
+export async function resolveInputTokenEstimate(
+  model: ModelEngine,
+  ctx: RuntimeContext,
+  request: Pick<ModelRequest, 'model' | 'messages' | 'tools' | 'responseSchema'>
+): Promise<number> {
+  if (typeof model.countTokens === 'function') {
+    try {
+      const exact = await model.countTokens(request, ctx);
+      if (typeof exact === 'number' && Number.isFinite(exact) && exact > 0) {
+        return Math.ceil(exact);
+      }
+    } catch {
+      // Fall back to deterministic local estimator when tokenizer hook fails.
+    }
+  }
+  return estimateInputTokens(request);
 }

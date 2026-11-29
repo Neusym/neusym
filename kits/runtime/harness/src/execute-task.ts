@@ -68,7 +68,7 @@ import {
   STATE_FORMAT,
   STEP_SPAN,
 } from './constants.js';
-import { estimateInputTokens } from './estimate.js';
+import { estimateInputTokens, resolveInputTokenEstimate } from './estimate.js';
 import {
   countTrailing,
   errorField,
@@ -1374,7 +1374,7 @@ export const executeTask = async (
       tools: toolSpecs,
       ...(task.outputSchema ? { responseSchema: task.outputSchema as Record<string, unknown> } : {}),
     };
-    const rawEstimate = estimateInputTokens(request);
+    const rawEstimate = await resolveInputTokenEstimate(model, stepCtx, request);
     const estimatedInputTokens = rawEstimate + inputUnderestimate;
     const stepRoute = await selectStepRoute(stepCtx, {
       requireTools: toolSpecs.length > 0,
