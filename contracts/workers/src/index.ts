@@ -142,6 +142,16 @@ export interface WorkReport {
   readonly outcomes: readonly WorkOutcome[];
 }
 
+export interface DrainWorkersOptions {
+  /** Maximum milliseconds to wait for active in-flight runs to finish before returning (default 10_000). */
+  readonly timeoutMs?: number;
+}
+
+export interface DrainWorkersResult {
+  readonly drained: boolean;
+  readonly remainingInFlight: number;
+}
+
 export interface WorkersPort {
   /**
    * Leases up to `limit` queued tasks and runs them concurrently, each through `tasks@1` `runTask`
@@ -153,4 +163,11 @@ export interface WorkersPort {
    * tenant and its task's actor.
    */
   runPending(options?: RunPendingOptions): Promise<WorkReport>;
+  /**
+   * Stops leasing new jobs and waits up to `timeoutMs` for all currently leased runs (and their
+   * lease heartbeats) to finish cleanly.
+   *
+   * @platformScope Drains the host's worker pool across all tenants.
+   */
+  drain?(options?: DrainWorkersOptions): Promise<DrainWorkersResult>;
 }

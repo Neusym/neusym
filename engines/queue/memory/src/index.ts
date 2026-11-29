@@ -1,7 +1,9 @@
 import {
+  DEFAULT_JOB_PRIORITY,
   DEFAULT_MAX_JOB_ATTEMPTS,
   QUEUE_CONTRACT,
   QueueError,
+  resolveJobPriority,
   type EnqueueInput,
   type FailOptions,
   type JobLease,
@@ -35,18 +37,84 @@ function isLeasable(job: Job, nowMs: number): boolean {
   return job.status === 'leased' && (job.leaseExpiresAtMs ?? 0) <= nowMs;
 }
 
+function isActivelyLeased(job: Job, nowMs: number): boolean {
+  return job.status === 'leased' && (job.leaseExpiresAtMs ?? 0) > nowMs;
+}
+
+function compareDue(a: Job, b: Job): number {
+  const pa = a.priority ?? DEFAULT_JOB_PRIORITY;
+  const pb = b.priority ?? DEFAULT_JOB_PRIORITY;
+  return (
+    pb - pa ||
+    a.availableAtMs - b.availableAtMs ||
+    (a.enqueuedAt < b.enqueuedAt ? -1 : a.enqueuedAt > b.enqueuedAt ? 1 : 0)
+  );
+}
+
+function orderCandidates(sorted: readonly Job[], fairness: LeaseOptions['fairness']): Job[] {
+  if (fairness !== 'tenant_round_robin' || sorted.length <= 1) return [...sorted];
+  const buckets = new Map<string, Job[]>();
+  for (const job of sorted) {
+    let list = buckets.get(job.tenantId);
+    if (!list) {
+      list = [];
+      buckets.set(job.tenantId, list);
+    }
+    list.push(job);
+  }
+  const out: Job[] = [];
+  const queues = [...buckets.values()];
+  for (let round = 0; ; round++) {
+    let added = false;
+    for (const q of queues) {
+      if (round < q.length) {
+        out.push(q[round]!);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
 /**
- * In-memory `queue@1` for tests and single-process runs: the same leases, epochs and attempt rules
- * as the durable engines, kept in this process only.
+ * In-memory `queue@1` for tests and single-process runs: the same leases, epochs, priority,
+ * tenant fairness, and attempt rules as the durable engines, kept in this process only.
  */
 export class MemoryQueue implements QueueEngine {
   /** Every job, in enqueue order. */
   private readonly jobs: Job[] = [];
   private readonly open = new Map<string, Job>();
+  private readonly subscribers = new Map<string, Set<() => void>>();
   private readonly leaseMs: number;
 
   constructor(private readonly options: MemoryQueueOptions) {
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
+  }
+
+  subscribe(queue: string, onAvailable: () => void): () => void {
+    let set = this.subscribers.get(queue);
+    if (!set) {
+      set = new Set();
+      this.subscribers.set(queue, set);
+    }
+    set.add(onAvailable);
+    return () => {
+      set?.delete(onAvailable);
+      if (set && set.size === 0) this.subscribers.delete(queue);
+    };
+  }
+
+  private notifyQueue(queue: string): void {
+    const set = this.subscribers.get(queue);
+    if (!set) return;
+    for (const cb of [...set]) {
+      try {
+        cb();
+      } catch {
+        // Subscriber errors never fail queue mutations.
+      }
+    }
   }
 
   async enqueue<T>(input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }> {
@@ -54,25 +122,29 @@ export class MemoryQueue implements QueueEngine {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
       throw new Error(`Queue enqueue maxAttempts must be a positive integer, got ${maxAttempts}.`);
     }
+    const priority = resolveJobPriority(input.priority);
     const existing = this.open.get(openKey(input.tenantId, input.queue, input.key));
     if (existing) return { job: structuredClone(existing) as QueueJob<T>, deduplicated: true };
     const nowIso = this.options.clock.nowIso();
+    const delayMs = input.delayMs ?? 0;
     const job: Job = {
       id: this.options.ids.next('job'),
       tenantId: input.tenantId,
       queue: input.queue,
       key: input.key,
       payload: JSON.parse(JSON.stringify(input.payload ?? null)) as unknown,
+      priority,
       status: 'ready',
       attempts: 0,
-      maxAttempts: input.maxAttempts ?? DEFAULT_MAX_JOB_ATTEMPTS,
-      availableAtMs: this.options.clock.nowMs() + (input.delayMs ?? 0),
+      maxAttempts,
+      availableAtMs: this.options.clock.nowMs() + delayMs,
       epoch: 0,
       enqueuedAt: nowIso,
       updatedAt: nowIso,
     };
     this.jobs.push(job);
     this.open.set(openKey(job.tenantId, job.queue, job.key), job);
+    if (delayMs <= 0) this.notifyQueue(input.queue);
     return { job: structuredClone(job) as QueueJob<T>, deduplicated: false };
   }
 
@@ -80,14 +152,28 @@ export class MemoryQueue implements QueueEngine {
     const nowMs = this.options.clock.nowMs();
     const limit = options.limit ?? 1;
     const leaseMs = options.leaseMs ?? this.leaseMs;
-    const due = this.jobs
+    const maxPerTenant =
+      options.maxPerTenant !== undefined && options.maxPerTenant > 0 ? Math.floor(options.maxPerTenant) : undefined;
+
+    const activeByTenant = new Map<string, number>();
+    if (maxPerTenant !== undefined) {
+      for (const j of this.jobs) {
+        if (j.queue === queue && isActivelyLeased(j, nowMs)) {
+          activeByTenant.set(j.tenantId, (activeByTenant.get(j.tenantId) ?? 0) + 1);
+        }
+      }
+    }
+
+    const sortedDue = this.jobs
       .filter(
         (j) =>
           j.queue === queue &&
           (options.tenantId === undefined || j.tenantId === options.tenantId) &&
           isLeasable(j, nowMs)
       )
-      .sort((a, b) => a.availableAtMs - b.availableAtMs);
+      .sort(compareDue);
+    const due = orderCandidates(sortedDue, options.fairness);
+
     const leases: JobLease<T>[] = [];
     for (const job of due) {
       if (leases.length >= limit) break;
@@ -101,6 +187,10 @@ export class MemoryQueue implements QueueEngine {
         });
         continue;
       }
+      if (maxPerTenant !== undefined) {
+        const heldCount = activeByTenant.get(job.tenantId) ?? 0;
+        if (heldCount >= maxPerTenant) continue;
+      }
       const leased = this.replace(job, {
         status: 'leased',
         attempts: job.attempts + 1,
@@ -108,6 +198,9 @@ export class MemoryQueue implements QueueEngine {
         leasedBy: options.workerId,
         leaseExpiresAtMs: nowMs + leaseMs,
       });
+      if (maxPerTenant !== undefined && leaseMs > 0) {
+        activeByTenant.set(job.tenantId, (activeByTenant.get(job.tenantId) ?? 0) + 1);
+      }
       leases.push(this.leaseOf<T>(leased));
     }
     return leases;
@@ -128,14 +221,16 @@ export class MemoryQueue implements QueueEngine {
     const job = this.held(lease);
     const requeue = options.requeue === true;
     const dead = !requeue && job.attempts >= job.maxAttempts;
+    const retryAfterMs = options.retryAfterMs ?? 0;
     const next = this.replace(job, {
       status: dead ? 'dead' : 'ready',
       lastError: options.error,
       ...(requeue ? { attempts: Math.max(0, job.attempts - 1) } : {}),
       leasedBy: undefined,
       leaseExpiresAtMs: undefined,
-      ...(dead ? {} : { availableAtMs: this.options.clock.nowMs() + (options.retryAfterMs ?? 0) }),
+      ...(dead ? {} : { availableAtMs: this.options.clock.nowMs() + retryAfterMs }),
     });
+    if (!dead && retryAfterMs <= 0) this.notifyQueue(job.queue);
     return structuredClone(next) as QueueJob<T>;
   }
 

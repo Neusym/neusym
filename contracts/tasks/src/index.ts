@@ -339,6 +339,15 @@ export interface RunCheckpoint {
 
 export type EvalTrialTargetKind = 'agent_def' | 'skill' | 'rule_table' | 'model_route' | 'constraint_set';
 
+export type TaskUrgency = 'low' | 'normal' | 'high' | 'critical';
+
+export const TASK_URGENCIES: readonly TaskUrgency[] = Object.freeze([
+  'low',
+  'normal',
+  'high',
+  'critical',
+] as const);
+
 export interface EvalTrialTargetRef {
   readonly kind: EvalTrialTargetKind;
   readonly id: string;
@@ -369,6 +378,10 @@ export interface TaskRecord {
   agentDefId?: string;
   /** The worker role that runs the task. Set once; a task never changes role. */
   workerRole?: string;
+  /** Optional explicit scheduling priority (`0..100`, higher runs first). */
+  priority?: number;
+  /** Optional semantic urgency mapped to queue priority by `worker-pool`. */
+  urgency?: TaskUrgency;
   /**
    * Structured input the task's executor reads (tool arguments for a procedure, a session source
    * for a CLI run). Plain JSON. Supplied by the creator, never by a model.
@@ -461,6 +474,10 @@ export interface CreateTaskInput {
   agentDefId?: string;
   /** The worker role that runs the task. Set once; a task never changes role. */
   workerRole?: string;
+  /** Optional explicit scheduling priority (`0..100`, higher runs first). */
+  priority?: number;
+  /** Optional semantic urgency mapped to queue priority by `worker-pool`. */
+  urgency?: TaskUrgency;
   /**
    * Structured input the task's executor reads (tool arguments for a procedure, a session source
    * for a CLI run). Plain JSON. Supplied by the creator, never by a model.

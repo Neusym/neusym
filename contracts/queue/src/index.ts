@@ -34,6 +34,26 @@ export const PLATFORM_CONTEXT_TENANT = '__platform__';
 /** Failed attempts a job gets when `enqueue` names no `maxAttempts`. */
 export const DEFAULT_MAX_JOB_ATTEMPTS = 3;
 
+/** Default job priority when `enqueue` omits `priority` (`0..100`, higher leases first). */
+export const DEFAULT_JOB_PRIORITY = 50;
+export const MIN_JOB_PRIORITY = 0;
+export const MAX_JOB_PRIORITY = 100;
+
+export type QueueFairnessMode = 'fifo' | 'tenant_round_robin';
+
+/**
+ * Validates an optional priority value (`0..100` integer), returning `DEFAULT_JOB_PRIORITY` when omitted.
+ */
+export function resolveJobPriority(priority: number | undefined): number {
+  const p = priority ?? DEFAULT_JOB_PRIORITY;
+  if (!Number.isInteger(p) || p < MIN_JOB_PRIORITY || p > MAX_JOB_PRIORITY) {
+    throw new Error(
+      `Queue enqueue priority must be an integer in [${MIN_JOB_PRIORITY}, ${MAX_JOB_PRIORITY}], got ${String(priority)}.`
+    );
+  }
+  return p;
+}
+
 /**
  * - `ready`: waiting for a worker (from `availableAtMs`).
  * - `leased`: a worker holds it until `leaseExpiresAtMs`; after that any worker may take it over.
@@ -52,6 +72,8 @@ export interface EnqueueInput<T = unknown> {
   readonly key: string;
   /** Stored as JSON. */
   readonly payload: T;
+  /** Scheduling priority in `0..100` (default `DEFAULT_JOB_PRIORITY` = 50; higher runs first). */
+  readonly priority?: number;
   /** Not leased before this many milliseconds from now (default 0). */
   readonly delayMs?: number;
   /** Attempts before the job is dead (default `DEFAULT_MAX_JOB_ATTEMPTS`). */
@@ -64,6 +86,7 @@ export interface QueueJob<T = unknown> {
   readonly queue: string;
   readonly key: string;
   readonly payload: T;
+  readonly priority: number;
   readonly status: QueueJobStatus;
   /** Leases taken so far, including ones whose worker stopped without answering. */
   readonly attempts: number;
@@ -94,6 +117,17 @@ export interface LeaseOptions {
   readonly leaseMs?: number;
   /** Optional tenant filter: when set, leases only jobs belonging to this tenant. */
   readonly tenantId?: string;
+  /**
+   * Maximum concurrently held active leases per tenant in `queue` (counts already active leases
+   * plus jobs leased in this call) so a noisy tenant cannot exhaust all worker slots.
+   */
+  readonly maxPerTenant?: number;
+  /**
+   * Ordering across tenants when leasing multiple jobs:
+   * - `'fifo'` (default): strictly by `(priority DESC, availableAtMs ASC, enqueuedAt ASC)`.
+   * - `'tenant_round_robin'`: interleaves one highest-priority due job per tenant per pass.
+   */
+  readonly fairness?: QueueFairnessMode;
 }
 
 export interface FailOptions {
@@ -168,6 +202,11 @@ export interface QueueEngine {
    * with `contextIssuer`; their `listJobs` is bound to one tenant.
    */
   listAllJobs<T>(queue: string, filter?: ListAllJobsFilter): Promise<readonly QueueJob<T>[]>;
+  /**
+   * Optional host-only push wakeup hook: invokes `onAvailable` when new work becomes ready on
+   * `queue`. Returns an unsubscribe callback.
+   */
+  subscribe?(queue: string, onAvailable: () => void): () => void;
   close?(): Promise<void>;
 }
 
@@ -597,6 +636,89 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
             (await queue.listJobs('work', { tenantId: 't1', status: 'leased', key: 'task-2' })).map((j) => j.id),
             []
           );
+        }),
+    },
+    {
+      name: 'orders ready jobs by priority descending before availability and preserves FIFO within equal priority',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const low = (await queue.enqueue(job('t1', 'low', { priority: 10 }))).job;
+          const def = (await queue.enqueue(job('t1', 'def'))).job;
+          const high1 = (await queue.enqueue(job('t2', 'high-1', { priority: 90 }))).job;
+          const high2 = (await queue.enqueue(job('t1', 'high-2', { priority: 90 }))).job;
+          assert.equal(def.priority, DEFAULT_JOB_PRIORITY);
+          assert.equal(high1.priority, 90);
+
+          const leased = await queue.lease('work', { workerId: 'w1', limit: 4 });
+          assert.deepEqual(
+            leased.map((l) => l.job.id),
+            [high1.id, high2.id, def.id, low.id]
+          );
+        }),
+    },
+    {
+      name: 'enforces maxPerTenant active lease caps and tenant_round_robin fairness against noisy neighbors',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          const a1 = (await queue.enqueue(job('noisy', 'n1'))).job;
+          const a2 = (await queue.enqueue(job('noisy', 'n2'))).job;
+          const a3 = (await queue.enqueue(job('noisy', 'n3'))).job;
+          const b1 = (await queue.enqueue(job('quiet', 'q1'))).job;
+          const c1 = (await queue.enqueue(job('other', 'o1'))).job;
+
+          // Round-robin + maxPerTenant: 1 -> picks 1 job per tenant even though 'noisy' enqueued 3 first
+          const batch1 = await queue.lease('work', {
+            workerId: 'w1',
+            limit: 2,
+            maxPerTenant: 1,
+            fairness: 'tenant_round_robin',
+          });
+          assert.deepEqual(
+            batch1.map((l) => l.job.id),
+            [a1.id, b1.id]
+          );
+
+          // While a1 and b1 are still actively leased, another worker with maxPerTenant: 1 skips noisy & quiet and takes c1!
+          const batch2 = await queue.lease('work', {
+            workerId: 'w2',
+            limit: 3,
+            maxPerTenant: 1,
+            fairness: 'tenant_round_robin',
+          });
+          assert.deepEqual(
+            batch2.map((l) => l.job.id),
+            [c1.id]
+          );
+
+          // Completing a1 frees noisy's tenant slot so a2 can now be leased
+          await queue.complete(batch1[0]!);
+          const batch3 = await queue.lease('work', {
+            workerId: 'w2',
+            limit: 2,
+            maxPerTenant: 1,
+          });
+          assert.deepEqual(
+            batch3.map((l) => l.job.id),
+            [a2.id]
+          );
+          assert.equal((await queue.getJob('noisy', a3.id))?.status, 'ready');
+        }),
+    },
+    {
+      name: 'notifies queue subscribers when ready work is enqueued and stops after unsubscribe',
+      run: () =>
+        withFixture(async ({ queue }) => {
+          if (!queue.subscribe) return;
+          let wakes = 0;
+          const unsub = queue.subscribe('work', () => {
+            wakes++;
+          });
+          await queue.enqueue(job('t1', 'w-1'));
+          await queue.enqueue({ ...job('t1', 'other-q'), queue: 'other' });
+          assert.equal(wakes, 1);
+          unsub();
+          await queue.enqueue(job('t1', 'w-2'));
+          assert.equal(wakes, 1);
         }),
     },
   ];

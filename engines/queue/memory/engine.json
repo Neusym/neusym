@@ -6,7 +6,10 @@
   "network": false,
   "capabilities": [
     "lease",
-    "fencing"
+    "fencing",
+    "priority",
+    "fair-lease",
+    "push-notify"
   ],
   "requires": [],
   "configSchema": {

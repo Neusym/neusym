@@ -1,7 +1,9 @@
 import {
+  DEFAULT_JOB_PRIORITY,
   DEFAULT_MAX_JOB_ATTEMPTS,
   QUEUE_CONTRACT,
   QueueError,
+  resolveJobPriority,
   type EnqueueInput,
   type FailOptions,
   type JobLease,
@@ -62,16 +64,53 @@ function isLeasable(job: Job, nowMs: number): boolean {
   return job.status === 'leased' && (job.leaseExpiresAtMs ?? 0) <= nowMs;
 }
 
+function isActivelyLeased(job: Job, nowMs: number): boolean {
+  return job.status === 'leased' && (job.leaseExpiresAtMs ?? 0) > nowMs;
+}
+
 function compareIds(a: string, b: string): number {
   return a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 }
 
-function byAvailability(a: Job, b: Job): number {
+function byPriorityAndAvailability(a: Job, b: Job): number {
+  const pa = a.priority ?? DEFAULT_JOB_PRIORITY;
+  const pb = b.priority ?? DEFAULT_JOB_PRIORITY;
   return (
+    pb - pa ||
     a.availableAtMs - b.availableAtMs ||
     (a.enqueuedAt < b.enqueuedAt ? -1 : a.enqueuedAt > b.enqueuedAt ? 1 : 0) ||
     compareIds(a.id, b.id)
   );
+}
+
+function orderCandidateDocs(sorted: readonly JobDoc[], fairness: LeaseOptions['fairness']): JobDoc[] {
+  if (fairness !== 'tenant_round_robin' || sorted.length <= 1) return [...sorted];
+  const buckets = new Map<string, JobDoc[]>();
+  for (const doc of sorted) {
+    let list = buckets.get(doc.data.tenantId);
+    if (!list) {
+      list = [];
+      buckets.set(doc.data.tenantId, list);
+    }
+    list.push(doc);
+  }
+  const out: JobDoc[] = [];
+  const queues = [...buckets.values()];
+  for (let round = 0; ; round++) {
+    let added = false;
+    for (const q of queues) {
+      if (round < q.length) {
+        out.push(q[round]!);
+        added = true;
+      }
+    }
+    if (!added) break;
+  }
+  return out;
+}
+
+function normalizeJob(job: Job): Job {
+  return job.priority !== undefined ? job : { ...job, priority: DEFAULT_JOB_PRIORITY };
 }
 
 function withoutLease(job: Job): Job {
@@ -82,12 +121,11 @@ function withoutLease(job: Job): Job {
 /**
  * Durable `queue@1` kept in the local store's own database: jobs are store documents, and every change
  * is a compare-and-set on the job's version, so two workers (or two processes on one database file)
- * never both take, finish or fail one job. A key's open job is named by a slot document written in
- * the same commit and compared-and-set on its version, which only rises (closing a job tombstones the
- * slot, never deletes it), so concurrent enqueues of one key make one job.
+ * never both take, finish or fail one job.
  */
 export class SqliteQueue implements QueueEngine {
   private readonly leaseMs: number;
+  private readonly subscribers = new Map<string, Set<() => void>>();
 
   constructor(private readonly options: SqliteQueueOptions) {
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS;
@@ -97,10 +135,36 @@ export class SqliteQueue implements QueueEngine {
         indexes: [
           { name: 'by_queue', fields: ['queue'] },
           { name: 'by_queue_status', fields: ['queue', 'status'] },
+          { name: 'by_queue_status_priority', fields: ['queue', 'status', 'priority'] },
         ],
       },
       { name: QUEUE_OPEN_COLLECTION, indexes: [] },
     ]);
+  }
+
+  subscribe(queue: string, onAvailable: () => void): () => void {
+    let set = this.subscribers.get(queue);
+    if (!set) {
+      set = new Set();
+      this.subscribers.set(queue, set);
+    }
+    set.add(onAvailable);
+    return () => {
+      set?.delete(onAvailable);
+      if (set && set.size === 0) this.subscribers.delete(queue);
+    };
+  }
+
+  private notifyQueue(queue: string): void {
+    const set = this.subscribers.get(queue);
+    if (!set) return;
+    for (const cb of [...set]) {
+      try {
+        cb();
+      } catch {
+        // Subscriber errors never fail queue mutations.
+      }
+    }
   }
 
   async enqueue<T>(input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }> {
@@ -108,13 +172,15 @@ export class SqliteQueue implements QueueEngine {
     if (!Number.isInteger(maxAttempts) || maxAttempts < 1) {
       throw new Error(`Queue enqueue maxAttempts must be a positive integer, got ${maxAttempts}.`);
     }
+    const priority = resolveJobPriority(input.priority);
     const { store, clock } = this.options;
     const slotId = openSlotId(input.tenantId, input.queue, input.key);
+    const delayMs = input.delayMs ?? 0;
     for (let attempt = 1; ; attempt++) {
       const slot = await store.get<OpenSlot>(QUEUE_STORE_TENANT, QUEUE_OPEN_COLLECTION, slotId);
       if (slot?.data.jobId) {
         const open = await this.load(slot.data.jobId);
-        if (open && isOpen(open.data)) return { job: open.data as QueueJob<T>, deduplicated: true };
+        if (open && isOpen(open.data)) return { job: normalizeJob(open.data) as QueueJob<T>, deduplicated: true };
       }
       // The key is free (no slot, a tombstone, or a job that closed): claim the slot at the version read
       const nowIso = clock.nowIso();
@@ -124,10 +190,11 @@ export class SqliteQueue implements QueueEngine {
         queue: input.queue,
         key: input.key,
         payload: (input.payload ?? null) as unknown,
+        priority,
         status: 'ready',
         attempts: 0,
-        maxAttempts: input.maxAttempts ?? DEFAULT_MAX_JOB_ATTEMPTS,
-        availableAtMs: clock.nowMs() + (input.delayMs ?? 0),
+        maxAttempts,
+        availableAtMs: clock.nowMs() + delayMs,
         epoch: 0,
         enqueuedAt: nowIso,
         updatedAt: nowIso,
@@ -145,7 +212,8 @@ export class SqliteQueue implements QueueEngine {
         if (isCasConflict(err) && attempt < MAX_CAS_ATTEMPTS) continue;
         throw err;
       }
-      return { job: (await this.load(job.id))!.data as QueueJob<T>, deduplicated: false };
+      if (delayMs <= 0) this.notifyQueue(input.queue);
+      return { job: normalizeJob((await this.load(job.id))!.data) as QueueJob<T>, deduplicated: false };
     }
   }
 
@@ -154,21 +222,44 @@ export class SqliteQueue implements QueueEngine {
     const nowMs = clock.nowMs();
     const limit = options.limit ?? 1;
     const leaseMs = options.leaseMs ?? this.leaseMs;
-    const candidates = [
-      ...(await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, { index: 'by_queue_status', values: [queue, 'ready'] })),
-      ...(await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, { index: 'by_queue_status', values: [queue, 'leased'] })),
-    ]
+    const maxPerTenant =
+      options.maxPerTenant !== undefined && options.maxPerTenant > 0 ? Math.floor(options.maxPerTenant) : undefined;
+
+    const readyDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
+      index: 'by_queue_status',
+      values: [queue, 'ready'],
+    });
+    const leasedDocs = await store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
+      index: 'by_queue_status',
+      values: [queue, 'leased'],
+    });
+
+    const activeByTenant = new Map<string, number>();
+    if (maxPerTenant !== undefined) {
+      for (const doc of leasedDocs) {
+        if (isActivelyLeased(doc.data, nowMs)) {
+          activeByTenant.set(doc.data.tenantId, (activeByTenant.get(doc.data.tenantId) ?? 0) + 1);
+        }
+      }
+    }
+
+    const sortedCandidates = [...readyDocs, ...leasedDocs]
       .filter((doc) => (options.tenantId === undefined || doc.data.tenantId === options.tenantId) && isLeasable(doc.data, nowMs))
-      .sort((a, b) => byAvailability(a.data, b.data));
+      .sort((a, b) => byPriorityAndAvailability(a.data, b.data));
+    const candidates = orderCandidateDocs(sortedCandidates, options.fairness);
 
     const leases: JobLease<T>[] = [];
     for (const doc of candidates) {
       if (leases.length >= limit) break;
-      const job = doc.data;
+      const job = normalizeJob(doc.data);
       try {
         if (job.status === 'leased' && job.attempts >= job.maxAttempts) {
           await this.closeJob(doc, { ...withoutLease(job), status: 'dead', lastError: `lease expired after attempt ${job.attempts}` });
           continue;
+        }
+        if (maxPerTenant !== undefined) {
+          const heldCount = activeByTenant.get(job.tenantId) ?? 0;
+          if (heldCount >= maxPerTenant) continue;
         }
         const leased: Job = {
           ...job,
@@ -180,6 +271,9 @@ export class SqliteQueue implements QueueEngine {
           updatedAt: clock.nowIso(),
         };
         await this.write(doc, leased);
+        if (maxPerTenant !== undefined && leaseMs > 0) {
+          activeByTenant.set(job.tenantId, (activeByTenant.get(job.tenantId) ?? 0) + 1);
+        }
         leases.push(this.leaseOf<T>(leased));
       } catch (err) {
         // Another worker took or closed this job first: try the next one
@@ -192,7 +286,7 @@ export class SqliteQueue implements QueueEngine {
   async heartbeat<T>(lease: JobLease<T>, leaseMs?: number): Promise<JobLease<T>> {
     return this.withHeld(lease, async (doc) => {
       const renewed: Job = {
-        ...doc.data,
+        ...normalizeJob(doc.data),
         leaseExpiresAtMs: this.options.clock.nowMs() + (leaseMs ?? this.leaseMs),
         updatedAt: this.options.clock.nowIso(),
       };
@@ -203,15 +297,16 @@ export class SqliteQueue implements QueueEngine {
 
   async complete<T>(lease: JobLease<T>): Promise<QueueJob<T>> {
     return this.withHeld(lease, async (doc) => {
-      const done: Job = { ...withoutLease(doc.data), status: 'done', updatedAt: this.options.clock.nowIso() };
+      const done: Job = { ...withoutLease(normalizeJob(doc.data)), status: 'done', updatedAt: this.options.clock.nowIso() };
       await this.closeJob(doc, done);
       return done as QueueJob<T>;
     });
   }
 
   async fail<T>(lease: JobLease<T>, options: FailOptions): Promise<QueueJob<T>> {
-    return this.withHeld(lease, async (doc) => {
-      const job = doc.data;
+    const retryAfterMs = options.retryAfterMs ?? 0;
+    const out = await this.withHeld(lease, async (doc) => {
+      const job = normalizeJob(doc.data);
       const nowIso = this.options.clock.nowIso();
       const requeue = options.requeue === true;
       if (!requeue && job.attempts >= job.maxAttempts) {
@@ -224,17 +319,19 @@ export class SqliteQueue implements QueueEngine {
         status: 'ready',
         lastError: options.error,
         ...(requeue ? { attempts: Math.max(0, job.attempts - 1) } : {}),
-        availableAtMs: this.options.clock.nowMs() + (options.retryAfterMs ?? 0),
+        availableAtMs: this.options.clock.nowMs() + retryAfterMs,
         updatedAt: nowIso,
       };
       await this.write(doc, retry);
       return retry as QueueJob<T>;
     });
+    if (out.status === 'ready' && retryAfterMs <= 0) this.notifyQueue(out.queue);
+    return out;
   }
 
   async getJob<T>(tenantId: string, jobId: string): Promise<QueueJob<T> | undefined> {
     const doc = await this.load(jobId);
-    return doc && doc.data.tenantId === tenantId ? (doc.data as QueueJob<T>) : undefined;
+    return doc && doc.data.tenantId === tenantId ? (normalizeJob(doc.data) as QueueJob<T>) : undefined;
   }
 
   async listAllJobs<T>(queue: string, filter: ListAllJobsFilter = {}): Promise<readonly QueueJob<T>[]> {
@@ -256,14 +353,14 @@ export class SqliteQueue implements QueueEngine {
       if (!slot?.data.jobId) return [];
       const doc = await this.load(slot.data.jobId);
       if (!doc || doc.data.status !== filter.status) return [];
-      return [doc.data as QueueJob<T>];
+      return [normalizeJob(doc.data) as QueueJob<T>];
     }
     const docs = await this.options.store.query<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, {
       index: 'by_queue',
       values: [queue],
     });
     return docs
-      .map((d) => d.data)
+      .map((d) => normalizeJob(d.data))
       .filter(
         (j) =>
           (filter.tenantId === undefined || j.tenantId === filter.tenantId) &&
@@ -280,12 +377,6 @@ export class SqliteQueue implements QueueEngine {
     return this.options.store.get<Job>(QUEUE_STORE_TENANT, QUEUE_JOBS_COLLECTION, jobId);
   }
 
-  /**
-   * Runs `body` on the job while the lease still holds it; `LEASE_LOST` otherwise. A write that loses a
-   * race is retried on the job read again while it is still leased at the lease's epoch (the race was
-   * with a write by the same holder, such as its heartbeat); `LEASE_LOST` once it is not, or after
-   * `MAX_CAS_ATTEMPTS` races.
-   */
   private async withHeld<T, R>(lease: JobLease<T>, body: (doc: JobDoc) => Promise<R>): Promise<R> {
     for (let attempt = 1; ; attempt++) {
       const doc = await this.load(lease.job.id);
@@ -316,7 +407,6 @@ export class SqliteQueue implements QueueEngine {
     });
   }
 
-  /** Writes a job's final state and frees its key (tombstoning its slot, never deleting it), in one commit. */
   private async closeJob(doc: JobDoc, next: Job): Promise<void> {
     const slotId = openSlotId(next.tenantId, next.queue, next.key);
     const slot = await this.options.store.get<OpenSlot>(QUEUE_STORE_TENANT, QUEUE_OPEN_COLLECTION, slotId);

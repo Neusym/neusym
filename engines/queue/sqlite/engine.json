@@ -7,7 +7,10 @@
   "capabilities": [
     "durable",
     "lease",
-    "fencing"
+    "fencing",
+    "priority",
+    "fair-lease",
+    "push-notify"
   ],
   "requires": [
     "store@1"

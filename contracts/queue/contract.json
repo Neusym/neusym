@@ -8,7 +8,10 @@
   "capabilities": [
     "durable",
     "lease",
-    "fencing"
+    "fencing",
+    "priority",
+    "fair-lease",
+    "push-notify"
   ],
   "members": [
     "enqueue",
