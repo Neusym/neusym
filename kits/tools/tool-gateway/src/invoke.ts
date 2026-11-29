@@ -10,6 +10,8 @@ import {
   type ToolDescriptor,
   type ToolInvocationRequest,
   type ToolInvocationResult,
+  type ToolProbeInput,
+  type ToolProbeResult,
 } from '@nsym/contract-tools';
 import {
   sha256Hex,
@@ -62,6 +64,81 @@ export const readTarget = async (
       ...(callId !== undefined ? { callId } : {}),
     });
     return { state, hash: sha256Hex(stableJson(state ?? null)) };
+  } finally {
+    if (lease !== undefined && secrets?.releaseLease !== undefined) {
+      await secrets.releaseLease(ctx, lease.leaseId).catch(() => undefined);
+    }
+  }
+};
+
+export const probeRegisteredTool = async (
+  rt: ToolGatewayRuntime,
+  ctx: RuntimeContext,
+  registered: RegisteredTool | undefined,
+  input: ToolProbeInput
+): Promise<ToolProbeResult | undefined> => {
+  const { handles, declassificationAllowlist, maxDeclassifiedStringLength, maxDeclassifiedBytes } = rt;
+  if (!registered?.probeOperation || (ctx.mode ?? 'live') !== 'live') {
+    return undefined;
+  }
+  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  const credentialTarget = registered.descriptor.credentialTarget;
+  if (credentialTarget && !secrets) {
+    throw new Error(`Tool "${registered.descriptor.name}" requires ${SECRETS_PORT} for "${credentialTarget}".`);
+  }
+  const lease = credentialTarget ? await secrets!.leaseForTarget(ctx, credentialTarget) : undefined;
+  try {
+    const raw = await registered.probeOperation(
+      {
+        opKey: input.opKey,
+        args: structuredClone(input.args),
+        paramsHash: input.paramsHash,
+      },
+      {
+        ctx,
+        opKey: input.opKey,
+        ...(lease !== undefined ? { secretValue: lease.secretValue } : {}),
+      }
+    );
+    if (!raw || (raw.status !== 'CONFIRMED' && raw.status !== 'REJECTED' && raw.status !== 'PENDING')) {
+      throw new Error(`Tool "${registered.descriptor.name}" probeOperation returned an invalid status.`);
+    }
+    const safeData =
+      raw.data !== undefined && isPlainObject(raw.data)
+        ? (secrets ? secrets.redactValue(ctx, raw.data) : raw.data)
+        : undefined;
+    const safeReason =
+      typeof raw.reason === 'string'
+        ? (secrets ? secrets.redactText(ctx, raw.reason) : raw.reason)
+        : undefined;
+    let declassified = false;
+    const policy = registered.descriptor.probeDeclassifies ?? registered.descriptor.declassifies;
+    if (
+      raw.status === 'CONFIRMED' &&
+      safeData !== undefined &&
+      policy !== undefined &&
+      declassificationAllowlist.has(registered.descriptor.name)
+    ) {
+      const schemaIssues = findUnsafeDeclassificationSchema(policy.outputSchema, {
+        maxStringLength: maxDeclassifiedStringLength,
+      });
+      const contentIssues =
+        schemaIssues.length > 0
+          ? schemaIssues
+          : [
+              ...validateJsonValue(policy.outputSchema, safeData),
+              ...findDisallowedDeclassifiedContent(safeData, maxDeclassifiedBytes),
+            ];
+      declassified = contentIssues.length === 0;
+    }
+    return {
+      status: raw.status,
+      ...(safeData !== undefined ? { data: safeData } : {}),
+      ...(typeof raw.fetchedAtMs === 'number' && Number.isFinite(raw.fetchedAtMs) ? { fetchedAtMs: raw.fetchedAtMs } : {}),
+      ...(typeof raw.errorCode === 'string' && raw.errorCode.length > 0 ? { errorCode: raw.errorCode } : {}),
+      ...(safeReason !== undefined ? { reason: safeReason } : {}),
+      ...(declassified ? { declassified: true } : {}),
+    };
   } finally {
     if (lease !== undefined && secrets?.releaseLease !== undefined) {
       await secrets.releaseLease(ctx, lease.leaseId).catch(() => undefined);

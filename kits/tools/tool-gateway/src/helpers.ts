@@ -44,7 +44,9 @@ export function describeTool(tool: ToolDefinition): ToolDescriptor {
     ...(tool.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
     ...(tool.parallelSafe === true ? { parallelSafe: true } : {}),
     ...(tool.declassifies ? { declassifies: structuredClone(tool.declassifies) } : {}),
+    ...(tool.probeDeclassifies ? { probeDeclassifies: structuredClone(tool.probeDeclassifies) } : {}),
     ...(typeof tool.readTargetState === 'function' ? { bindsTargetState: true } : {}),
+    ...(typeof tool.probeOperation === 'function' ? { supportsProbe: true } : {}),
   };
   return deepFreeze(descriptor);
 }

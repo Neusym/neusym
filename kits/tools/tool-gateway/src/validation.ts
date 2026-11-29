@@ -78,6 +78,18 @@ export function assertValidToolDefinition(tool: ToolDefinition): void {
       throw new Error(`Tool "${tool.name}" declassifies.outputSchema is unsafe: ${unsafe.join(' ')}`);
     }
   }
+  if (tool.probeDeclassifies !== undefined) {
+    if (!isPlainObject(tool.probeDeclassifies) || !isPlainObject(tool.probeDeclassifies.outputSchema)) {
+      throw new Error(`Tool "${tool.name}" probeDeclassifies must declare an "outputSchema" object.`);
+    }
+    const unsafe = findUnsafeDeclassificationSchema(tool.probeDeclassifies.outputSchema);
+    if (unsafe.length > 0) {
+      throw new Error(`Tool "${tool.name}" probeDeclassifies.outputSchema is unsafe: ${unsafe.join(' ')}`);
+    }
+  }
+  if (tool.probeOperation !== undefined && typeof tool.probeOperation !== 'function') {
+    throw new Error(`Tool "${tool.name}" probeOperation must be a function when provided.`);
+  }
   if (typeof tool.execute !== 'function') {
     throw new Error(`Tool "${tool.name}" must implement execute().`);
   }

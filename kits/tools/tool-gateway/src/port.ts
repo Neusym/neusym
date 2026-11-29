@@ -9,7 +9,7 @@ import {
 import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@nsym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
 import { describeTool } from './helpers.js';
-import { invokeTool, readTarget } from './invoke.js';
+import { invokeTool, probeRegisteredTool, readTarget } from './invoke.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
 
@@ -26,6 +26,7 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
         descriptor: describeTool(tool),
         execute: tool.execute.bind(tool),
         ...(typeof tool.readTargetState === 'function' ? { readTargetState: tool.readTargetState.bind(tool) } : {}),
+        ...(typeof tool.probeOperation === 'function' ? { probeOperation: tool.probeOperation.bind(tool) } : {}),
       });
     },
     listTools() {
@@ -44,6 +45,10 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
       // The person deciding sees the state; leased secret values in it are redacted, the hash is not.
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
       return { state: secrets ? secrets.redactValue(ctx, reading.state) : reading.state, hash: reading.hash };
+    },
+    async probeOperation(ctx, toolName, input) {
+      const registered = registry.get(toolName);
+      return probeRegisteredTool(rt, ctx, registered, input);
     },
     invoke(ctx: RuntimeContext, request: ToolInvocationRequest): Promise<ToolInvocationResult> {
       return handles.withSpan(

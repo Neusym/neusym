@@ -6,6 +6,7 @@ export interface RegisteredTool {
   readonly descriptor: ToolDescriptor;
   readonly execute: ToolDefinition['execute'];
   readonly readTargetState?: NonNullable<ToolDefinition['readTargetState']>;
+  readonly probeOperation?: NonNullable<ToolDefinition['probeOperation']>;
 }
 
 export interface ToolGatewayRuntime {
