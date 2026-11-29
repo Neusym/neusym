@@ -1,6 +1,7 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
   CODE_REVIEW_ALREADY_SETTLED,
+  CODE_REVIEW_DIVERSITY_UNSATISFIED,
   CODE_REVIEW_NOT_FOUND,
   computeReviewBindingHash,
   EVENT_REVIEW_COMPLETED,
@@ -11,12 +12,20 @@ import {
   type ReviewArtifactDigest,
   type ReviewCompletedPayload,
   type ReviewPort,
+  type ReviewQuorumMode,
   type ReviewRequestRecord,
   type ReviewStatus,
 } from '@nsym/contract-review';
+import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@nsym/contract-tasks';
 import { compareText, sha256Hex, stableJson, type ContextItem, type RuntimeContext } from '@nsym/sdk';
-import { COLLECTION, INDEPENDENT_REVIEW_KIT, MAX_CAS_ATTEMPTS, VALID_SUBJECT_KINDS } from './constants.js';
+import {
+  COLLECTION,
+  INDEPENDENT_REVIEW_KIT,
+  MAX_CAS_ATTEMPTS,
+  REVIEW_TIMEOUT_TIMER_PREFIX,
+  VALID_SUBJECT_KINDS,
+} from './constants.js';
 import { codedError, isCasConflict, pickLatestForBinding } from './helpers.js';
 import { ensureReviewGoal, loadArtifactDigests } from './reviews.js';
 import type { IndependentReviewRuntime } from './types.js';
@@ -36,6 +45,23 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         input.reviewerCount !== undefined
           ? Math.min(5, Math.max(1, Math.floor(input.reviewerCount)))
           : defaultReviewerCount;
+      const quorumMode: ReviewQuorumMode =
+        input.quorumMode === 'unanimous' || input.quorumMode === 'majority' || input.quorumMode === 'threshold'
+          ? input.quorumMode
+          : rt.quorumMode;
+      const minApproveCount = input.minApproveCount ?? rt.minApproveCount;
+      const requireDistinct = input.requireDistinctAgentDefs ?? rt.requireDistinctAgentDefs;
+      const candidateDefs = (input.reviewerAgentDefIds ?? reviewerAgentDefIds)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const distinctDefs = [...new Set(candidateDefs)];
+      if (requireDistinct && reviewerCount > 1 && distinctDefs.length < reviewerCount) {
+        throw codedError(
+          CODE_REVIEW_DIVERSITY_UNSATISFIED,
+          `Review diversity policy requires ${reviewerCount} distinct reviewerAgentDefIds, but only ${distinctDefs.length} distinct definition(s) were configured.`
+        );
+      }
+      const assignedDefs = requireDistinct ? distinctDefs.slice(0, reviewerCount) : candidateDefs;
 
       const artifacts = handles.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
       const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -95,9 +121,11 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           : `Independently review ${input.subjectKind} "${subjectId}" (binding ${bindingHash.slice(0, 12)}) and return a structured JSON verdict.`;
 
       const reviewerTaskIds: string[] = [];
+      const usedAgentDefIds: string[] = [];
       for (let idx = 0; idx < reviewerCount; idx++) {
         const agentDefId =
-          reviewerAgentDefIds.length > 0 ? reviewerAgentDefIds[idx % reviewerAgentDefIds.length] : undefined;
+          assignedDefs.length > 0 ? assignedDefs[idx % assignedDefs.length] : undefined;
+        if (agentDefId !== undefined) usedAgentDefIds.push(agentDefId);
         const child = await tasks.createTask(ctx, {
           id: `${reviewId}-r${idx + 1}`,
           prompt: `${basePrompt}\nYou are independent reviewer #${idx + 1} of ${reviewerCount}.`,
@@ -125,6 +153,11 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         typeof input.arbiterId === 'string' && input.arbiterId.trim().length > 0
           ? input.arbiterId.trim()
           : defaultArbiterId;
+      const timeoutMs =
+        input.reviewTimeoutMs !== undefined && Number.isFinite(input.reviewTimeoutMs) && input.reviewTimeoutMs >= 0
+          ? Math.floor(input.reviewTimeoutMs)
+          : rt.reviewTimeoutMs;
+      const expiresAtMs = timeoutMs > 0 ? ctx.nowMs() + timeoutMs : undefined;
 
       const now = ctx.nowIso();
       const record: ReviewRequestRecord = {
@@ -142,6 +175,11 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
         ...(resolvedArbiterId !== undefined ? { arbiterId: resolvedArbiterId } : {}),
         reviewerCount,
         reviewerTaskIds,
+        ...(usedAgentDefIds.length > 0 ? { reviewerAgentDefIds: usedAgentDefIds } : {}),
+        quorumMode,
+        ...(minApproveCount !== undefined ? { minApproveCount } : {}),
+        ...(requireDistinct ? { requireDistinctAgentDefs: true } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
         reviewerVerdicts: [],
         status: 'pending',
         createdAt: now,
@@ -159,6 +197,18 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           },
         ],
       });
+
+      const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+      if (scheduler && expiresAtMs !== undefined) {
+        await scheduler
+          .scheduleTimer(ctx, {
+            id: `${REVIEW_TIMEOUT_TIMER_PREFIX}${record.id}`,
+            dueAtMs: expiresAtMs,
+            purpose: 'independent-review-timeout',
+          })
+          .catch(() => undefined);
+      }
+
       return record;
     },
 
@@ -211,7 +261,7 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           throw codedError(CODE_REVIEW_NOT_FOUND, `Review "${reviewId}" was not found.`);
         }
         const curr = doc.data;
-        if (curr.status !== 'disagreed') {
+        if (curr.status !== 'disagreed' && curr.status !== 'timed_out') {
           throw codedError(
             CODE_REVIEW_ALREADY_SETTLED,
             `Review "${reviewId}" is "${curr.status}" and cannot be resolved as a disagreement.`

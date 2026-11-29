@@ -5,5 +5,6 @@ export const INDEPENDENT_REVIEW_KIT: KitManifest = kitJson as KitManifest;
 
 export const COLLECTION = 'review_requests' as const;
 export const REVIEW_GOAL_ID = '__independent_review__' as const;
+export const REVIEW_TIMEOUT_TIMER_PREFIX = 'review-timeout:' as const;
 export const MAX_CAS_ATTEMPTS = 6;
 export const VALID_SUBJECT_KINDS: ReadonlySet<string> = new Set(['task', 'action', 'artifact']);

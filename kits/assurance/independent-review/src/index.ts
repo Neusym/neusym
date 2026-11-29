@@ -4,7 +4,8 @@ import { DELEGATION_CONTRACT } from '@nsym/contract-delegation';
 import { DIAGNOSTICS_CONTRACT } from '@nsym/contract-diagnostics';
 import { GOALS_CONTRACT } from '@nsym/contract-goals';
 import { NOTIFIER_CONTRACT } from '@nsym/contract-notifier';
-import { REVIEW_CONTRACT, REVIEW_EVENTS, REVIEW_PORT } from '@nsym/contract-review';
+import { REVIEW_CONTRACT, REVIEW_EVENTS, REVIEW_PORT, type ReviewQuorumMode } from '@nsym/contract-review';
+import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@nsym/contract-tools';
 import type { KitDefinition } from '@nsym/sdk';
@@ -30,12 +31,24 @@ export const independentReviewKit: KitDefinition = {
       DIAGNOSTICS_CONTRACT,
       CONVERGENCE_CONTRACT,
       GOALS_CONTRACT,
+      SCHEDULER_CONTRACT,
     ],
     points: [...TASKS_POINTS, ...TOOLS_POINTS],
     events: [...REVIEW_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, config) {
     const defaultReviewerCount = Math.min(5, Math.max(1, (config.defaultReviewerCount as number | undefined) ?? 2));
+    const quorumMode: ReviewQuorumMode =
+      config.quorumMode === 'majority' || config.quorumMode === 'threshold' ? config.quorumMode : 'unanimous';
+    const minApproveCount =
+      typeof config.minApproveCount === 'number' && Number.isInteger(config.minApproveCount) && config.minApproveCount >= 1
+        ? config.minApproveCount
+        : undefined;
+    const requireDistinctAgentDefs = config.requireDistinctAgentDefs === true;
+    const reviewTimeoutMs =
+      typeof config.reviewTimeoutMs === 'number' && Number.isFinite(config.reviewTimeoutMs) && config.reviewTimeoutMs > 0
+        ? Math.floor(config.reviewTimeoutMs)
+        : 0;
     const reviewerRole =
       typeof config.reviewerRole === 'string' && config.reviewerRole.trim().length > 0
         ? config.reviewerRole.trim()
@@ -55,6 +68,10 @@ export const independentReviewKit: KitDefinition = {
     const rt: IndependentReviewRuntime = {
       handles,
       defaultReviewerCount,
+      quorumMode,
+      minApproveCount,
+      requireDistinctAgentDefs,
+      reviewTimeoutMs,
       reviewerRole,
       reviewerAgentDefIds,
       defaultArbiterId,

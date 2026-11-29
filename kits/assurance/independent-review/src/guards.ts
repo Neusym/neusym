@@ -3,6 +3,7 @@ import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REJECTED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
+  CODE_INDEPENDENT_REVIEW_TIMED_OUT,
   computeReviewBindingHash,
   type ReviewRequestRecord,
 } from '@nsym/contract-review';
@@ -43,6 +44,20 @@ export const evaluateBindingGuard = async (
       decision: 'deny' as const,
       code: CODE_INDEPENDENT_REVIEW_DISAGREED,
       reason: `Independent review "${latest.id}" disagreed on ${subjectLabel} and awaits human arbitration.`,
+    };
+  }
+  if (latest.status === 'timed_out') {
+    return {
+      decision: 'deny' as const,
+      code: CODE_INDEPENDENT_REVIEW_TIMED_OUT,
+      reason: `Independent review "${latest.id}" timed out on ${subjectLabel} and awaits human arbitration.`,
+    };
+  }
+  if (latest.status !== 'approved') {
+    return {
+      decision: 'deny' as const,
+      code: CODE_INDEPENDENT_REVIEW_REQUIRED,
+      reason: `${subjectLabel} requires an approved independent review.`,
     };
   }
   return { decision: 'abstain' as const };

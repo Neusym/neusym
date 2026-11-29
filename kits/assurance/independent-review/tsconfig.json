@@ -15,6 +15,7 @@
     { "path": "../../../contracts/diagnostics" },
     { "path": "../../../contracts/convergence" },
     { "path": "../../../contracts/goals" },
+    { "path": "../../../contracts/scheduler" },
     { "path": "../../../core/testkit" },
     { "path": "../../../engines/store/memory" },
     { "path": "../../../engines/bus/inproc" },

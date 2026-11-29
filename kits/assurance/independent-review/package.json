@@ -22,7 +22,8 @@
     "@nsym/contract-notifier": "^0.1.0",
     "@nsym/contract-diagnostics": "^0.1.0",
     "@nsym/contract-convergence": "^0.1.0",
-    "@nsym/contract-goals": "^0.1.0"
+    "@nsym/contract-goals": "^0.1.0",
+    "@nsym/contract-scheduler": "^0.1.0"
   },
   "devDependencies": {
     "@nsym/testkit": "^0.1.0",
