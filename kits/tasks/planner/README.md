@@ -81,7 +81,8 @@ A finite plan can run a build → verify → retry loop by itself:
 - **Fan-out.** A step with `forEach: { "$fromStep", "path", "maxItems"?, "itemVar"? }` (naming a step it depends on,
   directly or not; `INVALID_STEP_FOREACH` otherwise) is expanded when it becomes ready into one shard step per element
   of the array at `path` in that step's `structuredOutput` (at most 32): `<stepId>__item_<i>`, each with `procedureInput[itemVar]` and `[itemVar]Index`
-  (`itemVar` defaults to `item`). Steps that depended on it wait for every shard. A missing or non-array value fails the
+  (`itemVar` defaults to `item`). The element is an upstream task's output, so a shard's task gets it as an untrusted
+  `plan.step_context` item (`plan-item:<stepId>`), never inside its prompt. Steps that depended on it wait for every shard. A missing or non-array value fails the
   step with `STEP_REFERENCE_UNRESOLVED`; an empty array completes it.
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.

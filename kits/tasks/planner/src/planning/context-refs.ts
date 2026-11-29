@@ -10,6 +10,7 @@ import {
   type PlanStep,
   type PlanStepFailure,
   type StepContextRef,
+  type StepForEachItem,
 } from '@nsym/contract-planner';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { captureAllows, compareText, readOwnDottedPath, type ContextItem, type RuntimeContext } from '@nsym/sdk';
@@ -310,6 +311,33 @@ export const evaluateConditionalSkips = async (rt: PlannerRuntime, ctx: RuntimeC
     current = updated;
     if (current.status !== 'active') return current;
   }
+};
+
+/** The untrusted context item a `forEach` shard's task gets: the upstream element it handles. */
+export const forEachItemContextItem = (
+  rt: PlannerRuntime,
+  ctx: RuntimeContext,
+  stepId: string,
+  item: StepForEachItem,
+  value: unknown
+): ContextItem => {
+  const secrets = rt.handles.getPort<SecretsPort>(SECRETS_PORT);
+  const raw = typeof value === 'string' ? value : JSON.stringify(value ?? null);
+  const contentType = typeof value === 'string' ? 'text/plain' : 'application/json';
+  return {
+    id: `plan-item:${stepId}`,
+    source: PLANNER_KIT.id,
+    tenantId: ctx.tenantId,
+    kind: PLAN_STEP_CONTEXT_KIND,
+    tainted: true,
+    content: {
+      fromStep: item.fromStep,
+      select: 'structuredField',
+      label: `${item.itemVar} #${item.index}`,
+      path: `${item.path}[${item.index}]`,
+      value: boundRetryPayload(secrets ? secrets.redactText(ctx, raw) : raw, contentType, MAX_RETRY_DETAIL_CHARS),
+    },
+  };
 };
 
 /** The untrusted context item a retried step's next task gets: what failed, and why. */

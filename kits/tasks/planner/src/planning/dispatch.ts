@@ -15,6 +15,7 @@ import { hasBudgetCapacity, mutatePlan } from '../store.js';
 import type { ClaimedTaskSpec, PlannerRuntime } from '../types.js';
 import {
   evaluateConditionalSkips,
+  forEachItemContextItem,
   resolveStepContextItems,
   resolveStepOutputRefs,
   retryContextItem,
@@ -86,6 +87,7 @@ export const spawnCheckOrStepTask = async (
             : {}),
           ...(s.acceptanceCriteria !== undefined ? { acceptanceCriteria: s.acceptanceCriteria } : {}),
           ...(s.lastFailure !== undefined ? { lastFailure: s.lastFailure } : {}),
+          ...(s.forEachItem !== undefined ? { forEachItem: s.forEachItem } : {}),
         });
         return {
           ...s,
@@ -147,6 +149,11 @@ export const spawnCheckOrStepTask = async (
               });
             }
           }
+        }
+        if (spec.forEachItem !== undefined) {
+          stepContextItems.push(
+            forEachItemContextItem(rt, ctx, spec.stepId, spec.forEachItem, spec.procedureInput?.[spec.forEachItem.itemVar])
+          );
         }
         if (spec.lastFailure !== undefined) {
           stepContextItems.push(retryContextItem(ctx, spec.stepId, spec.lastFailure));

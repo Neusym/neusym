@@ -115,9 +115,11 @@ export async function expandReadyForEachSteps(
           ...baseStep,
           id: shardId,
           title: `${baseStep.title} [${shardIdx + 1}/${items.length}]`,
-          prompt: `${baseStep.prompt}\n\n[${itemVar} #${shardIdx}]: ${JSON.stringify(clonedItem)}`,
+          // The element is an upstream task's output: it travels as untrusted context, not in the prompt.
+          prompt: `${baseStep.prompt}\n\n[${itemVar} #${shardIdx}] is in the attached plan.step_context item.`,
           procedureInput: mergedInput,
           expandedFromStepId: target.id,
+          forEachItem: { fromStep: spec.$fromStep, path: spec.path, itemVar, index: shardIdx },
           status: 'pending',
         };
       });

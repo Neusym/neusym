@@ -1,6 +1,6 @@
 import type { BudgetPort } from '@nsym/contract-budget';
 import type { GoalsPort } from '@nsym/contract-goals';
-import type { PlanStep, PlanStepFailure, StepContextRef } from '@nsym/contract-planner';
+import type { PlanStep, PlanStepFailure, StepContextRef, StepForEachItem } from '@nsym/contract-planner';
 import type { SchedulerPort } from '@nsym/contract-scheduler';
 import type { TasksPort } from '@nsym/contract-tasks';
 import type { RuntimeHandles } from '@nsym/sdk';
@@ -16,6 +16,7 @@ export interface ClaimedTaskSpec {
   readonly blackboardContractsScope?: string;
   readonly acceptanceCriteria?: PlanStep['acceptanceCriteria'];
   readonly lastFailure?: PlanStepFailure;
+  readonly forEachItem?: StepForEachItem;
 }
 
 export interface PlannerRuntime {
