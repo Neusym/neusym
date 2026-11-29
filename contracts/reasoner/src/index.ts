@@ -5,6 +5,8 @@ import contractJson from '../contract.json' with { type: 'json' };
 export const REASONER_PORT = 'reasoner@1' as const;
 export const REASONER_DERIVE_TOOL = 'reasoner.derive' as const;
 export const CODE_UNSTRATIFIABLE_RULES = 'UNSTRATIFIABLE_RULES' as const;
+/** Thrown (not retryable) when `facts`, `rules` or a rule body is larger than the provider accepts. */
+export const CODE_REASONER_INPUT_TOO_LARGE = 'REASONER_INPUT_TOO_LARGE' as const;
 
 export const REASONER_CONTRACT: PortContract = {
   port: REASONER_PORT,
@@ -53,11 +55,17 @@ export interface DeriveFactsResult {
   readonly proofTrace: readonly ProofStep[];
   readonly iterations: number;
   /**
-   * `false` when a stratum used up `maxIterations` while still deriving facts. Evaluation then
+   * `false` when a stratum used up `maxIterations` while still deriving facts, or evaluation hit
+   * the provider's work limit (see `stoppedBy`). Evaluation then
    * stops there: every returned fact is still sound (it has a proof), but the result is
    * incomplete, and no rule of a higher stratum ran, since its negation would read incomplete facts.
    */
   readonly converged: boolean;
+  /**
+   * Why evaluation stopped early, present only when `converged` is `false`: `max_iterations`, or
+   * `work_limit` when the provider's bound on join work or derived facts was reached.
+   */
+  readonly stoppedBy?: 'max_iterations' | 'work_limit';
 }
 
 export interface ReasonerPort {
