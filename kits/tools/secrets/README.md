@@ -1,6 +1,6 @@
 # @nsym/kit-secrets
 
-Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`), enforcing `allowedVaultKeys`, and scrubbing leased values across strings and nested structures.
+Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`), enforcing `allowedVaultKeys`, scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process).
 
 ## Manifest Overview
 
@@ -17,7 +17,6 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 | **Optional Ports** | — |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
@@ -39,6 +38,8 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 | `defaultLeaseTtlSeconds` | `integer` | `60` | No | *(min: 1)* |
 | `warmCacheTtlMs` | `integer` | `30000` | No | How long a process caches a tenant's static secret warm-up before re-reading credential_refs and vault values (0 refreshes on every check). *(min: 0)* |
 | `allowedVaultKeys` | `string[]` | — | No | Vault keys a credential ref may name: exact keys, or prefixes ending in '*'. When set, registering or leasing any other key is refused (VAULT_KEY_NOT_ALLOWED). Unset, any key is allowed. |
+| `redactBuiltInPatterns` | `boolean` | `true` | No | When true (default), redacts and blocks high-confidence secret formats (PEM private keys, cloud access key IDs, structured provider tokens) in addition to vault-leased values. |
+| `redactPatterns` | `string[]` | — | No | Additional ECMAScript regular expression patterns whose matches are redacted and blocked as secrets across context, logs, and outputs. |
 
 ## Workspace Wiring
 
