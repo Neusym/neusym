@@ -94,6 +94,12 @@
         "type": "integer",
         "minimum": 1,
         "default": 5
+      },
+      "preparedStaleMs": {
+        "description": "How long a write may stay PREPARED before sweepUnknown takes it for lost (its process stopped, or its outcome could not be saved) and marks it UNKNOWN, to be probed or reconciled.",
+        "type": "integer",
+        "minimum": 1000,
+        "default": 900000
       }
     }
   }

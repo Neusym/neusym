@@ -7,9 +7,10 @@ import {
 } from '@nsym/contract-operations';
 import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import { isActionNotStarted, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@nsym/contract-tools';
-import { stableHash, type KitInstance, type RuntimeContext } from '@nsym/sdk';
-import { OPERATION_JOURNAL_KIT, OPERATIONS_COLLECTION } from './constants.js';
+import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@nsym/sdk';
+import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
 import { isCasConflict, isDefinitiveRejection, isWriteEffect, opDocId, resolveExistingOperation } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';
 
@@ -117,16 +118,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
         // breaker). The outcome is known, nothing happened, so drop the write-ahead record and
         // leave the opKey free for a later attempt instead of demanding reconciliation.
         if (isActionNotStarted(err)) {
-          await store.commit({
-            writes: [
-              {
-                kind: 'delete',
-                collection: OPERATIONS_COLLECTION,
-                id: docId,
-                expectedVersion: preparedVersion,
-              },
-            ],
-          });
+          await saveOutcome(ctx, store, docId, preparedVersion, 'drop');
           throw err;
         }
         const nextStatus: OperationStatus = isDefinitiveRejection(err) ? 'REJECTED' : 'UNKNOWN';
@@ -154,25 +146,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
           ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
           ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
         };
-        await store.commit({
-          writes: [
-            {
-              kind: 'put',
-              collection: OPERATIONS_COLLECTION,
-              id: docId,
-              data: failedRec as unknown as Record<string, unknown>,
-              expectedVersion: preparedVersion,
-            },
-          ],
-          events: [
-            {
-              type: EVENT_OPERATION_CHANGED,
-              source: OPERATION_JOURNAL_KIT.id,
-              traceId: ctx.traceId,
-              payload: failedPayload,
-            },
-          ],
-        });
+        await saveOutcome(ctx, store, docId, preparedVersion, failedRec, failedPayload);
         if (nextStatus === 'UNKNOWN') {
           const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
           const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
@@ -207,26 +181,85 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
         ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
         ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
       };
-      await store.commit({
-        writes: [
-          {
-            kind: 'put',
-            collection: OPERATIONS_COLLECTION,
-            id: docId,
-            data: confirmed as unknown as Record<string, unknown>,
-            expectedVersion: preparedVersion,
-          },
-        ],
-        events: [
-          {
-            type: EVENT_OPERATION_CHANGED,
-            source: OPERATION_JOURNAL_KIT.id,
-            traceId: ctx.traceId,
-            payload: confirmedPayload,
-          },
-        ],
-      });
+      await saveOutcome(ctx, store, docId, preparedVersion, confirmed, confirmedPayload);
       return safeResult;
     },
   };
+}
+
+/**
+ * Saves what the call the intercept ran came to over its `PREPARED` record (`drop`: it never
+ * started, so the record goes). If a sweep meanwhile took the write for lost (`PREPARED` past
+ * `preparedStaleMs`) and marked it `UNKNOWN`, the outcome now known replaces that mark and wakes
+ * what waits on it, as a probe would; a record a probe or a person already settled is left alone.
+ */
+async function saveOutcome(
+  ctx: RuntimeContext,
+  store: TenantStoreView,
+  docId: string,
+  preparedVersion: number,
+  outcome: OperationRecord | 'drop',
+  changed?: OperationChangedPayload
+): Promise<void> {
+  try {
+    await store.commit({
+      writes: [
+        outcome === 'drop'
+          ? { kind: 'delete', collection: OPERATIONS_COLLECTION, id: docId, expectedVersion: preparedVersion }
+          : {
+              kind: 'put',
+              collection: OPERATIONS_COLLECTION,
+              id: docId,
+              data: outcome as unknown as Record<string, unknown>,
+              expectedVersion: preparedVersion,
+            },
+      ],
+      ...(changed !== undefined
+        ? { events: [{ type: EVENT_OPERATION_CHANGED, source: OPERATION_JOURNAL_KIT.id, traceId: ctx.traceId, payload: changed }] }
+        : {}),
+    });
+    return;
+  } catch (err) {
+    if (!isCasConflict(err)) throw err;
+  }
+  const current = await store.get<OperationRecord>(OPERATIONS_COLLECTION, docId);
+  if (current?.data.status !== 'UNKNOWN') return;
+  if (outcome !== 'drop' && outcome.status === 'UNKNOWN') return;
+  if (outcome === 'drop') {
+    await store
+      .commit({ writes: [{ kind: 'delete', collection: OPERATIONS_COLLECTION, id: docId, expectedVersion: current.version }] })
+      .catch((err: unknown) => {
+        if (!isCasConflict(err)) throw err;
+      });
+    return;
+  }
+  const settled: OperationRecord = { ...outcome, updatedAt: ctx.nowIso() };
+  const settledPayload: OperationChangedPayload = { ...changed!, previousStatus: 'UNKNOWN' };
+  const signal: SignalResolvedPayload = {
+    kind: OPERATION_SIGNAL_KIND,
+    ref: settled.opKey,
+    ...(settled.taskId !== undefined ? { taskId: settled.taskId } : {}),
+    outcome: settled.status,
+    byClock: true,
+  };
+  await store
+    .commit({
+      writes: [
+        {
+          kind: 'put',
+          collection: OPERATIONS_COLLECTION,
+          id: docId,
+          data: settled as unknown as Record<string, unknown>,
+          expectedVersion: current.version,
+        },
+      ],
+      events: [
+        { type: EVENT_OPERATION_CHANGED, source: OPERATION_JOURNAL_KIT.id, traceId: ctx.traceId, payload: settledPayload },
+        { type: EVENT_SIGNAL_RESOLVED, source: OPERATION_JOURNAL_KIT.id, traceId: ctx.traceId, payload: signal },
+      ],
+    })
+    .catch((err: unknown) => {
+      // Settled by a probe or a person in between: theirs stands.
+      if (!isCasConflict(err)) throw err;
+    });
 }

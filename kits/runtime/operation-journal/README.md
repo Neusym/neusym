@@ -1,6 +1,6 @@
 # @nsym/kit-operation-journal
 
-Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED → CONFIRMED / REJECTED / UNKNOWN` external writes, preventing duplicate mutations on retries/timeouts, locking restore mode, re-probing `UNKNOWN` outcomes with `sweepUnknown` (for tools with `supportsProbe`, via `tools@1` `probeOperation`, with exponential backoff up to `maxProbeAttempts`), and routing the rest to human reconciliation.
+Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED → CONFIRMED / REJECTED / UNKNOWN` external writes, preventing duplicate mutations on retries/timeouts, locking restore mode, re-probing `UNKNOWN` outcomes with `sweepUnknown` (for tools with `supportsProbe`, via `tools@1` `probeOperation`, with exponential backoff up to `maxProbeAttempts`), and routing the rest to human reconciliation. A write left `PREPARED` for `preparedStaleMs` (its process stopped mid-call, or its outcome could not be saved) is marked `UNKNOWN` by the next `sweepUnknown`, then probed, or escalated through `notifier@1` when its tool cannot be probed; a call that was only slow saves its own outcome over that mark when it returns.
 
 ## Manifest Overview
 
@@ -44,6 +44,7 @@ Write-ahead idempotent execution journal (`operations@1`) tracking `PREPARED →
 | `probeBaseDelayMs` | `integer` | `1000` | No | *(min: 1)* |
 | `probeMaxDelayMs` | `integer` | `60000` | No | *(min: 1)* |
 | `maxProbeAttempts` | `integer` | `5` | No | *(min: 1)* |
+| `preparedStaleMs` | `integer` | `900000` | No | How long a write may stay PREPARED before sweepUnknown takes it for lost (its process stopped, or its outcome could not be saved) and marks it UNKNOWN, to be probed or reconciled. *(min: 1000)* |
 
 ## Workspace Wiring
 

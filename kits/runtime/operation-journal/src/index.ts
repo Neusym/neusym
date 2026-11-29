@@ -27,12 +27,14 @@ export const operationJournalKit: KitDefinition = {
       typeof config.probeMaxDelayMs === 'number' ? config.probeMaxDelayMs : 60_000
     );
     const maxProbeAttempts = typeof config.maxProbeAttempts === 'number' ? config.maxProbeAttempts : 5;
+    const preparedStaleMs = typeof config.preparedStaleMs === 'number' ? config.preparedStaleMs : 900_000;
 
     const rt: OperationJournalRuntime = {
       handles,
       probeBaseDelayMs,
       probeMaxDelayMs,
       maxProbeAttempts,
+      preparedStaleMs,
     };
     const operationsPort = createOperationsPort(rt);
 

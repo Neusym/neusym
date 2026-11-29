@@ -128,6 +128,118 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
     });
   }
 
+  it('sweepUnknown takes a write left PREPARED past preparedStaleMs for UNKNOWN, probes it, and a late outcome still settles it', async () => {
+    const clock = new FakeClock();
+    let probeCalls = 0;
+    const probeKit: KitDefinition = {
+      manifest: {
+        id: 'probe-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [TOOLS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      contracts: { ports: [TOOLS_CONTRACT] },
+      create() {
+        const probable: ToolDescriptor = {
+          name: 'crm.probable',
+          description: 'Probable write tool',
+          effect: 'execute',
+          inputSchema: { type: 'object', properties: {} },
+          supportsProbe: true,
+        };
+        const toolsPort: ToolsPort = {
+          registerTool() {},
+          listTools: () => [probable],
+          getTool: (name) => (name === 'crm.probable' ? probable : undefined),
+          async invoke() {
+            return { status: 'ok', data: {}, untrusted: true };
+          },
+          async probeOperation() {
+            probeCalls++;
+            return { status: 'CONFIRMED', data: { found: true } };
+          },
+        };
+        return { ports: { [TOOLS_PORT]: toolsPort } };
+      },
+    };
+    const h = await bootKitInIsolation(operationJournalKit, {
+      level: 'execute',
+      clock,
+      extraKits: [probeKit],
+      engineDefinitions: engines(),
+      kitConfig: { preparedStaleMs: 60_000 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
+      const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
+      const start = (toolName: string, opKey: string, inner: () => Promise<ActionExecuteOutput>) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName, effect: 'execute', args: { opKey }, opKey },
+          inner
+        );
+      const preparedSoon = async (opKey: string): Promise<void> => {
+        for (let i = 0; i < 100 && (await operations.getByOpKey(ctx, opKey))?.status !== 'PREPARED'; i++) {
+          await new Promise((r) => setImmediate(r));
+        }
+        assert.equal((await operations.getByOpKey(ctx, opKey))?.status, 'PREPARED');
+      };
+
+      // A process that stopped mid-call: the call never returns.
+      void start('crm.probable', 'op-crashed-probable', () => new Promise<ActionExecuteOutput>(() => undefined));
+      void start('erp.post', 'op-crashed', () => new Promise<ActionExecuteOutput>(() => undefined));
+      // A call still running when the sweeper gives up on it, finishing later.
+      let finishLate!: (out: ActionExecuteOutput) => void;
+      const late = start('erp.post', 'op-late', () => new Promise<ActionExecuteOutput>((r) => (finishLate = r)));
+      await preparedSoon('op-crashed-probable');
+      await preparedSoon('op-crashed');
+      await preparedSoon('op-late');
+
+      // A write in flight for less than preparedStaleMs is left alone.
+      clock.advance(30_000);
+      await operations.sweepUnknown!(ctx);
+      assert.equal((await operations.getByOpKey(ctx, 'op-crashed'))?.status, 'PREPARED');
+      assert.equal(probeCalls, 0);
+
+      clock.advance(31_000);
+      const swept = await operations.sweepUnknown!(ctx);
+      assert.equal(swept.promoted, 3);
+      // A tool that can be probed is settled by its probe in the same sweep.
+      assert.equal(probeCalls, 1);
+      assert.equal((await operations.getByOpKey(ctx, 'op-crashed-probable'))?.status, 'CONFIRMED');
+      // One that cannot waits for a person, as UNKNOWN (no longer "in flight").
+      const crashed = await operations.getByOpKey(ctx, 'op-crashed');
+      assert.equal(crashed?.status, 'UNKNOWN');
+      assert.equal(crashed?.errorCode, 'OPERATION_OUTCOME_UNKNOWN');
+      const retry = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, {
+        toolName: 'erp.post',
+        effect: 'execute',
+        args: { opKey: 'op-crashed' },
+        opKey: 'op-crashed',
+      });
+      assert.equal(retry.code, 'OPERATION_OUTCOME_UNKNOWN');
+
+      // The late call's own outcome settles the record the sweeper marked UNKNOWN.
+      assert.equal((await operations.getByOpKey(ctx, 'op-late'))?.status, 'UNKNOWN');
+      finishLate({ untrusted: false, data: { receipt: 'rcpt-late' } });
+      assert.deepEqual((await late).data, { receipt: 'rcpt-late' });
+      const settled = await operations.getByOpKey(ctx, 'op-late');
+      assert.equal(settled?.status, 'CONFIRMED');
+      assert.deepEqual(settled?.result, { untrusted: false, data: { receipt: 'rcpt-late' } });
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #17: operation parameter digests are SHA-256 of the stable JSON', () => {
     assert.match(operationParamsHash('erp.post', { amount: 1 }), /^[0-9a-f]{64}$/);
     assert.equal(operationParamsHash('erp.post', { b: 2, a: 1 }), operationParamsHash('erp.post', { a: 1, b: 2 }));

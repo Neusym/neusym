@@ -5,4 +5,5 @@ export interface OperationJournalRuntime {
   readonly probeBaseDelayMs: number;
   readonly probeMaxDelayMs: number;
   readonly maxProbeAttempts: number;
+  readonly preparedStaleMs: number;
 }

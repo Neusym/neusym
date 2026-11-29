@@ -167,11 +167,12 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
       const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
       const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const limit = Math.max(1, Math.floor(options?.limit ?? 50));
+      const stale = await promoteStalePrepared(rt, ctx, limit, tools, notifier);
       if (!tools?.probeOperation) {
-        return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: 0 };
+        return { scanned: 0, confirmed: 0, rejected: 0, pending: 0, escalated: stale.escalated, promoted: stale.promoted };
       }
 
-      const limit = Math.max(1, Math.floor(options?.limit ?? 50));
       const nowMs = ctx.nowMs();
       const unknownDocs = await store.query<OperationRecord>(OPERATIONS_COLLECTION, {
         index: 'by_status',
@@ -191,7 +192,7 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
       let confirmed = 0;
       let rejected = 0;
       let pending = 0;
-      let escalated = 0;
+      let escalated = stale.escalated;
 
       for (const candidate of due) {
         scanned++;
@@ -361,8 +362,97 @@ export function createOperationsPort(rt: OperationJournalRuntime): OperationsPor
         }
       }
 
-      return { scanned, confirmed, rejected, pending, escalated };
+      return { scanned, confirmed, rejected, pending, escalated, promoted: stale.promoted };
     },
   };
   return operationsPort;
+}
+
+/**
+ * Marks `UNKNOWN` each write left `PREPARED` for `preparedStaleMs` or more: the process running it
+ * stopped, or it could not save the outcome. Nothing else would ever move such a record, and it
+ * blocks its opKey and its task's completion. A tool that can be probed is then probed by the same
+ * sweep; any other is escalated to a person at once, since no probe will settle it. A call still
+ * running when this happens saves its outcome over the mark when it returns (`saveOutcome`).
+ */
+async function promoteStalePrepared(
+  rt: OperationJournalRuntime,
+  ctx: RuntimeContext,
+  limit: number,
+  tools: ToolsPort | undefined,
+  notifier: NotifierKitPort | undefined
+): Promise<{ readonly promoted: number; readonly escalated: number }> {
+  const store = rt.handles.storeFor(ctx);
+  const nowMs = ctx.nowMs();
+  const preparedDocs = await store.query<OperationRecord>(OPERATIONS_COLLECTION, {
+    index: 'by_status',
+    values: ['PREPARED'],
+  });
+  const stale = preparedDocs
+    .filter((doc) => {
+      const at = Date.parse(doc.data.updatedAt);
+      return Number.isFinite(at) && nowMs - at >= rt.preparedStaleMs;
+    })
+    .slice(0, limit);
+  let promoted = 0;
+  let escalated = 0;
+  for (const doc of stale) {
+    const op = doc.data;
+    const nowIso = ctx.nowIso();
+    const probeable = tools?.probeOperation !== undefined && tools.getTool(op.toolName)?.supportsProbe === true;
+    const reason = `The write stayed PREPARED for ${rt.preparedStaleMs} ms or more: the process running it stopped or could not save its outcome.`;
+    const unknown: OperationRecord = {
+      ...op,
+      status: 'UNKNOWN',
+      errorCode: 'OPERATION_OUTCOME_UNKNOWN',
+      errorMessage: reason,
+      probeAttempts: 0,
+      nextProbeAtMs: nowMs,
+      ...(probeable ? {} : { escalatedAt: nowIso }),
+      updatedAt: nowIso,
+    };
+    const payload: OperationChangedPayload = {
+      opKey: op.opKey,
+      status: 'UNKNOWN',
+      previousStatus: 'PREPARED',
+      toolName: op.toolName,
+      ...(op.taskId !== undefined ? { taskId: op.taskId } : {}),
+      ...(op.runId !== undefined ? { runId: op.runId } : {}),
+    };
+    try {
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: OPERATIONS_COLLECTION,
+            id: doc.id,
+            data: unknown as unknown as Record<string, unknown>,
+            expectedVersion: doc.version,
+          },
+        ],
+        events: [{ type: EVENT_OPERATION_CHANGED, source: OPERATION_JOURNAL_KIT.id, traceId: ctx.traceId, payload }],
+      });
+    } catch (err) {
+      // The call saved its outcome (or a person settled it) in between.
+      if (isCasConflict(err)) continue;
+      throw err;
+    }
+    promoted++;
+    if (!probeable) {
+      escalated++;
+      if (notifier) {
+        await notifier.notify(ctx, {
+          id: `op:${op.opKey}:stale-prepared`,
+          tenantId: ctx.tenantId,
+          kind: 'reconciliation_needed',
+          ref: op.opKey,
+          title: `Operation "${op.opKey}" requires manual reconciliation`,
+          summary: `${reason} "${op.toolName}" cannot be probed, so check its target and reconcile the operation.`,
+          ...(op.taskId !== undefined ? { taskId: op.taskId } : {}),
+          ...(op.goalId !== undefined ? { goalId: op.goalId } : {}),
+        });
+      }
+    }
+  }
+  return { promoted, escalated };
 }
