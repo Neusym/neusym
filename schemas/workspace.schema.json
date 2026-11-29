@@ -338,6 +338,34 @@
           "type": "boolean"
         }
       }
+    },
+    "resilience": {
+      "description": "Per-kit latency budgets and circuit-breaker policies for non-security stages and dead-letter event listeners.",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kitBudgets": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "stageTimeoutMs": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "circuitFailureThreshold": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "circuitResetMs": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
     }
   }
 }
