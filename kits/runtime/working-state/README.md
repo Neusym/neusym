@@ -1,3 +1,52 @@
-# `@nsym/kit-working-state`
+# @nsym/kit-working-state
 
 Provides `working-state@1`, storing an external working-state ledger per scope (`known`, `tried`, `next`, `never`, plus operator-pinned `operatorGoalSummary` and `fence`). Injects fresh state into `context.build` at `phase: "plan"` with taint separation between the operator frame and model-written ledger entries.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `working-state` |
+| **Package** | `@nsym/kit-working-state@0.1.0` |
+| **Section** | `runtime` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `review` |
+| **Provides Ports** | `working-state@1` |
+| **Requires Ports** | `tasks@1` |
+| **Optional Ports** | `tools@1`, `secrets@1` |
+
+## Extension Points
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `context.build` | `collect` | `working-state` | `plan` | Yes |
+
+## Events
+
+- **Publishes:** —
+- **Listens:** `task.changed`
+
+## Owned State & Collections
+
+- **Owns:** `working_state`
+
+| Collection | Indexes |
+|---|---|
+| `working_states` | `by_scope` (`scopeId`), `by_goal` (`goalId`), `by_tenant` (`tenantId`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `maxEntries` | `integer` | `32` | No | Maximum entries retained per working-state list (known, next, never, tried). *(min: 1, max: 200)* |
+| `maxCharsPerEntry` | `integer` | `300` | No | Maximum characters kept per working-state entry string after redaction. *(min: 32, max: 2000)* |
+| `autoRecordTaskFailures` | `boolean` | `true` | No | When true, terminal task failures/halts automatically append a tried entry if a working-state ledger exists for the scope. |
+
+## Workspace Wiring
+
+```yaml
+level: review
+kits:
+  - "@nsym/kit-working-state@0.1.0"
+```
