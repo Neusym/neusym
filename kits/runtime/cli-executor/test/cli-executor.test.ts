@@ -14,6 +14,7 @@ import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/con
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_SESSION_SOURCE_MISSING,
+  type CliHarnessEngine,
   type CliHarnessEvent,
 } from '@nsym/contract-cli-harness';
 import {
@@ -595,6 +596,115 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       const archive = JSON.parse((await artifacts2.getArtifactContent(ctx2, evArt.id))!.text!) as RunnerSessionArchive;
       assert.ok(archive.entries.some((e) => e.path === 'clean.txt'));
       assert.ok(!archive.entries.some((e) => e.path === 'dirty.txt'));
+    } finally {
+      await w1.stop();
+      await w2.stop();
+      await sharedRunner.close?.();
+      ws.cleanup();
+    }
+  });
+
+  it('charges the budget for each claim of a run, even when both attempts report the same usage seq', async () => {
+    const ws = createTempWorkspace();
+    let firstEnteredResolve: (() => void) | undefined;
+    const firstEntered = new Promise<void>((resolve) => {
+      firstEnteredResolve = resolve;
+    });
+    const fixedClock = { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' };
+    const noEngines = {
+      secrets: {},
+      requireEngine: () => {
+        throw new Error('none');
+      },
+      getEngine: () => undefined,
+    };
+    let storeSeq = 0;
+    const sharedStore = await memoryStoreEngine.create(
+      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_s${++storeSeq}` }, ...noEngines },
+      {}
+    );
+    let runnerSeq = 0;
+    const sharedRunner = await processRunnerEngine.create(
+      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_r${++runnerSeq}` }, ...noEngines },
+      { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } }
+    );
+    const sharedStoreDef: EngineDefinition = { ...memoryStoreEngine, create: () => sharedStore };
+    const sharedRunnerDef: EngineDefinition = { ...processRunnerEngine, create: () => sharedRunner };
+
+    // A CLI that reports its usage first (seq 1, as every fresh CLI process does), then runs its turn.
+    const reportsUsageFirst = (usage: CliHarnessEvent, onReported?: () => void): EngineDefinition => ({
+      ...scriptedCliHarnessEngine,
+      create: async (env, config) => {
+        const inner = (await scriptedCliHarnessEngine.create(env, config)) as CliHarnessEngine;
+        const wrapped = Object.create(inner) as CliHarnessEngine;
+        wrapped.run = async (request) => {
+          await request.onEvent?.(usage);
+          onReported?.();
+          return inner.run(request);
+        };
+        return wrapped;
+      },
+    });
+    const makeWorker = (harness: EngineDefinition, runs: ScriptedCliTurn[]) =>
+      createBaseplateHarness({
+        level: 'draft',
+        levelRules: [],
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', sharedStoreDef],
+          ['bus', inprocBusEngine],
+          ['blobs', memoryBlobsEngine],
+          ['runner', sharedRunnerDef],
+          ['cli-harness', harness],
+        ]),
+        runtimeOverrides: { 'cli-harness': { runs } },
+        kits: [tasksKit, artifactsKit, budgetKit, cliExecutorKit, makeTestAuthorityKit(true)],
+        kitConfigs: {
+          'cli-executor': { defaultSession: { workspace: 'repo' }, billingMode: 'local', watchdogIntervalMs: 25 },
+        },
+      });
+
+    const w1 = await makeWorker(
+      reportsUsageFirst(
+        { kind: 'usage_observation', seq: 1, modelId: 'cli-m', inputTokens: 100, outputTokens: 50, costUsd: 0.1 },
+        () => firstEnteredResolve?.()
+      ),
+      [{ delayMs: 5_000, result: { status: 'ok', output: 'worker-1', exitCode: 0 } }]
+    );
+    const w2 = await makeWorker(
+      reportsUsageFirst({
+        kind: 'usage_observation',
+        seq: 1,
+        modelId: 'cli-m',
+        inputTokens: 200,
+        outputTokens: 100,
+        costUsd: 0.2,
+      }),
+      [{ result: { status: 'ok', output: 'worker-2', exitCode: 0 } }]
+    );
+    try {
+      const ctx1 = w1.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const ctx2 = w2.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks1 = w1.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tasks2 = w2.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = w2.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      await budget.setScopeBudget(ctx2, 's-takeover', { maxTokens: 10_000, maxCostUsd: 10, maxSteps: 10 });
+
+      const task = await tasks1.createTask(ctx1, { prompt: 'Takeover after usage', scopeId: 's-takeover' });
+      const run1Error = tasks1.runTask(ctx1, task.id).then(
+        () => undefined,
+        (err: unknown) => err
+      );
+      await firstEntered;
+
+      const done2 = await tasks2.runTask(ctx2, task.id);
+      assert.equal(done2.status, 'completed');
+      assert.equal(((await run1Error) as { code?: unknown } | undefined)?.code, HALT_LEASE_LOST);
+      await w2.kernel.drainEvents('t1');
+
+      // Both attempts really ran the model: the second attempt's seq 1 is not a replay of the first's.
+      const ledger = (await budget.getScopeBudget(ctx2, 's-takeover'))!;
+      assert.equal(ledger.usedTokens, 450);
+      assert.ok(Math.abs(ledger.usedCostUsd - 0.3) < 1e-9);
     } finally {
       await w1.stop();
       await w2.stop();

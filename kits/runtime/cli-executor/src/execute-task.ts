@@ -781,7 +781,9 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
           outputTokens: ev.outputTokens ?? 0,
           costUsd: ev.costUsd ?? 0,
         });
-        const usageKey = `${run.id}:${ev.seq}`;
+        // Every claim starts a fresh CLI process whose seq restarts at 1, so the claim epoch is part
+        // of the key: a replayed event within one claim is charged once, a retry or takeover again.
+        const usageKey = `${run.id}:${claimEpoch}:${ev.seq}`;
         const modelId = ev.modelId ?? pinnedAgentDef?.model ?? `cli-harness:${adapter}`;
         addUsage(modelId, counted, usageKey);
 
