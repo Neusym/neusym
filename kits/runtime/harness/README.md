@@ -1,6 +1,6 @@
 # @nsym/kit-harness
 
-Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_defs`, in-flight manifest pinning, multimodal content & streaming, `parallelSafe` read batching, token-budget context compaction, optional max-steps synthesis, and wait/resume parking.
+Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_defs` (a live, non-eval task without its own `agentDefId` follows the canary/active routing of an optional `releases@1`), in-flight manifest pinning, multimodal content & streaming, `parallelSafe` read batching, token-budget context compaction, optional max-steps synthesis, and wait/resume parking.
 
 ## Manifest Overview
 
@@ -14,7 +14,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | **Minimum Level** | `review` |
 | **Provides Ports** | `executor@1` |
 | **Requires Ports** | `model@1`, `tools@1`, `tasks@1` |
-| **Optional Ports** | `budget@1`, `secrets@1`, `model-router@1`, `blobs@1` |
+| **Optional Ports** | `budget@1`, `secrets@1`, `model-router@1`, `blobs@1`, `releases@1` |
 
 ## Extension Points
 
@@ -48,6 +48,8 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | `maxAttachmentBytes` | `integer` | `10485760` | No | Maximum byte size of a single hydrated multimodal blob attachment sent to model@1. *(min: 1024)* |
 | `maxContextTokens` | `integer` | `0` | No | Soft token budget for outbound model prompts; when exceeded, older seen turns are folded into a compact summary while checkpoints retain full history (0 derives 75% of model contextWindow when known). *(min: 0)* |
 | `keepRecentTurns` | `integer` | `2` | No | Number of most recent assistant+tool turns kept intact during token-budget context compaction. *(min: 1)* |
+| `watchdogIntervalMs` | `integer` | `5000` | No | How often (ms) an in-flight model call polls the kill switch, shared budget scope, and run claim epoch to abort mid-flight via AbortSignal (0 disables polling). *(min: 0)* |
+| `maxCompletionRetries` | `integer` | `0` | No | How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail). *(min: 0)* |
 
 ## Workspace Wiring
 
