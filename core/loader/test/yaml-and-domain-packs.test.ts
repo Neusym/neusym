@@ -531,4 +531,137 @@ domain:
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('resolves domain.seeds.trialSuiteFiles and inline trialSuites, pins the file in the lock, and rejects malformed or duplicate suites', () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-trial-suites-'));
+    try {
+      const wsDir = join(tmp, 'ws');
+      mkdirSync(join(wsDir, 'trials'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'trials', 'basics.yaml'),
+        `trialSuites:
+  - suite: basics
+    description: Starting cases
+    heldOut: true
+    cases:
+      - name: "  totals-match  "
+        input:
+          prompt: Add the three figures and report the total.
+          procedureInput:
+            world: ledger-small
+        check:
+          expect:
+            status: completed
+      - name: checked-by-verifier
+        input:
+          prompt: Close the period.
+          workerRole: eval
+        check:
+          verify:
+            procedureInput:
+              archiveArtifactId:
+                $fromTrial: artifactId
+          evidence:
+            - path: passed
+              equals: true
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+kits:
+  - "@nsym/kit-evals"
+domain:
+  seeds:
+    trialSuiteFiles:
+      - ./trials/basics.yaml
+    trialSuites:
+      - suite: inline-suite
+        cases:
+          - name: one
+            input:
+              prompt: Say done.
+            check:
+              expect:
+                status: completed
+`,
+        'utf8'
+      );
+
+      const ws = loadWorkspaceConfig(wsDir);
+      const resolved = resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: ws });
+      assert.deepEqual(
+        resolved.seeds.trialSuites.map((s) => s.suite),
+        ['basics', 'inline-suite']
+      );
+      const basics = resolved.seeds.trialSuites[0]!;
+      assert.equal(basics.description, 'Starting cases');
+      assert.equal(basics.heldOut, true);
+      // Names are trimmed; input and check are carried as declared for the evals provider to validate.
+      assert.deepEqual(
+        basics.cases.map((c) => c.name),
+        ['totals-match', 'checked-by-verifier']
+      );
+      assert.deepEqual(basics.cases[0]!.input, {
+        prompt: 'Add the three figures and report the total.',
+        procedureInput: { world: 'ledger-small' },
+      });
+      assert.deepEqual(basics.cases[1]!.check, {
+        verify: { procedureInput: { archiveArtifactId: { $fromTrial: 'artifactId' } } },
+        evidence: [{ path: 'passed', equals: true }],
+      });
+      assert.equal(resolved.seeds.trialSuites[1]!.heldOut, undefined);
+
+      // The suite file is a domain asset: it is listed for the lock like every other seed file.
+      const lockFiles = collectWorkspaceDomainLockFiles(wsDir, ws, [], resolved.files);
+      assert.ok(
+        lockFiles.some((f) => f.endsWith(join('trials', 'basics.yaml'))),
+        'trialSuiteFiles must be pinned by the workspace lock'
+      );
+
+      const withSuites = (trialSuites: readonly Record<string, unknown>[]) => ({
+        ...ws,
+        domain: { seeds: { trialSuites } },
+      });
+      const goodCase = { name: 'one', input: { prompt: 'p' }, check: { expect: { status: 'completed' } } };
+      const refuses = (trialSuites: readonly Record<string, unknown>[], pattern: RegExp): void => {
+        assert.throws(
+          () => resolveWorkspaceDomain({ workspaceDir: wsDir, workspace: withSuites(trialSuites) }),
+          pattern
+        );
+      };
+
+      refuses([{ suite: 'has space', cases: [goodCase] }], /requires "suite" of 1-64 letters/);
+      refuses([{ suite: 's', cases: [] }], /non-empty "cases" array/);
+      refuses([{ suite: 's', heldOut: 'yes', cases: [goodCase] }], /heldOut must be a boolean/);
+      refuses([{ suite: 's', cases: [{ ...goodCase, name: ' ' }] }], /non-empty string "name"/);
+      refuses([{ suite: 's', cases: [goodCase, { ...goodCase, name: ' one ' }] }], /declares case name "one" twice/);
+      refuses([{ suite: 's', cases: [{ ...goodCase, input: { prompt: '' } }] }], /non-empty string "prompt"/);
+      // A check that checks nothing would pass every attempt.
+      refuses([{ suite: 's', cases: [{ ...goodCase, check: {} }] }], /at least one of expect, evidence, or verify/);
+      refuses([{ suite: 's', cases: [{ ...goodCase, check: { evidence: [] } }] }], /at least one of expect, evidence, or verify/);
+
+      // One source owns a suite: the same suite in the file and inline is refused.
+      assert.throws(
+        () =>
+          resolveWorkspaceDomain({
+            workspaceDir: wsDir,
+            workspace: {
+              ...ws,
+              domain: {
+                seeds: {
+                  trialSuiteFiles: ['./trials/basics.yaml'],
+                  trialSuites: [{ suite: 'basics', cases: [goodCase] }],
+                },
+              },
+            },
+          }),
+        /Duplicate seeded trialSuite "basics"/
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

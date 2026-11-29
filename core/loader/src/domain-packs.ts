@@ -126,6 +126,24 @@ export interface DomainActorScopeSeed {
   readonly allowedProducers?: readonly string[];
 }
 
+/**
+ * One created case of a seeded trial suite. `name` is the case's key inside its suite: a case is
+ * created once per name and never rewritten. `input` and `check` are passed to `evals@1`
+ * `createTrialCase` as declared, and that port validates their contents.
+ */
+export interface DomainTrialCaseSeed {
+  readonly name: string;
+  readonly input: Readonly<Record<string, unknown>>;
+  readonly check: Readonly<Record<string, unknown>>;
+}
+
+export interface DomainTrialSuiteSeed {
+  readonly suite: string;
+  readonly description?: string;
+  readonly heldOut?: boolean;
+  readonly cases: readonly DomainTrialCaseSeed[];
+}
+
 export interface ResolvedDomainSeeds {
   readonly agentDefs: readonly DomainAgentDefSeed[];
   readonly defectDefinitions: readonly DomainDefectDefinitionSeed[];
@@ -139,6 +157,7 @@ export interface ResolvedDomainSeeds {
   readonly standingSeals: readonly DomainStandingSealSeed[];
   readonly grants: readonly DomainGrantSeed[];
   readonly actorScopes: readonly DomainActorScopeSeed[];
+  readonly trialSuites: readonly DomainTrialSuiteSeed[];
 }
 
 export interface ResolvedDomainBundle {
@@ -190,6 +209,7 @@ function emptyResolvedDomainSeeds(): ResolvedDomainSeeds {
     standingSeals: [],
     grants: [],
     actorScopes: [],
+    trialSuites: [],
   };
 }
 
@@ -636,6 +656,70 @@ function validateActorScopeSeed(raw: Record<string, unknown>, label: string): Do
   };
 }
 
+/** The suite name rule of `evals@1`, checked here so a bad name fails at plan time. */
+const TRIAL_SUITE_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+const MAX_TRIAL_CASE_NAME_LENGTH = 200;
+
+/**
+ * Checks the shape of a seeded trial suite: its name, and for every case a name unique in the
+ * suite, an `input` with a prompt, and a `check` that checks something. What `input` and `check`
+ * may contain is the evals provider's contract, so it is validated there when the seed is applied.
+ */
+function validateTrialSuiteSeed(raw: Record<string, unknown>, label: string): DomainTrialSuiteSeed {
+  if (typeof raw.suite !== 'string' || !TRIAL_SUITE_NAME.test(raw.suite)) {
+    throw new Error(`${label}: trialSuite requires "suite" of 1-64 letters, digits, ".", "_" or "-".`);
+  }
+  const suite = raw.suite;
+  if (raw.description !== undefined && typeof raw.description !== 'string') {
+    throw new Error(`${label}: trialSuite "${suite}" description must be a string.`);
+  }
+  if (raw.heldOut !== undefined && typeof raw.heldOut !== 'boolean') {
+    throw new Error(`${label}: trialSuite "${suite}" heldOut must be a boolean.`);
+  }
+  if (!Array.isArray(raw.cases) || raw.cases.length === 0 || !raw.cases.every(isPlainObject)) {
+    throw new Error(`${label}: trialSuite "${suite}" requires a non-empty "cases" array of objects.`);
+  }
+  const seenNames = new Set<string>();
+  const cases: DomainTrialCaseSeed[] = [];
+  for (const item of raw.cases as readonly Record<string, unknown>[]) {
+    if (
+      typeof item.name !== 'string' ||
+      item.name.trim().length === 0 ||
+      item.name.trim().length > MAX_TRIAL_CASE_NAME_LENGTH
+    ) {
+      throw new Error(
+        `${label}: trialSuite "${suite}" case requires a non-empty string "name" up to ${MAX_TRIAL_CASE_NAME_LENGTH} characters.`
+      );
+    }
+    const name = item.name.trim();
+    if (seenNames.has(name)) {
+      throw new Error(`${label}: trialSuite "${suite}" declares case name "${name}" twice.`);
+    }
+    seenNames.add(name);
+    if (!isPlainObject(item.input) || typeof item.input.prompt !== 'string' || item.input.prompt.trim().length === 0) {
+      throw new Error(`${label}: trialSuite "${suite}" case "${name}" requires "input" with a non-empty string "prompt".`);
+    }
+    const check = item.check;
+    if (
+      !isPlainObject(check) ||
+      (check.expect === undefined &&
+        (!Array.isArray(check.evidence) || check.evidence.length === 0) &&
+        check.verify === undefined)
+    ) {
+      throw new Error(
+        `${label}: trialSuite "${suite}" case "${name}" requires "check" with at least one of expect, evidence, or verify.`
+      );
+    }
+    cases.push({ name, input: structuredClone(item.input), check: structuredClone(check) });
+  }
+  return {
+    suite,
+    ...(raw.description !== undefined ? { description: raw.description as string } : {}),
+    ...(raw.heldOut !== undefined ? { heldOut: raw.heldOut as boolean } : {}),
+    cases,
+  };
+}
+
 function validateVersionedConstraintSetSeed(
   raw: Record<string, unknown>,
   label: string
@@ -775,6 +859,7 @@ export function resolveDomainConfig(
   const standingSeals: DomainStandingSealSeed[] = [];
   const grants: DomainGrantSeed[] = [];
   const actorScopes: DomainActorScopeSeed[] = [];
+  const trialSuites: DomainTrialSuiteSeed[] = [];
 
   const absorbOntology = (raw: unknown, label: string): void => {
     hasOntology = true;
@@ -1038,6 +1123,18 @@ export function resolveDomainConfig(
       if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.actorScopes: expected objects.`);
       actorScopes.push(validateActorScopeSeed(item, `${sourceLabel}.domain.seeds.actorScopes`));
     }
+
+    for (const rel of seeds.trialSuiteFiles ?? []) {
+      const full = resolveSafeDomainAssetPath(baseDir, rel, `${sourceLabel}.domain.seeds.trialSuiteFiles`);
+      files.push(full);
+      for (const item of asObjectList(readConfigFile(full), ['trialSuites', 'suites'], `${sourceLabel}:${rel}`)) {
+        trialSuites.push(validateTrialSuiteSeed(item, `${sourceLabel}:${rel}`));
+      }
+    }
+    for (const item of seeds.trialSuites ?? []) {
+      if (!isPlainObject(item)) throw new Error(`${sourceLabel}.domain.seeds.trialSuites: expected objects.`);
+      trialSuites.push(validateTrialSuiteSeed(item, `${sourceLabel}.domain.seeds.trialSuites`));
+    }
   }
 
   return {
@@ -1067,6 +1164,7 @@ export function resolveDomainConfig(
       standingSeals,
       grants,
       actorScopes,
+      trialSuites,
     },
     files,
   };
@@ -1157,6 +1255,8 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
   const seenGrantIds = new Set<string>();
   const actorScopes: DomainActorScopeSeed[] = [];
   const seenActorScopeIds = new Set<string>();
+  const trialSuites: DomainTrialSuiteSeed[] = [];
+  const seenTrialSuiteNames = new Set<string>();
 
   for (const { label, bundle } of bundles) {
     allFiles.push(...bundle.files);
@@ -1320,6 +1420,16 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       seenActorScopeIds.add(scope.id);
       actorScopes.push(scope);
     }
+
+    // One source owns a suite: two packs adding cases to one suite would make its case order,
+    // and so its case ids, depend on pack order.
+    for (const ts of bundle.seeds.trialSuites) {
+      if (seenTrialSuiteNames.has(ts.suite)) {
+        throw new Error(`Duplicate seeded trialSuite "${ts.suite}" declared in ${label}.`);
+      }
+      seenTrialSuiteNames.add(ts.suite);
+      trialSuites.push(ts);
+    }
   }
 
   const requireKit = (kitId: string, section: string): void => {
@@ -1404,6 +1514,7 @@ export function resolveWorkspaceDomain(options: ResolveWorkspaceDomainOptions): 
       standingSeals,
       grants,
       actorScopes,
+      trialSuites,
     },
     files: [...new Set(allFiles)],
   };
