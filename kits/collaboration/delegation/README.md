@@ -22,7 +22,7 @@ Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out 
 
 ## Events
 
-- **Publishes:** `signal.resolved`
+- **Publishes:** `signal.resolved`, `delegation.dispute_opened`, `delegation.barrier_timed_out`
 - **Listens:** `task.changed`, `signal.resolved`
 
 ## Owned State & Collections
