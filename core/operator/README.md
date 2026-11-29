@@ -4,7 +4,7 @@ Operator services that both hosts, `@nsym/cli` and `@nsym/server`, run over a bo
 
 | Module | What it does |
 |---|---|
-| `seeds.ts` | Applies a workspace's declarative `domain.seeds` (agent definitions, policy rules, versioned skills, rule tables and model routes, budget scopes, standing seals, grants, actor scopes) idempotently to a tenant, and checks at plan time that their ports are loaded. |
+| `seeds.ts` | Applies a workspace's declarative `domain.seeds` (agent definitions, defect definitions, policy rules, versioned skills, rule tables, model routes and constraint sets, reversibility policies, budget scopes, standing seals, grants, actor scopes) idempotently to a tenant, and checks at plan time that their ports are loaded. |
 | `retention.ts` | `pruneRetention`: prunes a tenant's tasks (and their activity feed), feedback, eval recordings and events older than a cutoff. Explicitly named targets must all be supported before anything is pruned. |
 | `waiting.ts` | `collectWaitingSnapshot`: a tenant's pending approvals, unresolved operations and failed event deliveries. |
 
