@@ -19,3 +19,5 @@ Per-run summaries built from run events, a failure taxonomy grouped by cause, to
 | Event Type | Publisher | Description |
 |---|---|---|
 | `feedback.recorded` | Kit provider | Emitted when a person or an automated scorer rates a run (up or down, with labels). |
+| `defect.tagged` | Kit provider | Emitted when a structured defect definition is tagged onto a recorded run. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source }. |
+| `defect.recorded` | Kit provider | Emitted when an automated or manual run defect record is synthesized or tagged. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source, synthesized? }. |
