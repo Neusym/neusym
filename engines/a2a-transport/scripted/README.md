@@ -14,6 +14,23 @@ Deterministic offline scripted A2A v1.0 transport engine driver (`a2a-transport@
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
 | **Capabilities** | `test-only` |
+| **Requires Ports** | — |
+
+## Configuration (`configSchema`)
+
+No configuration options (`{}`).
+
+## Profile / Override Binding
+
+```json
+{
+  "a2a-transport": {
+    "driver": "@nsym/engine-a2a-transport-scripted",
+    "config": {},
+    "secrets": {}
+  }
+}
+```
 
 ## Purpose
 
