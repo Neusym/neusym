@@ -1,6 +1,6 @@
 # @nsym/kit-procedure-executor
 
-Model-free deterministic executor kit (`executor@1`) running one guarded tool per task through `tools@1` with `operation-journal` resume recovery, approval parking, and trusted JSON evidence artifacts.
+Model-free deterministic executor kit (`executor@1`) running one guarded tool per task through `tools@1` with `operation-journal` resume recovery, approval parking, and JSON evidence artifacts (marked trusted only when the tool reports `untrusted: false`).
 
 ## Manifest Overview
 
