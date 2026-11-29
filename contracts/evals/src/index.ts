@@ -24,6 +24,12 @@ export const CODE_EVAL_TRIAL_PARKED = 'EVAL_TRIAL_PARKED' as const;
 export const CODE_EVAL_TRIAL_DEADLINE = 'EVAL_TRIAL_DEADLINE' as const;
 export const CODE_EVAL_TRIAL_CANCELLED = 'EVAL_TRIAL_CANCELLED' as const;
 export const CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE = 'EVAL_TRIAL_EVIDENCE_UNAVAILABLE' as const;
+/**
+ * `runSuite` was asked to replay a non-agent `target` (or bundle target) that no bound provider can
+ * apply to a shadow replay (its port is not bound, or has no shadow override for that kind). The
+ * suite is not run: a run without the candidate would report the baseline under the candidate's name.
+ */
+export const CODE_EVAL_TARGET_UNSUPPORTED = 'EVAL_TARGET_UNSUPPORTED' as const;
 
 export type EvalSuiteKind = 'replay' | 'trial';
 export type EvalRunState = 'running' | 'completed' | 'cancelled';
