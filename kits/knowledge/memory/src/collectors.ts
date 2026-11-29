@@ -3,7 +3,7 @@ import { INDEX_PORT, type IndexKitPort } from '@nsym/contract-index';
 import type { MemoryClaimRecord } from '@nsym/contract-memory';
 import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM } from './constants.js';
-import { isClaimVisible } from './helpers.js';
+import { isClaimVisible, isSweptOut } from './helpers.js';
 import { resolveScope } from './indexing.js';
 import type { MemoryRuntime } from './types.js';
 
@@ -55,7 +55,8 @@ export function createMemoryCollectors(rt: MemoryRuntime): NonNullable<KitInstan
         if (claim.status === 'invalidated') return false;
         if (claim.status === 'candidate') {
           if (!includeCandidateClaimsInContext) return false;
-          if (claim.expiresAtMs !== undefined && nowMs >= claim.expiresAtMs) return false;
+          // Expired or decayed: what decaySweep drops, left out before a sweep has run.
+          if (isSweptOut(claim, nowMs, rt.decayHalfLifeDays, rt.minDecayConfidence)) return false;
         }
         return isClaimVisible(claim, ctx, scope);
       });

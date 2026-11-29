@@ -35,6 +35,8 @@ export const memoryKit: KitDefinition = {
       includeCandidateClaimsInContext,
       decayHalfLifeDays,
       minDecayConfidence,
+      sweepIntervalMs: Math.max(0, (config.sweepIntervalMs as number | undefined) ?? 3_600_000),
+      lastSweepMsByTenant: new Map<string, number>(),
     };
     const port = createMemoryPort(rt);
 

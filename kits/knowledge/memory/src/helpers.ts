@@ -40,6 +40,27 @@ export function isClaimVisible(
   return true;
 }
 
+/**
+ * Whether `decaySweep` drops `claim` at `nowMs`: a candidate past its `expiresAtMs`, or one whose
+ * confidence has decayed to `minDecayConfidence` (with a half-life set). Reads leave such a claim
+ * out before a sweep has run, so expiry never waits on one.
+ */
+export function isSweptOut(
+  claim: MemoryClaimRecord,
+  nowMs: number,
+  decayHalfLifeDays: number,
+  minDecayConfidence: number
+): boolean {
+  if (claim.status !== 'candidate') return false;
+  if (claim.expiresAtMs !== undefined && nowMs >= claim.expiresAtMs) return true;
+  if (decayHalfLifeDays <= 0) return false;
+  const updatedMs = Date.parse(claim.updatedAt);
+  const refMs = claim.lastRecalledAtMs ?? (Number.isFinite(updatedMs) ? updatedMs : nowMs);
+  const ageMs = Math.max(0, nowMs - refMs);
+  const decayed = (claim.confidence ?? 0.5) * Math.pow(0.5, ageMs / (decayHalfLifeDays * 86_400_000));
+  return decayed <= minDecayConfidence && ageMs > 0;
+}
+
 /** Thrown by `verifyClaim` and `invalidateClaim` for an unknown id, with a stable code callers can match. */
 export function claimNotFound(claimId: string): Error {
   return Object.assign(new Error(`Memory claim "${claimId}" was not found.`), {

@@ -4,6 +4,7 @@ import {
   POINT_MEMORY_ADMIT,
   type AdmitClaimInput,
   type AdmitClaimResult,
+  type DecaySweepResult,
   type MemoryAdmitInput,
   type MemoryChangedPayload,
   type MemoryClaimRecord,
@@ -13,14 +14,63 @@ import {
 } from '@nsym/contract-memory';
 import { sha256Hex, stableJson, type RuntimeContext } from '@nsym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MEMORY_KIT, WITHHELD_TEXT } from './constants.js';
-import { claimNotFound, isClaimVisible, normalizeScopeSets, renderClaimText, replacementRefusal } from './helpers.js';
+import {
+  claimNotFound,
+  isClaimVisible,
+  isSweptOut,
+  normalizeScopeSets,
+  renderClaimText,
+  replacementRefusal,
+} from './helpers.js';
 import { invalidateDocs, resolveScope, upsertInIndex } from './indexing.js';
 import type { MemoryRuntime } from './types.js';
 
 export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
   const { handles, defaultClaimStatus } = rt;
+
+  const sweep = async (ctx: RuntimeContext): Promise<DecaySweepResult> => {
+    const store = handles.storeFor(ctx);
+    const docs = await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
+      index: 'by_status',
+      values: ['candidate'],
+    });
+    const tenantDocs = docs.filter((d) => d.data.tenantId === ctx.tenantId && d.data.status === 'candidate');
+    const nowMs = ctx.nowMs();
+    const toInvalidate = tenantDocs.filter((doc) =>
+      isSweptOut(doc.data, nowMs, rt.decayHalfLifeDays, rt.minDecayConfidence)
+    );
+    if (toInvalidate.length > 0) {
+      await invalidateDocs(rt, ctx, toInvalidate, 'ttl_decayed');
+    }
+    return {
+      scanned: tenantDocs.length,
+      invalidated: toInvalidate.length,
+      invalidatedClaimIds: toInvalidate.map((d) => d.id),
+    };
+  };
+
+  /**
+   * Runs `sweep` for the tenant at most once per `sweepIntervalMs` (per kit instance), on a live
+   * call, so expired and decayed candidates leave the store and `index@1` without a host calling
+   * `decaySweep`. Never from a shadow or simulation context, and a failed sweep never fails the call.
+   */
+  const sweepIfDue = async (ctx: RuntimeContext): Promise<void> => {
+    if (rt.sweepIntervalMs <= 0 || (ctx.mode ?? 'live') !== 'live') return;
+    const nowMs = ctx.nowMs();
+    const last = rt.lastSweepMsByTenant.get(ctx.tenantId);
+    if (last !== undefined && nowMs - last < rt.sweepIntervalMs) return;
+    rt.lastSweepMsByTenant.set(ctx.tenantId, nowMs);
+    try {
+      await sweep(ctx);
+    } catch {
+      // The next due call tries again; reads already leave swept-out claims out.
+      rt.lastSweepMsByTenant.delete(ctx.tenantId);
+    }
+  };
+
   const port: MemoryPort = {
     async admitClaim(ctx: RuntimeContext, input: AdmitClaimInput): Promise<AdmitClaimResult> {
+      await sweepIfDue(ctx);
       const scope = await resolveScope(rt, ctx);
       if (scope?.revoked === true) {
         return {
@@ -267,9 +317,11 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
     },
 
     async queryClaims(ctx: RuntimeContext, input?: QueryClaimsInput): Promise<readonly MemoryClaimRecord[]> {
+      await sweepIfDue(ctx);
       const scope = await resolveScope(rt, ctx);
       if (scope?.revoked === true) return [];
       const store = handles.storeFor(ctx);
+      const nowMs = ctx.nowMs();
       const limit = input?.limit ?? 50;
       if (limit <= 0) return [];
 
@@ -312,6 +364,7 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
             (!kindsSet || kindsSet.has(c.kind)) &&
             (!statusSet || statusSet.has(c.status)) &&
             (input?.sourceId === undefined || c.sourceId === input.sourceId) &&
+            !isSweptOut(c, nowMs, rt.decayHalfLifeDays, rt.minDecayConfidence) &&
             isClaimVisible(c, ctx, scope)
         )
         .slice(0, limit);
@@ -339,41 +392,7 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
       return lines.join('\n');
     },
 
-    async decaySweep(ctx: RuntimeContext) {
-      const store = handles.storeFor(ctx);
-      const docs = await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
-        index: 'by_status',
-        values: ['candidate'],
-      });
-      const tenantDocs = docs.filter((d) => d.data.tenantId === ctx.tenantId && d.data.status === 'candidate');
-      const nowMs = ctx.nowMs();
-      const halfLifeMs = rt.decayHalfLifeDays > 0 ? rt.decayHalfLifeDays * 86_400_000 : 0;
-      const toInvalidate = tenantDocs.filter((doc) => {
-        const c = doc.data;
-        if (c.expiresAtMs !== undefined && nowMs >= c.expiresAtMs) {
-          return true;
-        }
-        if (halfLifeMs > 0) {
-          const updatedMs = Date.parse(c.updatedAt);
-          const refMs = c.lastRecalledAtMs ?? (Number.isFinite(updatedMs) ? updatedMs : nowMs);
-          const ageMs = Math.max(0, nowMs - refMs);
-          const baseConf = c.confidence ?? 0.5;
-          const decayed = baseConf * Math.pow(0.5, ageMs / halfLifeMs);
-          if (decayed <= rt.minDecayConfidence && ageMs > 0) {
-            return true;
-          }
-        }
-        return false;
-      });
-      if (toInvalidate.length > 0) {
-        await invalidateDocs(rt, ctx, toInvalidate, 'ttl_decayed');
-      }
-      return {
-        scanned: tenantDocs.length,
-        invalidated: toInvalidate.length,
-        invalidatedClaimIds: toInvalidate.map((d) => d.id),
-      };
-    },
+    decaySweep: (ctx: RuntimeContext) => sweep(ctx),
 
     async flagContradictions(ctx: RuntimeContext, claimId: string, contradictsClaimIds: readonly string[]) {
       const store = handles.storeFor(ctx);

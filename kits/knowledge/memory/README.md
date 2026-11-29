@@ -1,6 +1,6 @@
 # @nsym/kit-memory
 
-Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating ranked by verification, relevance, confidence and recency, candidate expiry (`expiresAtMs`) and confidence decay swept by `decaySweep` (`decayHalfLifeDays`, `minDecayConfidence`; invalidated with reason `ttl_decayed`), contradiction flagging (`flagContradictions`), Markdown audit export, and `Z14` guard isolation.
+Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating ranked by verification, relevance, confidence and recency, candidate expiry (`expiresAtMs`) and confidence decay swept by `decaySweep` (`decayHalfLifeDays`, `minDecayConfidence`; invalidated with reason `ttl_decayed`). Reads (`queryClaims`, context) leave out a candidate the sweep would drop at once, and a live `admitClaim` or `queryClaims` sweeps its tenant at most once per `sweepIntervalMs` (default one hour; 0 leaves it to a host calling `decaySweep`), so expired claims also leave `index@1` with no host sweep; shadow and simulation calls never sweep, contradiction flagging (`flagContradictions`), Markdown audit export, and `Z14` guard isolation.
 
 ## Manifest Overview
 
@@ -47,6 +47,7 @@ Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `pre
 | `includeCandidateClaimsInContext` | `boolean` | `true` | No | — |
 | `decayHalfLifeDays` | `number` | `0` | No | *(min: 0)* |
 | `minDecayConfidence` | `number` | `0.25` | No | *(min: 0, max: 1)* |
+| `sweepIntervalMs` | `integer` | `3600000` | No | How often a live admitClaim or queryClaims also sweeps its tenant's expired and decayed candidates (as decaySweep does), so they leave index@1 without a host sweep. 0 leaves sweeping to the host. *(min: 0)* |
 
 ## Workspace Wiring
 
