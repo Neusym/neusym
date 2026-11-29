@@ -72,11 +72,32 @@ export interface TwinSimulationResult {
   readonly violations: readonly TwinInvariantViolation[];
 }
 
+/** A page of a listing, in id order: pass the last returned id as `afterId` for the next page. */
+export interface ListTwinPageOptions {
+  readonly afterId?: string;
+  /** Default 100, at most 1000. */
+  readonly limit?: number;
+}
+
+export interface ListTwinEntitiesOptions extends ListTwinPageOptions {
+  readonly kind?: string;
+}
+
 export interface DigitalTwinPort {
   upsertEntity(ctx: RuntimeContext, input: UpsertTwinEntityInput): Promise<TwinEntityRecord>;
   getEntity(ctx: RuntimeContext, entityId: string): Promise<TwinEntityRecord | undefined>;
   registerInvariant(ctx: RuntimeContext, invariant: TwinInvariant): Promise<TwinInvariant>;
   simulateTransition(ctx: RuntimeContext, input: SimulateTwinTransitionInput): Promise<TwinSimulationResult>;
+  /**
+   * Removes a retired entity from the mirror (and its `index@1` document), so it no longer counts in
+   * simulations. `false` when there is no such entity the actor may see (`getEntity`'s scope rule).
+   */
+  deleteEntity?(ctx: RuntimeContext, entityId: string): Promise<boolean>;
+  /** The entities the actor may see, optionally of one kind. */
+  listEntities?(ctx: RuntimeContext, options?: ListTwinEntitiesOptions): Promise<readonly TwinEntityRecord[]>;
+  /** Removes an invariant; `false` when there was none with that id. */
+  deleteInvariant?(ctx: RuntimeContext, invariantId: string): Promise<boolean>;
+  listInvariants?(ctx: RuntimeContext, options?: ListTwinPageOptions): Promise<readonly TwinInvariant[]>;
 }
 
 export interface DigitalTwinContractFixture {
