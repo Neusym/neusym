@@ -92,6 +92,12 @@ export interface RunDefectRecord {
   readonly taskId?: string;
   readonly defectId: string;
   readonly source: RunDefectSource;
+  /**
+   * True for a tag an automatic rule (`autoDefectRules`) made from a heuristic signal (a halt code,
+   * repeated refusals, a rejected review): nothing verified it, whatever its `source`. Absent for a
+   * tag made through `tagRunDefect`.
+   */
+  readonly synthesized?: boolean;
   readonly summary?: string;
   readonly evidenceArtifactId?: string;
   readonly manifestId?: string;
