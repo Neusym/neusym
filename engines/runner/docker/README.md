@@ -13,14 +13,14 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
-| **Capabilities** | `offline-container`, `sessions` |
+| **Capabilities** | `offline-container`, `sessions`, `interactive-sessions` |
 | **Requires Ports** | — |
 
 ## Configuration (`configSchema`)
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `network` | `string` | `"none"` | No | `"none"`, `"bridge"` (open egress), or a user-defined network by name, such as an `--internal` network whose only way out is an allowlisting proxy. `"host"` and `"container:..."` are refused. |
+| `network` | `string` | `"none"` | No | "none" (no network), "bridge" (Docker's default network, open egress), or the name of a user-defined network the operator created, such as an --internal network whose only way out is an allowlisting proxy. "host" and "container:..." are refused. *(pattern: `^(none|bridge|[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62})$`)* |
 | `runtime` | `string` | — | No | *(minLength: 1)* |
 | `defaultImage` | `string` | `"node:22-alpine"` | No | *(minLength: 1)* |
 | `allowedImages` | `string[]` | — | No | — |
@@ -43,6 +43,9 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 | `maxSessionArchiveBytes` | `integer` | `33554432` | No | *(min: 1024)* |
 | `maxSessionFiles` | `integer` | `20000` | No | *(min: 1)* |
 | `allowedRelaySocketDirs` | `string[]` | `[]` | No | — |
+| `snapshotStrategy` | `"copy"` \| `"cow"` \| `"auto"` | `"copy"` | No | How base workspace directories are materialized into session workDirs ('copy', 'cow' kernel reflink, or 'auto' CoW with fallback). |
+| `snapshotPoolDir` | `string` | — | No | Directory storing pre-warmed base tree snapshots (defaults to <sessionRootDir>/.snapshot-pool). *(minLength: 1)* |
+| `snapshotPoolMaxEntries` | `integer` | `8` | No | Maximum LRU base tree entries retained in the snapshot pool. *(min: 1, max: 64)* |
 
 ## Profile / Override Binding
 
@@ -69,13 +72,16 @@ For hosts that run multiple concurrent sessions (`concurrency > 1`) and bind one
 session/epoch without passing bearer tokens into containers, the driver also accepts two runtime
 callbacks (`env.runtime` or `DockerRunnerOptions`):
 
-- `relaySocketProvider(ctx)`: called during `openSession` (when `request.relaySocketPath` is not
-  explicitly set) with `{ sessionId, tenantId, sessionKey, claimEpoch, runId?, taskId?,
-  budgetScopeId?, traceId? }` and returns the host socket path for that session. The returned path
-  goes through the exact same `allowedRelaySocketDirs` and socket-type validation as
-  `relaySocketPath`.
-- `onSessionClosed({ sessionId, relaySocketPath })`: best-effort host cleanup hook invoked after
-  `closeSession` or `reapExpiredSessions` removes a session folder.
+- `relaySocketProvider(ctx)`: called during `openSession` with `{ sessionId, tenantId, sessionKey,
+  claimEpoch, runId?, taskId?, budgetScopeId?, traceId? }` and returns the host socket path for
+  that session. The returned path goes through the exact same `allowedRelaySocketDirs` and
+  socket-type validation as `relaySocketPath`. When a provider is configured, an `openSession` that
+  also passes an explicit `relaySocketPath` is refused (`SESSION_SOURCE_INVALID`).
+- `onSessionClosed({ sessionId, claimEpoch, reason, relaySocketPath? })`: best-effort host cleanup
+  hook. `reason` is `closed` (`closeSession` removed the session folder), `reaped`
+  (`reapExpiredSessions` removed it), `takeover` (a newer claim epoch replaced the session's
+  relay socket), or `open_failed` (the open failed, or refused the socket, after the provider
+  allocated it).
 
 What the driver checks when the session opens:
 
