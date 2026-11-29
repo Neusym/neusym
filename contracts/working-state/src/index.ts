@@ -16,6 +16,11 @@ export const WORKING_STATE_UPDATE_TOOL = 'working_state.update' as const;
 export const WORKING_STATE_FRAME_CONTEXT_KIND = 'working_state_frame' as const;
 export const WORKING_STATE_CONTEXT_KIND = 'working_state' as const;
 export const CODE_WORKING_STATE_INVALID = 'WORKING_STATE_INVALID' as const;
+/**
+ * `working_state.update` called from a task named a scope that is not the task's own (its goal,
+ * its scope or its id): an agent may not write, and so taint, another goal's or task's ledger.
+ */
+export const CODE_WORKING_STATE_SCOPE_FORBIDDEN = 'WORKING_STATE_SCOPE_FORBIDDEN' as const;
 
 export type WorkingAttemptOutcome = 'passed' | 'failed' | 'blocked' | 'abandoned';
 
