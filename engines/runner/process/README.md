@@ -13,7 +13,7 @@ Test-only child-process runner for kit unit tests; never executes untrusted agen
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
-| **Capabilities** | `test-only`, `sessions` |
+| **Capabilities** | `test-only`, `sessions`, `interactive-sessions` |
 | **Requires Ports** | — |
 
 ## Configuration (`configSchema`)
@@ -32,6 +32,9 @@ Test-only child-process runner for kit unit tests; never executes untrusted agen
 | `sessionTtlMs` | `integer` | `3600000` | No | *(min: 1000)* |
 | `maxSessionArchiveBytes` | `integer` | `33554432` | No | *(min: 1024)* |
 | `maxSessionFiles` | `integer` | `20000` | No | *(min: 1)* |
+| `snapshotStrategy` | `"copy"` \| `"cow"` \| `"auto"` | `"copy"` | No | How base workspace directories are materialized into session workDirs ('copy', 'cow' kernel reflink, or 'auto' CoW with fallback). |
+| `snapshotPoolDir` | `string` | — | No | Directory storing pre-warmed base tree snapshots (defaults to <sessionRootDir>/.snapshot-pool). *(minLength: 1)* |
+| `snapshotPoolMaxEntries` | `integer` | `8` | No | Maximum LRU base tree entries retained in the snapshot pool. *(min: 1, max: 64)* |
 | `workspaces` | `object` | — | No | — |
 
 ## Profile / Override Binding
