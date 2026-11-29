@@ -498,6 +498,9 @@
     },
     {
       "path": "./apps/console"
+    },
+    {
+      "path": "./contracts/solver"
     }
   ]
 }

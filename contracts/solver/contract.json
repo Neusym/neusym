@@ -1,0 +1,12 @@
+{
+  "port": "solver@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Deterministic finite-domain constraint satisfaction, resource allocation, and linear objective optimization solver.",
+  "capabilities": [
+    "csp",
+    "linear_objective",
+    "scheduling"
+  ]
+}
