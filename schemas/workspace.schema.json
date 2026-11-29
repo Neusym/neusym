@@ -273,6 +273,19 @@
               "items": {
                 "type": "object"
               }
+            },
+            "trialSuiteFiles": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              }
+            },
+            "trialSuites": {
+              "type": "array",
+              "items": {
+                "type": "object"
+              }
             }
           }
         }
