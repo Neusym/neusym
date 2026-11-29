@@ -1,6 +1,6 @@
 # @nsym/kit-approvals
 
-Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exact arguments, goal revision, and live target-state hashes (`readTargetState`), enforcing separation of duties (`allowSelfApprove: false`), scheduler expiry timers, `signal.resolved` wakeups, and rejection feedback.
+Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exact arguments, goal revision, and live target-state hashes (`readTargetState`), enforcing separation of duties (`allowSelfApprove: false`), multi-signature quorum (`requiredApprovers` distinct approvers, 1-5; `DUPLICATE_APPROVER`; one rejection rejects), approver roles (`allowedApproverRoles`, matched against `approverRolesByActor` and `scopes@1` scopes; `APPROVER_ROLE_FORBIDDEN`), scheduler expiry and SLA escalation timers (`escalationSteps`, which add their roles to any approver-role restriction and notify through `notifier@1`), `signal.resolved` wakeups, and rejection feedback.
 
 ## Manifest Overview
 
@@ -14,10 +14,9 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | **Minimum Level** | `commit` |
 | **Provides Ports** | `approvals@1` |
 | **Requires Ports** | `grants@1` |
-| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `secrets@1` |
+| **Optional Ports** | `diagnostics@1`, `goals@1`, `notifier@1`, `scheduler@1`, `scopes@1`, `secrets@1` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
@@ -25,7 +24,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 
 ## Events
 
-- **Publishes:** `signal.resolved`
+- **Publishes:** `approval.requested`, `approval.decided`, `approval.expired`, `approval.stale`, `signal.resolved`
 - **Listens:** `goal.revised`, `signal.resolved`
 
 ## Owned State & Collections
@@ -42,6 +41,10 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 |---|---|---|---|---|
 | `allowSelfApprove` | `boolean` | `false` | No | — |
 | `expireAfterMs` | `integer` | `259200000` | No | How long a request stays open before it expires, when the request names no expiry (0: never). With scheduler@1 bound, an expiry timer wakes the task waiting on it. *(min: 0)* |
+| `defaultRequiredApprovers` | `integer` | `1` | No | Default number of distinct approvers required before an approval completes (1-5). *(min: 1, max: 5)* |
+| `defaultAllowedApproverRoles` | `string[]` | `[]` | No | Optional default role names required to approve pending requests. |
+| `approverRolesByActor` | `object` | `{}` | No | Optional declarative map of actorId -> assigned approver role names. |
+| `escalationSteps` | `object[]` | `[]` | No | Optional progressive SLA escalation steps scheduled when a request stays pending. |
 
 ## Workspace Wiring
 
