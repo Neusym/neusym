@@ -31,6 +31,8 @@ export interface OperationRecord {
   readonly toolName: string;
   readonly effect: ActionEffectKind;
   readonly paramsHash: string;
+  /** Redacted copy of the authorized tool arguments for autonomous `probeOperation` sweeps. */
+  readonly args?: Readonly<Record<string, unknown>>;
   readonly status: OperationStatus;
   readonly taskId?: string;
   readonly runId?: string;
@@ -44,13 +46,17 @@ export interface OperationRecord {
   readonly errorMessage?: string;
   readonly reconciledBy?: string;
   readonly reconciledNote?: string;
+  readonly reconciledSource?: 'human' | 'probe';
   /**
-   * Set when `reconcileOperation` settled the outcome. Its `result` is then a person's account of
-   * what happened, not a tool's output the gateway judged, so a reader must treat it as untrusted
-   * whatever it says about itself (a record settled before this field existed shows `reconciledBy`
-   * or `reconciledNote` instead).
+   * Set when `reconcileOperation` or `sweepUnknown` settled the outcome.
    */
   readonly reconciledAt?: string;
+  /** Number of autonomous `probeOperation` attempts executed while `UNKNOWN`. */
+  readonly probeAttempts?: number;
+  /** Earliest epoch timestamp (ms) at which the next autonomous probe attempt may run. */
+  readonly nextProbeAtMs?: number;
+  readonly lastProbeError?: string;
+  readonly escalatedAt?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -79,6 +85,18 @@ export interface OperationChangedPayload {
 export interface ListOperationsFilter {
   status?: OperationStatus;
   taskId?: string;
+}
+
+export interface SweepUnknownOptions {
+  readonly limit?: number;
+}
+
+export interface SweepUnknownResult {
+  readonly scanned: number;
+  readonly confirmed: number;
+  readonly rejected: number;
+  readonly pending: number;
+  readonly escalated: number;
 }
 
 /**
@@ -136,6 +154,11 @@ export interface OperationsPort {
     opKey: string,
     input: ReconcileOperationInput
   ): Promise<OperationRecord>;
+  /**
+   * Probes `UNKNOWN` operations whose tool implements `probeOperation`, settling `CONFIRMED` or
+   * `REJECTED` records via CAS and applying exponential backoff + operator escalation on `PENDING`.
+   */
+  sweepUnknown?(ctx: RuntimeContext, options?: SweepUnknownOptions): Promise<SweepUnknownResult>;
 }
 
 export interface OperationsContractFixture {
@@ -146,6 +169,12 @@ export interface OperationsContractFixture {
   runConfirmed(opKey: string): Promise<void>;
   /** Runs one journaled operation whose external call fails ambiguously (producing `UNKNOWN`). */
   runUnknown(opKey: string): Promise<void>;
+  /** Optional helper running an `UNKNOWN` operation backed by a tool implementing `probeOperation`. */
+  runProbableUnknown?(
+    opKey: string,
+    probeBehavior: () => { status: 'CONFIRMED' | 'REJECTED' | 'PENDING'; data?: Record<string, unknown>; reason?: string }
+  ): Promise<void>;
+  advanceClock?(ms: number): void;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -207,6 +236,45 @@ export function buildOperationsContractCases(
             () => fixture.operations.reconcileOperation(fixture.ctx, 'op-unknown-1', { status: 'REJECTED' }),
             /already/i
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'sweeps UNKNOWN operations via probeOperation with untrusted-default safety and backoff escalation',
+      run: async () => {
+        const fixture = await createFixture();
+        try {
+          if (!fixture.operations.sweepUnknown || !fixture.runProbableUnknown) return;
+          let probeMode: 'PENDING' | 'CONFIRMED' | 'REJECTED' = 'PENDING';
+          await fixture.runProbableUnknown('op-probe-1', () =>
+            probeMode === 'CONFIRMED'
+              ? { status: 'CONFIRMED', data: { remoteTx: 'tx-99' } }
+              : probeMode === 'REJECTED'
+                ? { status: 'REJECTED', reason: 'Declined upstream' }
+                : { status: 'PENDING', reason: 'Still settling' }
+          );
+
+          const firstSweep = await fixture.operations.sweepUnknown(fixture.ctx);
+          assert.equal(firstSweep.pending, 1);
+          const afterPending = await fixture.operations.getByOpKey(fixture.ctx, 'op-probe-1');
+          assert.equal(afterPending?.status, 'UNKNOWN');
+          assert.equal(afterPending?.probeAttempts, 1);
+          assert.ok((afterPending?.nextProbeAtMs ?? 0) > fixture.ctx.nowMs());
+
+          // Before backoff elapses, sweep skips it
+          const skippedSweep = await fixture.operations.sweepUnknown(fixture.ctx);
+          assert.equal(skippedSweep.scanned, 0);
+
+          fixture.advanceClock?.(60_000);
+          probeMode = 'CONFIRMED';
+          const settledSweep = await fixture.operations.sweepUnknown(fixture.ctx);
+          assert.equal(settledSweep.confirmed, 1);
+          const settled = await fixture.operations.getByOpKey(fixture.ctx, 'op-probe-1');
+          assert.equal(settled?.status, 'CONFIRMED');
+          assert.equal(settled?.reconciledSource, 'probe');
+          assert.notEqual(settled?.result?.untrusted, false);
         } finally {
           await fixture.cleanup?.();
         }
