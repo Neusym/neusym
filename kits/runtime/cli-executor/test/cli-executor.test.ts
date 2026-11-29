@@ -1064,6 +1064,71 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
     }
   });
 
+  it("gives a task's outputSchema to the agent and completes with the JSON its final reply ends with", async () => {
+    const ws = createTempWorkspace();
+    const prompts: string[] = [];
+    const outputs = [
+      'Looked at the repo.\n\n```json\n{ "answer": "42", "files": 3 }\n```\n',
+      'I could not decide on an answer.',
+      '{"answer": 7}',
+    ];
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      engineDefinitions: makeEngines(),
+      bindingOverrides: {
+        runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
+      },
+      runtimeOverrides: {
+        'cli-harness': {
+          defaultRun: (request: { prompt: string }, callIndex: number) => {
+            prompts.push(request.prompt);
+            return { result: { status: 'ok', output: outputs[callIndex - 1], exitCode: 0 } };
+          },
+        },
+      },
+      kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
+      kitConfigs: { 'cli-executor': { defaultSession: { workspace: 'repo' } } },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const outputSchema = {
+        type: 'object',
+        required: ['answer'],
+        properties: { answer: { type: 'string' }, files: { type: 'integer' } },
+      } as const;
+
+      const good = await tasks.createTask(ctx, { prompt: 'Find the answer', outputSchema });
+      const goodRes = await tasks.runTask(ctx, good.id);
+      assert.equal(goodRes.status, 'completed', `${goodRes.haltCode}: ${goodRes.haltReason}`);
+      assert.deepEqual(goodRes.structuredOutput, { answer: '42', files: 3 });
+      assert.ok(prompts[0]!.startsWith('Find the answer'), String(prompts[0]));
+      assert.ok(prompts[0]!.includes(JSON.stringify(outputSchema)), 'the agent is shown the schema');
+
+      const noJson = await tasks.createTask(ctx, { prompt: 'Find another answer', outputSchema });
+      const noJsonRes = await tasks.runTask(ctx, noJson.id);
+      assert.equal(noJsonRes.status, 'failed');
+      assert.equal(noJsonRes.haltCode, 'OUTPUT_SCHEMA_INVALID');
+      assert.match(String(noJsonRes.haltReason), /no JSON value/);
+
+      const wrong = await tasks.createTask(ctx, { prompt: 'Find a third answer', outputSchema });
+      const wrongRes = await tasks.runTask(ctx, wrong.id);
+      assert.equal(wrongRes.status, 'failed');
+      assert.equal(wrongRes.haltCode, 'OUTPUT_SCHEMA_INVALID');
+
+      const plain = await tasks.createTask(ctx, { prompt: 'No schema here' });
+      outputs.push('plain text answer');
+      const plainRes = await tasks.runTask(ctx, plain.id);
+      assert.equal(plainRes.status, 'completed');
+      assert.equal(plainRes.structuredOutput, undefined);
+      assert.ok(!prompts[3]!.includes('JSON Schema'), 'a task without a schema gets no output-format note');
+    } finally {
+      await h.stop();
+      ws.cleanup();
+    }
+  });
+
   it('takes the session image from kit config only: pins it, and refuses a task that names its own', async () => {
     const ws = createTempWorkspace();
     let harnessCalls = 0;

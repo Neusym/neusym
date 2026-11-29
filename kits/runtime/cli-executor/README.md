@@ -79,6 +79,10 @@ A task picks its session source with `procedureInput.session` (`workspace` or `b
 
 Refusals that a retry would repeat end the task `failed` with the refusal's code instead of throwing, so a worker pool does not rerun the whole agent for each retry: `SESSION_ARCHIVE_CONFLICT`, `SESSION_ARCHIVE_TOO_LARGE`, `SESSION_UNREPRESENTABLE_ENTRY`, `SESSION_UNSAFE_SYMLINK`, `SESSION_BASE_CHANGED`, `SESSION_EXPIRED`, `RELAY_SOCKET_NOT_ALLOWED`, `SESSION_SOURCE_INVALID`, `RUNNER_IMAGE_NOT_ALLOWED`, `UNKNOWN_RUNNER_WORKSPACE`, `CLI_ADAPTER_NOT_FOUND` and `INSTRUCTIONS_SHA256_MISMATCH`. Other errors (the runner being unavailable, `SESSION_BUSY`, `SESSION_NOT_FOUND`, uncoded I/O errors) still throw and are retried. A lost claim throws `LEASE_LOST`.
 
+## Structured Output (`outputSchema`)
+
+A CLI agent has no structured response channel, so for a task with an `outputSchema` the executor appends an output-format note with the schema to the task prompt (before any context sections), asking the agent to end its final reply with one JSON value. After an `ok` run it reads that value back (the whole reply when it is JSON, else the last fenced code block that parses) and passes it to `tasks.completeTask` as `structuredOutput`, where `tasks@1` checks it against the schema. A reply with no JSON value fails the task with `OUTPUT_SCHEMA_INVALID` without asking `tasks@1`; a value that does not match the schema fails with the same code from `completeTask`.
+
 ## Taint and Evidence
 
 Because a CLI agent reads arbitrary files and produces output from them inside the session sandbox, every run is marked `tainted: true` from the start, its exported tree-delta archive is saved as an untrusted `evidence` artifact (`application/vnd.nsym.tree-delta+json`), and its completion observation is marked `untrusted: true`.

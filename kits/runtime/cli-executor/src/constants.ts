@@ -19,6 +19,8 @@ export const CLI_EXECUTOR_KIT: KitManifest = kitJson as KitManifest;
 export const RUN_MANIFESTS = 'run_manifests';
 export const AGENT_DEFS = 'agent_defs';
 export const AGENT_DEF_NAME = /^[A-Za-z0-9._-]{1,64}$/;
+/** A markdown fenced code block (any info string); group 1 is its body. */
+export const FENCED_BLOCK = /```[A-Za-z0-9_-]*[^\S\n]*\n([\s\S]*?)\n?[^\S\n]*```/g;
 export const MAX_CAS_ATTEMPTS = 5;
 export const DEFAULT_AGENT_DEF_NAME = 'default';
 export const ACTIVE_DEFAULT_DOC_ID = '__active__';

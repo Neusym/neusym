@@ -8,7 +8,7 @@ import type { ActiveAgentDefPointer, AgentDefRecord } from '@nsym/contract-execu
 import type { ArchiveConflictStrategy, RunnerArchiveEntry } from '@nsym/contract-runner';
 import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX, type RunCheckpoint } from '@nsym/contract-tasks';
 import type { ContextItem } from '@nsym/sdk';
-import { DETERMINISTIC_SESSION_CODES, STATE_FORMAT } from './constants.js';
+import { DETERMINISTIC_SESSION_CODES, FENCED_BLOCK, STATE_FORMAT } from './constants.js';
 import type {
   CliExecutorState,
   LeaseSpec,
@@ -232,4 +232,41 @@ export function parseLeaseSpec(raw: unknown): { readonly spec?: LeaseSpec; reado
       ...(ttlMs !== undefined ? { ttlMs } : {}),
     },
   };
+}
+
+/**
+ * The prompt note that hands a task's `outputSchema` to the CLI agent. The agent has no structured
+ * response channel, so it is asked to end its final reply with one JSON value (a fenced block is
+ * fine), which `structuredOutputOf` then reads back.
+ */
+export function outputSchemaNote(schema: unknown): string {
+  return (
+    'Output format: end your final reply with one JSON value that matches this JSON Schema, ' +
+    `in a \`\`\`json fenced block or as the whole reply, with nothing after it:\n${JSON.stringify(schema)}`
+  );
+}
+
+/**
+ * The JSON value a CLI agent's final reply ends with: the whole reply when it is JSON (a single
+ * fenced block included), else the last fenced block that parses. Undefined when there is none.
+ */
+export function structuredOutputOf(text: string | undefined): { readonly value: unknown } | undefined {
+  if (text === undefined) return undefined;
+  const parse = (candidate: string): { readonly value: unknown } | undefined => {
+    try {
+      return { value: JSON.parse(candidate) as unknown };
+    } catch {
+      return undefined;
+    }
+  };
+  const whole = text.trim();
+  if (whole.length === 0) return undefined;
+  const direct = parse(whole);
+  if (direct !== undefined) return direct;
+  const blocks = [...whole.matchAll(FENCED_BLOCK)].map((m) => m[1]!.trim());
+  for (let i = blocks.length - 1; i >= 0; i--) {
+    const found = parse(blocks[i]!);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }
