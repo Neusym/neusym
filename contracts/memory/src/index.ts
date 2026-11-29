@@ -77,6 +77,10 @@ export interface MemoryAdmitInput {
   readonly recalledClaimIds?: readonly string[];
   /** The claims this one is derived from, for anti-echo checks on derivations. */
   readonly derivedFromClaimIds?: readonly string[];
+  readonly confidence?: number;
+  readonly expiresAtMs?: number;
+  readonly supersedesClaimId?: string;
+  readonly contradictsClaimIds?: readonly string[];
 }
 
 export interface MemoryChangedPayload {
@@ -108,6 +112,11 @@ export interface MemoryClaimRecord {
   readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly recalledClaimIds?: readonly string[];
   readonly derivedFromClaimIds?: readonly string[];
+  readonly confidence?: number;
+  readonly expiresAtMs?: number;
+  readonly lastRecalledAtMs?: number;
+  readonly supersedesClaimId?: string;
+  readonly contradictsClaimIds?: readonly string[];
   readonly createdAt: string;
   readonly updatedAt: string;
   readonly verifiedAt?: string;
@@ -129,6 +138,16 @@ export interface AdmitClaimInput {
   readonly requiredScopeSets?: readonly (readonly string[])[];
   readonly recalledClaimIds?: readonly string[];
   readonly derivedFromClaimIds?: readonly string[];
+  readonly confidence?: number;
+  readonly expiresAtMs?: number;
+  readonly supersedesClaimId?: string;
+  readonly contradictsClaimIds?: readonly string[];
+}
+
+export interface DecaySweepResult {
+  readonly scanned: number;
+  readonly invalidated: number;
+  readonly invalidatedClaimIds: readonly string[];
 }
 
 export interface AdmitClaimResult {
@@ -173,6 +192,21 @@ export interface MemoryPort {
    * id, status and kind only: its title, content and source are withheld (contract review #4).
    */
   exportAuditMarkdown(ctx: RuntimeContext): Promise<string>;
+  /**
+   * Deterministically sweeps expired (`expiresAtMs <= ctx.nowMs()`) or confidence-decayed
+   * `candidate` claims for this tenant, marking them `invalidated` (`reason: 'ttl_decayed'`)
+   * and removing them from `index@1`. Verified claims never decay automatically.
+   */
+  decaySweep?(ctx: RuntimeContext): Promise<DecaySweepResult>;
+  /**
+   * Marks conflicting claim ids (`contradictsClaimIds`) on a visible candidate claim without
+   * promoting its trust status.
+   */
+  flagContradictions?(
+    ctx: RuntimeContext,
+    claimId: string,
+    contradictsClaimIds: readonly string[]
+  ): Promise<MemoryClaimRecord>;
 }
 
 export interface MemoryContractFixture {
