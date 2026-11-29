@@ -59,6 +59,11 @@ import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
 import { currentGuardPhase } from './guard-phase.js';
 import { orderEnginesByDependencies } from './engine-order.js';
 import { ExtensionExecutor } from './executor.js';
+import {
+  KIT_SCHEMA_VERSIONS_SPEC,
+  runKitMigrationsForTenant,
+  type KitMigrationPlanReport,
+} from './migrations.js';
 import { planWorkspace } from './planner.js';
 import {
   createKitDataScope,
@@ -454,6 +459,8 @@ export interface KernelBootOptions {
    * capture `content`, spans `stages`, sessions on.
    */
   observe?: ObserveSettings;
+  /** Tenants whose kit schema migrations are applied automatically before `kit.start()` (default `['default']`). */
+  migrationTenants?: readonly string[];
 }
 
 export interface CreateContextInput {
@@ -747,6 +754,27 @@ export class Kernel {
     return this.tracer.droppedSpans;
   }
 
+  /** Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits. */
+  async migrateTenant(
+    tenantId: string,
+    options?: { readonly dryRun?: boolean }
+  ): Promise<readonly KitMigrationPlanReport[]> {
+    const reports: KitMigrationPlanReport[] = [];
+    for (const def of orderKitsByRequiredPorts(this.options.kits)) {
+      if (def.manifest.dataSchemaVersion === undefined) continue;
+      const report = await runKitMigrationsForTenant({
+        store: this.store,
+        tenantId,
+        manifest: def.manifest,
+        migrations: def.migrations ?? [],
+        makeContext: (tid) => this.createContext({ tenantId: tid, actorId: 'kernel:migrator' }),
+        dryRun: options?.dryRun === true,
+      });
+      if (report) reports.push(report);
+    }
+    return reports;
+  }
+
   /**
    * Starts the workspace: kits are created and started, then automatic delivery. All or nothing: when a
    * step fails, the kits whose start ran (the failing one included) are stopped, newest first, and the
@@ -785,8 +813,12 @@ export class Kernel {
   }
 
   private async bootSteps(started: KitInstance[]): Promise<void> {
-    // 1. Register declared collections on store
+    // 1. Register declared collections on store (plus internal schema ledger when versioned kits exist)
     const colSpecs = [...this.plan.collections.values()].map((entry) => entry.spec);
+    const hasVersionedKits = this.options.kits.some((k) => k.manifest.dataSchemaVersion !== undefined);
+    if (hasVersionedKits) {
+      colSpecs.push(KIT_SCHEMA_VERSIONS_SPEC);
+    }
     if (colSpecs.length > 0) {
       this.store.registerCollections(colSpecs);
     }
@@ -898,17 +930,25 @@ export class Kernel {
       const instance = await def.create(handles, resolvedConfig);
       this.kitInstances.set(def.manifest.id, instance);
 
+      // Synthesize legacy port facades from declared `contractAdapters` before checking `provides`
+      const resolvedPorts: Record<string, unknown> = { ...(instance.ports ?? {}) };
+      for (const adapter of def.contractAdapters ?? []) {
+        if (!(adapter.legacyPort in resolvedPorts) && adapter.targetPort in resolvedPorts) {
+          resolvedPorts[adapter.legacyPort] = adapter.adapt(resolvedPorts[adapter.targetPort]);
+        }
+      }
+
       // Register provided ports and reject undeclared returned ports (Rule 2)
       const declaredProvides = new Set(def.manifest.provides);
       for (const port of def.manifest.provides) {
-        if (!instance.ports || !(port in instance.ports)) {
+        if (!(port in resolvedPorts)) {
           throw new Error(
             `Kit "${def.manifest.id}" declared provides "${port}" but did not return it in instance.ports.`
           );
         }
-        this.ports.set(port, instance.ports[port]);
+        this.ports.set(port, resolvedPorts[port]);
       }
-      for (const returnedPort of Object.keys(instance.ports ?? {})) {
+      for (const returnedPort of Object.keys(resolvedPorts)) {
         if (!declaredProvides.has(returnedPort)) {
           throw new Error(
             `Kit "${def.manifest.id}" returned undeclared port "${returnedPort}" not listed in manifest.provides.`
@@ -983,6 +1023,14 @@ export class Kernel {
     //    can commit, then let commits wake the bus
     await this.bus.start?.();
     this.deliveryStarted = true;
+
+    // 4b. Run fenced kit data schema migrations BEFORE any kit start() executes
+    if (hasVersionedKits) {
+      const migrationTenants = this.options.migrationTenants ?? ['default'];
+      for (const tid of migrationTenants) {
+        await this.migrateTenant(tid);
+      }
+    }
 
     // 5. Start kits. A kit counts as started before its start() returns: one that fails part-way is
     //    stopped too, so what it set up before failing does not outlive the boot.

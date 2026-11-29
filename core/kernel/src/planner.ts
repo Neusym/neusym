@@ -23,8 +23,8 @@ import {
 
 /** Kernel-managed slots that kits reach via handles.storeFor/events, never via requires/optional. */
 const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
-/** Collection prefix reserved for internal engine state (e.g. SqliteQueue's __queue_* collections). */
-const RESERVED_COLLECTION_PREFIX = '__queue_';
+/** Collection prefixes reserved for internal engine/kernel state. */
+const RESERVED_COLLECTION_PREFIXES = ['__queue_', '__kit_'] as const;
 
 export class CompositionError extends Error {
   readonly diagnostics: readonly CompositionDiagnostic[];
@@ -200,6 +200,17 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
   const guardPointsByKit = new Map<string, Set<string>>();
 
   for (const kit of kits) {
+    if (
+      kit.dataSchemaVersion !== undefined &&
+      (!Number.isInteger(kit.dataSchemaVersion) || kit.dataSchemaVersion < 1)
+    ) {
+      diags.push({
+        rule: 'Z4',
+        severity: 'error',
+        subject: kit.id,
+        message: `Kit "${kit.id}" dataSchemaVersion must be a positive integer (>= 1), got ${String(kit.dataSchemaVersion)}.`,
+      });
+    }
     // Rule 11: Validate kit configSchema defaults and workspace kitConfigs overrides
     const defaultErrors = validateConfigSchemaDefaults(kit.configSchema, `${kit.id}.configSchema`);
     for (const err of defaultErrors) {
@@ -289,7 +300,7 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     }
 
     for (const col of kit.collections) {
-      if (col.name.startsWith(RESERVED_COLLECTION_PREFIX)) {
+      if (RESERVED_COLLECTION_PREFIXES.some((pfx) => col.name.startsWith(pfx))) {
         diags.push({
           rule: 'Z2',
           severity: 'error',
