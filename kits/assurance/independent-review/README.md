@@ -1,3 +1,60 @@
-# `@nsym/kit-independent-review`
+# @nsym/kit-independent-review
 
-Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero producer conversation history, cryptographically bound to immutable target artifact digests and action arguments. Unanimous approval auto-passes, unanimous rejection feeds findings back (and records convergence attempts when `convergence@1` is bound), and disagreement escalates to human arbiters.
+Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero producer conversation history, cryptographically bound to immutable target artifact digests and action arguments. Under the default `unanimous` quorum, unanimous approval auto-passes, unanimous rejection feeds findings back (and records convergence attempts when `convergence@1` is bound), and disagreement escalates to human arbiters; the `majority` and `threshold` (`minApproveCount`) quorum modes settle on vote counts instead. With `reviewTimeoutMs` set and `scheduler@1` bound, a review still pending at its deadline becomes `timed_out` and escalates like a disagreement, and `requireDistinctAgentDefs` refuses requests (`REVIEW_DIVERSITY_UNSATISFIED`) that cannot give each reviewer a distinct agent definition.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Kit ID** | `independent-review` |
+| **Package** | `@nsym/kit-independent-review@0.1.0` |
+| **Section** | `assurance` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Minimum Level** | `draft` |
+| **Provides Ports** | `review@1` |
+| **Requires Ports** | `tasks@1`, `artifacts@1` |
+| **Optional Ports** | `delegation@1`, `notifier@1`, `tools@1`, `diagnostics@1`, `convergence@1`, `goals@1`, `scheduler@1` |
+
+## Extension Points
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `task.complete` | `guard` | `independent-review-gate` | `policy` | Yes |
+| `action.authorize` | `guard` | `independent-review-gate` | `policy` | Yes |
+
+## Events
+
+- **Publishes:** `review.completed`, `review.disagreed`, `signal.resolved`
+- **Listens:** `task.changed`, `signal.resolved`
+
+## Owned State & Collections
+
+- **Owns:** `review_request`
+
+| Collection | Indexes |
+|---|---|
+| `review_requests` | `by_subject` (`subjectId`), `by_status` (`status`), `by_binding` (`bindingHash`), `by_tenant` (`tenantId`) |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `defaultReviewerCount` | `integer` | `2` | No | Default number of independent reviewer tasks spawned per review request (1-5). *(min: 1, max: 5)* |
+| `quorumMode` | `"unanimous"` \| `"majority"` \| `"threshold"` | `"unanimous"` | No | Consensus mode across reviewer verdicts: unanimous, majority, or threshold. |
+| `minApproveCount` | `integer` | — | No | Minimum approve verdicts required when quorumMode is threshold. *(min: 1, max: 5)* |
+| `requireDistinctAgentDefs` | `boolean` | `false` | No | When true and reviewerCount > 1, refuses review requests unless each reviewer uses a distinct agentDefId. |
+| `reviewTimeoutMs` | `integer` | `0` | No | Optional timeout in milliseconds after which pending reviews transition to timed_out and escalate. *(min: 0)* |
+| `reviewerRole` | `string` | — | No | Optional workerRole assigned to spawned reviewer tasks. *(minLength: 1)* |
+| `reviewerAgentDefIds` | `string[]` | — | No | Optional list of agentDefIds assigned round-robin across spawned reviewers. |
+| `defaultArbiterId` | `string` | — | No | Optional arbiter actor id passed to delegation.raiseDispute on reviewer disagreement. *(minLength: 1)* |
+| `enforceOnTaskComplete` | `boolean` | `false` | No | When true, task.complete requires an approved independent review bound to the task's artifacts. |
+| `requireReviewForTools` | `string[]` | `[]` | No | Tool names gated on action.authorize until an approved independent review exists for the exact bindingHash. |
+
+## Workspace Wiring
+
+```yaml
+level: draft
+kits:
+  - "@nsym/kit-independent-review@0.1.0"
+```
