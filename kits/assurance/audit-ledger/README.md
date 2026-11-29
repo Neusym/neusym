@@ -1,6 +1,6 @@
 # @nsym/kit-audit-ledger
 
-Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording policy versions, tool executions, approvals, and guard refusals with optional HMAC keying and pullable external anchors.
+Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording policy versions, tool executions, approvals, and guard refusals with optional HMAC keying and pullable external anchors. `anchorWitness` publishes the verified chain head as an external witness, written to `blobs@1` (with COMPLIANCE object-lock retention when `witnessRetentionDays` > 0) and/or sent through `notifier@1`; with `witnessEveryNEntries` > 0 the ledger does this automatically every N appended entries.
 
 ## Manifest Overview
 
@@ -14,7 +14,7 @@ Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording p
 | **Minimum Level** | `execute` |
 | **Provides Ports** | `audit@1` |
 | **Requires Ports** | — |
-| **Optional Ports** | `secrets@1` |
+| **Optional Ports** | `blobs@1`, `notifier@1`, `secrets@1` |
 
 ## Events
 
@@ -36,6 +36,8 @@ Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording p
 |---|---|---|---|---|
 | `hashAlgorithm` | `"sha256"` | `"sha256"` | No | *(minLength: 1)* |
 | `chainKeyTarget` | `string` | — | No | secrets@1 credential target whose leased value keys the chain (HMAC-SHA256). Set, every entry is keyed and verifyChain requires it, so someone who can write the store cannot recompute the chain. Unset, the chain is an unkeyed SHA-256 chain. *(minLength: 1)* |
+| `witnessEveryNEntries` | `integer` | `0` | No | When > 0, automatically publishes an external audit witness every N appended entries. *(min: 0)* |
+| `witnessRetentionDays` | `integer` | `0` | No | When > 0, requests COMPLIANCE WORM retention for N days when writing witnesses to blobs@1. *(min: 0)* |
 
 ## Workspace Wiring
 
