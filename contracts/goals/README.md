@@ -19,3 +19,4 @@ Finite & continuous goals with monotonic revision, scope, and acceptance criteri
 | Event Type | Publisher | Description |
 |---|---|---|
 | `goal.revised` | Kit provider | Emitted when a goal revision changes. Payload: { goalId, revision, previousRevision }. |
+| `goal.status_changed` | Kit provider | Emitted when setGoalStatus moves a goal to another status (paused, resumed, achieved, reopened or cancelled), in the same commit as the change. Payload: { goalId, status, previousStatus, revision }. |

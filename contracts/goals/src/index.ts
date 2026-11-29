@@ -22,6 +22,8 @@ export const GOALS_CONTRACT: PortContract = {
 };
 
 export const EVENT_GOAL_REVISED = 'goal.revised' as const;
+/** Published by `setGoalStatus` in the same commit as the status change (never for a no-op set). */
+export const EVENT_GOAL_STATUS_CHANGED = 'goal.status_changed' as const;
 
 export const GOALS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
 
@@ -108,6 +110,14 @@ export interface GoalRevisedPayload {
   readonly goalId: string;
   readonly revision: number;
   readonly previousRevision: number;
+}
+
+export interface GoalStatusChangedPayload {
+  readonly goalId: string;
+  readonly status: GoalStatus;
+  readonly previousStatus: GoalStatus;
+  /** The goal's revision at the change (a status change does not bump it). */
+  readonly revision: number;
 }
 
 export interface GoalsPort {

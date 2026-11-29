@@ -9,6 +9,10 @@
     {
       "type": "goal.revised",
       "description": "Emitted when a goal revision changes. Payload: { goalId, revision, previousRevision }."
+    },
+    {
+      "type": "goal.status_changed",
+      "description": "Emitted when setGoalStatus moves a goal to another status (paused, resumed, achieved, reopened or cancelled), in the same commit as the change. Payload: { goalId, status, previousStatus, revision }."
     }
   ]
 }
