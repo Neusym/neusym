@@ -65,8 +65,10 @@ export interface TwinSimulationResult {
   readonly mutatedEntityIds: readonly string[];
   readonly impactedEntityIds: readonly string[];
   readonly blastRadius: number;
+  /** Oldest live observation among the entities the transition reaches (mutated or impacted). */
   readonly maxObservedStalenessMs: number;
   readonly stale: boolean;
+  /** Invariant breaks of the reached entities, plus the synthetic budget and size violations. */
   readonly violations: readonly TwinInvariantViolation[];
 }
 
