@@ -18,5 +18,5 @@ Contract for `review@1`: context-isolated independent reviewer quorum (`unanimou
 
 | Event Type | Publisher | Description |
 |---|---|---|
-| `review.completed` | Kit provider | Emitted when an independent review settles to approved or rejected. Payload carries ids, status, bindingHash, and counts only. |
+| `review.completed` | Kit provider | Emitted when an independent review settles to approved or rejected. Payload carries ids (with the requesting parentTaskId when known), status, bindingHash, and counts only. |
 | `review.disagreed` | Kit provider | Emitted when independent reviewers disagree or request escalation, requiring human arbitration. |

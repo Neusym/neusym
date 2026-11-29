@@ -174,6 +174,11 @@ export interface ReviewCompletedPayload {
   readonly status: 'approved' | 'rejected';
   readonly reviewerCount: number;
   readonly resolvedByHuman: boolean;
+  /**
+   * The task that requested the review, when known. The event is committed from a reviewer's (or the
+   * arbiter's) context, so its envelope never names the work under review.
+   */
+  readonly parentTaskId?: string;
 }
 
 export interface ReviewDisagreedPayload {
