@@ -221,3 +221,55 @@ function sha256Bytes(bytes: Uint8Array): Uint8Array {
   [h0, h1, h2, h3, h4, h5, h6, h7].forEach((v, i) => outView.setUint32(i * 4, v, false));
   return out;
 }
+
+function decodeBase64Bytes(b64: string): Uint8Array | undefined {
+  try {
+    const cleaned = b64.replace(/\s+/g, '');
+    if (cleaned.length === 0 || cleaned.length % 4 !== 0 || !/^[A-Za-z0-9+/]+={0,2}$/.test(cleaned)) {
+      return undefined;
+    }
+    return Uint8Array.from(Buffer.from(cleaned, 'base64'));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Deterministic Ed25519 signature verification via standard WebCrypto (`globalThis.crypto.subtle`),
+ * keeping `@nsym/sdk` and deterministic kits free of `node:crypto` imports.
+ * Accepts either a PEM SPKI public key (`-----BEGIN PUBLIC KEY-----...`) or raw base64 SPKI DER.
+ */
+export async function verifyEd25519Signature(
+  publicKeyPemOrSpkiBase64: string,
+  messageUtf8: string,
+  sigBase64: string
+): Promise<boolean> {
+  try {
+    const trimmed = publicKeyPemOrSpkiBase64.trim();
+    const b64Body = trimmed.startsWith('-----BEGIN ')
+      ? trimmed
+          .replace(/-----BEGIN [^-]+-----/g, '')
+          .replace(/-----END [^-]+-----/g, '')
+          .replace(/\s+/g, '')
+      : trimmed;
+    const spkiBytes = decodeBase64Bytes(b64Body);
+    const sigBytes = decodeBase64Bytes(sigBase64);
+    if (!spkiBytes || !sigBytes || sigBytes.byteLength !== 64) return false;
+    const key = await globalThis.crypto.subtle.importKey(
+      'spki',
+      Uint8Array.from(spkiBytes).buffer,
+      { name: 'Ed25519' },
+      false,
+      ['verify']
+    );
+    const data = new TextEncoder().encode(messageUtf8);
+    return await globalThis.crypto.subtle.verify(
+      { name: 'Ed25519' },
+      key,
+      Uint8Array.from(sigBytes).buffer,
+      Uint8Array.from(data).buffer
+    );
+  } catch {
+    return false;
+  }
+}
