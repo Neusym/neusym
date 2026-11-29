@@ -1194,8 +1194,28 @@ function renderOperation(operation: OperationRecord): string {
  * none of its operations is unresolved.
  */
 async function reconcileOperation(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
-  const usage = 'Usage: nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]';
+  const usage =
+    'Usage: nsym reconcile <dir> (<opKey> <confirmed|rejected> | --sweep [--limit N]) --as <actorId> [--note text] [--error-code c] [--json]';
   const operations = requirePort<OperationsPort>(session, OPERATIONS_PORT);
+  if (args.switches.has('sweep')) {
+    if (!operations.sweepUnknown) throw new Error(`Port "${OPERATIONS_PORT}" does not support sweepUnknown.`);
+    const ctx = session.newContext({ actorId: decider(args, usage) });
+    const rawLimit = one(args, 'limit');
+    const limit = rawLimit !== undefined ? Number(rawLimit) : undefined;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      throw new Error('--limit must be a positive integer.');
+    }
+    const summary = await operations.sweepUnknown(ctx, limit !== undefined ? { limit } : undefined);
+    const deliveryFailures = (await session.flushEvents()).failures ?? [];
+    if (args.switches.has('json')) return json({ ...summary, deliveryFailures });
+    return {
+      exitCode: 0,
+      stdout: [
+        `sweepUnknown: scanned=${summary.scanned} confirmed=${summary.confirmed} rejected=${summary.rejected} pending=${summary.pending} escalated=${summary.escalated}`,
+        ...renderDeliveryFailures(deliveryFailures),
+      ].join('\n'),
+    };
+  }
   const [opKey, outcome, ...extra] = args.positionals;
   if (opKey === undefined || (outcome !== 'confirmed' && outcome !== 'rejected') || extra.length > 0) throw new Error(usage);
   const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -2242,7 +2262,24 @@ async function sagasCommand(
       stdout: `saga ${result.saga.id} [${result.saga.status}] compensated=${result.compensatedStepKeys.join(',') || 'none'} skipped=${result.skippedStepKeys.join(',') || 'none'}`,
     };
   }
-  throw new Error('Usage: nsym sagas list|get|compensate <dir> ...');
+  if (sub === 'resume-stalled') {
+    if (!saga.resumeStalledCompensations) {
+      throw new Error(`Port "${SAGA_PORT}" does not support resumeStalledCompensations.`);
+    }
+    const rawLimit = one(args, 'limit');
+    const limit = rawLimit !== undefined ? Number(rawLimit) : undefined;
+    if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) {
+      throw new Error('--limit must be a positive integer.');
+    }
+    const result = await saga.resumeStalledCompensations(ctx, limit !== undefined ? { limit } : undefined);
+    await session.flushEvents();
+    if (args.switches.has('json')) return json(result);
+    return {
+      exitCode: 0,
+      stdout: `resume-stalled: scanned=${result.scanned} compensated=${result.compensated} needsReconciliation=${result.needsReconciliation} failed=${result.failed}`,
+    };
+  }
+  throw new Error('Usage: nsym sagas list|get|compensate|resume-stalled <dir> ...');
 }
 
 /** `nsym a2a card|exchanges <dir> ...` */
