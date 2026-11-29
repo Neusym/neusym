@@ -1,6 +1,6 @@
 # @nsym/kit-blackboard
 
-Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing overlapping worker edits with CAS lock tables, TTL expiry, automatic terminal-task lease cleanup, and `blackboard.*` tools.
+Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing overlapping worker edits with `exclusive` / `shared-read` / `symbol-write` lease modes, CAS lock tables, TTL expiry, automatic terminal-task lease cleanup, and `blackboard.*` tools. A conflicting acquire records a wait-for edge; when it closes a wait-for cycle and the requesting run is the cycle's youngest member, it returns `DEADLOCK_YIELD` instead of `RESOURCE_LOCK_CONFLICT` so that run can yield its held leases instead of waiting for TTL expiry. Runs can also publish frozen interface contracts (write leases on their bound paths fail with `CONTRACT_FROZEN`) and shared notes; the `blackboard-live-sync` `context.build` collector feeds active frozen contracts and other runs' notes on the caller's leased scopes back as `blackboard.live_sync` context items.
 
 ## Manifest Overview
 
@@ -14,21 +14,30 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 | **Minimum Level** | `review` |
 | **Provides Ports** | `blackboard@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `tools@1` |
+| **Optional Ports** | `tools@1`, `secrets@1` |
+
+## Extension Points
+
+| Point | Kind | Stage | Phase | Optional |
+|---|---|---|---|---|
+| `context.build` | `collect` | `blackboard-live-sync` | `plan` | Yes |
 
 ## Events
 
-- **Publishes:** `blackboard.changed`
+- **Publishes:** `blackboard.changed`, `blackboard.contract_changed`
 - **Listens:** `task.changed`
 
 ## Owned State & Collections
 
-- **Owns:** `blackboard_lock`, `blackboard_lease`
+- **Owns:** `blackboard_lock`, `blackboard_lease`, `blackboard_contract`, `blackboard_note`, `blackboard_wait_edge`
 
 | Collection | Indexes |
 |---|---|
 | `blackboard_locks` | — |
+| `blackboard_wait_edges` | `by_waiter` (`waiterRunId`), `by_tenant` (`tenantId`) |
 | `blackboard_leases` | `by_task` (`holderTaskId`), `by_scope` (`resourceScope`), `by_tenant` (`tenantId`) |
+| `blackboard_contracts` | `by_scope` (`resourceScope`), `by_key` (`contractKey`), `by_tenant` (`tenantId`) |
+| `blackboard_notes` | `by_scope` (`resourceScope`), `by_kind` (`kind`), `by_tenant` (`tenantId`) |
 
 ## Configuration (`configSchema`)
 
@@ -36,6 +45,7 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 |---|---|---|---|---|
 | `maxLeaseTtlMs` | `integer` | `1800000` | No | *(min: 1000)* |
 | `defaultLeaseTtlMs` | `integer` | `300000` | No | *(min: 1000)* |
+| `maxCasRetries` | `integer` | `32` | No | *(min: 1)* |
 
 ## Workspace Wiring
 
