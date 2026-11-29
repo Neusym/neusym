@@ -21,6 +21,11 @@ export const CODE_WORKING_STATE_INVALID = 'WORKING_STATE_INVALID' as const;
  * its scope or its id): an agent may not write, and so taint, another goal's or task's ledger.
  */
 export const CODE_WORKING_STATE_SCOPE_FORBIDDEN = 'WORKING_STATE_SCOPE_FORBIDDEN' as const;
+/**
+ * `updateState` would add rules to a `never` list already at the provider's entry limit. The
+ * update is refused whole: a rule is never dropped, old or new, to make room.
+ */
+export const CODE_WORKING_STATE_FULL = 'WORKING_STATE_FULL' as const;
 
 export type WorkingAttemptOutcome = 'passed' | 'failed' | 'blocked' | 'abandoned';
 
