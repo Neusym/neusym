@@ -1,6 +1,6 @@
 # Neusym Kits Catalog
 
-> **Inventory:** **56** built kits + **5** optional scaffolds + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@nsym/kit-<id>`).
+> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@nsym/kit-<id>`).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|
@@ -23,7 +23,7 @@
 | `tasks` | [`planner`](./tasks/planner/README.md) | Built | Apache-2.0 | `draft` | `planner@1` |
 | `tasks` | [`tasks`](./tasks/tasks/README.md) | Built | Apache-2.0 | `review` | `tasks@1` |
 | `knowledge` | [`constraints`](./knowledge/constraints/README.md) | Built | Apache-2.0 | `review` | `constraints@1` |
-| `knowledge` | [`digital-twin`](./knowledge/digital-twin/README.md) | Optional | Enterprise | `review` | — |
+| `knowledge` | [`digital-twin`](./knowledge/digital-twin/README.md) | Built | Enterprise | `review` | `digital-twin@1` |
 | `knowledge` | [`ingestion`](./knowledge/ingestion/README.md) | Built | Apache-2.0 | `review` | `ingestion@1` |
 | `knowledge` | [`knowledge-graph`](./knowledge/knowledge-graph/README.md) | Built | Enterprise | `review` | — |
 | `knowledge` | [`lineage`](./knowledge/lineage/README.md) | Built | Enterprise | `review` | `lineage@1` |
@@ -34,12 +34,12 @@
 | `knowledge` | [`search-graph`](./knowledge/search-graph/README.md) | Built | Enterprise | `review` | — |
 | `knowledge` | [`search-keyword`](./knowledge/search-keyword/README.md) | Built | Apache-2.0 | `review` | — |
 | `knowledge` | [`search-vector`](./knowledge/search-vector/README.md) | Built | Apache-2.0 | `review` | — |
-| `model` | [`model-registry`](./model/model-registry/README.md) | Optional | Enterprise | `review` | — |
+| `model` | [`model-registry`](./model/model-registry/README.md) | Built | Enterprise | `review` | `model-registry@1` |
 | `model` | [`model-router`](./model/model-router/README.md) | Built | Enterprise | `review` | `model-router@1` |
 | `model` | [`skills`](./model/skills/README.md) | Built | Apache-2.0 | `review` | `skills@1` |
-| `reasoning` | [`reasoner`](./reasoning/reasoner/README.md) | Optional | Enterprise | `review` | — |
+| `reasoning` | [`reasoner`](./reasoning/reasoner/README.md) | Built | Enterprise | `review` | `reasoner@1` |
 | `reasoning` | [`rules`](./reasoning/rules/README.md) | Built | Apache-2.0 | `review` | `rules@1` |
-| `reasoning` | [`solver`](./reasoning/solver/README.md) | Optional | Enterprise | `review` | — |
+| `reasoning` | [`solver`](./reasoning/solver/README.md) | Built | Enterprise | `review` | `solver@1` |
 | `reasoning` | [`validators`](./reasoning/validators/README.md) | Built | Apache-2.0 | `draft` | — |
 | `permissions` | [`action-gate`](./permissions/action-gate/README.md) | Built | Apache-2.0 | `execute` | `grants@1` |
 | `permissions` | [`approvals`](./permissions/approvals/README.md) | Built | Apache-2.0 | `commit` | `approvals@1` |
@@ -49,7 +49,7 @@
 | `permissions` | [`reversibility-gate`](./permissions/reversibility-gate/README.md) | Built | Apache-2.0 | `execute` | `reversibility@1` |
 | `permissions` | [`supply-chain`](./permissions/supply-chain/README.md) | Built | Enterprise | `review` | `supply-chain@1` |
 | `permissions` | [`tenancy`](./permissions/tenancy/README.md) | Built | Apache-2.0 | `review` | `scopes@1`, `dlp@1` |
-| `tools` | [`browser-agent`](./tools/browser-agent/README.md) | Optional | Enterprise | `draft` | — |
+| `tools` | [`browser-agent`](./tools/browser-agent/README.md) | Built | Enterprise | `draft` | `browser-agent@1` |
 | `tools` | [`mcp-bridge`](./tools/mcp-bridge/README.md) | Built | Apache-2.0 | `draft` | — |
 | `tools` | [`secrets`](./tools/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1` |
 | `tools` | [`simulation`](./tools/simulation/README.md) | Built | Enterprise | `draft` | — |
