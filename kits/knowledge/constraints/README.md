@@ -16,6 +16,13 @@ Provides `constraints@1`: versioned, scope-matched deterministic constraint sets
 | **Requires Ports** | — |
 | **Optional Ports** | `tasks@1` |
 
+## Scope
+
+An entry's `scopeMatch` narrows it to tasks of some `workerRoles` and/or tasks whose lease paths start with some
+`pathPrefixes`; an entry without one applies to every task. The contract also names `workKinds`, `toolNames` and
+`goalTags`, but nothing supplies those when constraints are resolved, so registration refuses them
+(`INVALID_CONSTRAINT_SET`) rather than store a rule that would never apply.
+
 ## Extension Points
 
 | Point | Kind | Stage | Phase | Optional |

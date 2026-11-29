@@ -48,6 +48,34 @@ describe('@nsym/kit-constraints (contract suite + completion-gate & planner enfo
     it(`contract: ${c.name}`, () => c.run());
   }
 
+  it('refuses scope keys nothing fills at resolve time, instead of storing a rule that never applies', async () => {
+    const h = await bootKitInIsolation(constraintsKit, { level: 'review', engineDefinitions: engines() });
+    try {
+      const constraints = h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      for (const scopeMatch of [{ workKinds: ['report'] }, { toolNames: ['repo.apply_patch'] }, { goalTags: ['billing'] }]) {
+        const key = Object.keys(scopeMatch)[0]!;
+        await assert.rejects(
+          () =>
+            constraints.registerConstraintSet(ctx, {
+              name: `scoped-by-${key}`,
+              entries: [{ id: 'c1', kind: 'never', rule: 'Never do the thing.', scopeMatch }],
+            }),
+          (err: { code?: string; message?: string }) =>
+            err.code === 'INVALID_CONSTRAINT_SET' && new RegExp(`scopeMatch\\.${key}`).test(String(err.message))
+        );
+      }
+      // The scopes that are filled still register.
+      const ok = await constraints.registerConstraintSet(ctx, {
+        name: 'scoped-by-role',
+        entries: [{ id: 'c1', kind: 'never', rule: 'Never do the thing.', scopeMatch: { workerRoles: ['coder'], pathPrefixes: ['src/'] } }],
+      });
+      assert.equal(ok.entries.length, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('injects active constraints, enforces required_check in completion-gate, and enforces split_rule in planner', async () => {
     const h = await createBaseplateHarness({
       level: 'draft',

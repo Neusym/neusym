@@ -114,9 +114,19 @@ export function validateEntries(rawEntries: unknown): ConstraintEntry[] {
         throw codedError(CODE_INVALID_CONSTRAINT_SET, `Constraint "${id}" scopeMatch must be an object.`);
       }
       const sm = obj.scopeMatch as Record<string, unknown>;
-      const allowedScopeKeys = new Set(['workKinds', 'workerRoles', 'pathPrefixes', 'toolNames', 'goalTags']);
+      const allowedScopeKeys = new Set(['workerRoles', 'pathPrefixes']);
+      // Part of the contract's scope shape, but no caller resolves constraints with them (tasks carry
+      // no work kind, goals no tags, and tool names are unknown when a task is created, built or
+      // completed), so a rule scoped by one would be stored and never apply. Refuse it instead.
+      const unfilledScopeKeys = new Set(['workKinds', 'toolNames', 'goalTags']);
       const normalizedScope: Record<string, readonly string[]> = {};
       for (const [k, v] of Object.entries(sm)) {
+        if (unfilledScopeKeys.has(k)) {
+          throw codedError(
+            CODE_INVALID_CONSTRAINT_SET,
+            `Constraint "${id}" scopeMatch.${k} is not supported yet: nothing fills it when constraints are resolved, so the rule would never apply. Scope by workerRoles or pathPrefixes.`
+          );
+        }
         if (!allowedScopeKeys.has(k)) {
           throw codedError(CODE_INVALID_CONSTRAINT_SET, `Constraint "${id}" scopeMatch has unknown key "${k}".`);
         }
