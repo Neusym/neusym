@@ -516,6 +516,9 @@
     },
     {
       "path": "./kits/knowledge/digital-twin"
+    },
+    {
+      "path": "./contracts/browser-agent"
     }
   ]
 }

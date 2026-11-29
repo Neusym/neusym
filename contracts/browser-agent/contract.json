@@ -1,0 +1,12 @@
+{
+  "port": "browser-agent@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Domain-allowlisted headless browser automation inside runner@1 producing untrusted DOM and screenshot blob snapshots.",
+  "capabilities": [
+    "navigate",
+    "extract",
+    "act"
+  ]
+}
