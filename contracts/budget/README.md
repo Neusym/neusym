@@ -19,4 +19,5 @@ Per-scope step, action, token and cost limits, reservations for model calls in f
 | Event Type | Publisher | Description |
 |---|---|---|
 | `budget.exceeded` | Kit provider | Emitted when a scope crosses a configured budget limit. |
+| `budget.threshold_reached` | Kit provider | Emitted once per scope/limit when usage crosses the configured warning threshold ratio before exhaustion. Payload: { scopeId, limitKind, ratio, used, limit }. |
 | `kill_switch.changed` | Kit provider | Emitted when the tenant kill switch is toggled. |
