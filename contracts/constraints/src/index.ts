@@ -99,6 +99,27 @@ export interface ConstraintsChangedPayload {
   readonly releaseId?: string;
 }
 
+/**
+ * A task's own acceptance criteria plus the operator `required_check` specs that apply to it. An
+ * operator check is never dropped or replaced: a task criterion that reuses its id (for example one a
+ * model wrote into a plan step) is checked as well, and only an exact copy of the check is merged
+ * into one. Criteria are judged one by one, so two with the same id are simply both enforced.
+ */
+export function mergeRequiredChecks(
+  taskCriteria: readonly TaskAcceptanceCriterion[] | undefined,
+  requiredChecks: readonly TaskAcceptanceCriterion[]
+): TaskAcceptanceCriterion[] {
+  const merged: TaskAcceptanceCriterion[] = [];
+  const seen = new Set<string>();
+  for (const criterion of [...(taskCriteria ?? []), ...requiredChecks]) {
+    const key = JSON.stringify(criterion);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(criterion);
+  }
+  return merged;
+}
+
 export function matchesConstraintScope(
   match: ConstraintScopeMatch | undefined,
   scope: ConstraintResolveScope | undefined
