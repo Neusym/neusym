@@ -50,7 +50,10 @@ export interface WorkingStateRecord {
   readonly tried: readonly WorkingAttempt[];
   readonly next: readonly string[];
   readonly never: readonly string[];
-  /** True once any model-originated update has touched known/tried/next/never/goalSummary. */
+  /**
+   * True once any update not vouched for as trusted (`fromModel` not `false`) has touched
+   * known/tried/next/never/goalSummary. Sticky: the ledger is untrusted from then on.
+   */
   readonly modelWritten: boolean;
   readonly version: number;
   readonly createdAt: string;
@@ -75,6 +78,11 @@ export interface UpdateWorkingStateInput {
   readonly next?: readonly string[];
   readonly appendTried?: readonly Omit<WorkingAttempt, 'attempt' | 'recordedAt'>[];
   readonly appendNever?: readonly string[];
+  /**
+   * Whether the update may carry text no person vouched for: a model's, a tool's, a failed run's.
+   * Absent counts as `true`; only a caller relaying an operator's own edit passes `false`, which
+   * keeps the ledger trusted (if nothing untrusted touched it before).
+   */
   readonly fromModel?: boolean;
 }
 
@@ -174,6 +182,19 @@ export function buildWorkingStateContractCases(
           assert.equal(s2.tried[0]!.approach, 'first-approach');
           assert.equal(s2.tried[1]!.attempt, 2);
           assert.deepEqual(s2.never, ['Do not disable checks', 'Never edit generated files']);
+        }),
+    },
+    {
+      name: 'an update counts as untrusted unless the caller passes fromModel: false',
+      run: () =>
+        withFixture(async ({ workingState, ctx }) => {
+          const vouched = await workingState.updateState(ctx, { scopeId: 'scope-trust', addKnown: ['operator fact'], fromModel: false });
+          assert.equal(vouched.modelWritten, false);
+          const unsaid = await workingState.updateState(ctx, { scopeId: 'scope-trust', addKnown: ['relayed text'] });
+          assert.equal(unsaid.modelWritten, true);
+          // Sticky: a later vouched edit does not make the ledger trusted again.
+          const later = await workingState.updateState(ctx, { scopeId: 'scope-trust', addKnown: ['another fact'], fromModel: false });
+          assert.equal(later.modelWritten, true);
         }),
     },
   ];
