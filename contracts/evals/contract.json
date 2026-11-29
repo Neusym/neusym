@@ -7,7 +7,8 @@
   "capabilities": [],
   "hostMembers": [
     "configureSuite",
-    "createTrialCase"
+    "createTrialCase",
+    "rotateHeldOutSuite"
   ],
   "events": [
     {

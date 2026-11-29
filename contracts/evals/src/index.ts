@@ -77,6 +77,73 @@ export interface EvalCompletedPayload {
   readonly durationDeltaMs?: number;
   /** Candidate / baseline mean duration ratio for paired trial runs (when baseline > 0). */
   readonly durationRatio?: number;
+  /** Statistical confidence & paired significance summary over suite attempts/cases. */
+  readonly statisticalSignificance?: EvalStatisticalSignificance;
+}
+
+export interface EvalStatisticalSignificance {
+  /** 95% Wilson score lower confidence bound on pass rate in `[0, 1]`. */
+  readonly wilsonLowerBound: number;
+  /** Two-sided paired McNemar p-value over discordant `(regressed, fixed)` case pairs in `[0, 1]`. */
+  readonly pairedMcNemarPValue?: number;
+  /** Number of evaluated attempts contributing to `wilsonLowerBound`. */
+  readonly sampleSize: number;
+}
+
+export function computeWilsonLowerBound(successes: number, total: number, z = 1.96): number {
+  if (!Number.isFinite(total) || total <= 0) return 0;
+  const n = Math.floor(total);
+  const k = Math.max(0, Math.min(n, Math.floor(successes)));
+  const p = k / n;
+  const z2 = z * z;
+  const denom = 1 + z2 / n;
+  const center = p + z2 / (2 * n);
+  const margin = z * Math.sqrt((p * (1 - p) + z2 / (4 * n)) / n);
+  const bound = Math.max(0, Math.min(1, (center - margin) / denom));
+  return Math.round(bound * 1_000_000) / 1_000_000;
+}
+
+export function computePairedMcNemarPValue(regressed: number, fixed: number): number {
+  const b = Math.max(0, Math.floor(regressed));
+  const c = Math.max(0, Math.floor(fixed));
+  const n = b + c;
+  if (n === 0) return 1;
+  // Exact two-sided binomial p-value under H0: p = 0.5 for moderate n, normal tail for large n.
+  if (n <= 60) {
+    const k = Math.min(b, c);
+    let tail = 0;
+    let comb = 1;
+    for (let i = 0; i <= k; i++) {
+      if (i > 0) comb = (comb * (n - i + 1)) / i;
+      tail += comb;
+    }
+    const p = Math.min(1, 2 * tail * Math.pow(0.5, n));
+    return Math.round(p * 1_000_000) / 1_000_000;
+  }
+  const diff = Math.abs(b - c) - 1;
+  if (diff <= 0) return 1;
+  const z = diff / Math.sqrt(n);
+  // Complementary error function approximation erfc(z / sqrt(2)) via Abramowitz-Stegun 7.1.26
+  const x = z / Math.SQRT2;
+  const t = 1 / (1 + 0.3275911 * x);
+  const poly =
+    t *
+    (0.254829592 +
+      t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+  const erfc = poly * Math.exp(-x * x);
+  return Math.round(Math.max(0, Math.min(1, erfc)) * 1_000_000) / 1_000_000;
+}
+
+export interface RotateHeldOutSuiteInput {
+  readonly previousSuite: string;
+  readonly newSuite: string;
+  readonly lock?: boolean;
+  readonly description?: string;
+}
+
+export interface RotateHeldOutSuiteResult {
+  readonly previous: EvalSuiteSummary;
+  readonly active: EvalSuiteSummary;
 }
 
 export type EvalScorerKind = 'exact' | 'token-overlap' | 'rule' | 'model-judge';
@@ -458,6 +525,7 @@ export interface EvalRunReport {
    * release gate must not accept a run that has any.
    */
   unscoredAttempts?: number;
+  statisticalSignificance?: EvalStatisticalSignificance;
 }
 
 export interface EvalSuiteSummary {
@@ -479,6 +547,8 @@ export interface RunSuiteOptions {
   agentDefId?: string;
   /** Evaluate a candidate `skill`, `rule_table`, or `model_route` version under shadow override. */
   target?: EvalTargetRef;
+  /** Optional coordinated bundle of non-agent targets overridden together during shadow evaluation. */
+  bundleTargets?: readonly EvalTargetRef[];
   /** Ratio threshold for surfacing a more expensive candidate setup (defaults to kit config). */
   costIncreaseThresholdRatio?: number;
   /** Optional total USD cap across model-judge calls during this suite run. */
@@ -522,6 +592,11 @@ export interface EvalsPort {
   startTrialRun?(ctx: RuntimeContext, suite: string, options: StartTrialRunOptions): Promise<EvalRunReport>;
   /** Cancels an in-flight trial run, halting open trial tasks and closing the report. */
   cancelTrialRun?(ctx: RuntimeContext, evalRunId: string): Promise<EvalRunReport>;
+  /**
+   * Host-only benchmark rotation: locks `previousSuite` as immutable held-out history and marks
+   * `newSuite` as the active held-out suite (optionally locked once populated).
+   */
+  rotateHeldOutSuite?(ctx: RuntimeContext, input: RotateHeldOutSuiteInput): Promise<RotateHeldOutSuiteResult>;
 }
 
 export interface PruneRecordingsOptions {
