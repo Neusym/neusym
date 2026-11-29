@@ -2,6 +2,7 @@ import { EVENT_BLACKBOARD_CHANGED, type PathLease } from '@nsym/contract-blackbo
 import type { RuntimeContext, WriteOp } from '@nsym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import { LEASES_COLLECTION, LOCKS_COLLECTION } from './constants.js';
+import { clearWaitEdgesForRun } from './deadlock-and-sync.js';
 import { casRetryDelay, isCasConflict, lockDocId, makeChangedPayload, toPublicLease } from './helpers.js';
 import { holdsLease } from './lease-rules.js';
 import type { BlackboardRuntime, LockDoc, StoredLeaseDoc } from './types.js';
@@ -89,6 +90,7 @@ export async function releaseLeaseInternal(
             }
           : {}),
       });
+      await clearWaitEdgesForRun(rt, ctx, targetLease.holderRunId);
       return wasLive;
     } catch (err) {
       if (isCasConflict(err) && attempt + 1 < maxCasRetries) {

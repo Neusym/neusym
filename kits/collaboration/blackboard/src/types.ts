@@ -14,6 +14,16 @@ export interface StoredNoteDoc extends BlackboardNoteRecord {
   readonly tenantId: string;
 }
 
+export interface StoredWaitEdgeDoc {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly waiterRunId: string;
+  readonly holderRunIds: readonly string[];
+  readonly resourceScope: string;
+  readonly waiterAgeMs: number;
+  readonly expiresAtMs: number;
+}
+
 export interface LockDoc {
   readonly resourceScope: string;
   readonly leases: readonly PathLease[];

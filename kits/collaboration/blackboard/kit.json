@@ -18,12 +18,30 @@
     "blackboard_lock",
     "blackboard_lease",
     "blackboard_contract",
-    "blackboard_note"
+    "blackboard_note",
+    "blackboard_wait_edge"
   ],
   "collections": [
     {
       "name": "blackboard_locks",
       "indexes": []
+    },
+    {
+      "name": "blackboard_wait_edges",
+      "indexes": [
+        {
+          "name": "by_waiter",
+          "fields": [
+            "waiterRunId"
+          ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        }
+      ]
     },
     {
       "name": "blackboard_leases",
@@ -96,7 +114,15 @@
     }
   ],
   "runs": [],
-  "contributes": [],
+  "contributes": [
+    {
+      "point": "context.build",
+      "kind": "collect",
+      "stage": "blackboard-live-sync",
+      "phase": "plan",
+      "optional": true
+    }
+  ],
   "events": {
     "publishes": [
       "blackboard.changed",

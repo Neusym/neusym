@@ -1,4 +1,5 @@
 import { BLACKBOARD_CONTRACT, BLACKBOARD_EVENTS, BLACKBOARD_PORT } from '@nsym/contract-blackboard';
+import { EXECUTOR_POINTS } from '@nsym/contract-executor';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT } from '@nsym/contract-tools';
@@ -10,6 +11,7 @@ import {
   DEFAULT_MAX_LEASE_TTL_MS,
   MIN_LEASE_TTL_MS,
 } from './constants.js';
+import { createBlackboardCollectors } from './deadlock-and-sync.js';
 import { createBlackboardEvents } from './events.js';
 import { createBlackboardPort } from './port.js';
 import { registerBlackboardTools } from './tools.js';
@@ -21,6 +23,7 @@ export const blackboardKit: KitDefinition = {
   manifest: kitManifestJson as unknown as KitManifest,
   contracts: {
     ports: [BLACKBOARD_CONTRACT, TASKS_CONTRACT, TOOLS_CONTRACT, SECRETS_CONTRACT],
+    points: [...EXECUTOR_POINTS],
     events: [...BLACKBOARD_EVENTS, ...TASKS_EVENTS],
   },
   create(handles, rawConfig) {
@@ -56,6 +59,7 @@ export const blackboardKit: KitDefinition = {
       async start() {
         return registerBlackboardTools(rt, blackboardPort);
       },
+      collectors: createBlackboardCollectors(rt),
       events: createBlackboardEvents(rt),
     };
   },

@@ -2,6 +2,8 @@ export const LOCKS_COLLECTION = 'blackboard_locks';
 export const LEASES_COLLECTION = 'blackboard_leases';
 export const CONTRACTS_COLLECTION = 'blackboard_contracts';
 export const NOTES_COLLECTION = 'blackboard_notes';
+export const WAIT_EDGES_COLLECTION = 'blackboard_wait_edges';
+export const WAIT_EDGE_TTL_MS = 60_000;
 
 export const MIN_LEASE_TTL_MS = 1_000;
 export const DEFAULT_MAX_LEASE_TTL_MS = 1_800_000;

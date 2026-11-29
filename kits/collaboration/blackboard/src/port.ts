@@ -37,6 +37,7 @@ import {
   VALID_NOTE_KINDS,
 } from './constants.js';
 import { findFrozenContractConflicts } from './contracts.js';
+import { clearWaitEdgesForRun, evaluateConflictOrDeadlock } from './deadlock-and-sync.js';
 import {
   casRetryDelay,
   codedError,
@@ -123,11 +124,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
           }
         }
         if (conflicts.length > 0) {
-          return {
-            ok: false,
-            code: CODE_RESOURCE_LOCK_CONFLICT,
-            conflictsWith: conflicts,
-          };
+          return evaluateConflictOrDeadlock(rt, ctx, holderRunId, resourceScope, conflicts);
         }
 
         // Check whether the same run already holds overlapping lease(s) of the same mode to extend.
@@ -226,6 +223,7 @@ export function createBlackboardPort(rt: BlackboardRuntime): BlackboardPort {
               },
             ],
           });
+          await clearWaitEdgesForRun(rt, ctx, holderRunId);
           return { ok: true, lease: resultingLease };
         } catch (err) {
           if (isCasConflict(err) && attempt + 1 < maxCasRetries) {
