@@ -24,4 +24,6 @@ export interface SchedulerRuntime {
   readonly maxWaitSeconds: number;
   readonly issueContext: (input: IssueContextInput) => RuntimeContext;
   readonly queue: QueuePlatformKitPort;
+  /** Ids of dead timer jobs already looked into, trimmed on each sweep to the queue's dead listing. */
+  readonly settledDeadJobs: Set<string>;
 }

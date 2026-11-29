@@ -49,6 +49,7 @@ export const schedulerKit: KitDefinition = {
       maxWaitSeconds,
       issueContext,
       queue,
+      settledDeadJobs: new Set<string>(),
     };
     const scheduler = createSchedulerPort(rt);
 

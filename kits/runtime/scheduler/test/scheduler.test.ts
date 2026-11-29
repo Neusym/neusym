@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BUDGET_CONTRACT, BUDGET_PORT } from '@nsym/contract-budget';
-import type { QueueEngine } from '@nsym/contract-queue';
+import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
 import {
   buildSchedulerContractCases,
   EVENT_SCHEDULE_TICK,
@@ -18,7 +18,7 @@ import memoryStoreEngine from '@nsym/engine-store-memory';
 import tasksKit from '@nsym/kit-tasks';
 import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
 import { createBaseplateHarness } from '@nsym/testkit';
-import schedulerKit from '../src/index.js';
+import schedulerKit, { TIMER_QUEUE } from '../src/index.js';
 
 /** Provides budget@1 (Z10 needs a provider next to the scheduler); the scheduler never calls it. */
 const stubBudgetKit: KitDefinition = {
@@ -65,8 +65,16 @@ async function boot(
   };
 }
 
+interface Faults {
+  complete?: boolean;
+  fail?: boolean;
+  enqueue?: boolean;
+  /** Runs after a successful enqueue, before it returns (to lease a job before its record is stored). */
+  afterEnqueue?: (() => Promise<void>) | undefined;
+}
+
 /** The memory queue with its members replaced while `faults` says so (to lose a call at a given point). */
-function faultyQueue(faults: { complete?: boolean; fail?: boolean; enqueue?: boolean }): EngineDefinition<QueueEngine> {
+function faultyQueue(faults: Faults): EngineDefinition<QueueEngine> {
   return {
     ...(memoryQueueEngine as EngineDefinition<QueueEngine>),
     async create(env, config) {
@@ -83,7 +91,12 @@ function faultyQueue(faults: { complete?: boolean; fail?: boolean; enqueue?: boo
         heartbeat: (lease, leaseMs) => inner.heartbeat(lease, leaseMs),
         complete: async (lease) => (faults.complete ? refuse('complete') : inner.complete(lease)),
         fail: async (lease, options) => (faults.fail ? refuse('fail') : inner.fail(lease, options)),
-        enqueue: async (input) => (faults.enqueue ? refuse('enqueue') : inner.enqueue(input)),
+        enqueue: async (input) => {
+          if (faults.enqueue) refuse('enqueue');
+          const result = await inner.enqueue(input);
+          await faults.afterEnqueue?.();
+          return result;
+        },
       };
     },
   };
@@ -170,7 +183,7 @@ describe('@nsym/kit-scheduler', () => {
   });
 
   it('a repeating schedule never ticks early, even when its job comes back before the next tick is due', async () => {
-    const faults: { complete?: boolean; fail?: boolean; enqueue?: boolean } = {};
+    const faults: Faults = {};
     const { h, scheduler, timers } = await boot([], { queue: faultyQueue(faults), config: { leaseMs: 100 } });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
@@ -198,7 +211,7 @@ describe('@nsym/kit-scheduler', () => {
   });
 
   it('a repeating schedule keeps its job when the queue refuses a new one after a tick', async () => {
-    const faults: { complete?: boolean; fail?: boolean; enqueue?: boolean } = {};
+    const faults: Faults = {};
     const { h, scheduler, timers } = await boot([], { queue: faultyQueue(faults) });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
@@ -212,6 +225,81 @@ describe('@nsym/kit-scheduler', () => {
       assert.equal((await scheduler.getTimer(ctx, 'hourly'))?.status, 'fired');
       h.clock.advance(5_000);
       assert.equal((await timers.fireDue()).leased, 0, 'a finished schedule leaves no job behind');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('leaves no scheduled timer behind when the queue refuses its job, and still fires one whose job came first', async () => {
+    const faults: Faults = {};
+    const { h, scheduler, timers } = await boot([], { queue: faultyQueue(faults) });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      faults.enqueue = true;
+      await assert.rejects(scheduler.scheduleTimer(ctx, { id: 'reminder', delayMs: 1_000 }), /queue enqueue unavailable/);
+      await assert.rejects(scheduler.scheduleTimer(ctx, { delayMs: 1_000 }), /queue enqueue unavailable/);
+      assert.deepEqual(await scheduler.listTimers(ctx), [], 'no timer is stored that no job would ever fire');
+      faults.enqueue = false;
+
+      // Scheduling again works, and the timer fires.
+      await scheduler.scheduleTimer(ctx, { id: 'reminder', delayMs: 1_000 });
+      h.clock.advance(1_000);
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => [o.timerId, o.outcome]), [['reminder', 'fired']]);
+
+      // A job that is leased before its timer's record is stored is tried again, and then fires.
+      const early: string[] = [];
+      faults.afterEnqueue = async () => {
+        faults.afterEnqueue = undefined;
+        early.push(...(await timers.fireDue()).outcomes.map((o) => o.outcome));
+      };
+      await scheduler.scheduleTimer(ctx, { id: 'now', delayMs: 0 });
+      assert.deepEqual(early, ['retry']);
+      h.clock.advance(1_000);
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => [o.timerId, o.outcome]), [['now', 'fired']]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('gives a scheduled timer whose job died a new job, with a growing wait, and lets a job without a timer go', async () => {
+    const { h, scheduler, timers } = await boot([], { config: { maxAttempts: 1, retryAfterMs: 1_000 } });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const queue = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      await scheduler.scheduleTimer(ctx, { id: 'expiry', delayMs: 1_000, purpose: 'approval-expiry' });
+      h.clock.advance(1_000);
+
+      // A firer takes the job and dies with it on its last attempt: the next call finds it dead.
+      assert.equal((await queue.lease(TIMER_QUEUE, { workerId: 'crashed', limit: 1, leaseMs: 10 })).length, 1);
+      h.clock.advance(20);
+      assert.equal((await timers.fireDue()).leased, 0);
+      assert.equal((await queue.listJobs(TIMER_QUEUE, { status: 'dead' })).length, 1);
+      assert.equal((await scheduler.getTimer(ctx, 'expiry'))?.status, 'scheduled');
+      const revived = (await queue.listJobs(TIMER_QUEUE, { status: 'ready' })).filter((j) => j.key === 'expiry');
+      assert.equal(revived.length, 1, 'the timer has a job again');
+      assert.equal(revived[0]!.availableAtMs, ctx.nowMs() + 2_000, 'after the first death it waits 2 x retryAfterMs');
+
+      // It dies again: the wait doubles.
+      h.clock.advance(2_000);
+      assert.equal((await queue.lease(TIMER_QUEUE, { workerId: 'crashed', limit: 1, leaseMs: 10 })).length, 1);
+      h.clock.advance(20);
+      await timers.fireDue();
+      const again = (await queue.listJobs(TIMER_QUEUE, { status: 'ready' })).filter((j) => j.key === 'expiry');
+      assert.equal(again[0]!.availableAtMs, ctx.nowMs() + 4_000);
+
+      // This time it fires; the dead jobs are never revived again.
+      h.clock.advance(4_000);
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => [o.timerId, o.outcome]), [['expiry', 'fired']]);
+      h.clock.advance(60_000);
+      assert.equal((await timers.fireDue()).leased, 0);
+
+      // A job whose timer was never stored (its schedule call failed) dies and is let go.
+      await queue.enqueue({ tenantId: 'tenant-a', queue: TIMER_QUEUE, key: 'ghost', payload: { timerId: 'ghost' }, maxAttempts: 1 });
+      assert.deepEqual((await timers.fireDue()).outcomes.map((o) => [o.timerId, o.outcome]), [['ghost', 'retry']]);
+      h.clock.advance(60_000);
+      assert.equal((await timers.fireDue()).leased, 0);
+      assert.equal((await queue.listJobs(TIMER_QUEUE, { status: 'ready' })).length, 0);
+      assert.equal(await scheduler.getTimer(ctx, 'ghost'), undefined);
     } finally {
       await h.stop();
     }

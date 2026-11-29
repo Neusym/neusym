@@ -36,7 +36,7 @@ Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; r
 |---|---|---|---|---|
 | `fireBatchSize` | `integer` | `100` | No | Due timers one fireDue call takes at most, when the host names no limit. *(min: 1)* |
 | `leaseMs` | `integer` | `30000` | No | How long a fireDue call holds a due timer before another call may take it over. *(min: 1)* |
-| `maxAttempts` | `integer` | `5` | No | Failed attempts to fire a timer before its job is given up (the timer then stays scheduled). *(min: 1)* |
+| `maxAttempts` | `integer` | `5` | No | Failed attempts to fire a timer before its job dies; a scheduled timer whose job died gets a new one on a later fireDue, after a wait that doubles with each death in a row (up to 12 in a row, then it stays scheduled). *(min: 1)* |
 | `retryAfterMs` | `integer` | `1000` | No | Wait before a timer whose firing failed is tried again. *(min: 0)* |
 | `waitTool` | `boolean` | `false` | No | Registers the scheduler.wait tool (with tools@1 loaded): an agent pauses its own run for a number of seconds, and the run goes on when the timer fires. |
 | `maxWaitSeconds` | `integer` | `604800` | No | The longest pause scheduler.wait accepts. *(min: 1)* |
@@ -44,6 +44,10 @@ Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; r
 ## Repeating Schedules
 
 A timer with `intervalMs` is a repeating schedule: each firing commits its `signal.resolved` and `schedule.tick` together with the record's next `dueAtMs` and `tickCount`, and the same queue job is given back (not counted as an attempt) until the next tick is due, so a schedule is never left without a job between ticks. A job that comes back before its timer is due (its lease ran out before it was answered) is held until then (outcome `skipped`), so no timer ever fires early. After `maxTicks` firings the timer turns `fired` and its job is done.
+
+## Timers Left Without a Job
+
+A timer's job is queued before its record is stored, so a refused enqueue stores no timer and a failed commit (or a crash between the two) leaves only a job that finds no timer: such a job is tried again (outcome `retry`, in case its record is still on the way), and once it dies it is let go. A scheduled timer whose job died (it used up `maxAttempts`, or its firer kept dying with it) gets a new job on a later `fireDue`: each call looks into at most 100 dead timer jobs, newest death first, once per process. The wait before the new job is leased starts at twice `retryAfterMs` (at least a second) and doubles with each death since the timer last fired, up to an hour; after 12 deaths in a row the timer is left scheduled, and scheduling its id again gives it a job.
 
 ## Workspace Wiring
 

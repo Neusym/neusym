@@ -71,7 +71,7 @@
         "default": 30000
       },
       "maxAttempts": {
-        "description": "Failed attempts to fire a timer before its job is given up (the timer then stays scheduled).",
+        "description": "Failed attempts to fire a timer before its job dies; a scheduled timer whose job died gets a new one on a later fireDue, after a wait that doubles with each death in a row (up to 12 in a row, then it stays scheduled).",
         "type": "integer",
         "minimum": 1,
         "default": 5

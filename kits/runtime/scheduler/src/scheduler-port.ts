@@ -1,21 +1,9 @@
 import type { ListTimersFilter, SchedulerPort, ScheduleTimerInput, TimerRecord } from '@nsym/contract-scheduler';
 import type { RuntimeContext } from '@nsym/sdk';
-import { TIMER_QUEUE, TIMERS_COLLECTION } from './constants.js';
+import { TIMERS_COLLECTION } from './constants.js';
 import { codedError, isCasConflict, publicTimer } from './helpers.js';
-import type { SchedulerRuntime, StoredTimer, TimerJobPayload } from './types.js';
-
-/** Puts the timer's job on the queue. Idempotent: the queue keeps one open job per timer id. */
-export const ensureJob = async (rt: SchedulerRuntime, ctx: RuntimeContext, timer: TimerRecord): Promise<void> => {
-  const { maxAttempts, queue } = rt;
-  await queue.enqueue<TimerJobPayload>(ctx, {
-    tenantId: timer.tenantId,
-    queue: TIMER_QUEUE,
-    key: timer.id,
-    payload: { timerId: timer.id },
-    delayMs: Math.max(0, timer.dueAtMs - ctx.nowMs()),
-    maxAttempts,
-  });
-};
+import { ensureJob } from './jobs.js';
+import type { SchedulerRuntime, StoredTimer } from './types.js';
 
 export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
   const { handles } = rt;
@@ -77,6 +65,10 @@ export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
         updatedAt: now,
         origin: { traceId: ctx.traceId, eventDepth: ctx.eventDepth ?? 0 },
       };
+      // The job comes first: a refused enqueue stores nothing, and a commit that fails (or a crash
+      // before it) leaves a job that finds no timer and is let go, never a stored timer with no job
+      // to fire it. A job leased before the record lands is tried again (see fireOne).
+      await ensureJob(rt, ctx, timer);
       try {
         await store.commit({
           writes: [
@@ -90,14 +82,12 @@ export function createSchedulerPort(rt: SchedulerRuntime): SchedulerPort {
           ],
         });
       } catch (err) {
-        // Another caller scheduled the same id first: its timer stands.
+        // Another caller scheduled the same id first: its timer stands (and shares the job).
         if (!isCasConflict(err)) throw err;
         const raced = await store.get<StoredTimer>(TIMERS_COLLECTION, id);
         if (!raced) throw err;
         return publicTimer(raced.data);
       }
-      // The record comes first, so a job never fires a timer that was not stored.
-      await ensureJob(rt, ctx, timer);
       return publicTimer(timer);
     },
 

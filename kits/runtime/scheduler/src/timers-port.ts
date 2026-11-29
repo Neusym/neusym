@@ -10,14 +10,15 @@ import type { FireDueOptions, FireOutcome, FireReport, TimersPort } from '@nsym/
 import type { EventInput, RuntimeContext } from '@nsym/sdk';
 import { NOT_DUE_YET, SCHEDULER_KIT, TIMER_QUEUE, TIMERS_COLLECTION } from './constants.js';
 import { isCasConflict } from './helpers.js';
+import { reviveOrphanedTimers } from './jobs.js';
 import type { SchedulerRuntime, StoredTimer, TimerJobPayload } from './types.js';
 
 /**
  * Fires one leased timer in its own tenant: the record turns `fired` (or, for a repeating schedule,
  * moves to its next tick) and its `signal.resolved` is committed with that change, then the job is
  * done (or given back until the next tick). A timer that is no longer scheduled (cancelled, fired
- * by an earlier attempt, gone) is let go; one not due yet keeps its job until it is. The job is
- * answered under `sweep`, the context its lease was taken with.
+ * by an earlier attempt) is let go; one not due yet keeps its job until it is, and one not stored
+ * (yet) is tried again. The job is answered under `sweep`, the context its lease was taken with.
  */
 export const fireOne = async (rt: SchedulerRuntime, sweep: RuntimeContext, lease: JobLease<TimerJobPayload>): Promise<FireOutcome> => {
   const { handles, retryAfterMs, issueContext, queue } = rt;
@@ -26,7 +27,14 @@ export const fireOne = async (rt: SchedulerRuntime, sweep: RuntimeContext, lease
   try {
     const lookup = issueContext({ tenantId });
     const doc = await handles.storeFor(lookup).get<StoredTimer>(TIMERS_COLLECTION, timerId);
-    if (!doc || doc.data.status !== 'scheduled') {
+    if (!doc) {
+      // Not stored yet (a timer's job is queued before its record) or never stored (its schedule
+      // call failed): tried again later; a job whose timer never appears dies and is let go.
+      const error = `Timer "${timerId}" is not stored (yet).`;
+      await queue.fail(sweep, lease, { error, retryAfterMs }).catch(() => undefined);
+      return { tenantId, timerId, outcome: 'retry', error };
+    }
+    if (doc.data.status !== 'scheduled') {
       await queue.complete(sweep, lease);
       return { tenantId, timerId, outcome: 'skipped' };
     }
@@ -144,6 +152,8 @@ export function createTimersPort(rt: SchedulerRuntime): TimersPort {
       });
       const outcomes: FireOutcome[] = [];
       for (const lease of leases) outcomes.push(await fireOne(rt, sweep, lease));
+      // A failed sweep costs this call nothing: the next call sweeps again.
+      await reviveOrphanedTimers(rt, sweep, options?.tenantId).catch(() => undefined);
       return { leased: leases.length, outcomes };
     },
   };
