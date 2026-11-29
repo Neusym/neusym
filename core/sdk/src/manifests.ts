@@ -212,6 +212,16 @@ export interface DomainConfigManifest {
   readonly seeds?: DomainSeedsManifest;
 }
 
+export interface KitResilienceBudget {
+  readonly stageTimeoutMs?: number;
+  readonly circuitFailureThreshold?: number;
+  readonly circuitResetMs?: number;
+}
+
+export interface WorkspaceResilienceConfig {
+  readonly kitBudgets?: Readonly<Record<string, KitResilienceBudget>>;
+}
+
 export interface WorkspaceConfig {
   /** Authority level of this workspace. The kernel checks the level's required sockets at boot. */
   level: WorkspaceLevel;
@@ -230,6 +240,8 @@ export interface WorkspaceConfig {
   bindingOverrides?: Record<string, Partial<ProfileBinding>>;
   /** What the observing kits may keep (capture ceilings per workspace and tenant), span detail, and sessions. */
   observe?: ObserveSettings;
+  /** Per-kit stage latency budgets and circuit-breaker policies. */
+  resilience?: WorkspaceResilienceConfig;
 }
 
 /**
