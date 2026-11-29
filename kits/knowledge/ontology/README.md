@@ -18,7 +18,6 @@ Declarative domain vocabulary and schema kit validating structured facts at `mem
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `memory.admit` | `guard` | `ontology-check` | `schema` | Yes |
