@@ -250,6 +250,44 @@ describe('@nsym/kit-observability (standalone)', () => {
     await h.stop();
   });
 
+  it('warms a cold secrets cache before it redacts an exported payload (a freshly started process)', async () => {
+    const SECRET = 'sk-cold-start-7';
+    // Like secrets@1 right after a restart: it knows no secret value until the tenant is warmed.
+    const known = new Set<string>();
+    const warmed: string[] = [];
+    const scrub = (s: string) => [...known].reduce((t, v) => t.split(v).join('[REDACTED]'), s);
+    const coldSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget() {
+        throw new Error('unused');
+      },
+      async warmTenant(ctx) {
+        warmed.push(ctx.tenantId);
+        known.add(SECRET);
+      },
+      redactText: (_ctx, s) => scrub(s),
+      redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(scrub(JSON.stringify(v))) as T,
+      containsSecret: (_ctx, s) => [...known].some((v) => s.includes(v)),
+    };
+    const h = await bootKitInIsolation(observabilityKit, {
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: coldSecrets },
+    });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        { type: 'x.happened', source: 'harness', traceId: 'tr-1', payload: { note: `token=${SECRET}` } },
+        { type: EVENT_MODEL_CALLED, source: 'harness', traceId: 'tr-2', payload: { modelId: 'm', note: SECRET, costUsd: 0 } },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    assert.equal(telemetry.getEvents().length, 2);
+    assert.ok(!JSON.stringify(telemetry.getEvents()).includes(SECRET), 'the first export after a restart is redacted');
+    assert.ok(warmed.includes('t1'));
+    await h.stop();
+  });
+
   it('works cleanly when optional secrets@1 is absent', async () => {
     const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);

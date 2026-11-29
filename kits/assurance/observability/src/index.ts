@@ -44,6 +44,9 @@ export const observabilityKit: KitDefinition = {
         ...(withPayload ? { payload: ev.payload } : {}),
       };
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      // A process that has leased nothing yet knows no secret values: warm the tenant first, or the
+      // payloads exported right after a restart (or on a delivery-only worker) leave unredacted.
+      if (withPayload && secrets) await secrets.warmTenant?.(ctx);
       const scrubbedAttrs = withPayload && secrets ? secrets.redactValue(ctx, rawAttrs) : rawAttrs;
 
       await telemetry.recordEvent(ctx, {
