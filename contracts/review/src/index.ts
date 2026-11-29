@@ -29,11 +29,14 @@ export const REVIEW_REQUEST_TOOL = 'review.request' as const;
 export const CODE_INDEPENDENT_REVIEW_REQUIRED = 'INDEPENDENT_REVIEW_REQUIRED' as const;
 export const CODE_INDEPENDENT_REVIEW_REJECTED = 'INDEPENDENT_REVIEW_REJECTED' as const;
 export const CODE_INDEPENDENT_REVIEW_DISAGREED = 'INDEPENDENT_REVIEW_DISAGREED' as const;
+export const CODE_INDEPENDENT_REVIEW_TIMED_OUT = 'INDEPENDENT_REVIEW_TIMED_OUT' as const;
+export const CODE_REVIEW_DIVERSITY_UNSATISFIED = 'REVIEW_DIVERSITY_UNSATISFIED' as const;
 export const CODE_REVIEW_NOT_FOUND = 'REVIEW_NOT_FOUND' as const;
 export const CODE_REVIEW_ALREADY_SETTLED = 'REVIEW_ALREADY_SETTLED' as const;
 
 export type ReviewSubjectKind = 'task' | 'action' | 'artifact';
-export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'disagreed';
+export type ReviewStatus = 'pending' | 'approved' | 'rejected' | 'disagreed' | 'timed_out';
+export type ReviewQuorumMode = 'unanimous' | 'majority' | 'threshold';
 export type ReviewVerdictValue = 'approve' | 'reject' | 'escalate';
 export type ReviewFindingSeverity = 'low' | 'medium' | 'high' | 'critical';
 
@@ -117,6 +120,11 @@ export interface ReviewRequestRecord {
   readonly instructions?: string;
   readonly reviewerCount: number;
   readonly reviewerTaskIds: readonly string[];
+  readonly reviewerAgentDefIds?: readonly string[];
+  readonly quorumMode?: ReviewQuorumMode;
+  readonly minApproveCount?: number;
+  readonly requireDistinctAgentDefs?: boolean;
+  readonly expiresAtMs?: number;
   readonly reviewerVerdicts: readonly ReviewerVerdictRecord[];
   readonly status: ReviewStatus;
   readonly arbiterId?: string;
@@ -139,6 +147,11 @@ export interface RequestReviewInput {
   readonly goalId?: string;
   readonly instructions?: string;
   readonly reviewerCount?: number;
+  readonly reviewerAgentDefIds?: readonly string[];
+  readonly quorumMode?: ReviewQuorumMode;
+  readonly minApproveCount?: number;
+  readonly requireDistinctAgentDefs?: boolean;
+  readonly reviewTimeoutMs?: number;
   readonly arbiterId?: string;
 }
 
