@@ -13,3 +13,9 @@ Immutable versioned draft and evidence artifacts backed by content-addressed blo
 | **Composition Rules** | — |
 | **Capabilities** | — |
 | **Contract Suite** | Yes (`build*ContractCases`) |
+
+## Owned Events
+
+| Event Type | Publisher | Description |
+|---|---|---|
+| `artifact.created` | Kit provider | Emitted when a new non-deduplicated artifact version is saved. Payload: { artifactId, key, version, kind, sha256, sizeBytes, taskId?, runId?, goalId?, trusted? }. |
