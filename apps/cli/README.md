@@ -2,7 +2,7 @@
 
 Command-line interface (`nsym` binary) and programmatic workspace runner/planner for Neusym.
 
-> **Status: Complete across all 5 authority levels (`empty` → `commit`), declarative YAML/JSON workspaces & Domain Packs, package/domain digest locking (`nsym lock`), observation & sessions, human approvals & operation reconciliation, hash-chained audit verification, proposals & releases, memory governance, kill switch, retention pruning, and dry-run simulation.**
+> **Status: Complete across all 5 authority levels (`empty` → `commit`), declarative YAML/JSON workspaces & Domain Packs, package/domain digest locking with optional Ed25519 signing (`nsym lock`), kit data schema migrations (`nsym migrate`), kit scaffolding, verification & signed-registry install (`nsym kit`), observation & sessions, human approvals & operation reconciliation, hash-chained audit verification, proposals & releases, memory governance, kill switch, retention pruning, and dry-run simulation.**
 
 ## Usage
 
@@ -20,17 +20,22 @@ When `<workspace-dir>` is omitted, `nsym plan` defaults to `.`. Workspaces may u
 2. Resolves every listed kit package by package name (zero folder scanning), verifies `@version` ranges against `kit.json`, and refuses manifest-only scaffolds lacking a runnable `"."` entry point.
 3. Runs demand-driven engine selection (`selectNeededEnginePorts`), verifies runnable engine entry points, and validates every selected engine's merged config against its `configSchema`.
 4. Loads declared contract dependencies (`@nsym/loader` `loadWorkspaceContracts`, including `CONTRACT_RULES` such as `Z9–Z14`) and runs `@nsym/kernel`'s `planWorkspace` with `@nsym/contract-levels` (`Z5–Z8`).
-5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `nsym.lock.json` when `NSYM_PACKAGE_LOCK` is set, and prints a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
+5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `nsym.lock.json` when `NSYM_PACKAGE_LOCK` is set (and its Ed25519 signature when `NSYM_TRUSTED_PUBKEYS` is set), and prints a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
 
 ## Complete Command Reference
 
-Every command except `plan` and `lock` boots the workspace, registers pack connectors, runs one command, settles automatic event deliveries (printing any delivery failures), and stops cleanly. State persists across invocations on durable stores (`local` profile or `store-sqlite` / `store-postgres`).
+Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (applying pending kit data schema migrations for the `--tenant` before kits start), registers pack connectors, runs one command, settles automatic event deliveries (printing any delivery failures), and stops cleanly. State persists across invocations on durable stores (`local` profile or `store-sqlite` / `store-postgres`).
 
 ### Workspace Planning, Execution & Workers
 | Command | What it does |
 |---|---|
 | `nsym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
-| `nsym lock <dir> [--write]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--write` saves `<dir>/nsym.lock.json`. |
+| `nsym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/nsym.lock.json`. |
+| `nsym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations, then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
+| `nsym kit init <section>/<kit-id> [--dir <rootDir>]` | Scaffolds `<rootDir>/kits/<section>/<kit-id>/` (`kit.json`, `package.json` named `@nsym/kit-<kit-id>`, `tsconfig.json`, `src/index.ts`, and a `bootKitInIsolation` test) and prints `kitDir`, `packageName`, `id` and `section` as JSON. |
+| `nsym kit verify <kitDir>` | Checks a kit package: `kit.json`, `package.json` and `src/index.ts` exist, the package name ends in `kit-<id>` and exports `./kit.json`, `src/index.ts` has a default export and at most 500 lines, `configSchema` defaults validate, and dependencies are only `@nsym/sdk` / `@nsym/contract-*`. Exits 1 with the errors as JSON. |
+| `nsym kit search <query> --registry <registry-index.json>` | Matches a `nsym-kit-registry-v1` index by name, description, or provided port after verifying it: with `NSYM_TRUSTED_PUBKEYS` set the index must carry a valid Ed25519 signature from one of those keys; without it, a signed index is refused (`REGISTRY_SIGNATURE_INVALID`). |
+| `nsym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]` | Appends the kit to `workspace.json` `kits` (with `--registry`, the version comes from the verified index; `KIT_NOT_IN_REGISTRY` otherwise); `--isolate` sets `isolation.<kit-id>: "worker"`. |
 | `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json\|@file>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. `--procedure-input` passes the task's procedure input (inline JSON, or `@path` to a JSON/YAML file). Interrupted runs resume via `--resume`. |
 | `nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]` | Halts an open task with `TASK_CANCELLED` (refuses tasks already in a terminal status). |
 | `nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]` | Lists tenant tasks with optional status, goal, role, and limit filters. |
@@ -57,7 +62,8 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym reject <dir> <approvalId> --as <actorId> [--reason t] [--json]` | Rejects a pending request (recording rejection reason as feedback) and wakes the task with a refusal. |
 | `nsym reconcile <dir> <opKey> <confirmed\|rejected> --as <actorId> [--note t] [--error-code c] [--json]` | Settles an `UNKNOWN` or stuck `PREPARED` operation after checking the external system, returning `reconciling` tasks to `queued`. |
 | `nsym audit anchor <dir> [--json]` | Verifies the tenant audit chain and prints its `<seq>:<hash>` head anchor for external witness storage. |
-| `nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]` | Verifies the FIPS 180-4 SHA-256 audit chain and checks every supplied external anchor. |
+| `nsym audit witness <dir> [--out <file>] [--json]` | Anchors the verified chain head outside the store (`audit@1` `anchorWitness`, to `blobs@1` and/or `notifier@1`) and prints the `<tenantId>:<seq>:<hash>:<timestamp>` witness; `--out` writes it to a file. |
+| `nsym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]` | Verifies the FIPS 180-4 SHA-256 audit chain and checks every supplied external anchor and witness file (canonical text or JSON record). |
 
 ### Evals, Proposals, Releases & Simulation
 | Command | What it does |
@@ -80,10 +86,10 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 |---|---|
 | `nsym memory claims\|verify\|invalidate\|export <dir> ...` | Queries `fact`/`episode`/`preference` claims, verifies or invalidates candidates (`Z14`), or exports the audit Markdown mirror. |
 | `nsym kill-switch status\|on\|off <dir> [--as actorId] [--reason text] [--json]` | Inspects or toggles the tenant emergency kill switch. |
-| `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
+| `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
 | `nsym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
 | `nsym blackboard leases\|contracts\|notes <dir> ...` | Lists active path/symbol leases, frozen contracts, and shared discovery notes (`symbol_map`, `constraint`, `interface_spec`, `discovery`). |
-| `nsym sagas list\|get\|compensate <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas (`saga@1`, Enterprise). |
+| `nsym sagas list\|get\|compensate\|resume-stalled <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas; `resume-stalled [--limit n]` takes over `compensating` sagas whose lease expired (`saga@1`, Enterprise). |
 | `nsym a2a card\|exchanges <dir> ...` | Inspects the local A2A v1.0 Agent Card and inbound/outbound peer exchanges (`a2a@1`, Enterprise). |
 | `nsym reviews list\|request\|resolve <dir> ...` | Lists, initiates, or resolves context-isolated independent reviews (`review@1`). |
 | `nsym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). |
@@ -92,25 +98,26 @@ Every command except `plan` and `lock` boots the workspace, registers pack conne
 | `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
 | `nsym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
-**Global Options (all commands except `plan` and `lock`):**
+**Global Options (all commands except `plan`, `lock` and `kit`; `migrate` ignores `--model-turns`):**
 - `--tenant <id>` (default `default`)
 - `--capture none|metadata|content` (only lowers the workspace/tenant ceiling)
 - `--model-turns <file.json|yaml>` (scripted model turns for offline runs and demos)
 
 ## Package Verification (`nsym lock`)
 
-`nsym lock <dir> [--write]` hashes every regular file of each loaded kit, engine, contract dependency, connector, and declarative domain asset without importing any package code.
+`nsym lock <dir> [--write]` hashes every regular file of each loaded kit, engine, contract dependency, connector, and declarative domain asset without importing any package code. `--sign-key <pemPath|env:VAR>` signs the lock with an Ed25519 private key.
 
 | Environment variable | Effect |
 |---|---|
 | `NSYM_PACKAGE_LOCK` | Path to `nsym.lock.json`. Refuses unlisted (`PACKAGE_NOT_IN_LOCK`) or modified (`PACKAGE_DIGEST_MISMATCH` / `DOMAIN_FILE_DIGEST_MISMATCH`) packages and assets before import. |
+| `NSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, `plan` and every workspace command require a `NSYM_PACKAGE_LOCK` lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`); `nsym kit search\|add --registry` verify the registry index against them. |
 | `NSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
 | `NSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `default`). |
 
-Programmatic options (`packageLockPath`, `supplyChainRegistry`, `supplyChainTenantId`) on `openWorkspace` take precedence over environment variables.
+Programmatic options (`packageLockPath`, `trustedPublicKeys`, `supplyChainRegistry`, `supplyChainTenantId`) on `openWorkspace` take precedence over environment variables.
 
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
-- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, and span renderers (`renderSpanTree`, `describeSpan`).
+- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `nsym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
 - Imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`) and `contracts/*`—never kit or engine implementation packages.
