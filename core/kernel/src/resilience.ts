@@ -1,0 +1,125 @@
+import type { Clock, KitResilienceBudget, WorkspaceResilienceConfig } from '@nsym/sdk';
+
+export const CODE_KIT_STAGE_TIMEOUT = 'KIT_STAGE_TIMEOUT' as const;
+export const CODE_GUARD_TIMEOUT_DENIED = 'GUARD_TIMEOUT_DENIED' as const;
+export const CODE_KIT_CIRCUIT_OPEN = 'KIT_CIRCUIT_OPEN' as const;
+
+interface KitCircuitState {
+  failures: number;
+  openedAtMs?: number;
+}
+
+export interface KitCircuitSnapshot {
+  readonly kitId: string;
+  readonly state: 'closed' | 'open' | 'half_open';
+  readonly failures: number;
+  readonly openedAtMs?: number;
+}
+
+/**
+ * Deterministic per-kit stage timeout & circuit-breaker controller driven by the kernel's `Clock`.
+ * Security stages (`guard`, `filter`) NEVER bypass on an open circuit and fail closed on timeout.
+ */
+export class KitResilienceController {
+  private readonly budgets = new Map<string, KitResilienceBudget>();
+  private readonly states = new Map<string, KitCircuitState>();
+
+  constructor(
+    private readonly clock: Clock,
+    config?: WorkspaceResilienceConfig
+  ) {
+    for (const [kitId, raw] of Object.entries(config?.kitBudgets ?? {})) {
+      if (!raw || typeof raw !== 'object') continue;
+      this.budgets.set(kitId, {
+        ...(typeof raw.stageTimeoutMs === 'number' && raw.stageTimeoutMs > 0
+          ? { stageTimeoutMs: Math.floor(raw.stageTimeoutMs) }
+          : {}),
+        ...(typeof raw.circuitFailureThreshold === 'number' && raw.circuitFailureThreshold >= 1
+          ? { circuitFailureThreshold: Math.floor(raw.circuitFailureThreshold) }
+          : {}),
+        ...(typeof raw.circuitResetMs === 'number' && raw.circuitResetMs >= 1
+          ? { circuitResetMs: Math.floor(raw.circuitResetMs) }
+          : {}),
+      });
+    }
+  }
+
+  budgetFor(kitId: string): KitResilienceBudget | undefined {
+    return this.budgets.get(kitId);
+  }
+
+  snapshot(kitId: string): KitCircuitSnapshot {
+    const st = this.states.get(kitId);
+    if (!st || st.openedAtMs === undefined) {
+      return { kitId, state: 'closed', failures: st?.failures ?? 0 };
+    }
+    const resetMs = this.budgets.get(kitId)?.circuitResetMs ?? 30_000;
+    const elapsed = this.clock.nowMs() - st.openedAtMs;
+    return {
+      kitId,
+      state: elapsed >= resetMs ? 'half_open' : 'open',
+      failures: st.failures,
+      openedAtMs: st.openedAtMs,
+    };
+  }
+
+  /**
+   * Returns `true` when a bypassable non-security stage (`optional` collector or `dead-letter` reaction)
+   * may execute (`closed` or `half_open`), or `false` when short-circuited (`open`).
+   */
+  canExecuteBypassable(kitId: string): boolean {
+    return this.snapshot(kitId).state !== 'open';
+  }
+
+  recordSuccess(kitId: string): void {
+    if (this.states.has(kitId)) {
+      this.states.set(kitId, { failures: 0 });
+    }
+  }
+
+  /** Records a stage failure/timeout; returns `true` when this failure newly opened (or re-opened) the circuit. */
+  recordFailure(kitId: string): boolean {
+    const budget = this.budgets.get(kitId);
+    const threshold = budget?.circuitFailureThreshold;
+    const prev = this.states.get(kitId) ?? { failures: 0 };
+    const nextFailures = prev.failures + 1;
+    if (threshold !== undefined && nextFailures >= threshold) {
+      const wasClosed = prev.openedAtMs === undefined || this.snapshot(kitId).state === 'half_open';
+      this.states.set(kitId, {
+        failures: nextFailures,
+        openedAtMs: this.clock.nowMs(),
+      });
+      return wasClosed;
+    }
+    this.states.set(kitId, {
+      failures: nextFailures,
+      ...(prev.openedAtMs !== undefined ? { openedAtMs: prev.openedAtMs } : {}),
+    });
+    return false;
+  }
+
+  async runWithTimeout<T>(kitId: string, stageLabel: string, fn: () => Promise<T> | T): Promise<T> {
+    const timeoutMs = this.budgets.get(kitId)?.stageTimeoutMs;
+    if (timeoutMs === undefined || timeoutMs <= 0) {
+      return await fn();
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        Promise.resolve().then(fn),
+        new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            reject(
+              Object.assign(
+                new Error(`Kit "${kitId}" stage "${stageLabel}" exceeded latency budget of ${timeoutMs}ms.`),
+                { code: CODE_KIT_STAGE_TIMEOUT, kitId, stageLabel, timeoutMs }
+              )
+            );
+          }, timeoutMs);
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+}

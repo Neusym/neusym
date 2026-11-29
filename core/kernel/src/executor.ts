@@ -31,6 +31,11 @@ import {
 } from '@nsym/sdk';
 import { currentGuardPhase, runInGuardPhase } from './guard-phase.js';
 import {
+  CODE_GUARD_TIMEOUT_DENIED,
+  CODE_KIT_STAGE_TIMEOUT,
+  type KitResilienceController,
+} from './resilience.js';
+import {
   scopeKitCommit,
   createKitDataScope,
   createReadOnlyTenantStoreView,
@@ -47,6 +52,7 @@ interface RegisteredStage<THandler> {
   stage: string;
   phase: string;
   phaseIndex: number;
+  optional?: boolean;
   handler: THandler;
 }
 
@@ -125,7 +131,8 @@ export class ExtensionExecutor {
     private readonly confineContext: (original: RuntimeContext, passed: RuntimeContext, kitId: string) => RuntimeContext = (
       _original,
       passed
-    ) => passed
+    ) => passed,
+    private readonly resilience?: KitResilienceController
   ) {}
 
   registerKit(manifest: KitManifest, instance: KitInstance): void {
@@ -144,6 +151,7 @@ export class ExtensionExecutor {
       point: string,
       stage: string,
       phase: string,
+      optional: boolean | undefined,
       handler: THandler | undefined
     ): void => {
       if (typeof handler !== 'function') {
@@ -159,7 +167,14 @@ export class ExtensionExecutor {
         );
       }
       const list = registry.get(point) ?? [];
-      list.push({ kitId: manifest.id, stage, phase, phaseIndex, handler });
+      list.push({
+        kitId: manifest.id,
+        stage,
+        phase,
+        phaseIndex,
+        ...(optional === true ? { optional: true } : {}),
+        handler,
+      });
       list.sort(compareStages);
       registry.set(point, list);
     };
@@ -167,13 +182,13 @@ export class ExtensionExecutor {
     for (const c of manifest.contributes) {
       declaredByKind[c.kind].add(c.stage);
       if (c.kind === 'guard') {
-        add(this.guards, 'guard', c.point, c.stage, c.phase, instance.guards?.[c.stage]);
+        add(this.guards, 'guard', c.point, c.stage, c.phase, c.optional, instance.guards?.[c.stage]);
       } else if (c.kind === 'intercept') {
-        add(this.intercepts, 'intercept', c.point, c.stage, c.phase, instance.intercepts?.[c.stage]);
+        add(this.intercepts, 'intercept', c.point, c.stage, c.phase, c.optional, instance.intercepts?.[c.stage]);
       } else if (c.kind === 'collect') {
-        add(this.collectors, 'collect', c.point, c.stage, c.phase, instance.collectors?.[c.stage]);
+        add(this.collectors, 'collect', c.point, c.stage, c.phase, c.optional, instance.collectors?.[c.stage]);
       } else if (c.kind === 'filter') {
-        add(this.filters, 'filter', c.point, c.stage, c.phase, instance.filters?.[c.stage]);
+        add(this.filters, 'filter', c.point, c.stage, c.phase, c.optional, instance.filters?.[c.stage]);
       }
     }
 
@@ -431,10 +446,14 @@ export class ExtensionExecutor {
             }
             // Per-kit scoped read-only store view: a guard reads ONLY its own kit's collections.
             const readOnlyStore = createReadOnlyTenantStoreView(this.store, ctx.tenantId, scope);
-            const vote: unknown = await runInGuardPhase(
-              { point, kitId: s.kitId, stage: s.stage },
-              async () => s.handler({ ctx: span.ctx, store: readOnlyStore }, input)
-            );
+            const runGuardFn = () =>
+              runInGuardPhase(
+                { point, kitId: s.kitId, stage: s.stage },
+                async () => s.handler({ ctx: span.ctx, store: readOnlyStore }, input)
+              );
+            const vote: unknown = this.resilience
+              ? await this.resilience.runWithTimeout(s.kitId, `${s.kitId}:${s.stage}`, runGuardFn)
+              : await runGuardFn();
             if (!isGuardVote(vote)) {
               throw new Error(
                 `Guard "${s.kitId}:${s.stage}" returned no valid decision (expected allow, abstain, deny or require_approval).`
@@ -452,14 +471,18 @@ export class ExtensionExecutor {
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
+            const errCode =
+              (err as { code?: unknown } | null)?.code === CODE_KIT_STAGE_TIMEOUT
+                ? CODE_GUARD_TIMEOUT_DENIED
+                : 'GUARD_ERROR';
             stageOutcomes.push({
               kitId: s.kitId,
               stage: s.stage,
               phase: s.phase,
-              vote: { decision: 'deny', code: 'GUARD_ERROR', reason: msg },
+              vote: { decision: 'deny', code: errCode, reason: msg },
             });
-            span.setAttributes({ decision: 'deny' });
-            span.setError('GUARD_ERROR');
+            span.setAttributes({ decision: 'deny', code: errCode });
+            span.setError(errCode);
           }
         },
         STAGE_SPAN
@@ -512,13 +535,42 @@ export class ExtensionExecutor {
     return this.tracer.run(ctx, `context ${point}`, undefined, { point, itemsIn: initialItems.length }, async (span) => {
       const items: ContextItem[] = [...initialItems];
       for (const c of collectors) {
+        if (c.optional === true && this.resilience && !this.resilience.canExecuteBypassable(c.kitId)) {
+          await this.tracer.run(
+            span.ctx,
+            `${c.kitId}:${c.stage}`,
+            c.kitId,
+            { kind: 'collect', point, phase: c.phase, circuitShortCircuited: true },
+            async () => undefined,
+            STAGE_SPAN
+          );
+          continue;
+        }
         const collected = await this.tracer.run(
           span.ctx,
           `${c.kitId}:${c.stage}`,
           c.kitId,
           { kind: 'collect', point, phase: c.phase },
           async (stageSpan) => {
-            const out = await c.handler(stageSpan.ctx, input);
+            if (c.optional === true && this.resilience) {
+              try {
+                const out = await this.resilience.runWithTimeout(c.kitId, `${c.kitId}:${c.stage}`, () =>
+                  c.handler(stageSpan.ctx, input)
+                );
+                this.resilience.recordSuccess(c.kitId);
+                stageSpan.setAttributes({ items: out.length });
+                return out;
+              } catch {
+                const opened = this.resilience.recordFailure(c.kitId);
+                stageSpan.setAttributes({ degraded: true, ...(opened ? { circuitOpened: true } : {}) });
+                return [] as readonly ContextItem[];
+              }
+            }
+            const out = this.resilience
+              ? await this.resilience.runWithTimeout(c.kitId, `${c.kitId}:${c.stage}`, () =>
+                  c.handler(stageSpan.ctx, input)
+                )
+              : await c.handler(stageSpan.ctx, input);
             stageSpan.setAttributes({ items: out.length });
             return out;
           },
@@ -568,7 +620,11 @@ export class ExtensionExecutor {
         f.kitId,
         { kind: 'filter', point, phase: f.phase, in: before.length },
         async (span) => {
-          const after = await f.handler(span.ctx, input, before);
+          const after = this.resilience
+            ? await this.resilience.runWithTimeout(f.kitId, `${f.kitId}:${f.stage}`, () =>
+                f.handler(span.ctx, input, before)
+              )
+            : await f.handler(span.ctx, input, before);
           span.setAttributes(filterOutcomeAttributes(before, after));
           return after;
         },

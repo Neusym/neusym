@@ -53,6 +53,7 @@ import type {
   StoreSlot,
   WorkspaceGrants,
   WorkspaceLevel,
+  WorkspaceResilienceConfig,
 } from '@nsym/sdk';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
 import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
@@ -65,6 +66,11 @@ import {
   type KitMigrationPlanReport,
 } from './migrations.js';
 import { planWorkspace } from './planner.js';
+import {
+  CODE_KIT_CIRCUIT_OPEN,
+  KitResilienceController,
+  type KitCircuitSnapshot,
+} from './resilience.js';
 import {
   createKitDataScope,
   createSystemStoreView,
@@ -459,6 +465,8 @@ export interface KernelBootOptions {
    * capture `content`, spans `stages`, sessions on.
    */
   observe?: ObserveSettings;
+  /** Per-kit stage latency budgets and circuit-breaker policies. */
+  resilience?: WorkspaceResilienceConfig;
   /** Tenants whose kit schema migrations are applied automatically before `kit.start()` (default `['default']`). */
   migrationTenants?: readonly string[];
 }
@@ -525,6 +533,7 @@ export class Kernel {
   private readonly ports = new Map<string, unknown>();
   private readonly kitInstances = new Map<string, KitInstance>();
   private readonly executor: ExtensionExecutor;
+  private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
   private readonly issuedBindings = new WeakSet<ContextBinding>();
   /** Ports bound to engines (as opposed to provided by kits), and the facades kits get for them. */
@@ -607,6 +616,7 @@ export class Kernel {
       detail: this.observe.spans,
       sessions: this.observe.sessions,
     });
+    this.resilience = new KitResilienceController(options.clock, options.resilience);
     this.executor = new ExtensionExecutor(
       this.store,
       this.plan.authorities,
@@ -619,7 +629,8 @@ export class Kernel {
         // there is no binding to hold a stage to, so the stage's context passes on as before.
         const expected = bindingOf(original);
         return expected === undefined ? passed : this.checkedContext(passed, kitId, expected);
-      }
+      },
+      this.resilience
     );
   }
 
@@ -752,6 +763,11 @@ export class Kernel {
   /** Spans the span sink refused (threw or rejected); the work they measured was unaffected. */
   get droppedSpans(): number {
     return this.tracer.droppedSpans;
+  }
+
+  /** Returns the current deterministic circuit-breaker snapshot for `kitId`. */
+  getKitCircuitSnapshot(kitId: string): KitCircuitSnapshot {
+    return this.resilience.snapshot(kitId);
   }
 
   /** Plans or applies sequential kit schema migrations for `tenantId` across all versioned kits. */
@@ -1003,12 +1019,30 @@ export class Kernel {
             const specific = Object.hasOwn(listeners, ev.type) ? listeners[ev.type] : undefined;
             const wildcard = Object.hasOwn(listeners, '*') ? listeners['*'] : undefined;
             // One span per delivery, under the span that committed the event (detail `stages` only).
-            await runInDelivery((ev.depth ?? 0) + 1, () => this.tracer.run(
+                await runInDelivery((ev.depth ?? 0) + 1, () => this.tracer.run(
               ctx,
               `event ${ev.type}`,
               kitId,
               { kind: 'delivery', eventId: ev.id, seq: ev.seq },
               async (span) => {
+                if (delivery?.onFailure === 'dead-letter') {
+                  if (!this.resilience.canExecuteBypassable(kitId)) {
+                    throw Object.assign(new Error(`Circuit open for dead-letter listener "${kitId}".`), {
+                      code: CODE_KIT_CIRCUIT_OPEN,
+                    });
+                  }
+                  try {
+                    await this.resilience.runWithTimeout(kitId, `${kitId}:event:${ev.type}`, async () => {
+                      if (specific) await specific(ev, span.ctx);
+                      if (wildcard) await wildcard(ev, span.ctx);
+                    });
+                    this.resilience.recordSuccess(kitId);
+                    return;
+                  } catch (err) {
+                    this.resilience.recordFailure(kitId);
+                    throw err;
+                  }
+                }
                 if (specific) await specific(ev, span.ctx);
                 if (wildcard) await wildcard(ev, span.ctx);
               },
