@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const AUDIT_PORT = 'audit@1' as const;
@@ -10,6 +10,24 @@ export const AUDIT_CONTRACT: PortContract = {
   capabilities: contractJson.capabilities,
   description: contractJson.description,
 };
+
+/**
+ * An automatic witness (`witnessEveryNEntries`) that could not be published. `code` is
+ * `AUDIT_CHAIN_INVALID` when the chain did not verify (so its head was not anchored), otherwise the
+ * failing call's code (or `AUDIT_WITNESS_FAILED`).
+ */
+export const EVENT_AUDIT_WITNESS_FAILED = 'audit.witness_failed' as const;
+export const CODE_AUDIT_CHAIN_INVALID = 'AUDIT_CHAIN_INVALID' as const;
+export const CODE_AUDIT_WITNESS_FAILED = 'AUDIT_WITNESS_FAILED' as const;
+export const AUDIT_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
+
+export interface AuditWitnessFailedPayload {
+  /** The entry that was due a witness. */
+  readonly witnessSeq: number;
+  readonly code: string;
+  /** Why, bounded; never payload content. */
+  readonly reason: string;
+}
 
 export interface AuditEntry {
   readonly id: string;

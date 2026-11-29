@@ -4,5 +4,11 @@
   "rules": [],
   "hasContractSuite": true,
   "description": "Append-only hash-chained decision and action audit ledger.",
-  "capabilities": []
+  "capabilities": [],
+  "events": [
+    {
+      "type": "audit.witness_failed",
+      "description": "Emitted when an automatic witness (witnessEveryNEntries) could not be published: the chain does not verify (code AUDIT_CHAIN_INVALID) or blobs@1 or notifier@1 failed. Payload carries the seq due a witness, a code and a short reason."
+    }
+  ]
 }
