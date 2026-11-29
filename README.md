@@ -96,7 +96,7 @@ node examples/coding-benchmark/run-benchmark.mjs --mode scripted --repeats 3
 External repositories consume Neusym strictly as standard npm packages (or packed tarballs from `npm run pack:release`) — zero monorepo checkout required:
 
 1. **Install packages:** Install `@nsym/cli` and/or `@nsym/server`, plus the `@nsym/kit-*` and `@nsym/engine-*` packages your workspace declares. Add `@nsym-ee/profiles` and Enterprise kits/engines when deploying multi-process HA self-host stacks.
-2. **Author a declarative YAML workspace & Domain Pack:** Define `workspace.yaml`, `pack.yaml`, `ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, and idempotent `domain.seeds` (`agentDefs`, `defectDefinitions`, `versionedConstraintSets`, `reversibilityPolicies`, `budgetScopes`, `standingSeals`, `grants`, `actorScopes`) — zero core edits.
+2. **Author a declarative YAML workspace & Domain Pack:** Define `workspace.yaml`, `pack.yaml`, `ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, and idempotent `domain.seeds` (`agentDefs`, `defectDefinitions`, `versionedConstraintSets`, `reversibilityPolicies`, `budgetScopes`, `standingSeals`, `grants`, `actorScopes`, `trialSuites`) — zero core edits.
 3. **Connect tools & verify digests:** Wire local/remote MCP servers via `@nsym/kit-mcp-bridge` (`schemaSha256`-pinned) or custom `ConnectorDefinition` packages, pin every file with `npx nsym lock ./my-workspace --write`, and enforce `NSYM_PACKAGE_LOCK=./my-workspace/nsym.lock.json`.
 4. **Operate via CLI or HTTP/SSE:** Run `npx nsym-server ./my-workspace --port 8787 --watch` (`131` closed-policy RBAC routes + `GET /events/stream` SSE) or embed programmatically via `openServerWorkspace`.
 
