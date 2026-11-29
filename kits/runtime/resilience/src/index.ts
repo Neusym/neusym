@@ -30,6 +30,7 @@ export const CIRCUIT_OPEN_CODE = 'CIRCUIT_OPEN' as const;
 const QUARANTINE_COLLECTION = 'quarantine_records' as const;
 const MAX_CAS_RETRIES = 6;
 const FENCE_STALE_CODE = 'FENCE_STALE';
+const OPERATION_REJECTED_CODE = 'OPERATION_REJECTED';
 
 export interface QuarantineRecord {
   readonly id: string;
@@ -57,12 +58,26 @@ function errorCodeOf(err: unknown): string | undefined {
   return typeof code === 'string' && code.length > 0 ? code : undefined;
 }
 
+/**
+ * Whether the error may be transient: a timeout, a dropped connection, an overloaded upstream.
+ * Not so for an answer the target gave (`retryable: false`, as `mcp-bridge` marks a server's own
+ * error verdict), a definitive rejection (code `OPERATION_REJECTED` or `outcome: 'rejected'`, as the
+ * operation journal reads them), or this side's own fencing and breaker refusals. Only a transient
+ * error is retried, and only a transient error counts against the tool's circuit breaker: a declined
+ * payment says the target works, so it must not quarantine the tool for the whole tenant.
+ */
 function isRetryableError(err: unknown): boolean {
-  if (err && typeof err === 'object' && (err as { retryable?: unknown }).retryable === false) {
-    return false;
+  if (err && typeof err === 'object') {
+    const e = err as { retryable?: unknown; outcome?: unknown };
+    if (e.retryable === false || e.outcome === 'rejected') return false;
   }
   const code = errorCodeOf(err);
-  if (code === FENCE_STALE_CODE || code === HALT_LEASE_LOST || code === CIRCUIT_OPEN_CODE) {
+  if (
+    code === FENCE_STALE_CODE ||
+    code === HALT_LEASE_LOST ||
+    code === CIRCUIT_OPEN_CODE ||
+    code === OPERATION_REJECTED_CODE
+  ) {
     return false;
   }
   return true;
@@ -209,6 +224,9 @@ export const resilienceKit: KitDefinition = {
               break;
             }
           }
+
+          // The target answered: it is reachable, so its breaker is left as it was.
+          if (!isRetryableError(lastError)) throw lastError;
 
           const errCode = errorCodeOf(lastError);
           const rawErrMessage = lastError instanceof Error ? lastError.message : String(lastError);

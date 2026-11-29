@@ -22,27 +22,27 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
+const allowCompleteKit: KitDefinition = {
+  manifest: {
+    id: 'stub-complete-auth',
+    version: '0.1.0',
+    needs: { minLevel: 'draft' },
+    provides: [],
+    requires: [],
+    optional: [],
+    owns: [],
+    collections: [],
+    runs: [],
+    authorityFor: ['task.complete'],
+    contributes: [{ point: 'task.complete', kind: 'guard', stage: 'allow', phase: 'authority' }],
+    events: { publishes: [], listens: [] },
+    configSchema: EMPTY_CONFIG_SCHEMA,
+  },
+  create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
+};
+
 describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', () => {
   it('retries transient reads and keyed writes, skips unkeyed or retryable:false errors, and recovers breaker after quarantineMs', async () => {
-    const allowCompleteKit: KitDefinition = {
-      manifest: {
-        id: 'stub-complete-auth',
-        version: '0.1.0',
-        needs: { minLevel: 'draft' },
-        provides: [],
-        requires: [],
-        optional: [],
-        owns: [],
-        collections: [],
-        runs: [],
-        authorityFor: ['task.complete'],
-        contributes: [{ point: 'task.complete', kind: 'guard', stage: 'allow', phase: 'authority' }],
-        events: { publishes: [], listens: [] },
-        configSchema: EMPTY_CONFIG_SCHEMA,
-      },
-      create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
-    };
-
     const h = await bootKitInIsolation(resilienceKit, {
       level: 'draft',
       engineDefinitions: engines(),
@@ -174,6 +174,61 @@ describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', (
     assert.equal(nonIdemRes.status, 'error');
     assert.equal(nonIdemAttempts, 1, 'non-idempotent write must never auto-retry even when opKey is present');
     await h.stop();
+  });
+
+  it('a definitive answer (retryable:false, a rejection) neither trips the breaker nor is retried', async () => {
+    const h = await bootKitInIsolation(resilienceKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
+      kitConfig: { maxRetries: 2, baseBackoffMs: 0, failureThreshold: 2, quarantineMs: 60_000 },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      let calls = 0;
+      let mode: 'declined' | 'rejected' | 'answered' | 'timeout' | 'ok' = 'declined';
+      tools.registerTool({
+        name: 'pay',
+        description: 'Payment the provider may decline',
+        effect: 'draft',
+        idempotentByOpKey: true,
+        inputSchema: { type: 'object', additionalProperties: false, properties: { n: { type: 'number' } } },
+        execute: () => {
+          calls++;
+          if (mode === 'declined') throw Object.assign(new Error('card declined'), { code: 'OPERATION_REJECTED' });
+          if (mode === 'rejected') throw Object.assign(new Error('refused by policy'), { code: 'PAY_REFUSED', outcome: 'rejected' });
+          if (mode === 'answered') throw Object.assign(new Error('invalid account'), { code: 'BAD_ACCOUNT', retryable: false });
+          if (mode === 'timeout') throw new Error('upstream timeout');
+          return { untrusted: false, data: { paid: true } };
+        },
+      });
+      const pay = (n: number) => tools.invoke(ctx, { toolName: 'pay', args: { n }, opKey: `pay-${n}` });
+
+      // Three kinds of definitive answers, each twice: more than failureThreshold in a row.
+      let n = 0;
+      for (const m of ['declined', 'rejected', 'answered'] as const) {
+        mode = m;
+        assert.equal((await pay(++n)).status, 'error');
+        assert.equal((await pay(++n)).status, 'error');
+      }
+      // Each ran once (a rejection is not retried), and the tool was never quarantined.
+      assert.equal(calls, 6);
+      const rec = await h.store.get<{ state: string; consecutiveFailures: number }>('t1', 'quarantine_records', 'tool:pay');
+      assert.equal(rec?.data.consecutiveFailures ?? 0, 0);
+      mode = 'ok';
+      assert.equal((await pay(++n)).status, 'ok');
+
+      // Transient failures still open it.
+      mode = 'timeout';
+      await pay(++n);
+      await pay(++n);
+      mode = 'ok';
+      const blocked = await pay(++n);
+      assert.equal(blocked.code, CIRCUIT_OPEN_CODE);
+    } finally {
+      await h.stop();
+    }
   });
 
   it('redacts leased secrets before persisting lastErrorMessage in quarantine_records', async () => {

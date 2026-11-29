@@ -2,6 +2,8 @@
 
 Transient retry with exponential backoff (reads, plus writes whose tool declares `idempotentByOpKey` and carries an `opKey`), per-tool circuit-breaker (`retry-and-breaker` on `action.execute`, refusing with `CIRCUIT_OPEN` while open), and cross-process run-lease fencing (`run-lease` on `harness.step` denying with `HALT_LEASE_LOST`, code `LEASE_LOST`).
 
+Only a transient error is retried and counted against the breaker. An answer the target gave (`retryable: false`, as `mcp-bridge` marks a server's own error verdict), a definitive rejection (code `OPERATION_REJECTED` or `outcome: 'rejected'`, such as a declined payment) and this side's own fencing refusals are neither: the target is reachable, so its breaker is left as it was.
+
 ## Manifest Overview
 
 | Field | Value |
