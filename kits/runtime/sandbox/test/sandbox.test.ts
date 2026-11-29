@@ -1181,4 +1181,148 @@ console.log('ext mounted check passed');
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('sandbox.verify_archive with expectBaseFail runs the base first and passes only a change that fixes a failing base', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-base-fail-'));
+    try {
+      const repoDir = join(tmpRoot, 'repo');
+      mkdirSync(repoDir, { recursive: true });
+      // Fails on the base (no fixed.txt), passes once the change adds it.
+      writeFileSync(
+        join(repoDir, 'check.mjs'),
+        "import { existsSync } from 'node:fs';\nif (!existsSync('fixed.txt')) { console.error('bug still present'); process.exit(3); }\nconsole.log('fixed');\n",
+        'utf8'
+      );
+      // Passes everywhere: a "regression test" that does not reproduce anything.
+      writeFileSync(join(repoDir, 'always.mjs'), "console.log('always green');\n", 'utf8');
+      // Hangs on the base: a timeout is not a reproduced failure.
+      writeFileSync(
+        join(repoDir, 'hang.mjs'),
+        "import { existsSync } from 'node:fs';\nif (!existsSync('fixed.txt')) await new Promise((r) => setTimeout(r, 10_000));\n",
+        'utf8'
+      );
+
+      let runnerRef!: RunnerEngine;
+      const opened: { readonly sessionKey: string; readonly applied: boolean }[] = [];
+      const wrappedRunner: EngineDefinition<RunnerEngine> = {
+        ...processRunnerEngine,
+        async create(env, cfg) {
+          runnerRef = await processRunnerEngine.create(env, cfg);
+          return {
+            ...runnerRef,
+            openSession: (req) => {
+              opened.push({
+                sessionKey: req.sessionKey,
+                applied: req.applyArchive !== undefined || req.applyArchives !== undefined,
+              });
+              return runnerRef.openSession!(req);
+            },
+          };
+        },
+      };
+      const h = await bootKitInIsolation(sandboxKit, {
+        level: 'draft',
+        engineDefinitions: new Map<string, EngineDefinition>([
+          ['store', memoryStoreEngine],
+          ['bus', inprocBusEngine],
+          ['blobs', memoryBlobsEngine],
+          ['runner', wrappedRunner],
+        ]),
+        bindingOverrides: {
+          runner: {
+            config: { testOnly: true, sessionRootDir: join(tmpRoot, 'sessions'), workspaces: { main: { baseDir: repoDir } } },
+          },
+        },
+        extraKits: [toolGatewayKit, artifactsKit],
+        kitConfig: {
+          defaultWorkspace: 'main',
+          enableArchiveVerify: true,
+          allowedVerifyCommands: [
+            { command: process.execPath, args: ['check.mjs'] },
+            { command: process.execPath, args: ['always.mjs'] },
+            { command: process.execPath, args: ['hang.mjs'] },
+          ],
+        },
+      });
+      try {
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'verifier-1', taskId: 'task-v' });
+        const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+
+        const ses = await runnerRef.openSession!({ tenantId: 't1', sessionKey: 'producer', claimEpoch: 1, workspace: 'main' });
+        await runnerRef.execInSession!({
+          tenantId: 't1',
+          sessionId: ses.sessionId,
+          claimEpoch: 1,
+          command: process.execPath,
+          args: ['-e', 'require("fs").writeFileSync("fixed.txt", "yes", "utf8");'],
+        });
+        const archive = await runnerRef.exportSessionArchive!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+        await runnerRef.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+        const archiveArtifactId = (
+          await artifacts.saveArtifact(ctx, {
+            key: 'arch/fix',
+            kind: 'data',
+            content: JSON.stringify(archive),
+            contentType: 'application/vnd.nsym.tree-delta+json',
+          })
+        ).artifact.id;
+        opened.length = 0;
+
+        const verify = (script: string, extra: Record<string, unknown> = {}) =>
+          tools.invoke(ctx, {
+            toolName: SANDBOX_VERIFY_ARCHIVE_TOOL,
+            args: { archiveArtifactId, command: process.execPath, args: [script], expectBaseFail: true, ...extra },
+          });
+
+        // 1. The base fails and the change fixes it: two sessions, base first and unmodified.
+        const fixed = await verify('check.mjs');
+        assert.equal(fixed.status, 'ok', fixed.reason ?? '');
+        assert.equal(fixed.untrusted, false);
+        assert.equal(fixed.data?.passed, true);
+        assert.equal(fixed.data?.baseFailed, true);
+        assert.equal(fixed.data?.baseExitCode, 3);
+        assert.equal(fixed.data?.exitCode, 0);
+        assert.equal(fixed.data?.archiveArtifactId, archiveArtifactId);
+        assert.deepEqual(
+          opened.map((o) => [o.sessionKey.split(':')[0], o.applied]),
+          [
+            ['verify-base', false],
+            ['verify', true],
+          ]
+        );
+
+        // 2. The base does not fail: the change proves nothing, so the second session never opens.
+        opened.length = 0;
+        const vacuous = await verify('always.mjs', { retryVisible: false });
+        assert.equal(vacuous.status, 'ok', vacuous.reason ?? '');
+        assert.equal(vacuous.untrusted, false);
+        assert.equal(vacuous.data?.passed, false);
+        assert.equal(vacuous.data?.baseFailed, false);
+        assert.equal(vacuous.data?.baseExitCode, 0);
+        assert.equal(vacuous.data?.exitCode, 0);
+        assert.equal(vacuous.data?.retryVisible, false);
+        assert.equal(typeof vacuous.data?.baseDigestSha256, 'string');
+        assert.equal(vacuous.data?.resultDigestSha256, undefined, 'no change was applied');
+        assert.deepEqual(opened.map((o) => [o.sessionKey.split(':')[0], o.applied]), [['verify-base', false]]);
+        const baseLog = await artifacts.getArtifactContent(ctx, vacuous.data?.logArtifactId as string);
+        assert.match(baseLog?.text ?? '', /always green/);
+        assert.equal(baseLog?.artifact.metadata?.baseFailed, false);
+        assert.equal(baseLog?.artifact.metadata?.retryVisible, false);
+
+        // 3. The base times out: not a reproduced failure either.
+        opened.length = 0;
+        const hung = await verify('hang.mjs', { timeoutMs: 300 });
+        assert.equal(hung.status, 'ok', hung.reason ?? '');
+        assert.equal(hung.data?.passed, false);
+        assert.equal(hung.data?.baseFailed, false);
+        assert.equal(hung.data?.baseTimedOut, true);
+        assert.equal(opened.length, 1);
+      } finally {
+        await h.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
