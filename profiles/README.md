@@ -24,6 +24,7 @@ Zero-I/O, deterministic in-memory profile for offline unit, acceptance, and CI r
 | `notifier@1` | `@nsym/engine-notifier-cli` | CLI notice inbox |
 | `cli-harness@1` | `@nsym/engine-cli-harness-scripted` | Deterministic scripted CLI harness |
 | `mcp-transport@1` | `@nsym/engine-mcp-transport-scripted` | Deterministic scripted MCP transport |
+| `a2a-transport@1` | `@nsym/engine-a2a-transport-scripted` | Deterministic scripted A2A transport |
 
 ### 2. `local` (`./local` → `local.profile.json`)
 Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offline Docker sandbox, filesystem blobs, and local JSONL traces.
