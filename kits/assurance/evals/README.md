@@ -1,6 +1,6 @@
 # @nsym/kit-evals
 
-Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls, Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance.
+Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls, Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance. Replays can shadow-apply several candidate targets at once (`bundleTargets`), every run report carries `statisticalSignificance` (95% Wilson lower bound on the pass rate and, when cases are paired against a baseline, a McNemar p-value over regressed/fixed cases), and `rotateHeldOutSuite` marks a new (empty or already held-out) suite `heldOut` and locks the previous held-out suite unless `lock: false`.
 
 ## Manifest Overview
 
@@ -14,7 +14,7 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 | **Minimum Level** | `review` |
 | **Provides Ports** | `evals@1` |
 | **Requires Ports** | `tasks@1` |
-| **Optional Ports** | `secrets@1`, `diagnostics@1`, `model@1`, `budget@1`, `artifacts@1`, `scheduler@1`, `skills@1`, `rules@1`, `model-router@1` |
+| **Optional Ports** | `secrets@1`, `diagnostics@1`, `model@1`, `budget@1`, `artifacts@1`, `scheduler@1`, `skills@1`, `rules@1`, `model-router@1`, `constraints@1` |
 
 ## Extension Points
 
@@ -59,6 +59,7 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 | `costRegressionRatio` | `number` | `1.2` | No | Default candidate/baseline cost or token ratio above which cost increases are flagged. *(min: 1)* |
 | `autoCaptureScorerFeedback` | `boolean` | `false` | No | When false (default), implicit scorer feedback does not feed autoCaptureSuite unless a person or enabled policy backs it. |
 | `trialRole` | `string` | `"eval"` | No | Worker role assigned to live sandbox trial tasks started by startTrialRun (routed to a draft-level evaluation workspace). *(pattern: `^[a-z0-9][a-z0-9._-]{0,63}$`)* |
+| `verifyRole` | `string` | `"verifier"` | No | Default worker role assigned to post-run verification tasks declared by a trial case's check.verify. *(pattern: `^[a-z0-9][a-z0-9._-]{0,63}$`)* |
 | `trialDeadlineMs` | `integer` | `3600000` | No | Default deadline in milliseconds for asynchronous trial runs started by startTrialRun. *(min: 1000)* |
 
 ## Workspace Wiring
