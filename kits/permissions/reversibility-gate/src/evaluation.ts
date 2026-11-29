@@ -12,7 +12,7 @@ import type { ActionAuthorizeInput } from '@nsym/contract-tools';
 import { compareText, type RuntimeContext } from '@nsym/sdk';
 import { COLLECTION, DEFAULT_TIER_BY_EFFECT, MAX_EVIDENCE_JSON_BYTES, TREE_DELTA_CONTENT_TYPE } from './constants.js';
 import { isJsonContentType } from './helpers.js';
-import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches } from './rules.js';
+import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches, verifiedArchiveIds } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export const loadActivePolicies = async (
@@ -135,7 +135,17 @@ export const evaluateWithPolicies = (
   };
 };
 
-export const hasPassingTrustedEvidence = async (rt: ReversibilityGateRuntime, ctx: RuntimeContext, taskId: string): Promise<boolean> => {
+/**
+ * Whether the task holds trusted JSON evidence with `passed: true`. With `archiveIds`, the evidence
+ * must also be about them: every archive must be named (`verifiedArchiveIds`) by some passing
+ * evidence, so verifying one archive never unlocks applying another.
+ */
+export const hasPassingTrustedEvidence = async (
+  rt: ReversibilityGateRuntime,
+  ctx: RuntimeContext,
+  taskId: string,
+  archiveIds: readonly string[] = []
+): Promise<boolean> => {
   const { handles } = rt;
   const artifacts = handles.getPort<ArtifactsPort>(ARTIFACTS_PORT);
   if (!artifacts) return false;
@@ -143,6 +153,7 @@ export const hasPassingTrustedEvidence = async (rt: ReversibilityGateRuntime, ct
   const candidates = list.filter(
     (a) => a.trusted === true && isJsonContentType(a.contentType) && a.sizeBytes <= MAX_EVIDENCE_JSON_BYTES
   );
+  const uncovered = new Set(archiveIds);
   for (const cand of candidates) {
     const loaded = await artifacts.getArtifactContent(ctx, cand.id);
     if (!loaded) continue;
@@ -152,7 +163,10 @@ export const hasPassingTrustedEvidence = async (rt: ReversibilityGateRuntime, ct
         : new TextDecoder('utf-8', { fatal: false }).decode(loaded.content);
     try {
       const parsed = JSON.parse(text) as Record<string, unknown>;
-      if (parsed && typeof parsed === 'object' && parsed.passed === true) return true;
+      if (!parsed || typeof parsed !== 'object' || parsed.passed !== true) continue;
+      if (archiveIds.length === 0) return true;
+      for (const id of verifiedArchiveIds(parsed)) uncovered.delete(id);
+      if (uncovered.size === 0) return true;
     } catch {
       // Malformed JSON never counts as trusted evidence.
     }

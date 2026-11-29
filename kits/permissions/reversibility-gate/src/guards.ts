@@ -24,6 +24,7 @@ import {
   isApprovedAction,
   loadActivePolicies,
 } from './evaluation.js';
+import { extractArchiveArtifactIds, verifiedArchiveIds } from './rules.js';
 import type { ReversibilityGateRuntime } from './types.js';
 
 export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNullable<KitInstance['guards']> {
@@ -75,6 +76,8 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       }
 
       const { paths, digests } = await collectMutatedPathsAndDigests(rt, ctx, proposal.args);
+      // The archives the action applies: evidence and traces must be about these, not any others.
+      const archiveIds = extractArchiveArtifactIds(proposal.args);
       const evaluation = evaluateWithPolicies(policies, {
         toolName: proposal.toolName,
         effect: proposal.effect,
@@ -103,7 +106,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       // Evidence is a task's artifact: a call outside any task, or a workspace without artifacts@1,
       // has none to show, so the tier that requires it is refused (as task.complete is).
       if (needsEvidence) {
-        const ok = ctx.taskId !== undefined && (await hasPassingTrustedEvidence(rt, ctx, ctx.taskId));
+        const ok = ctx.taskId !== undefined && (await hasPassingTrustedEvidence(rt, ctx, ctx.taskId, archiveIds));
         if (!ok) {
           return {
             decision: 'deny',
@@ -111,7 +114,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
             reason:
               ctx.taskId === undefined
                 ? `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true, which is looked up per task; this call has no task.`
-                : `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true.`,
+                : `Action "${proposal.toolName}" (tier ${evaluation.effectiveTier}) requires a trusted JSON evidence artifact with passed=true${archiveIds.length > 0 ? ` naming each archive it applies (${archiveIds.join(', ')})` : ''}.`,
           };
         }
       }
@@ -131,15 +134,21 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
             ctx.taskId !== undefined
               ? await handles.requirePort<TasksPort>(TASKS_PORT).getLatestRunForTask(ctx, ctx.taskId)
               : undefined;
-          const okTools = new Set(
-            (run?.checkpoint.observations ?? []).filter((o) => o.status === 'ok').map((o) => o.toolName)
+          const okObservations = (run?.checkpoint.observations ?? []).filter((o) => o.status === 'ok');
+          // With archives, each must have been checked by each required tool: the observation's
+          // trusted evidence names it (`archiveArtifactId`), as sandbox.verify_archive reports it.
+          const covers = (toolName: string, archiveId?: string): boolean =>
+            okObservations.some(
+              (o) => o.toolName === toolName && (archiveId === undefined || verifiedArchiveIds(o.evidence).has(archiveId))
+            );
+          const missing = requiredTraceTools.filter((t) =>
+            archiveIds.length === 0 ? !covers(t) : archiveIds.some((id) => !covers(t, id))
           );
-          const missing = requiredTraceTools.filter((t) => !okTools.has(t));
           if (missing.length > 0) {
             return {
               decision: 'deny',
               code: CODE_UNDO_TIER_TRACE_REQUIRED,
-              reason: `Action "${proposal.toolName}" (tier cleanup) requires ok trace observation(s) of: ${missing.join(', ')}${ctx.taskId === undefined ? ' in its task run; this call has no task' : ''}.`,
+              reason: `Action "${proposal.toolName}" (tier cleanup) requires ok trace observation(s) of: ${missing.join(', ')}${archiveIds.length > 0 ? ` naming each archive it applies (${archiveIds.join(', ')})` : ''}${ctx.taskId === undefined ? ' in its task run; this call has no task' : ''}.`,
             };
           }
         }

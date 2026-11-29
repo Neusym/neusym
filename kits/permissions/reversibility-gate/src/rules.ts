@@ -127,3 +127,24 @@ export function extractChangeLabels(
   }
   return [...new Set(out)].sort(compareText);
 }
+
+/**
+ * The archives a trusted verification result says it checked: `archiveArtifactId` and
+ * `archiveArtifactIds`, as `sandbox.verify_archive` returns them (in its data, and so in an
+ * evidence artifact or an observation's `evidence`). Evidence or a trace that names none covers no
+ * archive.
+ */
+export function verifiedArchiveIds(fields: unknown): ReadonlySet<string> {
+  const ids = new Set<string>();
+  if (fields === null || typeof fields !== 'object' || Array.isArray(fields)) return ids;
+  const record = fields as Record<string, unknown>;
+  if (typeof record.archiveArtifactId === 'string' && record.archiveArtifactId.trim().length > 0) {
+    ids.add(record.archiveArtifactId.trim());
+  }
+  if (Array.isArray(record.archiveArtifactIds)) {
+    for (const item of record.archiveArtifactIds) {
+      if (typeof item === 'string' && item.trim().length > 0) ids.add(item.trim());
+    }
+  }
+  return ids;
+}

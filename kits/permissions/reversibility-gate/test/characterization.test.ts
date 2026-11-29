@@ -332,6 +332,66 @@ describe('@nsym/kit-reversibility-gate characterization: undo-tier-gate guard', 
     }
   });
 
+  it('ties evidence and traces to the archives the action applies: verifying one never unlocks another', async () => {
+    const archives: StubArtifact[] = [
+      { id: 'arc-A', sha256: 'aa', contentType: TREE_DELTA, sizeBytes: 40, text: JSON.stringify({ entries: [{ path: 'data/a.json' }] }) },
+      { id: 'arc-B', sha256: 'bb', contentType: TREE_DELTA, sizeBytes: 40, text: JSON.stringify({ entries: [{ path: 'data/b.json' }] }) },
+    ];
+    const evidence = (id: string, body: Record<string, unknown>): StubArtifact => ({
+      id, sha256: id, contentType: 'application/json', sizeBytes: 64, trusted: true, kind: 'evidence', taskId: 'task-1', text: JSON.stringify(body),
+    });
+    const apply = (args: Record<string, unknown>) => ({ toolName: 'x.apply', effect: 'execute' as const, args });
+
+    const items: StubArtifact[] = [...archives, evidence('ev-task', { passed: true }), evidence('ev-A', { passed: true, archiveArtifactId: 'arc-A' })];
+    const ev = await boot(
+      { staticPolicies: [cleanupPolicy({ requireTrustedEvidenceTiers: ['cleanup'] })] },
+      { [ARTIFACTS_PORT]: artifactsStub(items) }
+    );
+    try {
+      const ctx = ev.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      assert.equal((await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-A' }))).decision, 'allow');
+      // Passing evidence for arc-A, or evidence naming no archive, says nothing about arc-B.
+      const other = await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-B' }));
+      assert.equal(other.decision, 'deny');
+      assert.equal(other.code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      assert.equal((await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactIds: ['arc-A', 'arc-B'] }))).code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+      // Once every archive applied is covered by passing evidence, the action passes.
+      items.push(evidence('ev-AB', { passed: true, archiveArtifactId: 'arc-A', archiveArtifactIds: ['arc-A', 'arc-B'] }));
+      assert.equal((await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactIds: ['arc-A', 'arc-B'] }))).decision, 'allow');
+      assert.equal((await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-B' }))).decision, 'allow');
+      // A failed verification of an archive never covers it.
+      items.push({ ...archives[1]!, id: 'arc-C' }, evidence('ev-C', { passed: false, archiveArtifactId: 'arc-C' }));
+      assert.equal((await ev.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-C' }))).code, CODE_UNDO_TIER_EVIDENCE_REQUIRED);
+    } finally {
+      await ev.stop();
+    }
+
+    let observations: Array<{ toolName: string; status: string; evidence?: Record<string, unknown> }> = [];
+    const trace = await boot(
+      { staticPolicies: [cleanupPolicy({ requiredTraceToolsForCleanup: ['check.verify'] })] },
+      {
+        [ARTIFACTS_PORT]: artifactsStub(archives),
+        [TASKS_PORT]: { getLatestRunForTask: async () => ({ checkpoint: { observations } }) },
+      }
+    );
+    try {
+      const ctx = trace.kernel.createContext({ tenantId: 't1', actorId: 'agent-1', taskId: 'task-1' });
+      observations = [{ toolName: 'check.verify', status: 'ok', evidence: { passed: true, archiveArtifactId: 'arc-A' } }];
+      assert.equal((await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-A' }))).decision, 'allow');
+      const other = await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-B' }));
+      assert.equal(other.decision, 'deny');
+      assert.equal(other.code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      assert.equal((await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactIds: ['arc-A', 'arc-B'] }))).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      // An observation that does not say which archive it checked covers none.
+      observations = [{ toolName: 'check.verify', status: 'ok' }];
+      assert.equal((await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ archiveArtifactId: 'arc-A' }))).code, CODE_UNDO_TIER_TRACE_REQUIRED);
+      // An action that applies no archive is still satisfied by the tool's ok observation alone.
+      assert.equal((await trace.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, apply({ paths: ['data/a.json'] }))).decision, 'allow');
+    } finally {
+      await trace.stop();
+    }
+  });
+
   it('no_undo tier: requires approval unless an unused matching approval exists', async () => {
     const args = { paths: ['data/a.json'] };
     let approvals: Array<Record<string, unknown>> = [];
