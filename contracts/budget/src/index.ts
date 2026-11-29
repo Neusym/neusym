@@ -79,6 +79,7 @@ export const HALT_TOKENS_RESERVED = 'TOKENS_RESERVED' as const;
  */
 export const BUDGET_HALT_CODE_PREFIX = 'BUDGET_' as const;
 export const HALT_BUDGET_DURATION_EXCEEDED = 'BUDGET_DURATION_EXCEEDED' as const;
+export const HALT_BUDGET_VELOCITY_EXCEEDED = 'BUDGET_VELOCITY_EXCEEDED' as const;
 
 export interface BudgetLimits {
   maxSteps?: number;
@@ -87,6 +88,15 @@ export interface BudgetLimits {
   maxTokens?: number;
   /** Wall-clock duration cap in milliseconds from the first live step, action, or usage on this scope. */
   maxDurationMs?: number;
+  /** Rolling spend rate circuit-breaker ceiling in USD within `velocityWindowMs`. */
+  maxSpendPerWindowUsd?: number;
+  /** Rolling velocity window length in milliseconds (default 60_000 when `maxSpendPerWindowUsd` is set). */
+  velocityWindowMs?: number;
+}
+
+export interface SpendVelocityBucket {
+  readonly windowStartMs: number;
+  readonly costUsd: number;
 }
 
 export interface AttemptReservation {
@@ -125,6 +135,8 @@ export interface BudgetLedger {
    * serving a CLI agent that makes concurrent calls), keyed by `attemptId`.
    */
   attemptReservations?: Readonly<Record<string, AttemptReservation>>;
+  /** Rolling sub-window spend buckets used to enforce `maxSpendPerWindowUsd` velocity breaker. */
+  spendWindowBuckets?: readonly SpendVelocityBucket[];
 }
 
 export interface ReserveAttemptInput {
@@ -157,7 +169,8 @@ export type ReserveAttemptCode =
   | 'BUDGET_TOKENS_EXCEEDED'
   | 'BUDGET_COST_EXCEEDED'
   | 'BUDGET_COST_UNPRICED'
-  | 'BUDGET_DURATION_EXCEEDED';
+  | 'BUDGET_DURATION_EXCEEDED'
+  | 'BUDGET_VELOCITY_EXCEEDED';
 
 export type ReserveAttemptResult =
   | { readonly ok: true; readonly ledger?: BudgetLedger }
