@@ -513,6 +513,9 @@
     },
     {
       "path": "./contracts/digital-twin"
+    },
+    {
+      "path": "./kits/knowledge/digital-twin"
     }
   ]
 }
