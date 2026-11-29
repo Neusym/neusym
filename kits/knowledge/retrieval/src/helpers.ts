@@ -13,6 +13,15 @@ export function isFenceStale(err: unknown): boolean {
 export const stringList = (value: unknown): string[] | undefined =>
   Array.isArray(value) ? value.filter((s): s is string => typeof s === 'string') : undefined;
 
+/** The id of the marker document of the cached result `cacheKey`. */
+export const markerDocId = (cacheKey: string): string => `${cacheKey}:marker`;
+
+/** Eviction order: entries of older generations first, then the oldest. */
+export const compareCacheMarkers = (
+  a: { readonly generation: number; readonly createdAt: string },
+  b: { readonly generation: number; readonly createdAt: string }
+): number => a.generation - b.generation || (a.createdAt < b.createdAt ? -1 : a.createdAt > b.createdAt ? 1 : 0);
+
 /** The scope groups a hit carries: its own, or those of the index document it came from. */
 export const scopeGroupsOf = (meta: Record<string, unknown>): string[][] | undefined => {
   const nested = meta.metadata as Record<string, unknown> | undefined;

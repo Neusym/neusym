@@ -35,7 +35,9 @@ Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, gra
 
 | Collection | Indexes |
 |---|---|
-| `retrieval_cache` | `by_tenant` (`tenantId`), `by_source` (`sourceId`), `by_actor` (`actorId`), `by_scope` (`scopeId`) |
+| `retrieval_cache` | `by_tenant` (`tenantId`), `by_source` (`sourceId`), `by_actor` (`actorId`), `by_scope` (`scopeId`), `by_key` (`cacheKey`), `by_kind` (`tenantId`, `recordKind`) |
+
+Cache upkeep reads only the documents of the results involved: a miss reads its own result's documents (`by_key`) and the tenant's small per-result markers (`by_kind`) to evict the oldest beyond `maxCacheEntries`; a targeted invalidation reads the results that depend on the source, actor or scope. A new source or claim can match any cached query, so it still retires every cached result, by advancing the kit's `cache-generation` store fence (an entry is served only in the generation it was written in) rather than deleting each one; retired results are evicted first. Hit, miss and invalidation counts are buffered per kit instance and written to that instance's own `__stats__:<id>` document at most once a second per tenant; `getCacheStats` writes the buffer first and sums the tenant's stats documents.
 
 ## Configuration (`configSchema`)
 

@@ -7,7 +7,7 @@ import { RETRIEVAL_CONTRACT, RETRIEVAL_POINTS, RETRIEVAL_PORT } from '@nsym/cont
 import { SCOPES_CONTRACT, SCOPES_EVENTS } from '@nsym/contract-scopes';
 import type { KitDefinition } from '@nsym/sdk';
 import { createRetrievalCollectors } from './collectors.js';
-import { RETRIEVAL_KIT } from './constants.js';
+import { RETRIEVAL_KIT, STATS_DOC_ID } from './constants.js';
 import { createRetrievalEvents } from './events.js';
 import { createRetrievalPort } from './port.js';
 import type { RetrievalRuntime } from './types.js';
@@ -41,6 +41,7 @@ export const retrievalKit: KitDefinition = {
       maxCacheEntries,
       fusionStrategy,
       rrfK,
+      stats: { docId: `${STATS_DOC_ID}:${handles.ids.next('stats')}`, pending: new Map(), lastFlushMs: new Map() },
     };
     const port = createRetrievalPort(rt);
 

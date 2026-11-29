@@ -42,6 +42,19 @@
           "fields": [
             "scopeId"
           ]
+        },
+        {
+          "name": "by_key",
+          "fields": [
+            "cacheKey"
+          ]
+        },
+        {
+          "name": "by_kind",
+          "fields": [
+            "tenantId",
+            "recordKind"
+          ]
         }
       ]
     }

@@ -19,7 +19,7 @@ import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } f
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryIndexEngine from '@nsym/engine-index-memory';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { CommitRequest, EngineDefinition, KitDefinition, StoreSlot } from '@nsym/sdk';
+import type { CommitRequest, EngineDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@nsym/sdk';
 import { EMPTY_CONFIG_SCHEMA, StoreError } from '@nsym/sdk';
 import { FakeClock, bootKitInIsolation } from '@nsym/testkit';
 import retrievalKit from '../src/index.js';
@@ -557,6 +557,90 @@ describe('@nsym/kit-retrieval (standalone isolation)', () => {
       assert.deepEqual(next.hits, []);
       // Searches with no invalidation in between cache as before.
       assert.equal((await retrieval.search(ctx, { query: 'payroll runbook' })).fromCache, true);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('cache upkeep touches only the documents of the searches involved, not the whole tenant cache', async () => {
+    const seen = { tenantScans: 0, writes: [] as WriteOp[] };
+    const countingStore: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, config) {
+        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop === 'query') {
+              return (tenantId: string, collection: string, filter: QueryByIndex) => {
+                if (collection === 'retrieval_cache' && filter.index === 'by_tenant') seen.tenantScans++;
+                return bound(tenantId, collection, filter);
+              };
+            }
+            if (prop === 'commit') {
+              return (request: CommitRequest) => {
+                seen.writes.push(...(request.writes ?? []).filter((w) => w.collection === 'retrieval_cache'));
+                return bound(request);
+              };
+            }
+            return bound;
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(retrievalKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore]]),
+      extraKits: [collectorKit()],
+      stubPorts: { [SCOPES_PORT]: fakeScopes() },
+      kitConfig: { cacheTtlSeconds: 0, maxCacheEntries: 50 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      await index.upsert([{ id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'release checklist' }]);
+      for (let i = 0; i < 20; i++) await retrieval.search(ctx, { query: `release checklist ${i}` });
+      const reset = () => {
+        seen.tenantScans = 0;
+        seen.writes = [];
+      };
+
+      // A miss reads its own entry and the cache's size, not every entry and dependency.
+      reset();
+      assert.equal((await retrieval.search(ctx, { query: 'release checklist new' })).fromCache, false);
+      assert.equal(seen.tenantScans, 0, 'a miss scanned the tenant cache');
+
+      // Ten cache hits write the shared stats at most once, and still all count.
+      const before = await retrieval.getCacheStats(ctx);
+      reset();
+      for (let i = 0; i < 10; i++) {
+        assert.equal((await retrieval.search(ctx, { query: 'release checklist new' })).fromCache, true);
+      }
+      assert.ok(seen.writes.length <= 1, `ten hits made ${seen.writes.length} cache writes`);
+      assert.equal((await retrieval.getCacheStats(ctx)).hits, before.hits + 10);
+
+      // A new source still retires every cached result, without deleting them one by one.
+      reset();
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [
+          {
+            type: EVENT_SOURCE_CHANGED,
+            source: 'test',
+            traceId: ctx.traceId,
+            payload: { sourceId: 'src-2', action: 'added', version: '1' },
+          },
+        ],
+      });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(seen.tenantScans, 0, 'the invalidation scanned the tenant cache');
+      assert.deepEqual(seen.writes.filter((w) => w.kind === 'delete'), []);
+      assert.equal((await retrieval.getCacheStats(ctx)).entries, 0);
+      assert.equal((await retrieval.search(ctx, { query: 'release checklist new' })).fromCache, false);
+      assert.equal((await retrieval.search(ctx, { query: 'release checklist new' })).fromCache, true);
     } finally {
       await h.stop();
     }
