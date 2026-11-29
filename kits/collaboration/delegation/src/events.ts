@@ -8,7 +8,7 @@ import {
 } from '@nsym/contract-tasks';
 import type { KitInstance } from '@nsym/sdk';
 import { BARRIER_TIMER_PREFIX, DISPUTE_TIMER_PREFIX } from './constants.js';
-import { finalizeChildDelegations, resolveDisputeOnTimeout } from './lifecycle.js';
+import { finalizeChildDelegations, haltChildrenOfEndedParent, resolveDisputeOnTimeout } from './lifecycle.js';
 import { expireBarrier } from './timeouts.js';
 import type { DelegationRuntime } from './types.js';
 
@@ -19,6 +19,9 @@ export function createDelegationEvents(rt: DelegationRuntime): NonNullable<KitIn
       if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
       if (!isTerminalTaskStatus(payload.status)) return;
       await finalizeChildDelegations(rt, ctx, payload.taskId, payload.haltCode);
+      // A parent that ended without completing leaves nobody to use its children's results: halt
+      // the ones still running (their own task.changed carries this down the tree).
+      if (payload.status !== 'completed') await haltChildrenOfEndedParent(rt, ctx, payload.taskId);
     },
     [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {
       const signal = (ev.payload ?? {}) as Partial<SignalResolvedPayload>;

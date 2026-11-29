@@ -3,6 +3,7 @@ import {
   DELEGATION_SIGNAL_KIND,
   DISPUTE_SIGNAL_KIND,
   EVENT_DELEGATION_BARRIER_TIMED_OUT,
+  HALT_DELEGATION_PARENT_ENDED,
   HALT_SIBLING_RESOLVED,
   type DelegationBarrierRecord,
   type DelegationBarrierTimedOutPayload,
@@ -37,6 +38,35 @@ export const haltChildBestEffort = async (
     await tasks.transitionTask(ctx, childTaskId, 'halted', { haltCode, haltReason });
   } catch {
     // Tolerate races: the child may have transitioned to a terminal state concurrently.
+  }
+};
+
+/**
+ * Halts (`HALT_DELEGATION_PARENT_ENDED`) every still-active delegated child of a parent task that
+ * ended without completing, reading the parent's records a page at a time.
+ */
+export const haltChildrenOfEndedParent = async (rt: DelegationRuntime, ctx: RuntimeContext, parentTaskId: string): Promise<void> => {
+  const store = rt.handles.storeFor(ctx);
+  let afterId: string | undefined;
+  for (;;) {
+    const docs = await store.query<DelegationRecord>(DELEGATIONS_COLLECTION, {
+      index: 'by_parent',
+      values: [parentTaskId],
+      ...(afterId !== undefined ? { afterId } : {}),
+      limit: 100,
+    });
+    for (const doc of docs) {
+      if (doc.data.status !== 'active') continue;
+      await haltChildBestEffort(
+        rt,
+        ctx,
+        doc.data.childTaskId,
+        HALT_DELEGATION_PARENT_ENDED,
+        `Parent task "${parentTaskId}" ended without completing; nobody is left to use this delegation's result.`
+      );
+    }
+    if (docs.length < 100) return;
+    afterId = docs[docs.length - 1]!.id;
   }
 };
 

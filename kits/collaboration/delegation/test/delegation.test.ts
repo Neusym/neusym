@@ -6,6 +6,7 @@ import {
   CODE_DELEGATION_NOT_OWNED,
   CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
   EVENT_DELEGATION_BARRIER_TIMED_OUT,
+  HALT_DELEGATION_PARENT_ENDED,
   HALT_DELEGATION_WAIT_TIMED_OUT,
   DELEGATION_AWAIT_TOOL,
   DELEGATION_BARRIER_WAIT_KIND,
@@ -814,6 +815,53 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
           return p.kind === DELEGATION_SIGNAL_KIND && p.ref === delegationId;
         })
       );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('halting or failing a parent halts its running children, down the delegation tree', async () => {
+    const h = await bootKitInIsolation(delegationKit, {
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'done' })).task);
+
+      const parent = await tasks.createTask(ctx, { prompt: 'Parent' });
+      const batch = await delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items: [{ prompt: 'a' }, { prompt: 'b' }] });
+      const [doneChild, runningChild] = batch.batch.childTaskIds as [string, string];
+      await tasks.runTask(ctx, doneChild);
+      await h.kernel.drainEvents('t1');
+      // The running child delegated further: a grandchild.
+      const grand = await delegation.spawn(ctx, { parentTaskId: runningChild, prompt: 'grandchild' });
+      assert.equal(grand.admitted, true);
+
+      await tasks.transitionTask(ctx, parent.id, 'halted', { haltCode: 'OPERATOR_STOP', haltReason: 'stop' });
+      await h.kernel.drainEvents('t1');
+
+      assert.equal((await tasks.getTask(ctx, doneChild))!.status, 'completed', 'a finished child is left alone');
+      const halted = (await tasks.getTask(ctx, runningChild))!;
+      assert.equal(halted.status, 'halted');
+      assert.equal(halted.haltCode, HALT_DELEGATION_PARENT_ENDED);
+      if (grand.admitted) {
+        const g = (await tasks.getTask(ctx, grand.childTask.id))!;
+        assert.equal(g.status, 'halted');
+        assert.equal(g.haltCode, HALT_DELEGATION_PARENT_ENDED);
+      }
+      const recs = await delegation.listForParent(ctx, parent.id);
+      assert.ok(recs.every((r) => r.status !== 'active'));
+
+      // A parent that completes keeps its children's work (their results stay readable).
+      const p2 = await tasks.createTask(ctx, { prompt: 'Parent 2' });
+      const c2 = await delegation.spawn(ctx, { parentTaskId: p2.id, prompt: 'background' });
+      assert.equal(c2.admitted, true);
+      await tasks.runTask(ctx, p2.id);
+      await h.kernel.drainEvents('t1');
+      if (c2.admitted) assert.equal((await tasks.getTask(ctx, c2.childTask.id))!.status, 'queued');
     } finally {
       await h.stop();
     }
