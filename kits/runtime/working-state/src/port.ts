@@ -1,4 +1,5 @@
 import {
+  CODE_WORKING_STATE_FULL,
   CODE_WORKING_STATE_INVALID,
   WORKING_ATTEMPT_OUTCOMES,
   type SetWorkingStateFrameInput,
@@ -10,7 +11,7 @@ import {
 } from '@nsym/contract-working-state';
 import { compareText, type RuntimeContext } from '@nsym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS, VALID_OUTCOMES } from './constants.js';
-import { codedError, dedupeStrings, isCasConflict, requireScopeId } from './helpers.js';
+import { codedError, dedupeNewest, dedupeStrings, isCasConflict, requireScopeId } from './helpers.js';
 import { sanitizeList, sanitizeText } from './sanitize.js';
 import type { WorkingStateRuntime } from './types.js';
 
@@ -160,10 +161,21 @@ export function createWorkingStatePort(rt: WorkingStateRuntime): WorkingStatePor
         const prev = existing?.data;
 
         const baseKnown = knownReplace !== undefined ? knownReplace : [...(prev?.known ?? [])];
-        const mergedKnown = dedupeStrings([...baseKnown, ...(knownAdd ?? [])], maxEntries);
+        // A full list makes room for a new fact by dropping the oldest, as `tried` does.
+        const mergedKnown = dedupeNewest([...baseKnown, ...(knownAdd ?? [])], maxEntries);
+        // `next` is a queue: the first steps are the ones that matter.
         const mergedNext =
           nextReplace !== undefined ? dedupeStrings(nextReplace, maxEntries) : [...(prev?.next ?? [])];
-        const mergedNever = dedupeStrings([...(prev?.never ?? []), ...(neverAdd ?? [])], maxEntries);
+        // `never` is append-only: a rule is neither dropped to make room nor lost for lack of it.
+        // An update whose new rules do not fit is refused whole, so its caller knows.
+        const prevNever = prev?.never ?? [];
+        const mergedNever = dedupeStrings([...prevNever, ...(neverAdd ?? [])]);
+        if (mergedNever.length > prevNever.length && mergedNever.length > maxEntries) {
+          throw codedError(
+            CODE_WORKING_STATE_FULL,
+            `The "never" list of "${scopeId}" holds ${prevNever.length} of at most ${maxEntries} rules; ${mergedNever.length - prevNever.length} new rule(s) do not fit, so nothing was recorded.`
+          );
+        }
 
         const prevTried = [...(prev?.tried ?? [])];
         let nextAttemptNo = prevTried.reduce((m, t) => Math.max(m, t.attempt), 0);

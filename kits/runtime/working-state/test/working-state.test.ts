@@ -193,6 +193,36 @@ describe('@nsym/kit-working-state (contract suite + isolation + compaction survi
     }
   });
 
+  it('a full list never drops a new entry silently: known keeps the newest, a never rule that does not fit is refused', async () => {
+    const h = await bootKitInIsolation(workingStateKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [TASKS_PORT]: {} },
+      kitConfig: { maxEntries: 3 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const ws = h.kernel.requirePort<WorkingStatePort>(WORKING_STATE_PORT);
+      await ws.updateState(ctx, { scopeId: 's', addKnown: ['k1', 'k2', 'k3'], appendNever: ['n1', 'n2', 'n3'] });
+
+      // A new fact pushes out the oldest, as tried does.
+      const known = await ws.updateState(ctx, { scopeId: 's', addKnown: ['k4'] });
+      assert.deepEqual(known.known, ['k2', 'k3', 'k4']);
+
+      // A new never rule is not dropped: the update is refused, and the rules stay as they were.
+      await assert.rejects(ws.updateState(ctx, { scopeId: 's', appendNever: ['n4'], addKnown: ['k5'] }), {
+        code: 'WORKING_STATE_FULL',
+      });
+      const after = (await ws.getState(ctx, 's'))!;
+      assert.deepEqual(after.never, ['n1', 'n2', 'n3']);
+      assert.deepEqual(after.known, ['k2', 'k3', 'k4']);
+      // Restating a rule already there still fits.
+      assert.deepEqual((await ws.updateState(ctx, { scopeId: 's', appendNever: ['N1'] })).never, ['n1', 'n2', 'n3']);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('survives 15-turn context compaction inside harness while keeping turn-2 working state visible on turn 15', async () => {
     const observedFinalPrompts: string[] = [];
     const turns: ScriptedTurn[] = [];

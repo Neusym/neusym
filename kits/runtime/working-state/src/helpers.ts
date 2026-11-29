@@ -9,7 +9,8 @@ export function isCasConflict(err: unknown): boolean {
   return err instanceof StoreError && err.code === 'CAS_CONFLICT';
 }
 
-export function dedupeStrings(items: readonly string[], maxEntries: number): string[] {
+/** Drops case-insensitive repeats (keeping the first) and keeps the first `maxEntries` (default: all). */
+export function dedupeStrings(items: readonly string[], maxEntries = Number.POSITIVE_INFINITY): string[] {
   const seen = new Set<string>();
   const out: string[] = [];
   for (const raw of items) {
@@ -20,6 +21,12 @@ export function dedupeStrings(items: readonly string[], maxEntries: number): str
     if (out.length >= maxEntries) break;
   }
   return out;
+}
+
+/** Like `dedupeStrings`, but keeps the newest (last) `maxEntries`: the oldest go first, as in `tried`. */
+export function dedupeNewest(items: readonly string[], maxEntries: number): string[] {
+  const all = dedupeStrings(items);
+  return all.length > maxEntries ? all.slice(all.length - maxEntries) : all;
 }
 
 export const requireScopeId = (raw: unknown): string => {

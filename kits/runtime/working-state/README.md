@@ -41,7 +41,7 @@ The ledger is untrusted (`modelWritten`, sticky) once any update touches it that
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `maxEntries` | `integer` | `32` | No | Maximum entries retained per working-state list (known, next, never, tried). *(min: 1, max: 200)* |
+| `maxEntries` | `integer` | `32` | No | Maximum entries per working-state list. A full tried or known list drops its oldest entry to make room, next keeps its first entries, and an update adding never rules beyond it is refused (WORKING_STATE_FULL), since a rule is never dropped. *(min: 1, max: 200)* |
 | `maxCharsPerEntry` | `integer` | `300` | No | Maximum characters kept per working-state entry string after redaction. *(min: 32, max: 2000)* |
 | `autoRecordTaskFailures` | `boolean` | `true` | No | When true, terminal task failures/halts automatically append a tried entry if a working-state ledger exists for the scope. |
 
