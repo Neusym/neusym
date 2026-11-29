@@ -20,6 +20,7 @@ export const DIAGNOSTICS_CONTRACT: PortContract = {
 
 export const EVENT_FEEDBACK_RECORDED = 'feedback.recorded' as const;
 export const EVENT_DEFECT_TAGGED = 'defect.tagged' as const;
+export const EVENT_DEFECT_RECORDED = 'defect.recorded' as const;
 export const CODE_DEFECT_NOT_DEFINED = 'DEFECT_NOT_DEFINED' as const;
 
 export interface DefectTaggedPayload {
@@ -30,6 +31,18 @@ export interface DefectTaggedPayload {
   readonly severity: DefectSeverity;
   readonly ownerLayer?: DefectOwnerLayer;
   readonly source: RunDefectSource;
+}
+
+export interface DefectRecordedPayload extends DefectTaggedPayload {
+  readonly synthesized?: boolean;
+}
+
+export interface AutoDefectRulesConfig {
+  readonly enabled?: boolean;
+  readonly haltCodes?: readonly string[];
+  readonly guardRefusalThreshold?: number;
+  readonly onReviewRejected?: boolean;
+  readonly onSagaCompensationFailed?: boolean;
 }
 
 /** The events this contract owns. */

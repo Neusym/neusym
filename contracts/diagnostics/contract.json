@@ -13,6 +13,10 @@
     {
       "type": "defect.tagged",
       "description": "Emitted when a structured defect definition is tagged onto a recorded run. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source }."
+    },
+    {
+      "type": "defect.recorded",
+      "description": "Emitted when an automated or manual run defect record is synthesized or tagged. Payload: { recordId, defectId, runId, taskId?, severity, ownerLayer?, source, synthesized? }."
     }
   ]
 }
