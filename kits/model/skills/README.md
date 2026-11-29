@@ -15,9 +15,9 @@ Versioned operational playbook and isolated script kit (`skills@1`) supporting p
 | **Provides Ports** | `skills@1` |
 | **Requires Ports** | — |
 | **Optional Ports** | `runner@1`, `secrets@1`, `tasks@1`, `tools@1` |
+| **Capabilities** | `versioned-skills` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
