@@ -510,6 +510,9 @@
     },
     {
       "path": "./kits/reasoning/reasoner"
+    },
+    {
+      "path": "./contracts/digital-twin"
     }
   ]
 }

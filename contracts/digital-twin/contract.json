@@ -1,0 +1,12 @@
+{
+  "port": "digital-twin@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Mirrored system entity graph with staleness tracking, invariant validation, and in-memory blast-radius simulation.",
+  "capabilities": [
+    "blast_radius",
+    "invariants",
+    "staleness"
+  ]
+}
