@@ -2,7 +2,7 @@
 
 Provides `working-state@1`, storing an external working-state ledger per scope (`known`, `tried`, `next`, `never`, plus operator-pinned `operatorGoalSummary` and `fence`). Injects fresh state into `context.build` at `phase: "plan"` with taint separation between the operator frame and model-written ledger entries.
 
-The ledger is untrusted (`modelWritten`, sticky) once any update touches it that its caller did not vouch for: `updateState` counts as untrusted unless it passes `fromModel: false`, which only an operator's own edit does (the server's `POST /working-states/:scopeId`). The `working_state.update` tool, convergence's dead-end mirror and this kit's own record of a failed task (whose halt code is free text) all write untrusted.
+The ledger is untrusted (`modelWritten`, sticky) once any update touches it that its caller did not vouch for: `updateState` counts as untrusted unless it passes `fromModel: false`, which only an operator's own edit does (the server's `POST /working-states/:scopeId`). The `working_state.update` tool, convergence's dead-end mirror and this kit's own record of a failed task (whose halt code is free text) all write untrusted. Called from a task, `working_state.update` writes only that task's own ledgers (its goal's, the default, its `scopeId`'s or its id's); any other `scopeId` is refused with `WORKING_STATE_SCOPE_FORBIDDEN`, so an agent cannot taint another goal's ledger.
 
 ## Manifest Overview
 

@@ -2,6 +2,7 @@ import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import {
   CODE_WORKING_STATE_INVALID,
+  CODE_WORKING_STATE_SCOPE_FORBIDDEN,
   WORKING_STATE_READ_TOOL,
   WORKING_STATE_UPDATE_TOOL,
   type WorkingAttempt,
@@ -52,7 +53,7 @@ export function registerWorkingStateTools(rt: WorkingStateRuntime, workingStateP
     tools.registerTool({
       name: WORKING_STATE_UPDATE_TOOL,
       description:
-        'Update the external working-state ledger (known, next, monotonic append-only tried and never). Cannot modify operator-pinned frame or fence.',
+        "Update the external working-state ledger (known, next, monotonic append-only tried and never) of the current task's goal, or of the task's own scope or id. Cannot modify operator-pinned frame or fence.",
       effect: 'draft',
       inputSchema: {
         type: 'object',
@@ -78,6 +79,17 @@ export function registerWorkingStateTools(rt: WorkingStateRuntime, workingStateP
         if (env.ctx.taskId !== undefined) {
           const task = await handles.requirePort<TasksPort>(TASKS_PORT).getTask(env.ctx, env.ctx.taskId);
           resolvedGoalId = task?.goalId;
+          // A task writes only its own ledgers: a model-chosen scopeId must not reach another
+          // goal's or task's (tainting its future runs, and stamping this task's goal on it).
+          const ownScopes = [task?.goalId, task?.scopeId, env.ctx.taskId].filter(
+            (s): s is string => typeof s === 'string' && s.length > 0
+          );
+          if (explicitScope !== undefined && !ownScopes.includes(explicitScope)) {
+            throw codedError(
+              CODE_WORKING_STATE_SCOPE_FORBIDDEN,
+              `Task "${env.ctx.taskId}" may update only its own working state (${ownScopes.join(', ')}), not "${explicitScope}".`
+            );
+          }
           scopeId ??= task?.goalId ?? env.ctx.taskId;
         }
         if (!scopeId) {

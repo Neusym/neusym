@@ -155,6 +155,44 @@ describe('@nsym/kit-working-state (contract suite + isolation + compaction survi
     }
   });
 
+  it('working_state.update from a task writes only that task\'s own scopes, never another goal\'s ledger', async () => {
+    const h = await bootKitInIsolation(workingStateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });
+      const ws = h.kernel.requirePort<WorkingStatePort>(WORKING_STATE_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const mine = await tasks.createTask(ctx, { prompt: 'mine', goalId: 'goal-a', scopeId: 'scope-a' });
+      await tasks.createTask(ctx, { prompt: 'theirs', goalId: 'goal-b' });
+      await ws.setFrame(ctx, { scopeId: 'goal-b', goalSummary: 'Other goal' });
+      const asTask = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1', taskId: mine.id });
+      const update = (args: Record<string, unknown>) =>
+        tools.invoke(asTask, { toolName: WORKING_STATE_UPDATE_TOOL, args: { addKnown: ['note'], ...args } });
+
+      // Another goal's ledger is refused and left as it was.
+      const foreign = await update({ scopeId: 'goal-b' });
+      assert.equal(foreign.status, 'error');
+      assert.equal(foreign.code, 'WORKING_STATE_SCOPE_FORBIDDEN');
+      const other = (await ws.getState(ctx, 'goal-b'))!;
+      assert.deepEqual(other.known, []);
+      assert.equal(other.modelWritten, false);
+      assert.equal(other.goalId, undefined);
+
+      // The task's own goal (the default), its scope and its own id are allowed.
+      assert.equal((await update({})).status, 'ok');
+      assert.deepEqual((await ws.getState(ctx, 'goal-a'))?.known, ['note']);
+      assert.equal((await update({ scopeId: 'scope-a' })).status, 'ok');
+      assert.equal((await update({ scopeId: mine.id })).status, 'ok');
+      assert.equal((await ws.getState(ctx, mine.id))?.goalId, 'goal-a');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('survives 15-turn context compaction inside harness while keeping turn-2 working state visible on turn 15', async () => {
     const observedFinalPrompts: string[] = [];
     const turns: ScriptedTurn[] = [];
