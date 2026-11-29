@@ -35,9 +35,12 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
       const store = handles.storeFor(ctx);
       const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
       const paramsHash = operationParamsHash(input.toolName, input.args);
-      const opKey =
-        input.opKey ??
-        `auto:${stableHash([ctx.taskId ?? '', ctx.runId ?? '', input.toolName, paramsHash]).slice(0, 16)}`;
+      // Without an opKey the key binds the write to the work it belongs to: the task run, or, outside
+      // any task or run, the trace (one request), so separate requests making the same write are not
+      // taken for retries of each other forever.
+      const autoScope =
+        ctx.taskId === undefined && ctx.runId === undefined ? ['trace', ctx.traceId] : [ctx.taskId ?? '', ctx.runId ?? ''];
+      const opKey = input.opKey ?? `auto:${stableHash([...autoScope, input.toolName, paramsHash]).slice(0, 16)}`;
       const docId = opDocId(opKey);
 
       // 1. Check for existing journal record (idempotency replay / param-mismatch / unknown guard)

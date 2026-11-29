@@ -240,6 +240,63 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
     }
   });
 
+  it('a write with no opKey, task or run is keyed to its trace, so a later identical call runs again', async () => {
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    try {
+      let executions = 0;
+      const call = (ctx: ReturnType<typeof h.kernel.createContext>, inner: () => Promise<ActionExecuteOutput>) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args: { amount: 5 } },
+          async () => {
+            executions++;
+            return inner();
+          }
+        );
+      const ok = async (): Promise<ActionExecuteOutput> => ({ untrusted: false, data: { receipt: `rcpt-${executions}` } });
+
+      // Two separate requests (no task, no run) making the same write each run it.
+      const first = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      assert.deepEqual((await call(first, ok)).data, { receipt: 'rcpt-1' });
+      const second = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      assert.deepEqual((await call(second, ok)).data, { receipt: 'rcpt-2' });
+      assert.equal(executions, 2);
+
+      // A repeat within one request (one trace) still replays instead of writing twice.
+      assert.deepEqual((await call(second, ok)).data, { receipt: 'rcpt-2' });
+      assert.equal(executions, 2);
+
+      // A definitive rejection does not stop a later request from trying again.
+      const rejected = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const decline = async (): Promise<ActionExecuteOutput> => {
+        throw Object.assign(new Error('declined'), { code: 'OPERATION_REJECTED' });
+      };
+      const reject = (ctx: ReturnType<typeof h.kernel.createContext>) =>
+        h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+          POINT_ACTION_EXECUTE,
+          ctx,
+          { toolName: 'erp.post', effect: 'execute', args: { amount: 6 } },
+          async () => {
+            executions++;
+            return decline();
+          }
+        );
+      await assert.rejects(reject(rejected), { code: 'OPERATION_REJECTED' });
+      await assert.rejects(reject(h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' })), { code: 'OPERATION_REJECTED' });
+      assert.equal(executions, 4);
+
+      // Inside a task run the key stays bound to the run, as before.
+      const run1 = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-9', runId: 'run-9' });
+      const run1Again = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-9', runId: 'run-9' });
+      await call(run1, ok);
+      await call(run1Again, ok);
+      assert.equal(executions, 5);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('review #17: operation parameter digests are SHA-256 of the stable JSON', () => {
     assert.match(operationParamsHash('erp.post', { amount: 1 }), /^[0-9a-f]{64}$/);
     assert.equal(operationParamsHash('erp.post', { b: 2, a: 1 }), operationParamsHash('erp.post', { a: 1, b: 2 }));
