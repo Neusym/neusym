@@ -11,7 +11,11 @@
   "events": [
     {
       "type": "policy.changed",
-      "description": "Emitted when a policy rule is added, updated, or revoked. Payload: { ruleId, action, resourceType, relation, actorId, effect }."
+      "description": "Emitted when a policy rule is added, updated, activated, or revoked. Payload: { ruleId, action, resourceType, relation, actorId, effect }."
+    },
+    {
+      "type": "policy.shadow_evaluated",
+      "description": "Emitted when a shadow-mode policy rule matches during evaluation without enforcing a block. Payload: { ruleId, effect, resourceType, resource, relation, actorId }."
     }
   ]
 }

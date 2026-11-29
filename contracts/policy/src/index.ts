@@ -12,16 +12,28 @@ import contractJson from '../contract.json' with { type: 'json' };
 
 export const POLICY_PORT = 'policy@1' as const;
 export const EVENT_POLICY_CHANGED = 'policy.changed' as const;
+export const EVENT_POLICY_SHADOW_EVALUATED = 'policy.shadow_evaluated' as const;
+export const CODE_POLICY_DUAL_CONTROL_REQUIRED = 'POLICY_DUAL_CONTROL_REQUIRED' as const;
+export const CODE_POLICY_RULE_NOT_FOUND = 'POLICY_RULE_NOT_FOUND' as const;
 
 export const POLICY_EVENTS: readonly EventContract[] = (contractJson.events ?? []) as readonly EventContract[];
 
 export interface PolicyChangedPayload {
   readonly ruleId: string;
-  readonly action: 'added' | 'updated' | 'revoked';
+  readonly action: 'added' | 'updated' | 'activated' | 'revoked';
   readonly resourceType: string;
   readonly relation: string;
   readonly actorId: string;
   readonly effect: 'allow' | 'deny';
+}
+
+export interface PolicyShadowEvaluatedPayload {
+  readonly ruleId: string;
+  readonly effect: 'allow' | 'deny';
+  readonly resourceType: string;
+  readonly resource?: string;
+  readonly relation: string;
+  readonly actorId?: string;
 }
 
 const MEMORY_PORT = 'memory@1';
@@ -93,6 +105,32 @@ export const POLICY_CONTRACT: PortContract = {
 };
 
 export type PolicyEffect = 'allow' | 'deny';
+export type PolicyRuleMode = 'enforce' | 'shadow' | 'draft';
+export type PolicyConditionOp = 'eq' | 'neq' | 'gt' | 'gte' | 'lt' | 'lte' | 'in' | 'prefix';
+
+export interface PolicyCondition {
+  /** Dotted own-property path against `{ args, ctx, resource, resourceType, relation }`. */
+  readonly field: string;
+  readonly op: PolicyConditionOp;
+  readonly value: string | number | boolean | readonly (string | number | boolean)[];
+}
+
+export interface PolicyTupleRecord {
+  readonly id: string;
+  readonly tenantId: string;
+  readonly subject: string;
+  readonly relation: string;
+  readonly target: string;
+  readonly createdAt: string;
+  readonly createdBy?: string;
+}
+
+export interface AddPolicyTupleInput {
+  readonly id?: string;
+  readonly subject: string;
+  readonly relation: string;
+  readonly target: string;
+}
 
 export interface PolicyRuleRecord {
   readonly id: string;
@@ -102,7 +140,12 @@ export interface PolicyRuleRecord {
   readonly relation: string;
   readonly actorId: string;
   readonly effect: PolicyEffect;
+  readonly mode?: PolicyRuleMode;
+  readonly conditions?: readonly PolicyCondition[];
   readonly active: boolean;
+  readonly createdBy?: string;
+  readonly activatedBy?: string;
+  readonly activatedAt?: string;
   readonly createdAt: string;
   readonly revokedAt?: string;
 }
@@ -114,6 +157,8 @@ export interface AddPolicyRuleInput {
   readonly relation: string;
   readonly actorId: string;
   readonly effect: PolicyEffect;
+  readonly mode?: PolicyRuleMode;
+  readonly conditions?: readonly PolicyCondition[];
 }
 
 export interface PolicyCheckInput {
@@ -121,7 +166,13 @@ export interface PolicyCheckInput {
   readonly resourceType: string;
   readonly resource?: string;
   readonly relation: string;
+  readonly args?: Readonly<Record<string, unknown>>;
   readonly candidateClaimContext?: boolean;
+}
+
+export interface PolicyShadowMatch {
+  readonly ruleId: string;
+  readonly effect: PolicyEffect;
 }
 
 export interface PolicyDecision {
@@ -130,15 +181,23 @@ export interface PolicyDecision {
   readonly code: string;
   readonly reason: string;
   readonly matchedRuleId?: string;
+  readonly shadowMatches?: readonly PolicyShadowMatch[];
 }
 
 export interface PolicyPort {
   addRule(ctx: RuntimeContext, input: AddPolicyRuleInput): Promise<PolicyRuleRecord>;
+  activateRule?(ctx: RuntimeContext, ruleId: string): Promise<PolicyRuleRecord>;
   revokeRule(ctx: RuntimeContext, ruleId: string): Promise<PolicyRuleRecord | undefined>;
   listRules(
     ctx: RuntimeContext,
     filter?: { readonly resourceType?: string; readonly activeOnly?: boolean }
   ): Promise<readonly PolicyRuleRecord[]>;
+  addTuple?(ctx: RuntimeContext, input: AddPolicyTupleInput): Promise<PolicyTupleRecord>;
+  removeTuple?(ctx: RuntimeContext, tupleId: string): Promise<boolean>;
+  listTuples?(
+    ctx: RuntimeContext,
+    filter?: { readonly subject?: string; readonly target?: string }
+  ): Promise<readonly PolicyTupleRecord[]>;
   evaluate(ctx: RuntimeContext, input: PolicyCheckInput): Promise<PolicyDecision>;
 }
 
