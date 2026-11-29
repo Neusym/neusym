@@ -22,7 +22,8 @@
     "blackboard@1"
   ],
   "owns": [
-    "plan"
+    "plan",
+    "plan_goal_claim"
   ],
   "collections": [
     {
@@ -41,6 +42,10 @@
           ]
         }
       ]
+    },
+    {
+      "name": "plan_goal_claims",
+      "indexes": []
     }
   ],
   "runs": [],

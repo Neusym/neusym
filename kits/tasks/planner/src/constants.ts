@@ -5,6 +5,11 @@ import kitJson from '../kit.json' with { type: 'json' };
 export const PLANNER_KIT: KitManifest = kitJson as KitManifest;
 
 export const PLANS_COLLECTION = 'plans' as const;
+/**
+ * One document per goal (id: the goal id) naming its latest plan. Every createPlan writes it against
+ * the version it read, so of two concurrent createPlan calls for a goal only one commits.
+ */
+export const PLAN_GOAL_CLAIMS_COLLECTION = 'plan_goal_claims' as const;
 export const MAX_CAS_RETRIES = 6;
 /** The most attempts a step's `retry` may allow. */
 export const MAX_STEP_ATTEMPTS = 10;

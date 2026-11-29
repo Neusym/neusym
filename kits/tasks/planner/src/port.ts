@@ -12,8 +12,8 @@ import {
   type RevisePlanInput,
 } from '@nsym/contract-planner';
 import type { RuntimeContext } from '@nsym/sdk';
-import { PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
-import { codedError } from './helpers.js';
+import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
+import { codedError, isCasConflict } from './helpers.js';
 import { checkStepsCreatable } from './planning/context-refs.js';
 import { activeIdsOf, resetStepToPending, usedStepAttempts, withActiveIds } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
@@ -44,6 +44,12 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         throw codedError('GOAL_CANCELLED', `Goal "${goalId}" is cancelled.`);
       }
 
+      // The goal's claim is read before its plans: a createPlan that commits after this read moves
+      // the claim, so this call's commit (against the version read here) is refused.
+      const claim = await handles.storeFor(ctx).get<{ goalId: string; planId: string }>(
+        PLAN_GOAL_CLAIMS_COLLECTION,
+        goal.id
+      );
       const existingDocs = await handles.storeFor(ctx).query<PlanRecord>(PLANS_COLLECTION, {
         index: 'by_goal',
         values: [goal.id],
@@ -96,17 +102,31 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         updatedAt: now,
       };
 
-      await handles.storeFor(ctx).commit({
-        writes: [
-          {
-            kind: 'put',
-            collection: PLANS_COLLECTION,
-            id: plan.id,
-            data: plan as unknown as Record<string, unknown>,
-            expectedVersion: 0,
-          },
-        ],
-      });
+      try {
+        await handles.storeFor(ctx).commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: PLANS_COLLECTION,
+              id: plan.id,
+              data: plan as unknown as Record<string, unknown>,
+              expectedVersion: 0,
+            },
+            {
+              kind: 'put',
+              collection: PLAN_GOAL_CLAIMS_COLLECTION,
+              id: goal.id,
+              data: { goalId: goal.id, planId: plan.id },
+              expectedVersion: claim?.version ?? 0,
+            },
+          ],
+        });
+      } catch (err) {
+        if (isCasConflict(err)) {
+          throw codedError('PLAN_ALREADY_EXISTS', `Goal "${goal.id}" already has an open plan.`);
+        }
+        throw err;
+      }
 
       const startImmediately = input.startImmediately !== false;
       if (startImmediately && goal.status === 'active') {

@@ -30,11 +30,12 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 
 ## Owned State & Collections
 
-- **Owns:** `plan`
+- **Owns:** `plan`, `plan_goal_claim`
 
 | Collection | Indexes |
 |---|---|
 | `plans` | `by_goal` (`goalId`), `by_status` (`status`) |
+| `plan_goal_claims` | — |
 
 ## Configuration (`configSchema`)
 
@@ -91,6 +92,10 @@ A finite plan can run a build → verify → retry loop by itself:
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.
+- **One open plan per goal.** `createPlan` refuses a goal that has an `active` or `paused` plan with
+  `PLAN_ALREADY_EXISTS`, and commits the new plan together with the goal's `plan_goal_claims` document against the
+  version it read first, so of two concurrent calls (parallel `planner.create_plan` tool calls) only one opens a
+  plan and dispatches tasks; the other gets `PLAN_ALREADY_EXISTS`.
 - **Goal status.** The planner starts no work for a goal that is not `active` (paused or achieved). On
   `goal.status_changed` it reads the goal's current status: when the goal is `active` again (resumed or reopened),
   each active, current plan picks up where it stopped (a finite plan dispatches its ready steps; a continuous plan

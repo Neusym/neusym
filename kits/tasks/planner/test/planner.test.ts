@@ -1495,3 +1495,41 @@ describe('@nsym/kit-planner reacts to goal status changes', () => {
     }
   });
 });
+
+describe('@nsym/kit-planner one open plan per goal', () => {
+  it('two concurrent createPlan calls for one goal open one plan; the goal takes a new plan once that one closes', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goal = await goals.createGoal(ctx, { title: 'One plan', kind: 'finite', requireEvidence: false });
+      const input = { goalId: goal.id, steps: [{ id: 'one', title: 'One', prompt: 'one' }] };
+
+      const results = await Promise.allSettled([planner.createPlan(ctx, input), planner.createPlan(ctx, input)]);
+      const opened = results.filter((r) => r.status === 'fulfilled');
+      const refused = results.filter((r) => r.status === 'rejected');
+      assert.equal(opened.length, 1);
+      assert.equal(refused.length, 1);
+      assert.equal(((refused[0] as PromiseRejectedResult).reason as { code?: string }).code, 'PLAN_ALREADY_EXISTS');
+      const plans = await planner.listPlans(ctx);
+      assert.equal(plans.length, 1);
+      const stepTasks = (await tasks.listTasks!(ctx)).filter((t) => t.goalId === goal.id);
+      assert.equal(stepTasks.length, 1);
+
+      // A closed plan frees the goal for the next one.
+      await planner.setPlanStatus(ctx, plans[0]!.id, 'cancelled');
+      const next = await planner.createPlan(ctx, input);
+      assert.equal(next.status, 'active');
+      await assert.rejects(() => planner.createPlan(ctx, input), (err: { code?: string }) => err.code === 'PLAN_ALREADY_EXISTS');
+    } finally {
+      await h.stop();
+    }
+  });
+});
