@@ -93,6 +93,12 @@ export type IntakeStatus = 'accepted' | 'deduplicated' | 'rejected_stale' | 'rej
 export const CODE_EVENT_TIMESTAMP_IN_FUTURE = 'EVENT_TIMESTAMP_IN_FUTURE' as const;
 /** A trigger or external event whose `declaredTenantId` is not the tenant it is admitted into. */
 export const CODE_TENANT_MISMATCH = 'TENANT_MISMATCH' as const;
+/**
+ * An event trigger rule matched within its `cooldownMs` of its last firing (for the same group).
+ * Like `RATE_LIMITED` and `DEBOUNCED`, it is published as `intake.rejected` naming the rule's source
+ * (`event:<ruleId>`) and the event; only an admitted firing counts toward a rule's throttles.
+ */
+export const CODE_TRIGGER_COOLDOWN = 'TRIGGER_COOLDOWN' as const;
 
 /** How `registerTrustedProducer` binds a producer's token. */
 export interface TrustedProducerOptions {
