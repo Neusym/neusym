@@ -134,7 +134,7 @@
         }
       },
       "defaultArbiterId": {
-        "description": "Optional arbiter actor id passed to delegation.raiseDispute on reviewer disagreement.",
+        "description": "Optional arbiter actor id passed to delegation.raiseDispute on reviewer disagreement; a review that names no arbiter gets this one, and only the arbiter may resolve it.",
         "type": "string",
         "minLength": 1
       },

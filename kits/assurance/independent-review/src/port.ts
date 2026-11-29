@@ -1,6 +1,7 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
   CODE_REVIEW_ALREADY_SETTLED,
+  CODE_REVIEW_ARBITER_MISMATCH,
   CODE_REVIEW_DIVERSITY_UNSATISFIED,
   CODE_REVIEW_NOT_FOUND,
   computeReviewBindingHash,
@@ -281,11 +282,23 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
             `Review "${reviewId}" is "${curr.status}" and cannot be resolved as a disagreement.`
           );
         }
+        // Settling a disagreement is the arbiter's decision: the review's named arbiter (the request's
+        // or the configured default), never whoever else holds the port, such as the requester.
+        // A review without an arbiter still needs a named actor, so the decision is attributable.
+        const actorId = typeof ctx.actorId === 'string' && ctx.actorId.trim().length > 0 ? ctx.actorId.trim() : undefined;
+        if (actorId === undefined || (curr.arbiterId !== undefined && actorId !== curr.arbiterId)) {
+          throw codedError(
+            CODE_REVIEW_ARBITER_MISMATCH,
+            curr.arbiterId !== undefined
+              ? `Only arbiter "${curr.arbiterId}" can resolve review "${reviewId}".`
+              : `Resolving review "${reviewId}" needs a context that names its actor.`
+          );
+        }
         const now = ctx.nowIso();
         const next: ReviewRequestRecord = {
           ...curr,
           status: input.decision,
-          ...(ctx.actorId !== undefined ? { resolvedBy: ctx.actorId } : {}),
+          resolvedBy: actorId,
           ...(input.note !== undefined ? { resolutionNote: input.note.trim().slice(0, 1000) } : {}),
           settledAt: now,
           updatedAt: now,

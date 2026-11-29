@@ -292,3 +292,51 @@ describe('@nsym/kit-independent-review characterization: guards and tool', () =>
     }
   });
 });
+
+describe('@nsym/kit-independent-review: who may settle a disagreement', () => {
+  const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'REVIEW_ARBITER_MISMATCH';
+
+  it("lets only the review's arbiter settle it, and never an anonymous caller", async () => {
+    const { h, ctx, review, settle } = await boot({ defaultArbiterId: 'arbiter-default' });
+    try {
+      const named = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 't-named', arbiterId: 'arbiter-1' });
+      await settle(named.reviewerTaskIds, [approve, reject]);
+      assert.equal((await review.getReview(ctx, named.id))?.status, 'disagreed');
+
+      // The requester (or anyone else holding the port) cannot settle it in its own favour.
+      await assert.rejects(review.resolveDisagreement(ctx, named.id, { decision: 'approved' }), mismatch);
+      await assert.rejects(
+        review.resolveDisagreement(h.kernel.createContext({ tenantId: 't1' }), named.id, { decision: 'approved' }),
+        mismatch
+      );
+      assert.equal((await review.getReview(ctx, named.id))?.status, 'disagreed');
+      const arbiter = h.kernel.createContext({ tenantId: 't1', actorId: 'arbiter-1' });
+      const settled = await review.resolveDisagreement(arbiter, named.id, { decision: 'rejected' });
+      assert.deepEqual([settled.status, settled.resolvedBy], ['rejected', 'arbiter-1']);
+
+      // A review that named none gets the configured default arbiter.
+      const defaulted = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 't-default' });
+      await settle(defaulted.reviewerTaskIds, [approve, reject]);
+      await assert.rejects(review.resolveDisagreement(ctx, defaulted.id, { decision: 'approved' }), mismatch);
+      const byDefault = h.kernel.createContext({ tenantId: 't1', actorId: 'arbiter-default' });
+      assert.equal((await review.resolveDisagreement(byDefault, defaulted.id, { decision: 'approved' })).status, 'approved');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('without any arbiter, still needs a named actor to settle a disagreement', async () => {
+    const { h, ctx, review, settle } = await boot();
+    try {
+      const d = await review.requestReview(ctx, { subjectKind: 'task', subjectId: 't-open' });
+      await settle(d.reviewerTaskIds, [approve, reject]);
+      await assert.rejects(
+        review.resolveDisagreement(h.kernel.createContext({ tenantId: 't1' }), d.id, { decision: 'approved' }),
+        mismatch
+      );
+      assert.equal((await review.resolveDisagreement(ctx, d.id, { decision: 'approved' })).resolvedBy, 'op-1');
+    } finally {
+      await h.stop();
+    }
+  });
+});
