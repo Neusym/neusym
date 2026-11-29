@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { INGESTION_PORT, type IngestionPort } from '@nsym/contract-ingestion';
+import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
 import { RETRIEVAL_PORT, type RetrievalPort } from '@nsym/contract-retrieval';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -164,6 +165,27 @@ describe('@nsym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
       limit: 5,
     });
     assert.ok(bobSearch.hits.some((hit) => hit.sourceId === secretRes.doc.id));
+
+    // derived.invalidated about a source (lineage publishes one after every source update) concerns
+    // what was derived from it, not the source's own chunks, which source.changed keeps current.
+    await h.store.commit({
+      tenantId: 't1',
+      events: [
+        {
+          type: EVENT_DERIVED_INVALIDATED,
+          source: 'test',
+          traceId: 'tr-derived',
+          payload: { sourceId: sopRes.doc.id, derivedIds: [], reason: 'source_updated' },
+        },
+      ],
+    });
+    await h.kernel.drainEvents('t1');
+    const afterDerived = await retrieval.search(aliceCtx, {
+      query: 'how do I reverse a duplicate customer charge',
+      limit: 5,
+      bypassCache: true,
+    });
+    assert.ok(afterDerived.hits.some((hit) => hit.sourceId === sopRes.doc.id), 'the source keeps its embeddings');
 
     // Deleting a source removes its vector embeddings cleanly via source.changed.
     await ingestion.deleteSource(hostCtx, sopRes.doc.id);

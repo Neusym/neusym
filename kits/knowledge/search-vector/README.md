@@ -25,7 +25,7 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 ## Events
 
 - **Publishes:** —
-- **Listens:** `source.changed`, `derived.invalidated`, `memory.changed`
+- **Listens:** `source.changed`, `derived.invalidated`, `memory.changed` (`source.changed` re-embeds or drops a source's chunks; `derived.invalidated` drops only the listed `derivedIds`, never the source's own chunks; `memory.changed` follows claims)
 
 ## Owned State & Collections
 

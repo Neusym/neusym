@@ -20,9 +20,10 @@ export function createSearchVectorEvents(rt: SearchVectorRuntime): NonNullable<K
     [EVENT_DERIVED_INVALIDATED]: async (event, ctx) => {
       const payload = event.payload as DerivedInvalidatedPayload | undefined;
       if (!payload) return;
-      if (payload.sourceId) {
-        await deleteBySource(rt, ctx, payload.sourceId);
-      }
+      // Only what was derived from the source goes. The source's own chunks are kept current by
+      // source.changed (deleted and re-embedded there), and lineage publishes this event after every
+      // source update: deleting by sourceId here dropped the chunks just re-embedded. Memory claims
+      // taken from the source are removed through their own memory.changed `invalidated` events.
       if (Array.isArray(payload.derivedIds) && payload.derivedIds.length > 0) {
         const toDelete = payload.derivedIds.flatMap((id) => [id, memoryIndexDocId(id)]);
         await deleteByIds(rt, ctx, toDelete);
