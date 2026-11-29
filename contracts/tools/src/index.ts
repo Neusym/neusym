@@ -322,6 +322,24 @@ export interface ToolInvokeEnv {
   readonly opKey?: string;
 }
 
+export interface ToolProbeInput {
+  readonly opKey: string;
+  readonly args: Readonly<Record<string, unknown>>;
+  readonly paramsHash: string;
+}
+
+export type ToolProbeStatus = 'CONFIRMED' | 'REJECTED' | 'PENDING';
+
+export interface ToolProbeResult {
+  readonly status: ToolProbeStatus;
+  readonly data?: Record<string, unknown>;
+  readonly fetchedAtMs?: number;
+  readonly errorCode?: string;
+  readonly reason?: string;
+  /** Set by `tool-gateway` when workspace-allowlisted `probeDeclassifies` schema validation succeeds. */
+  readonly declassified?: boolean;
+}
+
 export interface ToolDefinition {
   readonly name: string;
   readonly description: string;
@@ -347,6 +365,12 @@ export interface ToolDefinition {
    * strict schema and content checks at runtime.
    */
   readonly declassifies?: ToolDeclassificationPolicy;
+  /**
+   * Optional bounded declassification schema for `probeOperation` outcomes on `execute`/`commit`
+   * tools when the tool name is allowlisted in `tool-gateway` `declassificationAllowlist`.
+   * Without it, probed outcomes always replay as `untrusted: true`.
+   */
+  readonly probeDeclassifies?: ToolDeclassificationPolicy;
   execute(args: Record<string, unknown>, env: ToolInvokeEnv): Promise<ToolRawResult> | ToolRawResult;
   /**
    * Reads, without changing anything, the current state of what a call with `args` would change
@@ -356,6 +380,11 @@ export interface ToolDefinition {
    * instead of acting on what nobody saw. Only called in live work.
    */
   readTargetState?(args: Record<string, unknown>, env: ToolInvokeEnv): unknown;
+  /**
+   * Optional read-only remote reconciliation probe invoked on `UNKNOWN` journal records to settle
+   * ambiguous external calls without human intervention.
+   */
+  probeOperation?(input: ToolProbeInput, env: ToolInvokeEnv): Promise<ToolProbeResult> | ToolProbeResult;
 }
 
 /** A tool's target state as read now, and its digest (`ActionProposal.targetStateHash`). */
@@ -370,9 +399,11 @@ export interface TargetStateReading {
  * through `invoke`, so argument checks, the level ceiling, `action.authorize`, `action.execute`
  * intercepts, data-contract checks and secret redaction can never be skipped.
  */
-export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTargetState'>> & {
+export type ToolDescriptor = Readonly<Omit<ToolDefinition, 'execute' | 'readTargetState' | 'probeOperation'>> & {
   /** The tool can read its target's state (`readTargetState`), and its approvals are bound to it. */
   readonly bindsTargetState?: boolean;
+  /** True when the tool implements `probeOperation` for autonomous `UNKNOWN` reconciliation. */
+  readonly supportsProbe?: boolean;
 };
 
 export interface ToolInvocationRequest {
@@ -465,6 +496,11 @@ export interface ToolsPort {
    * tool cannot read its target. Optional, so providers without target reads keep compiling.
    */
   readTargetState?(ctx: RuntimeContext, toolName: string, args: Record<string, unknown>): Promise<TargetStateReading | undefined>;
+  /**
+   * Executes a registered tool's read-only `probeOperation` hook (with credential leasing, secret
+   * redaction, and optional allowlisted declassification) to reconcile an `UNKNOWN` operation.
+   */
+  probeOperation?(ctx: RuntimeContext, toolName: string, input: ToolProbeInput): Promise<ToolProbeResult | undefined>;
 }
 
 export interface ToolsContractFixture {
