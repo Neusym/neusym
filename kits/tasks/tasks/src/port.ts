@@ -87,6 +87,8 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
         ...(scopeId !== undefined ? { scopeId } : {}),
         ...(agentDefId !== undefined ? { agentDefId } : {}),
         ...(workerRole !== undefined ? { workerRole } : {}),
+        ...(checked.priority !== undefined ? { priority: checked.priority } : {}),
+        ...(checked.urgency !== undefined ? { urgency: checked.urgency } : {}),
         ...(procedureInput !== undefined ? { procedureInput } : {}),
         ...(input.outputSchema !== undefined ? { outputSchema: structuredClone(input.outputSchema) } : {}),
         ...(input.acceptanceCriteria !== undefined && input.acceptanceCriteria.length > 0

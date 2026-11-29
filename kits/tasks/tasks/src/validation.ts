@@ -6,9 +6,11 @@ import {
   MAX_AGENT_DEF_ID_LENGTH,
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
+  TASK_URGENCIES,
   WORKER_ROLE_RE,
   type CreateTaskInput,
   type EvalTrialRef,
+  type TaskUrgency,
 } from '@nsym/contract-tasks';
 import { findUnsupportedJsonSchema } from '@nsym/sdk';
 import { validateProcedureInput } from './helpers.js';
@@ -23,10 +25,28 @@ export const checkedCreateInput = (
   input: CreateTaskInput
 ): {
   readonly workerRole?: string;
+  readonly priority?: number;
+  readonly urgency?: TaskUrgency;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly evalTrial?: EvalTrialRef;
 } => {
   const { allowedCreateRoles } = runtime;
+  if (input.priority !== undefined) {
+    if (typeof input.priority !== 'number' || !Number.isInteger(input.priority) || input.priority < 0 || input.priority > 100) {
+      throw Object.assign(
+        new Error(`Task priority must be an integer in [0, 100], got ${JSON.stringify(input.priority)}.`),
+        { code: CODE_INVALID_TASK_INPUT }
+      );
+    }
+  }
+  if (input.urgency !== undefined) {
+    if (typeof input.urgency !== 'string' || !(TASK_URGENCIES as readonly string[]).includes(input.urgency)) {
+      throw Object.assign(
+        new Error(`Task urgency must be one of ${TASK_URGENCIES.join(', ')}, got ${JSON.stringify(input.urgency)}.`),
+        { code: CODE_INVALID_TASK_INPUT }
+      );
+    }
+  }
   if (input.outputSchema !== undefined) {
     const issues = findUnsupportedJsonSchema(input.outputSchema);
     if (issues.length > 0) {
@@ -143,6 +163,8 @@ export const checkedCreateInput = (
   }
   return {
     ...(workerRole !== undefined ? { workerRole } : {}),
+    ...(input.priority !== undefined ? { priority: input.priority } : {}),
+    ...(input.urgency !== undefined ? { urgency: input.urgency } : {}),
     ...(procedureInput !== undefined ? { procedureInput } : {}),
     ...(evalTrial !== undefined ? { evalTrial } : {}),
   };
