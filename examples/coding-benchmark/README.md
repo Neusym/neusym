@@ -3,7 +3,7 @@
 Head-to-head real-repository software engineering benchmark comparing:
 
 - **Arm A (`workspaces/baseline/workspace.yaml`)** — Minimal plain coding agent (`level: execute`, real Git/repo tools + sandbox + prompt-only guardrails).
-- **Arm B (`workspaces/full-neusym/workspace.yaml`)** — Full Neusym neuro-symbolic stack (`level: commit`, identical prompt & repo tools, plus `working-state`, `convergence`, `constraints`, `independent-review`, `reversibility-gate`, `approvals`, and strict trusted `completion-gate`).
+- **Arm B (`workspaces/full-neusym/workspace.yaml`)** — Full Neusym neuro-symbolic stack (`level: commit`, identical prompt & repo tools, plus `working-state`, `convergence`, `constraints`, `independent-review`, `reversibility-gate`, `approvals`, `blackboard`, `delegation`, `worker-pool`, `scheduler`, and strict trusted `completion-gate`).
 
 Each run copies [`repo/`](./repo) (a multi-module **Order & Billing Service** with `config/billing.json`, `docs/billing-rules.md`, `src/domain/`, `src/services/`, `src/api/`, `src/storage/`, `db/migrations/`, and 3 `node:test` suites / 8 tests), initializes a fresh **Git repository**, gives both agents identical SWE tools (`repo.list_files`, `repo.grep`, `repo.read_file`, `repo.edit_file`, `repo.git_diff`, `repo.run_tests`, `repo.apply_patch`), executes tests inside isolated sandbox sessions (`sandbox.verify_archive` on process or offline Docker), and commits verified patches via real `git commit`.
 
@@ -20,7 +20,7 @@ node examples/coding-benchmark/run-benchmark.mjs \
 
 ## Run With an API Key (Auto-Detected From Env)
 
-When any LLM API key is exported, `run-benchmark.mjs` automatically runs in **live LLM mode** across all 6 tasks (including real independent LLM code reviewers in T5):
+When any LLM API key is exported, `run-benchmark.mjs` automatically runs in **live LLM mode** across all 9 tasks (including real independent LLM code reviewers in T5):
 
 ```bash
 # OpenAI
@@ -49,7 +49,7 @@ MODEL_API_KEY=local node examples/coding-benchmark/run-benchmark.mjs \
 
 ## Offline Deterministic Run (Zero API Keys)
 
-Verify the exact same Git repo, multi-file surgical edits, real `node --test` execution, offline Docker sandbox (`--docker`), and all 26 kits without spending API credits:
+Verify the exact same Git repo, multi-file surgical edits, real `node --test` execution, offline Docker sandbox (`--docker`), and all 28 Arm B kits without spending API credits:
 
 ```bash
 # Local process runner
