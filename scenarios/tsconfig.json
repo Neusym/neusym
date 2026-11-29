@@ -472,6 +472,12 @@
     },
     {
       "path": "../kits/knowledge/digital-twin"
+    },
+    {
+      "path": "../contracts/browser-agent"
+    },
+    {
+      "path": "../kits/tools/browser-agent"
     }
   ],
   "include": [
