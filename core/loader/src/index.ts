@@ -75,6 +75,12 @@ import {
   type PackageDigestLockSignature,
 } from './signing.js';
 import {
+  KernelSupervisor,
+  type KernelSupervisorOptions,
+  type ReloadOutcome,
+  type SupervisedWorkspaceHandle,
+} from './supervisor.js';
+import {
   CODE_ISOLATE_CRASHED,
   CODE_ISOLATE_TIMEOUT,
   createWorkerIsolatedKitDefinition,
@@ -99,6 +105,7 @@ export {
   signPackageDigestLock,
   verifyPackageDigestLockSignature,
   createWorkerIsolatedKitDefinition,
+  KernelSupervisor,
   type DomainActorScopeSeed,
   type DomainAgentDefSeed,
   type DomainBudgetScopeSeed,
@@ -110,7 +117,10 @@ export {
   type DomainVersionedRuleTableSeed,
   type DomainVersionedSkillSeed,
   type GeneratedSigningKeyPair,
+  type KernelSupervisorOptions,
   type PackageDigestLockSignature,
+  type ReloadOutcome,
+  type SupervisedWorkspaceHandle,
   type WorkerKitIsolateOptions,
   type ParsedMarkdownDocument,
   type ResolvedDomainBundle,
