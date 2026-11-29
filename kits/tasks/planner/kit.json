@@ -69,7 +69,8 @@
     "listens": [
       "goal.revised",
       "task.changed",
-      "signal.resolved"
+      "signal.resolved",
+      "kill_switch.changed"
     ]
   },
   "configSchema": {

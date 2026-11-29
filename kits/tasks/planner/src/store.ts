@@ -5,6 +5,7 @@ import {
   EVENT_PLAN_COMPLETED,
   EVENT_PLAN_STEP_FAILED,
   HALT_PLAN_REVISED,
+  PLAN_BUDGET_BLOCKED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   type PlanBudgetExhaustedPayload,
   type PlanCompletedPayload,
@@ -68,16 +69,16 @@ export const planTransitionEvents = (
     };
     events.push({ type: EVENT_PLAN_COMPLETED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
   }
-  if (
-    prev.haltCode !== PLAN_BUDGET_LIMIT_EXCEEDED &&
-    next.haltCode === PLAN_BUDGET_LIMIT_EXCEEDED
-  ) {
+  const budgetHalt =
+    next.haltCode === PLAN_BUDGET_LIMIT_EXCEEDED || next.haltCode === PLAN_BUDGET_BLOCKED ? next.haltCode : undefined;
+  if (budgetHalt !== undefined && prev.haltCode !== budgetHalt) {
     const payload: PlanBudgetExhaustedPayload = {
       planId: next.id,
       goalId: next.goalId,
       goalKind: next.goalKind,
       subtasksCreated: next.subtasksCreated,
       maxSubtasksPerGoal,
+      haltCode: budgetHalt,
     };
     events.push({ type: EVENT_PLAN_BUDGET_EXHAUSTED, source: PLANNER_KIT.id, traceId: ctx.traceId, payload });
   }

@@ -1,5 +1,6 @@
+import { EVENT_KILL_SWITCH_CHANGED, type KillSwitchChangedPayload } from '@nsym/contract-budget';
 import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
-import type { PlannerPort, PlanRecord } from '@nsym/contract-planner';
+import { PLAN_BUDGET_BLOCKED, type PlannerPort, type PlanRecord } from '@nsym/contract-planner';
 import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
@@ -12,7 +13,7 @@ import { PLANS_COLLECTION } from './constants.js';
 import { handleTaskCompletedOrEnded } from './planning/advancement.js';
 import { activeIdsOf } from './planning/dag.js';
 import { spawnCheckOrStepTask } from './planning/dispatch.js';
-import { cancelPendingTimer, mutatePlan } from './store.js';
+import { cancelPendingTimer, hasBudgetCapacity, mutatePlan } from './store.js';
 import type { PlannerRuntime } from './types.js';
 
 export function createPlannerEvents(rt: PlannerRuntime, plannerPort: PlannerPort): NonNullable<KitInstance['events']> {
@@ -42,6 +43,21 @@ export function createPlannerEvents(rt: PlannerRuntime, plannerPort: PlannerPort
       const payload = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
       if (typeof payload.taskId !== 'string' || payload.status === undefined) return;
       await handleTaskCompletedOrEnded(rt, plannerPort, ctx, payload as TaskChangedPayload);
+    },
+
+    [EVENT_KILL_SWITCH_CHANGED]: async (ev, ctx) => {
+      const payload = (ev.payload ?? {}) as Partial<KillSwitchChangedPayload>;
+      if (payload.enabled !== false) return;
+      // Plans the switch paused pick up where they stopped; one whose goal budget is still spent stays paused.
+      const docs = await handles.storeFor(ctx).query<PlanRecord>(PLANS_COLLECTION, {
+        index: 'by_status',
+        values: ['paused'],
+      });
+      for (const d of docs) {
+        if (d.data.haltCode !== PLAN_BUDGET_BLOCKED || d.data.stale) continue;
+        if (!(await hasBudgetCapacity(rt, ctx, d.data.goalId))) continue;
+        await plannerPort.setPlanStatus(ctx, d.data.id, 'active');
+      }
     },
 
     [EVENT_SIGNAL_RESOLVED]: async (ev, ctx) => {

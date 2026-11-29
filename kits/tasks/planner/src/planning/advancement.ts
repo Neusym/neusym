@@ -20,7 +20,7 @@ import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js
 import type { PlannerRuntime } from '../types.js';
 import { loadRetryFailureDetail } from './context-refs.js';
 import { activeIdsOf, causalRerunSet, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
-import { spawnCheckOrStepTask } from './dispatch.js';
+import { pauseWhenBudgetBlocked, spawnCheckOrStepTask } from './dispatch.js';
 import { isNoActionOutput, parseStepsFromToolArg } from './validation.js';
 
 export const handleTaskCompletedOrEnded = async (
@@ -405,7 +405,10 @@ export const handleTaskCompletedOrEnded = async (
       }
       return;
     }
-    if (!(await hasBudgetCapacity(rt, ctx, goal.id))) return;
+    if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
+      await pauseWhenBudgetBlocked(rt, ctx, transitioned.id);
+      return;
+    }
     await spawnCheckOrStepTask(rt, ctx, transitioned, goal);
     return;
   }
@@ -424,7 +427,10 @@ export const handleTaskCompletedOrEnded = async (
     );
     return;
   }
-  if (!(await hasBudgetCapacity(rt, ctx, goal.id))) return;
+  if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
+    await pauseWhenBudgetBlocked(rt, ctx, transitioned.id);
+    return;
+  }
   if (transitioned.nextTimerId !== undefined) return;
   const delayMs = transitioned.checkIntervalMs ?? defaultCheckIntervalMs;
   const timer = await scheduler.scheduleTimer(ctx, {

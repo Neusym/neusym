@@ -26,7 +26,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 ## Events
 
 - **Publishes:** `plan.step_failed`, `plan.completed`, `plan.budget_exhausted`
-- **Listens:** `goal.revised`, `task.changed`, `signal.resolved`
+- **Listens:** `goal.revised`, `task.changed`, `signal.resolved`, `kill_switch.changed`
 
 ## Owned State & Collections
 
@@ -84,6 +84,10 @@ A finite plan can run a build → verify → retry loop by itself:
   (`itemVar` defaults to `item`). The element is an upstream task's output, so a shard's task gets it as an untrusted
   `plan.step_context` item (`plan-item:<stepId>`), never inside its prompt. Steps that depended on it wait for every shard. A missing or non-array value fails the
   step with `STEP_REFERENCE_UNRESOLVED`; an empty array completes it.
+- **Budget and kill switch.** When the goal's budget scope is spent or the tenant kill switch is on and nothing of the
+  plan is running, the plan pauses with `PLAN_BUDGET_BLOCKED` and publishes `plan.budget_exhausted` (with that
+  `haltCode`) rather than waiting unseen. Turning the kill switch off resumes such plans whose budget allows;
+  otherwise resume one with `setPlanStatus(..., 'active')` after raising its budget.
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.

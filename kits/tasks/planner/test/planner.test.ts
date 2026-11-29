@@ -12,6 +12,8 @@ import {
   HALT_PLAN_CANCELLED,
   PLAN_RETRY_CONTEXT_KIND,
   HALT_PLAN_REVISED,
+  EVENT_PLAN_BUDGET_EXHAUSTED,
+  PLAN_BUDGET_BLOCKED,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
@@ -20,9 +22,11 @@ import {
   PLANNER_PORT,
   PLANNER_REVISE_PLAN_TOOL,
   buildPlannerContractCases,
+  type PlanBudgetExhaustedPayload,
   type PlanRecord,
   type PlannerPort,
 } from '@nsym/contract-planner';
+import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
@@ -91,6 +95,54 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
   })) {
     it(`contract: ${tc.name}`, () => tc.run());
   }
+
+  it('pauses a plan the kill switch blocks with PLAN_BUDGET_BLOCKED, and resumes it when the switch is turned off', async () => {
+    const h = await bootKitInIsolation(plannerKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
+      grants: { contextIssuer: ['scheduler'] },
+    });
+    try {
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
+
+      const g = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const p = await planner.createPlan(ctx, {
+        goalId: g.id,
+        steps: [
+          { id: 'one', title: 'One', prompt: 'one', dependsOn: [] },
+          { id: 'two', title: 'Two', prompt: 'two', dependsOn: ['one'] },
+        ],
+      });
+
+      // The switch goes on while step one runs: when it ends, nothing may start and nothing is running.
+      await budget.setKillSwitch(ctx, true, 'incident');
+      await tasks.runTask(ctx, `${p.id}-s-one-a1`);
+      await h.kernel.drainEvents('t1');
+      const blocked = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(blocked.status, 'paused');
+      assert.equal(blocked.haltCode, PLAN_BUDGET_BLOCKED);
+      assert.equal(await tasks.getTask(ctx, `${p.id}-s-two-a1`), undefined);
+      const exhausted = await h.store.readEvents({ tenantId: 't1', types: [EVENT_PLAN_BUDGET_EXHAUSTED] });
+      assert.equal(exhausted.length, 1);
+      assert.equal((exhausted[0]!.payload as PlanBudgetExhaustedPayload).haltCode, PLAN_BUDGET_BLOCKED);
+
+      // Turning the switch off picks the plan up where it stopped.
+      await budget.setKillSwitch(ctx, false, 'resolved');
+      await h.kernel.drainEvents('t1');
+      const resumed = (await planner.getPlan(ctx, p.id))!;
+      assert.equal(resumed.status, 'active');
+      assert.equal(resumed.haltCode, undefined);
+      assert.ok(await tasks.getTask(ctx, `${p.id}-s-two-a1`));
+    } finally {
+      await h.stop();
+    }
+  });
 
   it('review #49/#52: a step whose task could not be created is started on redelivery, and never orphaned', async () => {
     // The store refuses the commit that creates the second step's task, once.

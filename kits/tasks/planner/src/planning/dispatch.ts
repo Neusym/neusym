@@ -3,6 +3,7 @@ import { CONSTRAINTS_PORT, mergeRequiredChecks, type ConstraintsPort } from '@ns
 import type { GoalRecord } from '@nsym/contract-goals';
 import {
   CODE_STEP_REFERENCE_UNRESOLVED,
+  PLAN_BUDGET_BLOCKED,
   PLAN_CONTRACT_CONTEXT_KIND,
   PLAN_STEP_FAILED,
   type PlanRecord,
@@ -22,6 +23,22 @@ import {
 } from './context-refs.js';
 import { activeIdsOf, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
 import { expandReadyForEachSteps } from './fanout.js';
+
+/**
+ * The goal's budget or the kill switch blocks new work. With nothing of the plan running, nothing
+ * would ever wake it, so pause it with `PLAN_BUDGET_BLOCKED` (publishing `plan.budget_exhausted`):
+ * it resumes when the kill switch is turned off, or by `setPlanStatus` once the budget allows.
+ */
+export const pauseWhenBudgetBlocked = async (
+  rt: PlannerRuntime,
+  ctx: RuntimeContext,
+  planId: string
+): Promise<PlanRecord | undefined> =>
+  mutatePlan(rt, ctx, planId, (curr) =>
+    curr.status === 'active' && activeIdsOf(curr).length === 0
+      ? { ...curr, status: 'paused', haltCode: PLAN_BUDGET_BLOCKED, nextTimerId: undefined, updatedAt: ctx.nowIso() }
+      : undefined
+  );
 
 export const spawnCheckOrStepTask = async (
   rt: PlannerRuntime,
@@ -43,7 +60,7 @@ export const spawnCheckOrStepTask = async (
     return plan;
   }
   if (!(await hasBudgetCapacity(rt, ctx, goal.id))) {
-    return plan;
+    return (await pauseWhenBudgetBlocked(rt, ctx, plan.id)) ?? plan;
   }
 
   const now = ctx.nowIso();
