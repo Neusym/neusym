@@ -7,6 +7,7 @@ export interface ServerRoutePolicy {
     | 'health'
     | 'console'
     | 'console.app_js'
+    | 'admin.reload'
     | 'webhooks.receive'
     | 'tasks.list'
     | 'tasks.create'
@@ -1318,6 +1319,16 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     roles: ['operator'],
     access: 'write',
   },
+  // admin control plane (zero-downtime workspace reload via KernelSupervisor)
+  {
+    id: 'admin.reload',
+    method: 'POST',
+    segments: ['admin', 'reload'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    requiredPermissions: ['admin:reload'],
+  },
 ]);
 
 /** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
@@ -1450,6 +1461,8 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'PROPOSAL_CLOSED',
   'PROPOSAL_DRAFT_CONTAINS_SECRET',
   'PROPOSAL_DRAFT_INVALID',
+  'RELOAD_FAILED',
+  'RELOAD_NOT_CONFIGURED',
   'PROPOSAL_DRAFT_TOO_LONG',
   'PROPOSAL_DRAFT_TRUNCATED',
   'PROPOSAL_DRAFT_UNCHANGED',

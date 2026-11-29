@@ -260,6 +260,15 @@ export interface ServerRateLimitOptions {
 
 export interface OperatorServerOptions {
   readonly kernel: Kernel;
+  /** Optional dynamic kernel accessor (used with `KernelSupervisor` for zero-downtime hot reload). */
+  readonly getKernel?: () => Kernel;
+  /** Optional zero-downtime hot-reload callback invoked by `POST /admin/reload`. */
+  readonly reloadWorkspace?: () => Promise<{
+    readonly kernel: Kernel;
+    readonly generation: number;
+    readonly level: string;
+    readonly kits: readonly string[];
+  }>;
   /** Bearer token -> authenticated principal mapping. */
   readonly tokens?: Readonly<Record<string, ServerPrincipal>>;
   /** Optional `identity@1` engine used when static `tokens` do not match a Bearer caller. */
@@ -830,7 +839,7 @@ async function heldAttempt(budget: BudgetPort, ctx: RuntimeContext, scopeId: str
  * - HMAC-SHA256 signed, timestamp-windowed, replay-checked webhook intake (`POST /webhooks/:source`).
  */
 export function createOperatorServer(options: OperatorServerOptions): OperatorServerHandle {
-  const { kernel } = options;
+  let kernel = options.getKernel ? options.getKernel() : options.kernel;
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
   const replayWindowMs = options.webhookReplayWindowMs ?? DEFAULT_REPLAY_WINDOW_MS;
@@ -1328,6 +1337,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (options.getKernel) {
+      kernel = options.getKernel();
+    }
     const method = (req.method ?? 'GET').toUpperCase();
     const parsedUrl = new URL(req.url ?? '/', 'http://127.0.0.1');
     let segments: string[];
@@ -4758,6 +4770,30 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
+      case 'admin.reload': {
+        if (!options.reloadWorkspace) {
+          throw new HttpError(501, 'RELOAD_NOT_CONFIGURED', 'Workspace hot-reload is not configured on this server.');
+        }
+        try {
+          const outcome = await options.reloadWorkspace();
+          kernel = outcome.kernel;
+          sendJson(res, 200, {
+            reloaded: true,
+            generation: outcome.generation,
+            level: outcome.level,
+            kits: outcome.kits,
+          });
+          return;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          throw new HttpError(
+            400,
+            'RELOAD_FAILED',
+            `Workspace hot-reload failed cleanly; previous generation remains active: ${msg}`
+          );
+        }
+      }
+
       case 'health':
       case 'console':
       case 'console.app_js':
@@ -4835,6 +4871,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
             const runTick = () => {
               if (closing) return;
+              if (options.getKernel) {
+                kernel = options.getKernel();
+              }
               if (workerTickInFlight) {
                 wakeRequested = true;
                 return;
