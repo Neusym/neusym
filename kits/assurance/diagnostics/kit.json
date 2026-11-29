@@ -98,15 +98,19 @@
   "events": {
     "publishes": [
       "feedback.recorded",
-      "defect.tagged"
+      "defect.tagged",
+      "defect.recorded"
     ],
     "listens": [
       "action.completed",
       "agent.tool_called",
+      "convergence.stalled",
       "guard.refused",
       "intake.accepted",
       "intake.rejected",
       "model.called",
+      "review.completed",
+      "saga.compensation_failed",
       "task.changed"
     ]
   },
@@ -123,6 +127,40 @@
         "type": "integer",
         "minimum": 1,
         "default": 50
+      },
+      "autoDefectRules": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "default": false
+          },
+          "haltCodes": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "default": [
+              "HALT_SAME_SAW_REPEATED",
+              "LOOP_DETECTED"
+            ]
+          },
+          "guardRefusalThreshold": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 3
+          },
+          "onReviewRejected": {
+            "type": "boolean",
+            "default": true
+          },
+          "onSagaCompensationFailed": {
+            "type": "boolean",
+            "default": true
+          }
+        }
       }
     }
   }

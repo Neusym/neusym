@@ -91,7 +91,7 @@ export const recentFirst = (a: RunSummary, b: RunSummary): number =>
 export const resolveRun = async (
   rt: DiagnosticsRuntime,
   ctx: RuntimeContext,
-  input: FeedbackInput
+  input: Pick<FeedbackInput, 'runId' | 'taskId'>
 ): Promise<StoredDoc<StoredSummary> | undefined> => {
   const { handles } = rt;
   const store = handles.storeFor(ctx);

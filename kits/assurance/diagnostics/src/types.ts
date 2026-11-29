@@ -44,8 +44,17 @@ export interface StoredSummary extends RunSummary {
   costByModel?: Record<string, number>;
 }
 
+export interface AutoDefectRulesRuntime {
+  readonly enabled: boolean;
+  readonly haltCodes: ReadonlySet<string>;
+  readonly guardRefusalThreshold: number;
+  readonly onReviewRejected: boolean;
+  readonly onSagaCompensationFailed: boolean;
+}
+
 export interface DiagnosticsRuntime {
   readonly handles: RuntimeHandles;
   readonly maxListedRuns: number;
   readonly maxListedSessions: number;
+  readonly autoDefectRules: AutoDefectRulesRuntime;
 }

@@ -1,7 +1,15 @@
-import { DIAGNOSTICS_CONTRACT, DIAGNOSTICS_EVENTS, DIAGNOSTICS_PORT } from '@nsym/contract-diagnostics';
+import { CONVERGENCE_EVENTS, HALT_SAME_SAW_REPEATED } from '@nsym/contract-convergence';
+import {
+  DIAGNOSTICS_CONTRACT,
+  DIAGNOSTICS_EVENTS,
+  DIAGNOSTICS_PORT,
+  type AutoDefectRulesConfig,
+} from '@nsym/contract-diagnostics';
 import { PLATFORM_EVENTS } from '@nsym/contract-events';
-import { EXECUTOR_EVENTS } from '@nsym/contract-executor';
+import { EXECUTOR_EVENTS, HALT_LOOP_DETECTED } from '@nsym/contract-executor';
 import { INTAKE_EVENTS } from '@nsym/contract-intake';
+import { REVIEW_EVENTS } from '@nsym/contract-review';
+import { SAGA_EVENTS } from '@nsym/contract-saga';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
 import { TASKS_EVENTS } from '@nsym/contract-tasks';
 import { TOOLS_EVENTS } from '@nsym/contract-tools';
@@ -16,7 +24,7 @@ import {
   type BuildRunReceiptOptions,
   type RunReceipt,
 } from './receipt.js';
-import type { DiagnosticsRuntime } from './types.js';
+import type { AutoDefectRulesRuntime, DiagnosticsRuntime } from './types.js';
 
 export { classifyRun } from './classification.js';
 export { DIAGNOSTICS_KIT } from './constants.js';
@@ -33,22 +41,43 @@ export const diagnosticsKit: KitDefinition = {
   manifest: DIAGNOSTICS_KIT,
   contracts: {
     ports: [DIAGNOSTICS_CONTRACT, SECRETS_CONTRACT],
-    events: [...TASKS_EVENTS, ...EXECUTOR_EVENTS, ...TOOLS_EVENTS, ...INTAKE_EVENTS, ...PLATFORM_EVENTS, ...DIAGNOSTICS_EVENTS],
+    events: [
+      ...TASKS_EVENTS,
+      ...EXECUTOR_EVENTS,
+      ...TOOLS_EVENTS,
+      ...INTAKE_EVENTS,
+      ...PLATFORM_EVENTS,
+      ...DIAGNOSTICS_EVENTS,
+      ...CONVERGENCE_EVENTS,
+      ...REVIEW_EVENTS,
+      ...SAGA_EVENTS,
+    ],
   },
   create(handles, config) {
     const maxListedRuns = config.maxListedRuns as number;
     const maxListedSessions = config.maxListedSessions as number;
+    const rawAutoRules = config.autoDefectRules as AutoDefectRulesConfig | undefined;
+    const autoDefectRules: AutoDefectRulesRuntime = {
+      enabled: rawAutoRules !== undefined && rawAutoRules.enabled !== false,
+      haltCodes: new Set(
+        rawAutoRules?.haltCodes ?? [HALT_SAME_SAW_REPEATED, HALT_LOOP_DETECTED]
+      ),
+      guardRefusalThreshold: Math.max(1, rawAutoRules?.guardRefusalThreshold ?? 3),
+      onReviewRejected: rawAutoRules?.onReviewRejected !== false,
+      onSagaCompensationFailed: rawAutoRules?.onSagaCompensationFailed !== false,
+    };
 
     const rt: DiagnosticsRuntime = {
       handles,
       maxListedRuns,
       maxListedSessions,
+      autoDefectRules,
     };
     const port = createDiagnosticsPort(rt);
 
     return {
       ports: { [DIAGNOSTICS_PORT]: port },
-      events: createDiagnosticsEvents(rt),
+      events: createDiagnosticsEvents(rt, port),
     };
   },
 };

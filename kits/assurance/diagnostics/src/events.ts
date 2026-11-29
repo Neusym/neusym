@@ -1,21 +1,116 @@
+import {
+  EVENT_CONVERGENCE_STALLED,
+  HALT_SAME_SAW_REPEATED,
+  type ConvergenceStalledPayload,
+} from '@nsym/contract-convergence';
+import type { DefectOwnerLayer, DefectSeverity, DiagnosticsPort } from '@nsym/contract-diagnostics';
 import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE, type GuardRefusedPayload } from '@nsym/contract-events';
 import {
   EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
+  HALT_LOOP_DETECTED,
   type AgentToolCalledPayload,
   type ModelCalledPayload,
 } from '@nsym/contract-executor';
 import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, type IntakeRejectedPayload } from '@nsym/contract-intake';
+import { EVENT_REVIEW_COMPLETED, type ReviewCompletedPayload } from '@nsym/contract-review';
+import { EVENT_SAGA_COMPENSATION_FAILED, type SagaCompensationFailedPayload } from '@nsym/contract-saga';
 import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
 import { EVENT_ACTION_COMPLETED, type ActionCompletedPayload } from '@nsym/contract-tools';
-import { captureAllows, captureOf, type KitInstance } from '@nsym/sdk';
+import { captureAllows, captureOf, type KitInstance, type RuntimeContext } from '@nsym/sdk';
 import { trackSessionId } from './classification.js';
-import { TERMINAL_STATUSES } from './constants.js';
+import { RUNS, TERMINAL_STATUSES } from './constants.js';
 import { increment, round } from './helpers.js';
-import { apply } from './store.js';
-import type { DiagnosticsRuntime } from './types.js';
+import { tagRunDefectWithOptions } from './port.js';
+import { apply, resolveRun } from './store.js';
+import type { DiagnosticsRuntime, StoredSummary } from './types.js';
 
-export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<KitInstance['events']> {
+async function synthesizeAutoDefect(
+  rt: DiagnosticsRuntime,
+  port: DiagnosticsPort,
+  ctx: RuntimeContext,
+  spec: {
+    readonly runId?: string;
+    readonly taskId?: string;
+    readonly defectId: string;
+    readonly title: string;
+    readonly severity: DefectSeverity;
+    readonly ownerLayer: DefectOwnerLayer;
+    readonly summary: string;
+    readonly dedupeKey: string;
+  }
+): Promise<void> {
+  if (!rt.autoDefectRules.enabled) return;
+  if ((ctx.mode ?? 'live') !== 'live' || !captureAllows(captureOf(ctx), 'metadata')) return;
+  const runDoc = await resolveRun(rt, ctx, {
+    ...(spec.runId !== undefined ? { runId: spec.runId } : {}),
+    ...(spec.taskId !== undefined ? { taskId: spec.taskId } : {}),
+  });
+  if (!runDoc || runDoc.data.mode !== 'live' || runDoc.data.evalRunId !== undefined) return;
+  await port.registerDefectDefinition!(ctx, {
+    id: spec.defectId,
+    title: spec.title,
+    severity: spec.severity,
+    ownerLayer: spec.ownerLayer,
+  });
+  await tagRunDefectWithOptions(
+    rt,
+    ctx,
+    {
+      runId: runDoc.data.runId,
+      defectId: spec.defectId,
+      source: 'verifier',
+      summary: spec.summary,
+      dedupeKey: spec.dedupeKey,
+    },
+    true
+  );
+}
+
+function inferHaltOwnerLayer(haltCode: string): {
+  readonly defectId: string;
+  readonly title: string;
+  readonly severity: DefectSeverity;
+  readonly ownerLayer: DefectOwnerLayer;
+} {
+  if (haltCode === HALT_SAME_SAW_REPEATED) {
+    return {
+      defectId: 'auto.convergence.same_saw_repeated',
+      title: 'Repeated identical failure state without progress (SAW stall)',
+      severity: 'high',
+      ownerLayer: 'harness_memory',
+    };
+  }
+  if (haltCode === HALT_LOOP_DETECTED) {
+    return {
+      defectId: 'auto.loop.detected',
+      title: 'Repeated identical tool call loop detected',
+      severity: 'medium',
+      ownerLayer: 'loop_check',
+    };
+  }
+  if (haltCode.startsWith('MODEL_')) {
+    const slug = haltCode.toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+    return {
+      defectId: `auto.model.${slug}`,
+      title: `Model routing/execution failure (${haltCode})`,
+      severity: 'medium',
+      ownerLayer: 'model_route',
+    };
+  }
+  const slug = haltCode.toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+  return {
+    defectId: `auto.halt.${slug}`,
+    title: `Automated halt defect (${haltCode})`,
+    severity: 'medium',
+    ownerLayer: 'loop_check',
+  };
+}
+
+export function createDiagnosticsEvents(
+  rt: DiagnosticsRuntime,
+  port: DiagnosticsPort
+): NonNullable<KitInstance['events']> {
   return {
     [EVENT_TASK_CHANGED]: async (ev, ctx) => {
       const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
@@ -49,6 +144,21 @@ export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<Kit
           if (TERMINAL_STATUSES.has(status)) increment(s.outcomes, status);
         },
       });
+      if (
+        rt.autoDefectRules.enabled &&
+        (status === 'halted' || status === 'failed') &&
+        typeof p.haltCode === 'string' &&
+        rt.autoDefectRules.haltCodes.has(p.haltCode)
+      ) {
+        const meta = inferHaltOwnerLayer(p.haltCode);
+        await synthesizeAutoDefect(rt, port, ctx, {
+          ...(runId !== undefined ? { runId } : {}),
+          ...(taskId !== undefined ? { taskId } : {}),
+          ...meta,
+          summary: `Run ended ${status} with halt code ${p.haltCode}.`,
+          dedupeKey: `auto-halt:${p.haltCode}`,
+        });
+      }
     },
 
     [EVENT_MODEL_CALLED]: async (ev, ctx) => {
@@ -168,6 +278,7 @@ export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<Kit
       const point = p.point;
       const decidedBy = p.decidedBy ?? KERNEL_EVENT_SOURCE;
       const refusedKey = `${point} ${decidedBy}`;
+      const code = p.code ?? 'GUARD_DENIED';
       await apply(rt, ctx, ev, {
         ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
         run: (s) => {
@@ -177,12 +288,83 @@ export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<Kit
           const stats = s.refusedBy[refusedKey]!;
           stats.count++;
           s.refusals++;
-          increment(stats.codes, p.code ?? 'GUARD_DENIED');
+          increment(stats.codes, code);
         },
         session: (s) => {
           s.refusals++;
           if (ev.runId === undefined) s.refusalsOutsideRuns++;
         },
+      });
+      if (rt.autoDefectRules.enabled && ev.runId !== undefined) {
+        const doc = await rt.handles.storeFor(ctx).get<StoredSummary>(RUNS, ev.runId);
+        let codeTotal = 0;
+        for (const stats of Object.values(doc?.data.refusedBy ?? {})) {
+          codeTotal += stats.codes[code] ?? 0;
+        }
+        if (codeTotal >= rt.autoDefectRules.guardRefusalThreshold) {
+          const slug = code.toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
+          await synthesizeAutoDefect(rt, port, ctx, {
+            runId: ev.runId,
+            ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+            defectId: `auto.guard.${slug}`,
+            title: `Repeated guard refusal (${code})`,
+            severity: 'medium',
+            ownerLayer: 'policy_rule',
+            summary: `Guard refused ${codeTotal} time(s) at ${point} with code ${code}.`,
+            dedupeKey: `auto-guard:${code}`,
+          });
+        }
+      }
+    },
+
+    [EVENT_CONVERGENCE_STALLED]: async (ev, ctx) => {
+      if (!rt.autoDefectRules.enabled) return;
+      const p = (ev.payload ?? {}) as Partial<ConvergenceStalledPayload>;
+      const haltCode = p.haltCode ?? HALT_SAME_SAW_REPEATED;
+      if (!rt.autoDefectRules.haltCodes.has(haltCode) && !rt.autoDefectRules.haltCodes.has(HALT_SAME_SAW_REPEATED)) {
+        return;
+      }
+      await synthesizeAutoDefect(rt, port, ctx, {
+        ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+        ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+        defectId: 'auto.convergence.same_saw_repeated',
+        title: 'Repeated identical failure state without progress (SAW stall)',
+        severity: 'high',
+        ownerLayer: 'harness_memory',
+        summary: `Convergence stalled in scope ${p.scopeId ?? 'unknown'} at stage ${p.stageReached ?? 'unknown'} after ${p.attempts ?? 0} attempt(s).`,
+        dedupeKey: `auto-convergence:${p.scopeId ?? 'scope'}:${p.sawHash ?? 'saw'}`,
+      });
+    },
+
+    [EVENT_REVIEW_COMPLETED]: async (ev, ctx) => {
+      if (!rt.autoDefectRules.enabled || !rt.autoDefectRules.onReviewRejected) return;
+      const p = (ev.payload ?? {}) as Partial<ReviewCompletedPayload>;
+      if (p.status !== 'rejected') return;
+      const taskId = p.subjectKind === 'task' ? p.subjectId : ev.taskId;
+      await synthesizeAutoDefect(rt, port, ctx, {
+        ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+        ...(taskId !== undefined ? { taskId } : {}),
+        defectId: 'auto.review.rejected',
+        title: 'Independent review quorum rejected output or action',
+        severity: 'high',
+        ownerLayer: 'harness_memory',
+        summary: `Independent review ${p.reviewId ?? 'unknown'} rejected ${p.subjectKind ?? 'subject'} ${p.subjectId ?? ''}.`,
+        dedupeKey: `auto-review:${p.reviewId ?? 'review'}`,
+      });
+    },
+
+    [EVENT_SAGA_COMPENSATION_FAILED]: async (ev, ctx) => {
+      if (!rt.autoDefectRules.enabled || !rt.autoDefectRules.onSagaCompensationFailed) return;
+      const p = (ev.payload ?? {}) as Partial<SagaCompensationFailedPayload>;
+      await synthesizeAutoDefect(rt, port, ctx, {
+        ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+        ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+        defectId: 'auto.saga.compensation_failed',
+        title: 'Saga compensation step failed definitively',
+        severity: 'critical',
+        ownerLayer: 'policy_rule',
+        summary: `Saga ${p.sagaKey ?? p.sagaId ?? 'unknown'} compensation failed at step ${p.stepKey ?? 'unknown'}${p.errorCode ? ` (${p.errorCode})` : ''}.`,
+        dedupeKey: `auto-saga:${p.sagaId ?? 'saga'}:${p.stepKey ?? 'step'}`,
       });
     },
 

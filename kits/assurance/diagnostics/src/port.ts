@@ -2,11 +2,13 @@ import {
   CODE_DEFECT_NOT_DEFINED,
   DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
+  EVENT_DEFECT_RECORDED,
   EVENT_DEFECT_TAGGED,
   EVENT_FEEDBACK_RECORDED,
   FEEDBACK_SOURCES,
   RUN_DEFECT_SOURCES,
   type DefectDefinition,
+  type DefectRecordedPayload,
   type DefectTaggedPayload,
   type DiagnosticsPort,
   type FeedbackRecord,
@@ -318,120 +320,7 @@ export function createDiagnosticsPort(rt: DiagnosticsRuntime): DiagnosticsPort {
     },
 
     async tagRunDefect(ctx, input: TagRunDefectInput): Promise<RunDefectRecord> {
-      if (!RUN_DEFECT_SOURCES.includes(input.source)) {
-        throw new Error(
-          `Run defect source must be one of ${RUN_DEFECT_SOURCES.join(', ')}, got "${String(input.source)}".`
-        );
-      }
-      const store = handles.storeFor(ctx);
-      const runDoc = await store.get<StoredSummary>(RUNS, input.runId);
-      if (!runDoc) {
-        throw new Error(`No recorded run for run "${input.runId}".`);
-      }
-      const defDoc = await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, input.defectId);
-      if (!defDoc) {
-        throw Object.assign(new Error(`Defect definition "${input.defectId}" is not registered.`), {
-          code: CODE_DEFECT_NOT_DEFINED,
-        });
-      }
-      const run = runDoc.data;
-      const capture = narrowestCapture(captureOf(ctx), run.capture);
-      if (!captureAllows(capture, 'metadata')) {
-        throw Object.assign(new Error(`Cannot tag run defect when capture is "${capture}".`), {
-          code: 'CAPTURE_NOT_ALLOWED',
-        });
-      }
-      const keepText = captureAllows(capture, 'content');
-
-      const keyHash = stableHash([input.runId, input.defectId, input.dedupeKey ?? input.source]);
-      const keyId = tagKeyId(keyHash);
-      /** The record this tag already wrote: stored at its key (older records) or pointed to from it. */
-      const priorTag = async (): Promise<RunDefectRecord | undefined> => {
-        const keyDoc = await store.get<StoredRunDefectRecord | StoredRunDefectKey>(RUN_DEFECTS, keyId);
-        if (!keyDoc) return undefined;
-        if (keyDoc.data.kind === RUN_DEFECT_KIND) return toRunDefectRecord(keyDoc.data);
-        const rec = await store.get<StoredRunDefectRecord>(RUN_DEFECTS, keyDoc.data.recordId);
-        return rec ? toRunDefectRecord(rec.data) : undefined;
-      };
-      const prior = await priorTag();
-      if (prior) return prior;
-
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
-      let summary: string | undefined;
-      if (keepText && input.summary !== undefined) {
-        // A process that has leased nothing yet knows no secret values: warm the tenant first, or
-        // the first tag after a restart would store a secret in the clear. A failed warm-up fails
-        // the tag rather than store unredacted text.
-        await secrets?.warmTenant?.(ctx);
-        const redacted = secrets ? secrets.redactText(ctx, input.summary) : input.summary;
-        summary = redacted.slice(0, MAX_DEFECT_SUMMARY_CHARS);
-      }
-
-      const recordId = timeOrderedDefectId(ctx.nowMs(), keyHash);
-      const key: StoredRunDefectKey = { kind: RUN_DEFECT_KEY_KIND, recordId };
-      const stored: StoredRunDefectRecord = {
-        kind: RUN_DEFECT_KIND,
-        id: recordId,
-        runId: run.runId,
-        ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
-        defectId: defDoc.data.id,
-        source: input.source,
-        ...(summary !== undefined ? { summary } : {}),
-        ...(input.evidenceArtifactId !== undefined ? { evidenceArtifactId: input.evidenceArtifactId } : {}),
-        ...(run.manifestId !== undefined ? { manifestId: run.manifestId } : {}),
-        ...(run.agentDefId !== undefined ? { agentDefId: run.agentDefId } : {}),
-        ...(run.releaseId !== undefined ? { releaseId: run.releaseId } : {}),
-        createdAt: ctx.nowIso(),
-        ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
-      };
-
-      const defectTaggedPayload: DefectTaggedPayload = {
-        recordId,
-        defectId: defDoc.data.id,
-        runId: run.runId,
-        ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
-        severity: defDoc.data.severity,
-        ...(defDoc.data.ownerLayer !== undefined ? { ownerLayer: defDoc.data.ownerLayer } : {}),
-        source: input.source,
-      };
-
-      try {
-        // The key and the record in one commit, the key at version 0: of two concurrent tags with
-        // one identity, one writes both and the other finds its record through the key.
-        await store.commit({
-          writes: [
-            {
-              kind: 'put',
-              collection: RUN_DEFECTS,
-              id: keyId,
-              data: key as unknown as Record<string, unknown>,
-              expectedVersion: 0,
-            },
-            {
-              kind: 'put',
-              collection: RUN_DEFECTS,
-              id: recordId,
-              data: stored as unknown as Record<string, unknown>,
-              expectedVersion: 0,
-            },
-          ],
-          events: [
-            {
-              type: EVENT_DEFECT_TAGGED,
-              source: DIAGNOSTICS_KIT.id,
-              traceId: run.traceId,
-              payload: defectTaggedPayload,
-            },
-          ],
-        });
-        return toRunDefectRecord(stored);
-      } catch (err) {
-        if (isCasConflict(err)) {
-          const raced = await priorTag();
-          if (raced) return raced;
-        }
-        throw err;
-      }
+      return tagRunDefectWithOptions(rt, ctx, input, false);
     },
 
     async listRunDefects(ctx, filter: ListRunDefectsFilter = {}): Promise<readonly RunDefectRecord[]> {
@@ -475,4 +364,131 @@ export function createDiagnosticsPort(rt: DiagnosticsRuntime): DiagnosticsPort {
     },
   };
   return port;
+}
+
+export async function tagRunDefectWithOptions(
+  rt: DiagnosticsRuntime,
+  ctx: Parameters<NonNullable<DiagnosticsPort['tagRunDefect']>>[0],
+  input: TagRunDefectInput,
+  synthesized: boolean
+): Promise<RunDefectRecord> {
+  const { handles } = rt;
+  if (!RUN_DEFECT_SOURCES.includes(input.source)) {
+    throw new Error(
+      `Run defect source must be one of ${RUN_DEFECT_SOURCES.join(', ')}, got "${String(input.source)}".`
+    );
+  }
+  const store = handles.storeFor(ctx);
+  const runDoc = await store.get<StoredSummary>(RUNS, input.runId);
+  if (!runDoc) {
+    throw new Error(`No recorded run for run "${input.runId}".`);
+  }
+  const defDoc = await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, input.defectId);
+  if (!defDoc) {
+    throw Object.assign(new Error(`Defect definition "${input.defectId}" is not registered.`), {
+      code: CODE_DEFECT_NOT_DEFINED,
+    });
+  }
+  const run = runDoc.data;
+  const capture = narrowestCapture(captureOf(ctx), run.capture);
+  if (!captureAllows(capture, 'metadata')) {
+    throw Object.assign(new Error(`Cannot tag run defect when capture is "${capture}".`), {
+      code: 'CAPTURE_NOT_ALLOWED',
+    });
+  }
+  const keepText = captureAllows(capture, 'content');
+
+  const keyHash = stableHash([input.runId, input.defectId, input.dedupeKey ?? input.source]);
+  const keyId = tagKeyId(keyHash);
+  const priorTag = async (): Promise<RunDefectRecord | undefined> => {
+    const keyDoc = await store.get<StoredRunDefectRecord | StoredRunDefectKey>(RUN_DEFECTS, keyId);
+    if (!keyDoc) return undefined;
+    if (keyDoc.data.kind === RUN_DEFECT_KIND) return toRunDefectRecord(keyDoc.data);
+    const rec = await store.get<StoredRunDefectRecord>(RUN_DEFECTS, keyDoc.data.recordId);
+    return rec ? toRunDefectRecord(rec.data) : undefined;
+  };
+  const prior = await priorTag();
+  if (prior) return prior;
+
+  const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+  let summary: string | undefined;
+  if (keepText && input.summary !== undefined) {
+    await secrets?.warmTenant?.(ctx);
+    const redacted = secrets ? secrets.redactText(ctx, input.summary) : input.summary;
+    summary = redacted.slice(0, MAX_DEFECT_SUMMARY_CHARS);
+  }
+
+  const recordId = timeOrderedDefectId(ctx.nowMs(), keyHash);
+  const key: StoredRunDefectKey = { kind: RUN_DEFECT_KEY_KIND, recordId };
+  const stored: StoredRunDefectRecord = {
+    kind: RUN_DEFECT_KIND,
+    id: recordId,
+    runId: run.runId,
+    ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+    defectId: defDoc.data.id,
+    source: input.source,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(input.evidenceArtifactId !== undefined ? { evidenceArtifactId: input.evidenceArtifactId } : {}),
+    ...(run.manifestId !== undefined ? { manifestId: run.manifestId } : {}),
+    ...(run.agentDefId !== undefined ? { agentDefId: run.agentDefId } : {}),
+    ...(run.releaseId !== undefined ? { releaseId: run.releaseId } : {}),
+    createdAt: ctx.nowIso(),
+    ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+  };
+
+  const defectTaggedPayload: DefectTaggedPayload = {
+    recordId,
+    defectId: defDoc.data.id,
+    runId: run.runId,
+    ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
+    severity: defDoc.data.severity,
+    ...(defDoc.data.ownerLayer !== undefined ? { ownerLayer: defDoc.data.ownerLayer } : {}),
+    source: input.source,
+  };
+  const defectRecordedPayload: DefectRecordedPayload = {
+    ...defectTaggedPayload,
+    ...(synthesized ? { synthesized: true } : {}),
+  };
+
+  try {
+    await store.commit({
+      writes: [
+        {
+          kind: 'put',
+          collection: RUN_DEFECTS,
+          id: keyId,
+          data: key as unknown as Record<string, unknown>,
+          expectedVersion: 0,
+        },
+        {
+          kind: 'put',
+          collection: RUN_DEFECTS,
+          id: recordId,
+          data: stored as unknown as Record<string, unknown>,
+          expectedVersion: 0,
+        },
+      ],
+      events: [
+        {
+          type: EVENT_DEFECT_TAGGED,
+          source: DIAGNOSTICS_KIT.id,
+          traceId: run.traceId,
+          payload: defectTaggedPayload,
+        },
+        {
+          type: EVENT_DEFECT_RECORDED,
+          source: DIAGNOSTICS_KIT.id,
+          traceId: run.traceId,
+          payload: defectRecordedPayload,
+        },
+      ],
+    });
+    return toRunDefectRecord(stored);
+  } catch (err) {
+    if (isCasConflict(err)) {
+      const raced = await priorTag();
+      if (raced) return raced;
+    }
+    throw err;
+  }
 }
