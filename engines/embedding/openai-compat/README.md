@@ -1,6 +1,6 @@
 # @nsym/engine-embedding-openai-compat
 
-OpenAI/Ollama-compatible embedding engine (used only when search-vector is installed).
+OpenAI/Ollama-compatible embedding engine (by-need: used by search-vector, and by memory-consolidation in `llm` synthesis mode to drop near-duplicate entries when `embedding@1` is bound).
 
 ## Manifest Overview
 
