@@ -28,6 +28,12 @@ export const CODE_A2A_INBOUND_DISABLED = 'A2A_INBOUND_DISABLED' as const;
 export const CODE_A2A_INVALID_REQUEST = 'A2A_INVALID_REQUEST' as const;
 export const CODE_A2A_EXCHANGE_NOT_FOUND = 'A2A_EXCHANGE_NOT_FOUND' as const;
 export const CODE_A2A_BUDGET_BLOCKED = 'A2A_BUDGET_BLOCKED' as const;
+/**
+ * An earlier outbound dispatch under the same idempotency key was recorded but its outcome never
+ * came back (the send timed out or the process stopped), and the peer does not report the task.
+ * The bridge refuses to send it again; use a new idempotency key to send deliberately.
+ */
+export const CODE_A2A_DISPATCH_UNKNOWN = 'A2A_DISPATCH_UNKNOWN' as const;
 
 export type A2aExchangeDirection = 'inbound' | 'outbound';
 
