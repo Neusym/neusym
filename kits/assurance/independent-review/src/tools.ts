@@ -14,7 +14,7 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
   tools.registerTool({
     name: REVIEW_REQUEST_TOOL,
     description:
-      'Request an independent context-isolated review bound to target artifacts or action arguments; parks on a wakeable review signal until settled.',
+      'Request an independent context-isolated review bound to target artifacts or action arguments; parks on a wakeable review signal until settled. `instructions` reach the reviewers as untrusted notes, not as their instructions; `reviewerCount` can add reviewers but never go below the configured count.',
     effect: 'draft',
     inputSchema: {
       type: 'object',
@@ -44,8 +44,13 @@ export function registerIndependentReviewTools(rt: IndependentReviewRuntime, rev
         ...(args.args !== undefined && typeof args.args === 'object' && args.args !== null
           ? { args: args.args as Record<string, unknown> }
           : {}),
-        ...(typeof args.instructions === 'string' ? { instructions: args.instructions } : {}),
-        ...(typeof args.reviewerCount === 'number' ? { reviewerCount: args.reviewerCount } : {}),
+        // The caller is the agent whose work is under review: it may add reviewers but never go below
+        // the configured count, and its text reaches the reviewers only as untrusted notes.
+        ...(typeof args.instructions === 'string' ? { requesterNotes: args.instructions } : {}),
+        reviewerCount: Math.max(
+          rt.defaultReviewerCount,
+          typeof args.reviewerCount === 'number' ? args.reviewerCount : rt.defaultReviewerCount
+        ),
         ...(env.ctx.taskId !== undefined ? { parentTaskId: env.ctx.taskId } : {}),
       });
       return {

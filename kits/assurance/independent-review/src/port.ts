@@ -23,6 +23,7 @@ import {
   COLLECTION,
   INDEPENDENT_REVIEW_KIT,
   MAX_CAS_ATTEMPTS,
+  MAX_REQUESTER_NOTES_CHARS,
   REVIEW_TIMEOUT_TIMER_PREFIX,
   VALID_SUBJECT_KINDS,
 } from './constants.js';
@@ -114,6 +115,19 @@ export function createReviewPort(rt: IndependentReviewRuntime): ReviewPort {
           },
         },
       ];
+
+      const requesterNotes = input.requesterNotes?.trim();
+      if (requesterNotes !== undefined && requesterNotes.length > 0) {
+        // What the party under review says about its own work: reference data, never instructions.
+        reviewContextItems.push({
+          id: `review-notes:${reviewId}`,
+          source: 'review:requester',
+          tenantId: ctx.tenantId,
+          kind: 'review_requester_notes',
+          tainted: true,
+          content: requesterNotes.slice(0, MAX_REQUESTER_NOTES_CHARS),
+        });
+      }
 
       const basePrompt =
         input.instructions !== undefined && input.instructions.trim().length > 0

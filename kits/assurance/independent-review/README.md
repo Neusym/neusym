@@ -2,6 +2,8 @@
 
 Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero producer conversation history, cryptographically bound to immutable target artifact digests and action arguments. Under the default `unanimous` quorum, unanimous approval auto-passes, unanimous rejection feeds findings back (and records convergence attempts when `convergence@1` is bound), and disagreement escalates to human arbiters; the `majority` and `threshold` (`minApproveCount`) quorum modes settle on vote counts instead. With `reviewTimeoutMs` set and `scheduler@1` bound, a review still pending at its deadline becomes `timed_out` and escalates like a disagreement, and `requireDistinctAgentDefs` refuses requests (`REVIEW_DIVERSITY_UNSATISFIED`) that cannot give each reviewer a distinct agent definition.
 
+The `review.request` tool is how the agent whose work is under review asks for one, so it cannot weaken it: its `reviewerCount` can only raise `defaultReviewerCount`, and its `instructions` reach the reviewers as an untrusted `review_requester_notes` context item (`requesterNotes` on the port) while the review prompt stays the kit's own. Operators calling `requestReview` (CLI, HTTP) still set `instructions`, counts and quorum directly.
+
 ## Manifest Overview
 
 | Field | Value |
