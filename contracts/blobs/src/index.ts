@@ -21,8 +21,14 @@ export function isValidSha256(hash: string): boolean {
   return typeof hash === 'string' && SHA256_PATTERN.test(hash);
 }
 
+export type BlobObjectLockMode = 'GOVERNANCE' | 'COMPLIANCE';
+
 export interface BlobPutOptions {
   contentType?: string;
+  /** Optional WORM / S3 Object Lock retention mode requested by compliance writers (such as audit witnesses). */
+  objectLockMode?: BlobObjectLockMode;
+  /** Optional ISO-8601 timestamp until which the stored blob must be retained immutably. */
+  retentionUntilIso?: string;
 }
 
 export interface BlobPutResult {
