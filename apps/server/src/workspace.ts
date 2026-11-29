@@ -159,6 +159,9 @@ export async function openServerWorkspace(
     },
   });
 
+  const vettingTenantId =
+    options.supplyChainTenantId ?? env.NSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NSYM_TENANT_ID ?? 'default';
+
   let kernel: Kernel;
   try {
     kernel = await bootKernel({
@@ -174,6 +177,7 @@ export async function openServerWorkspace(
       ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       ...(ws.observe ? { observe: ws.observe } : {}),
       ...(ws.resilience ? { resilience: ws.resilience } : {}),
+      migrationTenants: options.seedTenants ?? [vettingTenantId],
       eventDelivery: 'auto',
       ...(options.onDeliveryIssue ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
     });
@@ -185,8 +189,6 @@ export async function openServerWorkspace(
   try {
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
     const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
-    const vettingTenantId =
-      options.supplyChainTenantId ?? env.NSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NSYM_TENANT_ID ?? 'default';
     const registry = options.supplyChainRegistry ?? env.NSYM_SUPPLY_CHAIN_REGISTRY;
     const supplyChainVerifier: VerifyPackageFn | undefined = supplyChain
       ? supplyChainInstallCheck(
