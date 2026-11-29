@@ -511,6 +511,11 @@ export interface EvalRunReport {
   agentDefId?: string;
   /** Non-agent target evaluated by this run (`skill`, `rule_table`, or `model_route`). */
   target?: EvalTargetRef;
+  /**
+   * Non-agent targets this run overrode together (`RunSuiteOptions.bundleTargets`), so a release gate
+   * can tell whether the run covered every target of a bundle.
+   */
+  bundleTargets?: readonly EvalTargetRef[];
   manifestIds?: readonly string[];
   deterministicPassRate?: number;
   scoredPassRate?: number;
