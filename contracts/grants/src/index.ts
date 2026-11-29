@@ -24,7 +24,14 @@ export const CODE_STANDING_SEAL_COMMIT_FORBIDDEN = 'STANDING_SEAL_COMMIT_FORBIDD
 
 export const GRANTS_EVENTS: readonly EventContract[] = contractJson.events as readonly EventContract[];
 
-export type GrantStatus = 'active' | 'revoked';
+/**
+ * A grant's lifecycle. `active` grants can authorize calls. The other three are terminal for
+ * authorization: `revoked` (a decision against the actions it covered: they are denied),
+ * `spent` (used `maxUses` times; set on the call that uses it up) and `expired` (past
+ * `expiresAtMs`; the provider moves such grants out of `active` when it next issues a grant, and
+ * never lets one authorize a call meanwhile). A spent or expired grant can still be revoked.
+ */
+export type GrantStatus = 'active' | 'revoked' | 'spent' | 'expired';
 
 export interface GrantRecord {
   readonly id: string;
