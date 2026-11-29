@@ -13,3 +13,10 @@ Policy-as-code / ReBAC authorization; forbids candidate memory/graph reads (Z13/
 | **Composition Rules** | `Z13`, `Z14` |
 | **Capabilities** | — |
 | **Contract Suite** | Yes (`build*ContractCases`) |
+
+## Owned Events
+
+| Event Type | Publisher | Description |
+|---|---|---|
+| `policy.changed` | Kit provider | Emitted when a policy rule is added, updated, activated, or revoked. Payload: { ruleId, action, resourceType, relation, actorId, effect }. |
+| `policy.shadow_evaluated` | Kit provider | Emitted when a shadow-mode policy rule matches during evaluation without enforcing a block. Payload: { ruleId, effect, resourceType, resource, relation, actorId }. |
