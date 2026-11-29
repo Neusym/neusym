@@ -6,6 +6,7 @@ import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPa
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@nsym/contract-evals';
 import { SKILLS_PORT } from '@nsym/contract-skills';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
@@ -630,6 +631,39 @@ describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
     assert.deepEqual(world.raws, [{ data: { id: '1' }, untrusted: false }], 'the live result still reaches the run');
     assert.equal(await h.store.get('t1', 'eval_recordings', rec.runId), undefined, 'nothing recorded for the failed call');
     await h.stop();
+  });
+
+  it('never sends a shadow tool call that has no recording binding (a sub-task of a replay) to the live tool', async () => {
+    for (const liveReadsOnMiss of [false, true]) {
+      const { h, world } = await bootEvals({ liveReadsOnMiss });
+      // A child task a replay delegated to runs in the replay's shadow mode, under its own task id,
+      // which no case recording is bound to.
+      const child = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
+      const before = world.liveToolCalls();
+      let live = 0;
+      const counted = (ctx: RuntimeContext, effect: ActionProposal['effect']) =>
+        world.gateway().runIntercepts(POINT_ACTION_EXECUTE, ctx, { toolName: 'billing.charge', effect, args: { id: '1' } }, async () => {
+          live++;
+          return { data: { id: '1' }, untrusted: false };
+        });
+      // Refused as release-manager's shadow gate refuses an unrecorded side effect, with its code.
+      const blocked = (err: unknown) => (err as { code?: unknown }).code === CODE_SHADOW_SIDE_EFFECT_BLOCKED;
+      await assert.rejects(counted({ ...child, taskId: 'child-task-1', runId: 'child-run-1' }, 'execute'), blocked);
+      await assert.rejects(counted(child, 'commit'), blocked);
+      assert.equal(live, 0);
+      if (liveReadsOnMiss) {
+        await counted({ ...child, taskId: 'child-task-1' }, 'read');
+        assert.equal(live, 1, 'liveReadsOnMiss still lets a read through, as for a bound replay');
+      } else {
+        await assert.rejects(counted({ ...child, taskId: 'child-task-1' }, 'read'), /live tool is not called/);
+        assert.equal(live, 0);
+      }
+      // A live call is untouched.
+      await counted(h.kernel.createContext({ tenantId: 't1' }), 'execute');
+      assert.equal(live, liveReadsOnMiss ? 2 : 1);
+      assert.equal(world.liveToolCalls(), before);
+      await h.stop();
+    }
   });
 
   it('refuses to replay a candidate no bound provider can apply, instead of running the baseline under its name', async () => {

@@ -1,8 +1,9 @@
 import type { EvalCase, RecordedToolCall } from '@nsym/contract-evals';
+import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@nsym/contract-evals';
 import type { ActionExecuteInput, ActionExecuteOutput } from '@nsym/contract-tools';
 import { captureAllows, captureOf, stableJson, type KitInstance } from '@nsym/sdk';
 import { BINDINGS, CASES, MAX_CAS_ATTEMPTS } from './constants.js';
-import { isCasConflict } from './helpers.js';
+import { codedError, isCasConflict } from './helpers.js';
 import { appendRecording, asModelSees, bindingFor, redact, redactValue } from './recording.js';
 import type { EvalBinding, EvalsRuntime } from './types.js';
 
@@ -83,13 +84,29 @@ export function createEvalsIntercepts(rt: EvalsRuntime): NonNullable<KitInstance
      * it, with its original age, so the gateway's data-contract checks decide exactly as they did
      * live. A call whose recorded result was filtered (`filtered`) is always refused (never sent
      * live even when `liveReadsOnMiss` is on); an unrecorded call is refused unless `liveReadsOnMiss`
-     * allows a read.
+     * allows a read. A shadow call from a task no recording is bound to (a replay's sub-task) is
+     * refused the same way.
      */
     'replay-recorded': async (ctx, input: ActionExecuteInput, next) => {
-      if (ctx.taskId === undefined) return next(ctx, input);
       const store = handles.storeFor(ctx);
-      const bindingDoc = await store.get<EvalBinding>(BINDINGS, ctx.taskId);
-      if (!bindingDoc) return next(ctx, input);
+      const taskId = ctx.taskId;
+      const bindingDoc = taskId === undefined ? undefined : await store.get<EvalBinding>(BINDINGS, taskId);
+      if (!bindingDoc || taskId === undefined) {
+        if ((ctx.mode ?? 'live') !== 'shadow') return next(ctx, input);
+        // A shadow call with no binding is still part of a replay: a sub-task the replayed task
+        // delegated to runs in the replay's shadow mode under a task id no recording is bound to (the
+        // case recorded only the replayed run's own calls). It is answered like an unrecorded call,
+        // so it never reaches a live tool, whether or not another kit also gates shadow calls.
+        if (input.effect === 'read') {
+          if (liveReadsOnMiss) return next(ctx, input);
+          throw new Error(`Shadow read "${input.toolName}" belongs to no recorded replay task; the live tool is not called.`);
+        }
+        // The same refusal, and code, as release-manager's shadow gate gives an unrecorded side effect.
+        throw codedError(
+          CODE_SHADOW_SIDE_EFFECT_BLOCKED,
+          `Tool "${input.toolName}" (${input.effect}) belongs to no recorded replay task: unrecorded side effects cannot execute in shadow mode, so the live tool is not called.`
+        );
+      }
       const evalCase = (await store.get<EvalCase>(CASES, bindingDoc.data.caseId))?.data;
       const argsKey = stableJson(redactValue(rt, ctx, input.args));
       const callKey = `${input.toolName}\u0000${argsKey}`;
@@ -115,7 +132,7 @@ export function createEvalsIntercepts(rt: EvalsRuntime): NonNullable<KitInstance
                 {
                   kind: 'put',
                   collection: BINDINGS,
-                  id: ctx.taskId,
+                  id: taskId,
                   data: { ...doc.data, cursors: { ...(doc.data.cursors ?? {}), [callKey]: idx + 1 } } as unknown as Record<string, unknown>,
                   expectedVersion: doc.version,
                 },
@@ -124,7 +141,7 @@ export function createEvalsIntercepts(rt: EvalsRuntime): NonNullable<KitInstance
             break;
           } catch (err) {
             if (!isCasConflict(err) || attempt >= MAX_CAS_ATTEMPTS) throw err;
-            const fresh = await store.get<EvalBinding>(BINDINGS, ctx.taskId);
+            const fresh = await store.get<EvalBinding>(BINDINGS, taskId);
             if (!fresh) throw err;
             doc = fresh;
           }
