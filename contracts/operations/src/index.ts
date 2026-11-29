@@ -97,6 +97,11 @@ export interface SweepUnknownResult {
   readonly rejected: number;
   readonly pending: number;
   readonly escalated: number;
+  /**
+   * Writes found `PREPARED` for longer than the provider's stale limit (the process running them
+   * stopped, or their outcome could not be saved) and marked `UNKNOWN` by this sweep, before probing.
+   */
+  readonly promoted?: number;
 }
 
 /**
@@ -157,6 +162,8 @@ export interface OperationsPort {
   /**
    * Probes `UNKNOWN` operations whose tool implements `probeOperation`, settling `CONFIRMED` or
    * `REJECTED` records via CAS and applying exponential backoff + operator escalation on `PENDING`.
+   * A write left `PREPARED` past the provider's stale limit is first marked `UNKNOWN` (`promoted`),
+   * so a crashed call is probed or escalated instead of blocking its opKey and task for good.
    */
   sweepUnknown?(ctx: RuntimeContext, options?: SweepUnknownOptions): Promise<SweepUnknownResult>;
 }
