@@ -77,7 +77,7 @@ export const diagnosticsKit: KitDefinition = {
 
     return {
       ports: { [DIAGNOSTICS_PORT]: port },
-      events: createDiagnosticsEvents(rt, port),
+      events: createDiagnosticsEvents(rt),
     };
   },
 };

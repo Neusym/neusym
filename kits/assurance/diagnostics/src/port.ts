@@ -366,6 +366,39 @@ export function createDiagnosticsPort(rt: DiagnosticsRuntime): DiagnosticsPort {
   return port;
 }
 
+/**
+ * Defines `input` only when no definition with its id exists yet. An automatic rule uses it: the
+ * rule's severity and owner layer are a default, and an operator who retuned the definition
+ * (severity, owner layer, description, remediation target) keeps it, even when the operator's
+ * write races the rule's (the rule's write then fails its version check and is dropped).
+ */
+export async function defineDefectIfAbsent(
+  rt: DiagnosticsRuntime,
+  ctx: Parameters<NonNullable<DiagnosticsPort['registerDefectDefinition']>>[0],
+  input: RegisterDefectDefinitionInput
+): Promise<void> {
+  const store = rt.handles.storeFor(ctx);
+  if (await store.get<StoredDefectDefinition>(DEFECT_DEFINITIONS, input.id)) return;
+  const stored: StoredDefectDefinition = {
+    kind: DEFECT_DEF_KIND,
+    id: input.id,
+    title: input.title,
+    severity: input.severity,
+    ...(input.ownerLayer !== undefined ? { ownerLayer: input.ownerLayer } : {}),
+    createdAt: ctx.nowIso(),
+    ...(ctx.actorId !== undefined ? { createdBy: ctx.actorId } : {}),
+  };
+  try {
+    await store.commit({
+      writes: [
+        { kind: 'put', collection: DEFECT_DEFINITIONS, id: input.id, data: stored as unknown as Record<string, unknown>, expectedVersion: 0 },
+      ],
+    });
+  } catch (err) {
+    if (!isCasConflict(err)) throw err;
+  }
+}
+
 export async function tagRunDefectWithOptions(
   rt: DiagnosticsRuntime,
   ctx: Parameters<NonNullable<DiagnosticsPort['tagRunDefect']>>[0],

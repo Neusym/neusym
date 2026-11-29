@@ -3,7 +3,7 @@ import {
   HALT_SAME_SAW_REPEATED,
   type ConvergenceStalledPayload,
 } from '@nsym/contract-convergence';
-import type { DefectOwnerLayer, DefectSeverity, DiagnosticsPort } from '@nsym/contract-diagnostics';
+import type { DefectOwnerLayer, DefectSeverity } from '@nsym/contract-diagnostics';
 import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE, type GuardRefusedPayload } from '@nsym/contract-events';
 import {
   EVENT_AGENT_TOOL_CALLED,
@@ -21,13 +21,12 @@ import { captureAllows, captureOf, type KitInstance, type RuntimeContext } from 
 import { trackSessionId } from './classification.js';
 import { RUNS, TERMINAL_STATUSES } from './constants.js';
 import { increment, round } from './helpers.js';
-import { tagRunDefectWithOptions } from './port.js';
+import { defineDefectIfAbsent, tagRunDefectWithOptions } from './port.js';
 import { apply, resolveRun } from './store.js';
 import type { DiagnosticsRuntime, StoredSummary } from './types.js';
 
 async function synthesizeAutoDefect(
   rt: DiagnosticsRuntime,
-  port: DiagnosticsPort,
   ctx: RuntimeContext,
   spec: {
     readonly runId?: string;
@@ -47,7 +46,9 @@ async function synthesizeAutoDefect(
     ...(spec.taskId !== undefined ? { taskId: spec.taskId } : {}),
   });
   if (!runDoc || runDoc.data.mode !== 'live' || runDoc.data.evalRunId !== undefined) return;
-  await port.registerDefectDefinition!(ctx, {
+  // The rule's severity and owner layer are a default: a definition already there (one an operator
+  // retuned) is kept as it is.
+  await defineDefectIfAbsent(rt, ctx, {
     id: spec.defectId,
     title: spec.title,
     severity: spec.severity,
@@ -107,10 +108,7 @@ function inferHaltOwnerLayer(haltCode: string): {
   };
 }
 
-export function createDiagnosticsEvents(
-  rt: DiagnosticsRuntime,
-  port: DiagnosticsPort
-): NonNullable<KitInstance['events']> {
+export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<KitInstance['events']> {
   return {
     [EVENT_TASK_CHANGED]: async (ev, ctx) => {
       const p = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
@@ -151,7 +149,7 @@ export function createDiagnosticsEvents(
         rt.autoDefectRules.haltCodes.has(p.haltCode)
       ) {
         const meta = inferHaltOwnerLayer(p.haltCode);
-        await synthesizeAutoDefect(rt, port, ctx, {
+        await synthesizeAutoDefect(rt, ctx, {
           ...(runId !== undefined ? { runId } : {}),
           ...(taskId !== undefined ? { taskId } : {}),
           ...meta,
@@ -303,7 +301,7 @@ export function createDiagnosticsEvents(
         }
         if (codeTotal >= rt.autoDefectRules.guardRefusalThreshold) {
           const slug = code.toLowerCase().replace(/[^a-z0-9._-]+/g, '_');
-          await synthesizeAutoDefect(rt, port, ctx, {
+          await synthesizeAutoDefect(rt, ctx, {
             runId: ev.runId,
             ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
             defectId: `auto.guard.${slug}`,
@@ -324,7 +322,7 @@ export function createDiagnosticsEvents(
       if (!rt.autoDefectRules.haltCodes.has(haltCode) && !rt.autoDefectRules.haltCodes.has(HALT_SAME_SAW_REPEATED)) {
         return;
       }
-      await synthesizeAutoDefect(rt, port, ctx, {
+      await synthesizeAutoDefect(rt, ctx, {
         ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
         ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
         defectId: 'auto.convergence.same_saw_repeated',
@@ -341,7 +339,7 @@ export function createDiagnosticsEvents(
       const p = (ev.payload ?? {}) as Partial<ReviewCompletedPayload>;
       if (p.status !== 'rejected') return;
       const taskId = p.subjectKind === 'task' ? p.subjectId : ev.taskId;
-      await synthesizeAutoDefect(rt, port, ctx, {
+      await synthesizeAutoDefect(rt, ctx, {
         ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
         ...(taskId !== undefined ? { taskId } : {}),
         defectId: 'auto.review.rejected',
@@ -356,7 +354,7 @@ export function createDiagnosticsEvents(
     [EVENT_SAGA_COMPENSATION_FAILED]: async (ev, ctx) => {
       if (!rt.autoDefectRules.enabled || !rt.autoDefectRules.onSagaCompensationFailed) return;
       const p = (ev.payload ?? {}) as Partial<SagaCompensationFailedPayload>;
-      await synthesizeAutoDefect(rt, port, ctx, {
+      await synthesizeAutoDefect(rt, ctx, {
         ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
         ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
         defectId: 'auto.saga.compensation_failed',
