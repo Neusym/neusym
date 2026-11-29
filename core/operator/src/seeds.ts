@@ -1,6 +1,12 @@
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@nsym/contract-constraints';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import {
+  CODE_EVAL_SUITE_NOT_TRIAL,
+  EVALS_PORT,
+  type CreateTrialCaseInput,
+  type EvalsPort,
+} from '@nsym/contract-evals';
 import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
 import {
   CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
@@ -39,6 +45,10 @@ export interface AppliedDomainSeeds {
   readonly standingSealsIssued: number;
   readonly grantsIssued: number;
   readonly actorScopesGranted: number;
+  readonly trialSuitesConfigured: number;
+  readonly trialCasesCreated: number;
+  /** Declared cases a locked suite does not hold: a locked suite takes no new case, so they are left out. */
+  readonly trialCasesSkippedLocked: number;
 }
 
 export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
@@ -54,7 +64,8 @@ export function hasDomainSeeds(seeds: ResolvedDomainSeeds): boolean {
     seeds.budgetScopes.length > 0 ||
     seeds.standingSeals.length > 0 ||
     seeds.grants.length > 0 ||
-    seeds.actorScopes.length > 0
+    seeds.actorScopes.length > 0 ||
+    seeds.trialSuites.length > 0
   );
 }
 
@@ -112,6 +123,9 @@ export function assertSeedPortsAvailable(
   if (seeds.actorScopes.length > 0 && !hasPort(SCOPES_PORT)) {
     throw new Error(`Declarative domain.seeds.actorScopes requires port "${SCOPES_PORT}", which has no provider.`);
   }
+  if (seeds.trialSuites.length > 0 && !hasPort(EVALS_PORT)) {
+    throw new Error(`Declarative domain.seeds.trialSuites requires port "${EVALS_PORT}", which has no provider.`);
+  }
 }
 
 /**
@@ -124,6 +138,9 @@ export function assertSeedPortsAvailable(
  * - Budget scopes are created only when absent (never resetting spent usage on restart).
  * - Standing seals (never covering `commit`) and grants are issued only when their id is absent.
  * - Actor scopes are granted only when their id does not exist (never un-revoking a revoked scope).
+ * - Trial suites are configured only when absent, and a case is created only when its suite holds
+ *   no case of that name: a stored case is never rewritten (give a changed case a new name), and a
+ *   locked suite takes no new case.
  */
 export async function applyDomainSeeds(
   kernel: Kernel,
@@ -147,6 +164,9 @@ export async function applyDomainSeeds(
   let standingSealsIssued = 0;
   let grantsIssued = 0;
   let actorScopesGranted = 0;
+  let trialSuitesConfigured = 0;
+  let trialCasesCreated = 0;
+  let trialCasesSkippedLocked = 0;
 
   if (seeds.agentDefs.length > 0) {
     const executor = kernel.getPort<ExecutorPort>(EXECUTOR_PORT);
@@ -513,6 +533,58 @@ export async function applyDomainSeeds(
     }
   }
 
+  if (seeds.trialSuites.length > 0) {
+    const evals = kernel.getPort<EvalsPort>(EVALS_PORT);
+    if (!evals?.configureSuite || !evals.createTrialCase || !evals.listTrialCases) {
+      throw new Error(
+        `Declarative domain.seeds.trialSuites requires an "${EVALS_PORT}" provider supporting trial suites.`
+      );
+    }
+    const stored = new Map((await evals.listSuites(ctx)).map((s) => [s.suite, s]));
+    for (const seed of seeds.trialSuites) {
+      const existing = stored.get(seed.suite);
+      if (existing !== undefined && existing.kind !== 'trial') {
+        throw Object.assign(
+          new Error(`Seeded trialSuite "${seed.suite}" already exists as a replay suite and cannot hold trial cases.`),
+          { code: CODE_EVAL_SUITE_NOT_TRIAL }
+        );
+      }
+      if (existing === undefined) {
+        // Configured before its first case: a suite can only be marked held-out while it is empty.
+        await evals.configureSuite(ctx, seed.suite, {
+          kind: 'trial',
+          ...(seed.heldOut !== undefined ? { heldOut: seed.heldOut } : {}),
+          ...(seed.description !== undefined ? { description: seed.description } : {}),
+        });
+        trialSuitesConfigured++;
+      }
+      const storedNames = new Set(
+        existing !== undefined ? (await evals.listTrialCases(ctx, seed.suite)).map((c) => c.name) : []
+      );
+      for (const seedCase of seed.cases) {
+        if (storedNames.has(seedCase.name)) continue;
+        if (existing?.locked === true) {
+          trialCasesSkippedLocked++;
+          continue;
+        }
+        const created = await evals.createTrialCase(ctx, seed.suite, {
+          name: seedCase.name,
+          input: seedCase.input,
+          check: seedCase.check,
+        } as unknown as CreateTrialCaseInput);
+        // The provider redacts secrets out of what it stores. A name it changed would not be found
+        // again on the next start, and the case would be created once more each time.
+        if (created.name !== seedCase.name) {
+          throw new Error(
+            `Seeded trial case "${seedCase.name}" in suite "${seed.suite}" was stored under another name (secret redaction); a case name must not contain a secret value.`
+          );
+        }
+        storedNames.add(seedCase.name);
+        trialCasesCreated++;
+      }
+    }
+  }
+
   return {
     agentDefsRegistered,
     agentDefsActivated,
@@ -531,5 +603,8 @@ export async function applyDomainSeeds(
     standingSealsIssued,
     grantsIssued,
     actorScopesGranted,
+    trialSuitesConfigured,
+    trialCasesCreated,
+    trialCasesSkippedLocked,
   };
 }
