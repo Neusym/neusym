@@ -66,6 +66,12 @@ export interface TriggerInput {
   goalId?: string;
   /** Optional worker role routing target forwarded to `tasks@1.createTask`. */
   workerRole?: string;
+  /** Optional explicit scheduling priority (`0..100`) forwarded to `tasks@1.createTask`. */
+  priority?: number;
+  /** Optional semantic urgency (`low` | `normal` | `high` | `critical`) forwarded to `tasks@1.createTask`. */
+  urgency?: 'low' | 'normal' | 'high' | 'critical';
+  /** Optional debounce key suppressing rapid repeated admissions within `debounceMs`. */
+  debounceKey?: string;
   /** Optional pinned agent definition id forwarded to `tasks@1.createTask`. */
   agentDefId?: string;
   /** Optional structured executor input forwarded to `tasks@1.createTask`. */
