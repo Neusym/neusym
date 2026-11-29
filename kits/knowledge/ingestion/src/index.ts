@@ -1,5 +1,6 @@
 import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexKitPort } from '@nsym/contract-index';
 import {
+  CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
   INGESTION_CONTRACT,
   INGESTION_EVENTS,
@@ -178,7 +179,8 @@ export const ingestionKit: KitDefinition = {
 
     const port: IngestionPort = {
       async ingestSource(ctx: RuntimeContext, input: IngestSourceInput): Promise<IngestSourceResult> {
-        await assertActorNotRevoked(ctx);
+        // Refuses a revoked actor; writes follow the read rule (see below).
+        const canRead = await readerFor(ctx);
         const externalId = input.externalId?.trim();
         if (!externalId) {
           throw new Error('IngestSourceInput.externalId must be a non-empty string.');
@@ -215,6 +217,14 @@ export const ingestionKit: KitDefinition = {
           });
           const existingStored = existingMatches[0];
           const existingDoc = existingStored?.data;
+          // Replacing a source would drop the scopes that hide it from this actor, and even a no-op
+          // ingest returns the stored record: neither is for an actor who may not read it.
+          if (existingDoc && !canRead(existingDoc)) {
+            throw Object.assign(
+              new Error(`${CODE_SOURCE_WRITE_DENIED}: the source for externalId "${externalId}" is not one this actor may read.`),
+              { code: CODE_SOURCE_WRITE_DENIED, retryable: false }
+            );
+          }
 
           if (existingDoc && existingDoc.status === 'active' && existingDoc.contentHash === contentHash) {
             const existingChunks = await loadChunks(ctx, existingDoc.id);
@@ -326,10 +336,13 @@ export const ingestionKit: KitDefinition = {
       },
 
       async deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult> {
-        await assertActorNotRevoked(ctx);
+        const canRead = await readerFor(ctx);
         const store = handles.storeFor(ctx);
         const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
         const existingStored = await store.get<SourceDocRecord>(DOCS_COLLECTION, sourceId);
+        // A source the actor may not read is not there for them (getSource's rule): leave it, and its
+        // index entries, alone.
+        if (existingStored && !canRead(existingStored.data)) return { deleted: false, sourceId, removedChunks: 0 };
         if (!existingStored || existingStored.data.status === 'deleted') {
           await index.deleteBySource(ctx, ctx.tenantId, sourceId);
           return { deleted: false, sourceId, removedChunks: 0 };

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
 import {
+  CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
   INGESTION_PORT,
   buildIngestionContractCases,
@@ -156,6 +157,59 @@ describe('@nsym/kit-ingestion (standalone isolation)', () => {
       assert.equal(await ingestion.getSource(bob, mine.doc.id), undefined);
       // The host reads everything.
       assert.equal((await ingestion.listSources(host)).length, 2);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('lets only an actor who may read a source overwrite or delete it', async () => {
+    const scopesOf: Record<string, string[]> = { alice: ['sc:eng'], bob: ['sc:hr'] };
+    const scopes: ScopesPort = {
+      ...permissiveScopesStub(),
+      async listActorScopes(ctx, actorId) {
+        return (scopesOf[actorId] ?? []).map((id) => ({ id, tenantId: ctx.tenantId, actorId, revoked: false }));
+      },
+    };
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: scopes },
+    });
+    try {
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const host = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const alice = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
+      const bob = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
+      const pay = { externalId: 'doc:pay', content: 'Salary bands.', allowedScopes: ['sc:hr'] };
+      const hr = await ingestion.ingestSource(host, pay);
+      const notes = await ingestion.ingestSource(host, { externalId: 'doc:notes', content: 'Alice notes.', allowedActors: ['alice'] });
+      const denied = (err: unknown): boolean => (err as { code?: unknown }).code === CODE_SOURCE_WRITE_DENIED;
+
+      // Alice cannot read the HR source, so she can neither replace it (dropping its scopes) nor delete it.
+      await assert.rejects(ingestion.ingestSource(alice, { externalId: 'doc:pay', content: 'Everyone gets a raise.' }), denied);
+      // Not even with the same content, which would hand her the stored record.
+      await assert.rejects(ingestion.ingestSource(alice, pay), denied);
+      assert.deepEqual(await ingestion.deleteSource(alice, hr.doc.id), { deleted: false, sourceId: hr.doc.id, removedChunks: 0 });
+      const kept = await ingestion.getSource(bob, hr.doc.id);
+      assert.equal(kept?.status, 'active');
+      assert.equal(kept?.content, 'Salary bands.');
+      assert.deepEqual(kept?.allowedScopes, ['sc:hr']);
+      assert.equal(kept?.version, 1);
+      assert.equal(await index.count('tenant-a', { sourceId: hr.doc.id }), 1);
+      // The same for a source limited to named actors.
+      await assert.rejects(ingestion.ingestSource(bob, { externalId: 'doc:notes', content: 'Bob was here.' }), denied);
+      assert.equal((await ingestion.deleteSource(bob, notes.doc.id)).deleted, false);
+      assert.equal((await ingestion.getSource(alice, notes.doc.id))?.content, 'Alice notes.');
+
+      // An actor who may read it can update and delete it.
+      const updated = await ingestion.ingestSource(bob, { ...pay, content: 'Salary bands 2027.' });
+      assert.equal(updated.doc.version, 2);
+      assert.equal((await ingestion.deleteSource(bob, hr.doc.id)).deleted, true);
+      assert.equal(await index.count('tenant-a', { sourceId: hr.doc.id }), 0);
+      // Sources the actor may read, and new ones, stay writable.
+      assert.equal((await ingestion.ingestSource(alice, { externalId: 'doc:notes', content: 'Alice notes v2.', allowedActors: ['alice'] })).doc.version, 2);
+      assert.equal((await ingestion.ingestSource(alice, { externalId: 'doc:new', content: 'Fresh.' })).changed, true);
     } finally {
       await h.stop();
     }

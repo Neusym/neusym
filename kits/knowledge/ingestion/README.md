@@ -24,6 +24,12 @@ again as an update (or as a no-op for the same content). Racing ingests of one s
 whichever finishes indexing last leaves `index@1` holding the chunks the store holds. Sources created before this
 keep their random ids and are still found by `externalId`.
 
+Writes follow the read rule. Reads show a source only to the actors its `allowedActors` name and to actors holding one
+of its `allowedScopes` (a context with no actor reads everything, a revoked actor nothing). An actor who may not read
+a source cannot replace it: `ingestSource` for its `externalId` refuses with `SOURCE_WRITE_DENIED` (even for the same
+content, which would return the stored record). It cannot delete it either: `deleteSource` answers `deleted: false`,
+as for a missing source, and leaves its index entries alone.
+
 ## Events
 
 - **Publishes:** `source.changed`
