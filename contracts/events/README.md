@@ -18,3 +18,6 @@ Events no port contract owns: those the kernel publishes itself ("publisher": "k
 | Event Type | Publisher | Description |
 |---|---|---|
 | `guard.refused` | `kernel` | Published by the kernel when a guard point run ends in deny or require_approval, at every point: point, decision, code and decidedBy (and tool and effect for action.authorize), never the reason text. |
+| `bus.dead_lettered` | `kernel` | Published by the kernel when a dead-letter event consumer exhausts retry attempts on an event and sets it aside. Payload: { consumerId, eventSeq, eventType, attempts }. |
+| `resilience.breaker_opened` | Kit provider | Emitted when a tool circuit breaker transitions into the open (quarantined) state after consecutive failures. Payload: { toolName, consecutiveFailures, openUntilMs, lastErrorCode? }. |
+| `resilience.breaker_closed` | Kit provider | Emitted when a previously open tool circuit breaker closes after a successful call. Payload: { toolName }. |
