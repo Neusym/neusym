@@ -1,6 +1,6 @@
 # @nsym/kit-planner
 
-Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) supporting step dependencies, bounded parallel dispatch, stale-plan halting on `goal.revised`, and `planner.create_plan` / `planner.revise_plan` tools.
+Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) supporting step dependencies, bounded parallel dispatch, `forEach` fan-out, step retries with bounded replanning, stale-plan halting on `goal.revised`, and `planner.create_plan` / `planner.revise_plan` tools.
 
 ## Manifest Overview
 
@@ -14,19 +14,18 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | **Minimum Level** | `draft` |
 | **Provides Ports** | `planner@1` |
 | **Requires Ports** | `goals@1`, `tasks@1`, `budget@1`, `scheduler@1` |
-| **Optional Ports** | `tools@1`, `artifacts@1` |
+| **Optional Ports** | `tools@1`, `artifacts@1`, `secrets@1`, `convergence@1`, `constraints@1`, `blackboard@1` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `context.build` | `collect` | `active-plan` | `plan` | Yes |
-| `harness.step` | `guard` | `plan-progress` | `plan` | No |
+| `harness.step` | `guard` | `plan-progress` | `plan` | Yes |
 
 ## Events
 
-- **Publishes:** —
+- **Publishes:** `plan.step_failed`, `plan.completed`, `plan.budget_exhausted`
 - **Listens:** `goal.revised`, `task.changed`, `signal.resolved`
 
 ## Owned State & Collections
@@ -44,7 +43,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | `maxSubtasksPerGoal` | `integer` | `12` | No | *(min: 0)* |
 | `defaultCheckIntervalMs` | `integer` | `60000` | No | *(min: 1000)* |
 | `maxParallelSteps` | `integer` | `1` | No | Maximum number of independent DAG steps a finite plan may run concurrently. *(min: 1)* |
-| `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked `planner.create_plan` / `planner.revise_plan` calls may supply step `procedureInput` (otherwise `PLAN_PROCEDURE_INPUT_FORBIDDEN`; a model revision keeps each step id's existing input). |
+| `allowModelProcedureInput` | `boolean` | `false` | No | Whether model-invoked planner.create_plan and planner.revise_plan tool calls may supply step procedureInput. |
 
 ## Step Outputs, Step Criteria and Retries
 
@@ -60,15 +59,28 @@ A finite plan can run a build → verify → retry loop by itself:
 ```
 
 - **Step outputs.** A `{ "$fromStep", "select" }` value anywhere in `procedureInput` is replaced when the step starts:
-  `taskId` or `runId` of the named step's latest task, or (`artifactId`, with `artifacts@1`) that task's newest artifact
-  matching `contentType` / `kind` / `key`. It must name a step this one depends on, directly or not
-  (`INVALID_STEP_REFERENCE` otherwise). A reference that finds nothing fails the step with `STEP_REFERENCE_UNRESOLVED`.
+  `taskId` or `runId` of the named step's latest task, `structuredField` (the value at `path` in that task's
+  `structuredOutput`), or (`artifactId`, with `artifacts@1`) that task's newest artifact matching `contentType` /
+  `kind` / `key`. It must name a step this one depends on, directly or not (`INVALID_STEP_REFERENCE` otherwise). A reference that finds nothing fails the step with `STEP_REFERENCE_UNRESOLVED`.
 - **Step criteria.** `acceptanceCriteria` go onto the step's task (`tasks@1` `TaskAcceptanceCriterion`) and are checked
   on top of the goal's, so a verification step can require trusted evidence its build step does not have.
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it
-  must depend on) go back to `pending` instead of the plan pausing. Their next tasks get the failure as an untrusted
-  `plan.retry` context item. Every attempt is a new subtask (`maxSubtasksPerGoal` counts it). Out of attempts, the step
-  fails and the plan pauses with `PLAN_STEP_FAILED` as before.
+  must depend on), plus every step between them, go back to `pending` instead of the plan pausing. Their next tasks get
+  the failure as an untrusted `plan.retry` context item. Every attempt is a new subtask (`maxSubtasksPerGoal` counts it).
+  With `convergence@1` bound, a repeated failure fingerprint stops the retries and the plan pauses with
+  `PLAN_STEP_STALLED`. Out of attempts, the step fails and the plan pauses with `PLAN_STEP_FAILED` as before, unless the
+  step sets `onExhausted: "replan"` (or `retry.onExhausted`).
+- **Replanning.** With `onExhausted: "replan"`, a failed step that leaves nothing else to run starts a replan task
+  (`<planId>-replan-<n>`, under the plan's optional `replanAgentDefId` / `replanWorkerRole`) carrying an untrusted
+  `plan.replan` context item with the failure and the frozen and mandatory step ids. If that task completes with
+  `structuredOutput.steps`, the plan is revised with them (frozen steps kept); otherwise the plan pauses with
+  `PLAN_STEP_FAILED`. `createPlan({ maxReplans })` bounds this (0 to 2, default 2), and each replan task counts toward
+  `maxSubtasksPerGoal`.
+- **Fan-out.** A step with `forEach: { "$fromStep", "path", "maxItems"?, "itemVar"? }` (naming a step it depends on,
+  directly or not; `INVALID_STEP_FOREACH` otherwise) is expanded when it becomes ready into one shard step per element
+  of the array at `path` in that step's `structuredOutput` (at most 32): `<stepId>__item_<i>`, each with `procedureInput[itemVar]` and `[itemVar]Index`
+  (`itemVar` defaults to `item`). Steps that depended on it wait for every shard. A missing or non-array value fails the
+  step with `STEP_REFERENCE_UNRESOLVED`; an empty array completes it.
 - **Independent branches.** `createPlan({ continueOnStepFailure: true })`: a failed step blocks only the steps that
   depend on it; the rest of the plan keeps running, and it pauses with `PLAN_STEP_FAILED` once nothing else can run.
   Without it, a failed step stops every new dispatch.
