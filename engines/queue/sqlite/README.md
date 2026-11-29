@@ -13,7 +13,7 @@ Durable leased work queue kept in the local store database: jobs are store docum
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
-| **Capabilities** | `durable`, `lease`, `fencing` |
+| **Capabilities** | `durable`, `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
 | **Requires Ports** | `store@1` |
 | **Requires Capabilities** | `store@1`: `dialect:sqlite` |
 
