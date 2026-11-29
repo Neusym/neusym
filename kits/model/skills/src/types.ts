@@ -21,10 +21,15 @@ export interface StoredActiveSkillPointer {
   readonly activatedBy?: string;
 }
 
+/** A skill as one context sees it: a config package, or a stored version (with its `version`). */
+export type EffectiveSkill = SkillPackageConfig & { readonly version?: number };
+
 export interface SkillsRuntime {
   readonly handles: RuntimeHandles;
   readonly allowScriptsWithoutRunner: boolean;
   readonly packages: readonly SkillPackageConfig[];
   readonly runner: KitEnginePort<RunnerEngine> | undefined;
   readonly shadowOverrides: Map<string, string>;
+  /** Tool names this kit registered at start (so a playbook only names a tool that runs its script). */
+  readonly ownedTools: Set<string>;
 }

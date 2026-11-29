@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
+import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import inprocBusEngine from '@nsym/engine-bus-inproc';
+import processRunnerEngine from '@nsym/engine-runner-process';
+import memoryStoreEngine from '@nsym/engine-store-memory';
+import toolGatewayKit from '@nsym/kit-tool-gateway';
+import type { EngineDefinition } from '@nsym/sdk';
+import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
+import skillsKit from '../src/index.js';
+
+const printScript = (label: string) => ({
+  command: process.execPath,
+  args: ['-e', `process.stdout.write(${JSON.stringify(label)} + ":" + (process.env.SKILL_INPUT || ""))`],
+});
+
+async function withSkills(
+  packages: readonly Record<string, unknown>[],
+  body: (h: BaseplateHarness, skills: SkillsPort, tools: ToolsPort) => Promise<void>
+): Promise<void> {
+  const h = await bootKitInIsolation(skillsKit, {
+    level: 'draft',
+    engineDefinitions: new Map<string, EngineDefinition>([
+      ['store', memoryStoreEngine],
+      ['bus', inprocBusEngine],
+      ['runner', processRunnerEngine],
+    ]),
+    extraKits: [toolGatewayKit],
+    kitConfig: { packages },
+  });
+  try {
+    await body(h, h.kernel.requirePort<SkillsPort>(SKILLS_PORT), h.kernel.requirePort<ToolsPort>(TOOLS_PORT));
+  } finally {
+    await h.stop();
+  }
+}
+
+interface PlaybookContent {
+  readonly id: string;
+  readonly toolName?: string;
+  readonly toolArgs?: Record<string, unknown>;
+}
+
+describe('@nsym/kit-skills tools for registered skill versions', () => {
+  it('gives an active registered version with a script a runnable tool that runs its own script', () =>
+    withSkills([], async (h, skills, tools) => {
+      const ctx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-1', mode: 'live' });
+      const v1 = await skills.registerSkill(ctx, {
+        name: 'stored-only',
+        workKind: 'ops',
+        title: 'Stored only',
+        instructions: 'Run the stored script.',
+        script: printScript('stored-v1'),
+      });
+      await skills.setActiveSkill(ctx, { skillVersionId: v1.id });
+
+      const items = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+      const content = items[0]!.content as PlaybookContent;
+      assert.ok(content.toolName !== undefined, 'the playbook names a tool');
+      assert.ok(tools.getTool(content.toolName), `tool "${content.toolName}" is registered`);
+
+      const res = await tools.invoke(ctx, {
+        toolName: content.toolName,
+        args: { ...(content.toolArgs ?? {}), input: 'x' },
+      });
+      assert.equal(res.status, 'ok');
+      assert.equal((res.data as { stdout: string }).stdout, 'stored-v1:x');
+    }));
+
+  it('runs the active version\'s script, not the config one, under a config package\'s tool', () =>
+    withSkills(
+      [{ id: 'shared', workKind: 'ops', title: 'Shared', instructions: 'Config v0.', script: printScript('config-v0') }],
+      async (h, skills, tools) => {
+        const ctx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-2', mode: 'live' });
+        const v1 = await skills.registerSkill(ctx, {
+          name: 'shared',
+          workKind: 'ops',
+          title: 'Shared',
+          instructions: 'Stored v1.',
+          script: printScript('stored-v1'),
+        });
+        await skills.setActiveSkill(ctx, { skillVersionId: v1.id });
+
+        const items = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+        const content = items[0]!.content as PlaybookContent;
+        assert.equal(content.toolName, 'skill.shared');
+        const res = await tools.invoke(ctx, { toolName: 'skill.shared', args: { input: 'y' } });
+        assert.equal(res.status, 'ok');
+        assert.equal((res.data as { stdout: string }).stdout, 'stored-v1:y');
+
+        // Another tenant without a stored version still runs the config script.
+        const other = h.kernel.createContext({ tenantId: 't2', traceId: 'tr-3', mode: 'live' });
+        const otherRes = await tools.invoke(other, { toolName: 'skill.shared', args: { input: 'z' } });
+        assert.equal((otherRes.data as { stdout: string }).stdout, 'config-v0:z');
+      }
+    ));
+
+  it('runs a shadow candidate version\'s script for its trace only', () =>
+    withSkills([], async (h, skills, tools) => {
+      const live = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-live', mode: 'live' });
+      const shadow = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-shadow', mode: 'shadow' });
+      const base = { name: 'cand', workKind: 'ops', title: 'Candidate', instructions: 'Try it.' };
+      const v1 = await skills.registerSkill(live, { ...base, script: printScript('v1') });
+      await skills.setActiveSkill(live, { skillVersionId: v1.id });
+      const v2 = await skills.registerSkill(live, { ...base, script: printScript('v2') });
+      await skills.setShadowSkillOverride!(shadow, v2.id);
+
+      const shadowItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, shadow, {}, []);
+      const content = shadowItems[0]!.content as PlaybookContent;
+      const run = (ctx: typeof live) =>
+        tools.invoke(ctx, { toolName: content.toolName!, args: { ...(content.toolArgs ?? {}), input: 'q' } });
+      assert.equal(((await run(shadow)).data as { stdout: string }).stdout, 'v2:q');
+      assert.equal(((await run(live)).data as { stdout: string }).stdout, 'v1:q');
+    }));
+
+  it('advertises no tool for a version without a script, and its tool refuses to run an old script', () =>
+    withSkills(
+      [{ id: 'retired', workKind: 'ops', title: 'Retired', instructions: 'Config v0.', script: printScript('config-v0') }],
+      async (h, skills, tools) => {
+        const ctx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-4', mode: 'live' });
+        const v1 = await skills.registerSkill(ctx, {
+          name: 'retired',
+          workKind: 'ops',
+          title: 'Retired',
+          instructions: 'No script any more.',
+        });
+        await skills.setActiveSkill(ctx, { skillVersionId: v1.id });
+
+        const items = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
+        assert.equal((items[0]!.content as PlaybookContent).toolName, undefined);
+        const res = await tools.invoke(ctx, { toolName: 'skill.retired', args: { input: 'w' } });
+        assert.notEqual(res.status, 'ok');
+      }
+    ));
+});
