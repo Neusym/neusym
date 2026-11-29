@@ -181,8 +181,13 @@ export const claimTriggerThrottleSlot = async (
   return false;
 };
 
+/**
+ * Authenticates a producer in the context's tenant. A producer registered only for other tenants
+ * counts as not registered here, so a token issued for one tenant proves nothing in another.
+ */
 export const verifyProducerAuth = (
   rt: IntakeRuntime,
+  ctx: RuntimeContext,
   source: string,
   producerToken: unknown
 ): { ok: true; authenticated: boolean } | { ok: false; code: string; reason: string } => {
@@ -194,7 +199,9 @@ export const verifyProducerAuth = (
       reason: `Source "${source}" is reserved for intake's own event triggers.`,
     };
   }
-  const expectedToken = trustedProducers.get(source);
+  const entry = trustedProducers.get(source);
+  const expectedToken =
+    entry !== undefined && (entry.tenantIds === undefined || entry.tenantIds.has(ctx.tenantId)) ? entry.token : undefined;
   if (expectedToken === undefined) {
     if (requireTrustedProducer) {
       return {

@@ -36,6 +36,11 @@ Authenticated trigger admission and event-rule router (`intake@1`) enforcing per
 | `trigger_state` | `by_rule` (`ruleId`) |
 | `intake_rate_buckets` | `by_scope` (`scope`) |
 
+## Admission Checks
+
+- **Declared tenant.** `admit` and `ingestEvent` refuse an envelope whose `declaredTenantId` is not `ctx.tenantId` (or is missing) with `TENANT_MISMATCH` (`intake.rejected`), whether or not a `trigger.admit` tenancy guard is loaded. A refused envelope claims nothing.
+- **Producer tokens.** `registerTrustedProducer(producerId, token, { tenantIds })` binds a token to the tenants it authenticates in; in any other tenant the producer counts as not registered (`UNKNOWN_PRODUCER`, or unauthenticated when `requireTrustedProducer` is off). Without `tenantIds` the token is valid in every tenant (a host-wide producer such as the CLI). Registering a producer again replaces its token and binding.
+
 ## Configuration (`configSchema`)
 
 | Option | Type | Default | Required | Description |

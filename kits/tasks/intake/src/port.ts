@@ -1,5 +1,6 @@
 import {
   CODE_EVENT_TIMESTAMP_IN_FUTURE,
+  CODE_TENANT_MISMATCH,
   EVENT_EXTERNAL_EVENT_RECEIVED,
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
@@ -27,17 +28,27 @@ import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT } from './constants.js';
 import { externalEventRecordId, intakeRecordId, isCasConflict, isNonEmptyString } from './helpers.js';
 import type { AdmitInternalOptions, IntakeRuntime, InternalIntakePort, StoredIntakeRecord } from './types.js';
 
+const tenantMismatchReason = (declared: unknown, tenantId: string): string =>
+  `Envelope declared tenant "${typeof declared === 'string' && declared.length > 0 ? declared : '(none)'}", not the tenant "${tenantId}" it was sent to.`;
+
 export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
   const { handles, maxEventClockSkewMs, trustedContextProducers, trustedProducers } = rt;
   const intakePort: Omit<IntakePort, 'admit' | 'ingestEvent'> & {
     admit(ctx: RuntimeContext, trigger: TriggerInput, opts: AdmitInternalOptions): Promise<IntakeDecision>;
     ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
   } = {
-    registerTrustedProducer(producerId, token) {
+    registerTrustedProducer(producerId, token, options) {
       if (!isNonEmptyString(producerId) || !isNonEmptyString(token)) {
         throw new Error('registerTrustedProducer requires a non-empty producerId and token.');
       }
-      trustedProducers.set(producerId, token);
+      const tenantIds = options?.tenantIds;
+      if (tenantIds !== undefined && (!Array.isArray(tenantIds) || !tenantIds.every(isNonEmptyString))) {
+        throw new Error('registerTrustedProducer tenantIds must be a list of non-empty tenant ids.');
+      }
+      trustedProducers.set(producerId, {
+        token,
+        ...(tenantIds !== undefined ? { tenantIds: new Set(tenantIds) } : {}),
+      });
     },
 
     async admit(
@@ -142,11 +153,16 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         );
       }
 
+      // The envelope must declare the tenant it is admitted into, with or without a tenancy guard.
+      if (trigger.declaredTenantId !== ctx.tenantId) {
+        return reject(CODE_TENANT_MISMATCH, tenantMismatchReason(trigger.declaredTenantId, ctx.tenantId));
+      }
+
       // 1. Producer identity check (unknown or spoofed producer rejected; v5-13). Admissions by this
       //    kit's own trigger rules come from the event log, not a producer, and skip it; an outside
       //    producer can never use their reserved source.
       if (opts.verifyProducer) {
-        const auth = verifyProducerAuth(rt, trigger.source, trigger.producerToken);
+        const auth = verifyProducerAuth(rt, ctx, trigger.source, trigger.producerToken);
         if (!auth.ok) return reject(auth.code, auth.reason);
         authenticated = auth.authenticated;
       }
@@ -323,7 +339,11 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         );
       }
 
-      const auth = verifyProducerAuth(rt, event.source, event.producerToken);
+      if (event.declaredTenantId !== ctx.tenantId) {
+        return reject(CODE_TENANT_MISMATCH, tenantMismatchReason(event.declaredTenantId, ctx.tenantId));
+      }
+
+      const auth = verifyProducerAuth(rt, ctx, event.source, event.producerToken);
       if (!auth.ok) return reject(auth.code, auth.reason);
 
       const admitInput: TriggerAdmitInput = {

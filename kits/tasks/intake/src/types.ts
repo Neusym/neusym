@@ -55,6 +55,12 @@ export type InternalIntakePort = Omit<IntakePort, 'admit' | 'ingestEvent'> & {
   ingestEvent(ctx: RuntimeContext, event: ExternalEventInput): Promise<ExternalEventDecision>;
 };
 
+/** A registered producer's token and, when bound, the only tenants it authenticates in. */
+export interface TrustedProducerEntry {
+  readonly token: string;
+  readonly tenantIds?: ReadonlySet<string>;
+}
+
 export interface IntakeRuntime {
   readonly handles: RuntimeHandles;
   readonly requireTrustedProducer: boolean;
@@ -62,5 +68,5 @@ export interface IntakeRuntime {
   readonly producerRateLimit?: ProducerRateLimitConfig;
   readonly trustedContextProducers: Set<string>;
   readonly triggerRules: readonly TriggerRule[];
-  readonly trustedProducers: Map<string, string>;
+  readonly trustedProducers: Map<string, TrustedProducerEntry>;
 }
