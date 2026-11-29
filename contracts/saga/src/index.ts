@@ -57,6 +57,10 @@ export interface SagaRecord {
   readonly reason?: string;
   readonly blockedStepKey?: string;
   readonly blockedOpKey?: string;
+  /** Lease expiration (epoch ms) guarding concurrent `compensateSaga` / sweeper takeovers. */
+  readonly compensationLeaseExpiresAtMs?: number;
+  /** Number of compensation execution passes attempted so far. */
+  readonly compensationAttempts?: number;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -117,6 +121,17 @@ export interface CompensateSagaResult {
   readonly failedStepKey?: string;
 }
 
+export interface ResumeStalledSagasOptions {
+  readonly limit?: number;
+}
+
+export interface ResumeStalledSagasResult {
+  readonly scanned: number;
+  readonly compensated: number;
+  readonly needsReconciliation: number;
+  readonly failed: number;
+}
+
 export interface SagaChangedPayload {
   readonly sagaId: string;
   readonly sagaKey: string;
@@ -143,6 +158,14 @@ export interface SagaPort {
   listSagas(ctx: RuntimeContext, filter?: ListSagasFilter): Promise<readonly SagaRecord[]>;
   completeSaga(ctx: RuntimeContext, sagaId: string): Promise<SagaRecord>;
   compensateSaga(ctx: RuntimeContext, sagaId: string, input?: CompensateSagaInput): Promise<CompensateSagaResult>;
+  /**
+   * Sweeps `compensating` sagas whose lease has expired, taking over via CAS fence and completing
+   * remaining reverse-order compensations idempotently (or escalating after `maxCompensationAttempts`).
+   */
+  resumeStalledCompensations?(
+    ctx: RuntimeContext,
+    options?: ResumeStalledSagasOptions
+  ): Promise<ResumeStalledSagasResult>;
 }
 
 export interface SagaContractFixture {
