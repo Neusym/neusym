@@ -19,7 +19,6 @@ Tenant scope authorization (`scopes@1`, host-only `grantScope`/`revokeScope`), p
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `trigger.admit` | `guard` | `tenant-admit` | `identity` | Yes |
