@@ -15,15 +15,20 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | **Provides Ports** | `rules@1` |
 | **Requires Ports** | — |
 | **Optional Ports** | `approvals@1`, `tasks@1` |
+| **Capabilities** | `versioned-rules` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `trigger.admit` | `guard` | `admission-rules` | `policy` | Yes |
 | `action.authorize` | `guard` | `action-rules` | `policy` | No |
 | `task.complete` | `guard` | `completion-rules` | `policy` | No |
+
+## Events
+
+- **Publishes:** `rules.changed`
+- **Listens:** —
 
 ## Owned State & Collections
 
