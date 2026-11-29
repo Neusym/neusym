@@ -43,7 +43,7 @@ Provides `convergence@1`, tracking stage-aware attempt fingerprints (`computeSaw
 | `maxSameSawRepeats` | `integer` | `2` | No | Number of identical SAW fingerprints in a scope that triggers stagnation halt. *(min: 2, max: 20)* |
 | `maxDeadEnds` | `integer` | `12` | No | Maximum dead-end attempts retained per scope ledger. *(min: 1, max: 50)* |
 | `maxSawChars` | `integer` | `1000` | No | Maximum characters retained per redacted SAW summary. *(min: 64, max: 4000)* |
-| `autoTrackTaskFailures` | `boolean` | `false` | No | When true, terminal task failures automatically record a convergence attempt for the task scope. |
+| `autoTrackTaskFailures` | `boolean` | `false` | No | When true, terminal task failures automatically record a provisional convergence attempt for the task's goal (else its scope, else the task); a richer record of the same task, such as the planner's per-step one, replaces it. |
 | `autoTrackToolFailures` | `boolean` | `false` | No | When true, failed action.completed events automatically record a convergence attempt. |
 
 ## Workspace Wiring

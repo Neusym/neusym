@@ -56,6 +56,8 @@ export function createConvergencePort(rt: ConvergenceRuntime): ConvergencePort {
             ? `task:${input.taskId}`
             : undefined;
 
+      const provisional = input.provisional === true;
+
       const store = handles.storeFor(ctx);
       let committedLedger: ConvergenceLedger | undefined;
       let newEntry: ConvergenceAttemptEntry | undefined;
@@ -65,12 +67,18 @@ export function createConvergencePort(rt: ConvergenceRuntime): ConvergencePort {
       for (let attempt = 1; ; attempt++) {
         const existingDoc = await store.get<ConvergenceLedger>(COLLECTION, scopeId);
         const prev = existingDoc?.data;
-        if (prev && attemptKey !== undefined && prev.attempts.some((a) => a.attemptKey === attemptKey)) {
+        // The same attempt recorded again is a no-op, unless the entry is a provisional one and this
+        // record is not: the richer record then replaces it, whichever of the two landed first.
+        const replacedIdx =
+          prev && attemptKey !== undefined ? prev.attempts.findIndex((a) => a.attemptKey === attemptKey) : -1;
+        const replaced = replacedIdx >= 0 ? prev!.attempts[replacedIdx]! : undefined;
+        if (prev && replaced !== undefined && (provisional || replaced.provisional !== true)) {
           return prev;
         }
 
         const now = ctx.nowIso();
-        const nextAttemptNo = (prev?.attempts.reduce((m, a) => Math.max(m, a.attempt), 0) ?? 0) + 1;
+        const nextAttemptNo =
+          replaced?.attempt ?? (prev?.attempts.reduce((m, a) => Math.max(m, a.attempt), 0) ?? 0) + 1;
         const entry: ConvergenceAttemptEntry = {
           attempt: nextAttemptNo,
           ...(attemptKey !== undefined ? { attemptKey } : {}),
@@ -84,12 +92,22 @@ export function createConvergencePort(rt: ConvergenceRuntime): ConvergencePort {
           saw: safeSaw,
           sawHash,
           recordedAt: now,
+          ...(provisional ? { provisional: true as const } : {}),
         };
 
-        const prevCounts = prev?.sawCounts ?? {};
+        const prevCounts: Record<string, number> = { ...(prev?.sawCounts ?? {}) };
+        if (replaced !== undefined) {
+          // The replaced provisional fingerprint no longer counts toward a stall.
+          const left = (prevCounts[replaced.sawHash] ?? 0) - 1;
+          if (left > 0) prevCounts[replaced.sawHash] = left;
+          else delete prevCounts[replaced.sawHash];
+        }
         const nextCount = (prevCounts[sawHash] ?? 0) + 1;
         const nextCounts: Record<string, number> = { ...prevCounts, [sawHash]: nextCount };
-        const allAttempts = [...(prev?.attempts ?? []), entry];
+        const allAttempts =
+          replaced !== undefined
+            ? prev!.attempts.map((a, i) => (i === replacedIdx ? entry : a))
+            : [...(prev?.attempts ?? []), entry];
         const trimmedAttempts =
           allAttempts.length > maxDeadEnds ? allAttempts.slice(allAttempts.length - maxDeadEnds) : allAttempts;
 
@@ -116,7 +134,7 @@ export function createConvergencePort(rt: ConvergenceRuntime): ConvergencePort {
               : {}),
           attempts: trimmedAttempts,
           sawCounts: nextCounts,
-          latestSawHash: sawHash,
+          latestSawHash: trimmedAttempts[trimmedAttempts.length - 1]!.sawHash,
           ...(nowStalled ? { stalledAt: prev?.stalledAt ?? now, stalledReason } : {}),
           createdAt: prev?.createdAt ?? now,
           updatedAt: now,

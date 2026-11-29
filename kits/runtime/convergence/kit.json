@@ -96,7 +96,7 @@
         "default": 1000
       },
       "autoTrackTaskFailures": {
-        "description": "When true, terminal task failures automatically record a convergence attempt for the task scope.",
+        "description": "When true, terminal task failures automatically record a provisional convergence attempt for the task's goal (else its scope, else the task); a richer record of the same task, such as the planner's per-step one, replaces it.",
         "type": "boolean",
         "default": false
       },

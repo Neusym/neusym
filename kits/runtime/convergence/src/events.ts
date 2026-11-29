@@ -23,6 +23,9 @@ export function createConvergenceEvents(rt: ConvergenceRuntime, convergencePort:
           failureSignatures: [payload.haltCode ?? payload.status],
           ...(payload.haltCode !== undefined ? { haltCode: payload.haltCode } : {}),
           saw: `Task ${payload.taskId} ended ${payload.status}${payload.haltCode ? ` (${payload.haltCode})` : ''}.`,
+          // A generic record of the task's end: the planner records the same attempt (same key)
+          // per plan step, with the step and failure detail, and that record must win.
+          provisional: true,
         })
         .catch(() => undefined);
     },

@@ -183,4 +183,67 @@ describe('@nsym/kit-convergence (contract suite + guards + planner integration)'
       await h.stop();
     }
   });
+
+  it('autoTrackTaskFailures never pre-empts the planner: two steps failing with one halt code do not stall the plan', async () => {
+    // convergence is listed (and so hears task.changed) before the planner: its own record of a
+    // failed step task lands first and must give way to the planner's per-step record.
+    const h = await createBaseplateHarness({
+      level: 'draft',
+      levelRules: [],
+      kits: [tasksKit, goalsKit, budgetKit, schedulerKit, convergenceKit, plannerKit, toolGatewayKit, allowCompleteKit],
+      kitConfigs: { convergence: { autoTrackTaskFailures: true } },
+      grants: { contextIssuer: ['scheduler'] },
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+      ]),
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead-1' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const planner = h.kernel.requirePort<PlannerPort>(PLANNER_PORT);
+      const conv = h.kernel.requirePort<ConvergencePort>(CONVERGENCE_PORT);
+
+      // The first attempt of every step fails the same way; later attempts succeed.
+      tasks.registerExecutor(async (runCtx, task) =>
+        task.id.endsWith('-a1')
+          ? tasks.transitionTask(runCtx, task.id, 'failed', { haltCode: 'VERIFY_RED', haltReason: 'Assertion failed' })
+          : (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task
+      );
+
+      const goal = await goals.createGoal(ctx, { title: 'Two steps', kind: 'finite', requireEvidence: false });
+      const plan = await planner.createPlan(ctx, {
+        goalId: goal.id,
+        steps: [
+          { id: 'build', title: 'Build', prompt: 'Build it', retry: { maxAttempts: 3 } },
+          { id: 'verify', title: 'Verify', prompt: 'Verify it', dependsOn: ['build'], retry: { maxAttempts: 3 } },
+        ],
+      });
+
+      const runActive = async (): Promise<void> => {
+        const curr = (await planner.getPlan(ctx, plan.id))!;
+        await tasks.runTask(ctx, curr.activeTaskId!);
+        await h.kernel.drainEvents('t1');
+      };
+      await runActive(); // build a1 fails -> retried
+      await runActive(); // build a2 completes -> verify a1 dispatched
+      await runActive(); // verify a1 fails with the same halt code, at another step
+
+      const after = (await planner.getPlan(ctx, plan.id))!;
+      assert.equal(after.status, 'active', `plan must not stall: ${after.haltCode ?? ''}`);
+      assert.equal(after.steps.find((s) => s.id === 'verify')!.attempt, 2);
+
+      const ledger = (await conv.getLedger(ctx, goal.id))!;
+      assert.equal(ledger.status, 'active');
+      // The planner's per-step records replaced the generic ones the kit wrote first.
+      assert.deepEqual(
+        ledger.attempts.map((a) => a.stageReached),
+        ['build', 'verify']
+      );
+    } finally {
+      await h.stop();
+    }
+  });
 });
