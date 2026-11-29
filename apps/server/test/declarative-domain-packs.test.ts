@@ -6,6 +6,7 @@ import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { EVALS_PORT, type EvalsPort } from '@nsym/contract-evals';
 import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@nsym/contract-executor';
 import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
 import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
@@ -15,8 +16,9 @@ import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
 import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
 import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { computeWorkspaceDigestLock } from '@nsym/loader';
+import { computeWorkspaceDigestLock, type ResolvedDomainSeeds } from '@nsym/loader';
 import {
+  applyDomainSeeds,
   createOperatorServer,
   loadWebhookConfigFile,
   openServerWorkspace,
@@ -214,6 +216,9 @@ Review agreements for material risk.
           standingSealsIssued: 0,
           grantsIssued: 0,
           actorScopesGranted: 0,
+          trialSuitesConfigured: 0,
+          trialCasesCreated: 0,
+          trialCasesSkippedLocked: 0,
         });
 
         // Provisioning a brand-new tenant on demand applies all seeds once
@@ -236,6 +241,9 @@ Review agreements for material risk.
           standingSealsIssued: 0,
           grantsIssued: 0,
           actorScopesGranted: 0,
+          trialSuitesConfigured: 0,
+          trialCasesCreated: 0,
+          trialCasesSkippedLocked: 0,
         });
       } finally {
         await serverWs.close();
@@ -588,6 +596,237 @@ ${
         assert.equal((await budget.getScopeBudget(ctx, 'scope-ops'))?.usedTokens, 150);
         assert.equal((await grants.getStandingSeal!(ctx, 'seal-ops-exec'))?.active, false);
         assert.equal((await scopes.listActorScopes(ctx, 'hook-actor'))[0]?.revoked, true);
+      } finally {
+        await booted.close();
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('seeds trial suites and their cases from a pack once, never rewrites a stored case, and leaves a locked suite alone', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'nsym-trial-suite-seeds-'));
+    const reviewKits = `kits:
+  - "@nsym/kit-intake@0.1.0"
+  - "@nsym/kit-tasks@0.1.0"
+  - "@nsym/kit-harness@0.1.0"
+  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@nsym/kit-secrets@0.1.0"
+  - "@nsym/kit-budget@0.1.0"
+  - "@nsym/kit-tenancy@0.1.0"
+  - "@nsym/kit-injection-guard@0.1.0"
+`;
+    try {
+      // 1. Trial suites are applied through evals@1: without a provider, seeding fails closed.
+      const noEvalsDir = join(tmp, 'no-evals-ws');
+      mkdirSync(noEvalsDir, { recursive: true });
+      writeFileSync(
+        join(noEvalsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+${reviewKits}grants:
+  systemStore:
+    - tenancy
+domain:
+  seeds:
+    trialSuites:
+      - suite: basics
+        cases:
+          - name: one
+            input:
+              prompt: Say done.
+            check:
+              expect:
+                status: completed
+`,
+        'utf8'
+      );
+      await assert.rejects(
+        () => openServerWorkspace(noEvalsDir, { fallbackRoot: repoRoot, seedTenants: ['t1'] }),
+        /domain\.seeds\.trialSuites requires an "evals@1" provider/
+      );
+
+      // 2. A pack declares its suite in a file; the lock pins it and boot creates the cases in order.
+      const wsDir = join(tmp, 'env-ws');
+      const packDir = join(wsDir, 'packs', 'env-pack');
+      mkdirSync(join(packDir, 'trials'), { recursive: true });
+      writeFileSync(
+        join(wsDir, 'workspace.yaml'),
+        `level: review
+profile: test
+packs:
+  - ./packs/env-pack/pack.yaml
+${reviewKits}  - "@nsym/kit-evals@0.1.0"
+grants:
+  systemStore:
+    - tenancy
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'pack.yaml'),
+        `id: env-pack
+version: 0.1.0
+minLevel: review
+needsPorts:
+  - tasks@1
+  - evals@1
+domain:
+  seeds:
+    trialSuiteFiles:
+      - ./trials/basics.yaml
+`,
+        'utf8'
+      );
+      writeFileSync(
+        join(packDir, 'trials', 'basics.yaml'),
+        `suite: basics
+description: Starting cases
+cases:
+  - name: totals-match
+    input:
+      prompt: Add the three figures and report the total.
+      procedureInput:
+        world: ledger-small
+    check:
+      expect:
+        status: completed
+  - name: names-the-period
+    input:
+      prompt: Say which period is open.
+    check:
+      expect:
+        status: completed
+        outputIncludes:
+          - March
+`,
+        'utf8'
+      );
+
+      const lock = computeWorkspaceDigestLock({
+        workspaceDir: wsDir,
+        levelPolicy: PLATFORM_LEVEL_POLICY,
+        fallbackDirs: [repoRoot],
+      });
+      assert.ok(
+        lock.domainFiles?.['packs/env-pack/trials/basics.yaml'],
+        'nsym lock must pin trialSuiteFiles'
+      );
+
+      const booted = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot, seedTenants: ['tenant-env'] });
+      try {
+        const ctx = booted.kernel.createContext({ tenantId: 'tenant-env', actorId: 'admin-1' });
+        const evals = booted.kernel.requirePort<EvalsPort>(EVALS_PORT);
+
+        const suite = (await evals.listSuites(ctx)).find((s) => s.suite === 'basics');
+        assert.equal(suite?.kind, 'trial');
+        assert.equal(suite?.cases, 2);
+        assert.equal(suite?.description, 'Starting cases');
+        const cases = await evals.listTrialCases!(ctx, 'basics');
+        assert.deepEqual(
+          cases.map((c) => [c.id, c.name]),
+          [
+            ['tcase:basics:1', 'totals-match'],
+            ['tcase:basics:2', 'names-the-period'],
+          ]
+        );
+        assert.deepEqual(cases[0]!.input.procedureInput, { world: 'ledger-small' });
+        assert.deepEqual(cases[1]!.check.expect, { status: 'completed', outputIncludes: ['March'] });
+
+        // Applying the same seeds again creates nothing.
+        const again = await booted.applyDomainSeeds('tenant-env');
+        assert.equal(again.trialSuitesConfigured, 0);
+        assert.equal(again.trialCasesCreated, 0);
+        assert.equal(again.trialCasesSkippedLocked, 0);
+        assert.equal((await evals.listTrialCases!(ctx, 'basics')).length, 2);
+
+        // Another tenant gets its own copy of the suite.
+        const other = await booted.applyDomainSeeds('tenant-other');
+        assert.equal(other.trialSuitesConfigured, 1);
+        assert.equal(other.trialCasesCreated, 2);
+
+        const seedCtx = booted.kernel.createContext({ tenantId: 'tenant-env', actorId: 'loader' });
+        const noSeeds: ResolvedDomainSeeds = {
+          agentDefs: [],
+          defectDefinitions: [],
+          policyRules: [],
+          versionedSkills: [],
+          versionedRuleTables: [],
+          versionedModelRoutes: [],
+          versionedConstraintSets: [],
+          reversibilityPolicies: [],
+          budgetScopes: [],
+          standingSeals: [],
+          grants: [],
+          actorScopes: [],
+          trialSuites: [],
+        };
+        const check = { expect: { status: 'completed' } };
+
+        // A later pack version changes a stored case's prompt and adds a case: the stored case
+        // stays as it was (results across runs compare the same case), and only the new one is created.
+        const grown = await applyDomainSeeds(booted.kernel, seedCtx, {
+          ...noSeeds,
+          trialSuites: [
+            {
+              suite: 'basics',
+              cases: [
+                { name: 'totals-match', input: { prompt: 'A rewritten prompt.' }, check },
+                { name: 'third', input: { prompt: 'Report the closing balance.' }, check },
+              ],
+            },
+          ],
+        });
+        assert.equal(grown.trialSuitesConfigured, 0);
+        assert.equal(grown.trialCasesCreated, 1);
+        const afterGrowth = await evals.listTrialCases!(ctx, 'basics');
+        assert.deepEqual(
+          afterGrowth.map((c) => c.name),
+          ['totals-match', 'names-the-period', 'third']
+        );
+        assert.equal(afterGrowth[0]!.input.prompt, 'Add the three figures and report the total.');
+
+        // An operator locks the suite: a case declared later is left out and counted, not forced in.
+        await evals.configureSuite!(ctx, 'basics', { locked: true });
+        const locked = await applyDomainSeeds(booted.kernel, seedCtx, {
+          ...noSeeds,
+          trialSuites: [
+            {
+              suite: 'basics',
+              cases: [
+                { name: 'third', input: { prompt: 'Report the closing balance.' }, check },
+                { name: 'fourth', input: { prompt: 'List open items.' }, check },
+              ],
+            },
+          ],
+        });
+        assert.equal(locked.trialCasesCreated, 0);
+        assert.equal(locked.trialCasesSkippedLocked, 1);
+        assert.equal((await evals.listTrialCases!(ctx, 'basics')).length, 3);
+
+        // A suite that already holds recorded (replay) cases cannot be taken over by a seed.
+        await evals.configureSuite!(ctx, 'recorded', { kind: 'replay' });
+        await assert.rejects(
+          () =>
+            applyDomainSeeds(booted.kernel, seedCtx, {
+              ...noSeeds,
+              trialSuites: [{ suite: 'recorded', cases: [{ name: 'one', input: { prompt: 'p' }, check }] }],
+            }),
+          /already exists as a replay suite/
+        );
+
+        // A new held-out suite is marked before its first case, which is the only time it can be.
+        const heldOut = await applyDomainSeeds(booted.kernel, seedCtx, {
+          ...noSeeds,
+          trialSuites: [
+            { suite: 'gate', heldOut: true, cases: [{ name: 'one', input: { prompt: 'p' }, check }] },
+          ],
+        });
+        assert.equal(heldOut.trialSuitesConfigured, 1);
+        assert.equal(heldOut.trialCasesCreated, 1);
+        const gate = (await evals.listSuites(ctx)).find((s) => s.suite === 'gate');
+        assert.equal(gate?.heldOut, true);
+        assert.equal(gate?.cases, 1);
       } finally {
         await booted.close();
       }
