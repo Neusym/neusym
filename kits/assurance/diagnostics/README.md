@@ -1,6 +1,6 @@
 # @nsym/kit-diagnostics
 
-Run and session diagnostics projection (`diagnostics@1`), structured failure/refusal/cost reporting, person/scorer feedback recording, and typed defect taxonomy + run defect tagging.
+Run and session diagnostics projection (`diagnostics@1`), structured failure/refusal/cost reporting, person/scorer feedback recording, and typed defect taxonomy + run defect tagging. With `autoDefectRules.enabled: true`, it also tags defects on live, non-eval runs automatically: on a configured halt code (`haltCodes`), `convergence.stalled`, a guard refusal code repeated `guardRefusalThreshold` times in one run, a rejected independent review (`onReviewRejected`), and a failed saga compensation (`onSagaCompensationFailed`). Every tag publishes `defect.tagged` and `defect.recorded`, the latter with `synthesized: true` for automatic tags.
 
 ## Manifest Overview
 
@@ -18,8 +18,8 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 
 ## Events
 
-- **Publishes:** `feedback.recorded`
-- **Listens:** `action.completed`, `agent.tool_called`, `guard.refused`, `intake.accepted`, `intake.rejected`, `model.called`, `task.changed`
+- **Publishes:** `feedback.recorded`, `defect.tagged`, `defect.recorded`
+- **Listens:** `action.completed`, `agent.tool_called`, `convergence.stalled`, `guard.refused`, `intake.accepted`, `intake.rejected`, `model.called`, `review.completed`, `saga.compensation_failed`, `task.changed`
 
 ## Owned State & Collections
 
@@ -39,6 +39,7 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 |---|---|---|---|---|
 | `maxListedRuns` | `integer` | `50` | No | *(min: 1)* |
 | `maxListedSessions` | `integer` | `50` | No | *(min: 1)* |
+| `autoDefectRules` | `object` | — | No | — |
 
 ## Workspace Wiring
 
