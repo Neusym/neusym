@@ -502,13 +502,16 @@ export interface ToolsPort {
    * tool cannot read its target. The read leases the tool's credential and reaches the live system,
    * so it first runs the read-only `action.authorize` precheck that `invoke` runs (with `ctx`, the
    * tool and `args`): when that denies (a kill switch, a revoked grant, a policy denial), it rejects
-   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. Optional, so providers without
-   * target reads keep compiling.
+   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. A read that throws rejects with
+   * its message redacted and its `code` kept. Optional, so providers without target reads keep
+   * compiling.
    */
   readTargetState?(ctx: RuntimeContext, toolName: string, args: Record<string, unknown>): Promise<TargetStateReading | undefined>;
   /**
    * Executes a registered tool's read-only `probeOperation` hook (with credential leasing, secret
    * redaction, and optional allowlisted declassification) to reconcile an `UNKNOWN` operation.
+   * Undefined outside live work or for a tool without the hook. A probe that throws rejects with
+   * its message redacted and its `code` kept.
    */
   probeOperation?(ctx: RuntimeContext, toolName: string, input: ToolProbeInput): Promise<ToolProbeResult | undefined>;
 }
