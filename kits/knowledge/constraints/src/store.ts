@@ -188,6 +188,48 @@ export const setActiveConstraintSet = async (
   }
 };
 
+/**
+ * Removes the tenant's active pointer for `name` (one CAS delete plus a `deactivated` change event)
+ * and returns it; `undefined` when nothing was active. The versions stay on record.
+ */
+export const deactivateConstraintSet = async (
+  rt: ConstraintsRuntime,
+  ctx: RuntimeContext,
+  name: string
+): Promise<ActiveConstraintSetPointer | undefined> => {
+  const { handles } = rt;
+  const store = handles.storeFor(ctx);
+  const docId = activeDocIdFor(name);
+  for (let attempt = 1; ; attempt++) {
+    const existing = await store.get<StoredActivePointer>(COLLECTION, docId);
+    if (!existing || existing.data.kind !== 'active') return undefined;
+    const removed = toPointer(existing.data);
+    const payload: ConstraintsChangedPayload = {
+      action: 'deactivated',
+      name: removed.name,
+      constraintSetVersionId: removed.constraintSetVersionId,
+      version: removed.version,
+      ...(removed.releaseId !== undefined ? { releaseId: removed.releaseId } : {}),
+    };
+    try {
+      await store.commit({
+        writes: [{ kind: 'delete', collection: COLLECTION, id: docId, expectedVersion: existing.version }],
+        events: [
+          {
+            type: EVENT_CONSTRAINTS_CHANGED,
+            source: CONSTRAINTS_KIT.id,
+            traceId: ctx.traceId,
+            payload,
+          },
+        ],
+      });
+      return removed;
+    } catch (err) {
+      if (!(err instanceof StoreError && err.code === 'CAS_CONFLICT') || attempt >= MAX_CAS_ATTEMPTS) throw err;
+    }
+  }
+};
+
 export const listActiveConstraintSets = async (rt: ConstraintsRuntime, ctx: RuntimeContext): Promise<readonly ConstraintSetVersionRecord[]> => {
   const { handles } = rt;
   const pointers = await handles.storeFor(ctx).query<StoredActivePointer>(COLLECTION, {

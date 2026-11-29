@@ -1,6 +1,7 @@
 import type { ConstraintsPort } from '@nsym/contract-constraints';
 import { shadowKey } from './helpers.js';
 import {
+  deactivateConstraintSet,
   getActiveConstraintSet,
   getConstraintSet,
   listActiveConstraintSets,
@@ -20,6 +21,7 @@ export function createConstraintsPort(rt: ConstraintsRuntime): ConstraintsPort {
     setActiveConstraintSet: (ctx, input) => setActiveConstraintSet(rt, ctx, input),
     getActiveConstraintSet: (ctx, name) => getActiveConstraintSet(rt, ctx, name),
     listActiveConstraintSets: (ctx) => listActiveConstraintSets(rt, ctx),
+    deactivateConstraintSet: (ctx, name) => deactivateConstraintSet(rt, ctx, name),
     resolveMatchingConstraints: (ctx, scope) => resolveMatchingConstraints(rt, ctx, scope),
     async setShadowConstraintSetOverride(ctx, versionId) {
       const key = shadowKey(ctx);

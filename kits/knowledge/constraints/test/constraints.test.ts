@@ -3,7 +3,9 @@ import { describe, it } from 'node:test';
 import {
   CONSTRAINTS_CONTEXT_KIND,
   CONSTRAINTS_PORT,
+  EVENT_CONSTRAINTS_CHANGED,
   buildConstraintsContractCases,
+  type ConstraintsChangedPayload,
   type ConstraintsPort,
 } from '@nsym/contract-constraints';
 import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
@@ -71,6 +73,69 @@ describe('@nsym/kit-constraints (contract suite + completion-gate & planner enfo
         entries: [{ id: 'c1', kind: 'never', rule: 'Never do the thing.', scopeMatch: { workerRoles: ['coder'], pathPrefixes: ['src/'] } }],
       });
       assert.equal(ok.entries.length, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('switches an active set off, so its entries stop applying, and tells listeners', async () => {
+    const h = await bootKitInIsolation(constraintsKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      kitConfig: { staticSets: [{ name: 'baseline', entries: [{ id: 'static-1', kind: 'never', rule: 'Never deploy on Fridays.' }] }] },
+    });
+    try {
+      const constraints = h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      assert.ok(constraints.deactivateConstraintSet, 'constraints@1 offers deactivateConstraintSet');
+      const changes = async (): Promise<ConstraintsChangedPayload[]> =>
+        (await h.store.readEvents({ tenantId: 'tenant-a' }))
+          .filter((e) => e.type === EVENT_CONSTRAINTS_CHANGED)
+          .map((e) => e.payload as ConstraintsChangedPayload);
+
+      const v1 = await constraints.registerConstraintSet(ctx, {
+        name: 'release-rules',
+        entries: [{ id: 'r1', kind: 'always', rule: 'Always tag the release.' }],
+      });
+      await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: v1.id, releaseId: 'rel-1' });
+      assert.deepEqual((await constraints.resolveMatchingConstraints(ctx, {})).map((e) => e.id), ['static-1', 'r1']);
+
+      const removed = await constraints.deactivateConstraintSet(ctx, 'release-rules');
+      assert.equal(removed?.constraintSetVersionId, v1.id);
+      assert.equal(removed?.releaseId, 'rel-1');
+      assert.equal(await constraints.getActiveConstraintSet(ctx, 'release-rules'), undefined);
+      assert.deepEqual(await constraints.listActiveConstraintSets(ctx), []);
+      assert.deepEqual((await constraints.resolveMatchingConstraints(ctx, {})).map((e) => e.id), ['static-1']);
+      assert.deepEqual((await changes()).at(-1), {
+        action: 'deactivated',
+        name: 'release-rules',
+        constraintSetVersionId: v1.id,
+        version: 1,
+        releaseId: 'rel-1',
+      });
+      // The version itself stays on record and can be activated again.
+      assert.equal((await constraints.getConstraintSet(ctx, v1.id))?.id, v1.id);
+
+      // Nothing active: no-op, no event.
+      const before = (await changes()).length;
+      assert.equal(await constraints.deactivateConstraintSet(ctx, 'release-rules'), undefined);
+      assert.equal(await constraints.deactivateConstraintSet(ctx, 'never-registered'), undefined);
+      assert.equal((await changes()).length, before);
+
+      // A static set is kit config, not tenant state: switching off a tenant version of that name
+      // leaves the static entries in force.
+      const override = await constraints.registerConstraintSet(ctx, {
+        name: 'baseline',
+        entries: [{ id: 'tenant-1', kind: 'never', rule: 'Never deploy at night.' }],
+      });
+      await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: override.id });
+      assert.deepEqual((await constraints.resolveMatchingConstraints(ctx, {})).map((e) => e.id), ['tenant-1']);
+      await constraints.deactivateConstraintSet(ctx, 'baseline');
+      assert.deepEqual((await constraints.resolveMatchingConstraints(ctx, {})).map((e) => e.id), ['static-1']);
+
+      // Re-activation after a deactivation works.
+      await constraints.setActiveConstraintSet(ctx, { constraintSetVersionId: v1.id });
+      assert.equal((await constraints.getActiveConstraintSet(ctx, 'release-rules'))?.constraintSetVersionId, v1.id);
     } finally {
       await h.stop();
     }

@@ -23,6 +23,14 @@ An entry's `scopeMatch` narrows it to tasks of some `workerRoles` and/or tasks w
 `goalTags`, but nothing supplies those when constraints are resolved, so registration refuses them
 (`INVALID_CONSTRAINT_SET`) rather than store a rule that would never apply.
 
+## Activation
+
+Each set name has at most one active version per tenant. `setActiveConstraintSet` switches it to a version;
+`deactivateConstraintSet(ctx, name)` switches it off, so none of its entries apply, and returns the removed pointer
+(`undefined`, with no event, when nothing was active). Both publish `constraints.changed`. Versions are never deleted,
+so a deactivated set can be activated again. A `staticSets` entry from kit config is not tenant state: it applies
+whenever no tenant version of its name is active, and is removed by changing the config.
+
 ## Extension Points
 
 | Point | Kind | Stage | Phase | Optional |
