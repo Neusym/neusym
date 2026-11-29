@@ -19,7 +19,8 @@ import {
 export const EVENT_TRIGGER_SOURCE_PREFIX = 'event:';
 
 export interface TriggerRateLimit {
-  readonly maxEvents: number;
+  readonly maxEvents?: number;
+  readonly maxPerWindow?: number;
   readonly windowMs: number;
 }
 
@@ -47,6 +48,8 @@ export interface TriggerRule {
   readonly where?: EventWhereClause;
   readonly goalId?: string;
   readonly workerRole?: string;
+  readonly priority?: number;
+  readonly urgency?: 'low' | 'normal' | 'high' | 'critical';
   readonly agentDefId?: string;
   readonly procedureInput?: Readonly<Record<string, unknown>>;
   readonly outputSchema?: JsonSchema;
@@ -63,6 +66,10 @@ export interface TriggerRule {
   readonly contextMode?: TriggerContextMode;
   /** Minimum milliseconds between admissions for the same `(rule.id, groupKey)`. */
   readonly cooldownMs?: number;
+  /** Static debounce key or dotted path on the event used with `debounceMs`. */
+  readonly debounceKey?: string;
+  readonly debounceKeyPath?: string;
+  readonly debounceMs?: number;
   /** Sliding/fixed-window cap on admissions per `(rule.id, groupKey)`. */
   readonly rateLimit?: TriggerRateLimit;
   /** Dotted path on the event used to bucket `cooldownMs` / `rateLimit` (defaults to rule-global `"*"`). */
@@ -85,6 +92,12 @@ export function parseTriggerRules(raw: unknown): readonly TriggerRule[] {
     const hasOnAny = Array.isArray(rule.onAny) && rule.onAny.length > 0;
     if (!hasOn && !hasOnAny) {
       throw new Error(`intake: trigger "${rule.id}" must declare "on" or a non-empty "onAny" list.`);
+    }
+    if (rule.rateLimit !== undefined) {
+      const cap = rule.rateLimit.maxPerWindow ?? rule.rateLimit.maxEvents;
+      if (typeof cap !== 'number' || !Number.isInteger(cap) || cap < 1) {
+        throw new Error(`intake: trigger "${rule.id}" rateLimit must specify positive integer "maxPerWindow" or "maxEvents".`);
+      }
     }
     for (const [, rawField] of rule.prompt.matchAll(PLACEHOLDER)) {
       const field = (rawField ?? '').trim();
@@ -152,6 +165,19 @@ export function extractTriggerGroupKey(rule: TriggerRule, ev: StoredEvent): stri
   if (typeof val === 'number' && Number.isFinite(val)) return String(val);
   if (typeof val === 'boolean') return String(val);
   return '*';
+}
+
+/** Extracts the debounce bucket key for `(rule, ev)`. */
+export function extractTriggerDebounceKey(rule: TriggerRule, ev: StoredEvent): string | undefined {
+  if (rule.debounceKeyPath) {
+    const val = readEventPath(ev, rule.debounceKeyPath);
+    if (typeof val === 'string' && val.trim().length > 0) return val.trim().slice(0, SAFE_SCALAR_ID_MAX_CHARS);
+    if (typeof val === 'number' && Number.isFinite(val)) return String(val);
+    if (typeof val === 'boolean') return String(val);
+  }
+  if (rule.debounceKey && rule.debounceKey.trim().length > 0) return rule.debounceKey.trim();
+  if (rule.debounceMs !== undefined && rule.debounceMs > 0) return extractTriggerGroupKey(rule, ev);
+  return undefined;
 }
 
 function safeScalarString(value: unknown): string | undefined {

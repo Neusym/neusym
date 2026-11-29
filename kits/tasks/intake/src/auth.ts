@@ -1,18 +1,19 @@
 import { TRIGGER_CONTEXT_SOURCE_PREFIX, type TriggerInput } from '@nsym/contract-intake';
 import type { ContextItem, RuntimeContext, StoredEvent } from '@nsym/sdk';
-import { MAX_THROTTLE_CAS_RETRIES, TRIGGER_STATE_COLLECTION } from './constants.js';
-import { constantTimeEqual, isCasConflict, triggerStateId } from './helpers.js';
-import { EVENT_TRIGGER_SOURCE_PREFIX, extractTriggerGroupKey, type TriggerRule } from './triggers.js';
-import type { IntakeRuntime, StoredTriggerState } from './types.js';
+import {
+  INTAKE_RATE_BUCKETS_COLLECTION,
+  MAX_THROTTLE_CAS_RETRIES,
+  TRIGGER_STATE_COLLECTION,
+} from './constants.js';
+import { constantTimeEqual, isCasConflict, rateBucketId, triggerStateId } from './helpers.js';
+import {
+  EVENT_TRIGGER_SOURCE_PREFIX,
+  extractTriggerDebounceKey,
+  extractTriggerGroupKey,
+  type TriggerRule,
+} from './triggers.js';
+import type { IntakeRuntime, StoredIntakeRateBucket, StoredTriggerState } from './types.js';
 
-/**
- * Context carried by a trigger is whatever the producer sent. Its `source` is replaced by the
- * producer's identity so the content cannot present itself as `system` or `user`, and it is
- * marked `tainted`, so no label the producer chose (a `kind`, a `tainted: false`) can make it
- * read as trusted. Producers the host lists in `trustedContextProducers` keep what they declare,
- * but only when they authenticated with their registered token: a name alone proves nothing
- * (with `requireTrustedProducer: false`, anyone can send under any unregistered name).
- */
 export const stampContextItems = (
   rt: IntakeRuntime,
   trigger: TriggerInput,
@@ -31,9 +32,84 @@ export const stampContextItems = (
         }
   );
 
+export const claimRateBucketSlot = async (
+  rt: IntakeRuntime,
+  ctx: RuntimeContext,
+  input: {
+    readonly scope: string;
+    readonly bucketKey: string;
+    readonly maxPerWindow?: number;
+    readonly windowMs?: number;
+    readonly debounceMs?: number;
+  }
+): Promise<{ allowed: true } | { allowed: false; code: 'RATE_LIMITED' | 'DEBOUNCED'; reason: string }> => {
+  const { handles } = rt;
+  const hasRate = input.maxPerWindow !== undefined && input.windowMs !== undefined;
+  const hasDebounce = input.debounceMs !== undefined && input.debounceMs > 0;
+  if (!hasRate && !hasDebounce) return { allowed: true };
+
+  const store = handles.storeFor(ctx);
+  const id = rateBucketId(input.scope, input.bucketKey);
+  const nowMs = ctx.nowMs();
+
+  for (let attempt = 0; attempt < MAX_THROTTLE_CAS_RETRIES; attempt++) {
+    const existing = await store.get<StoredIntakeRateBucket>(INTAKE_RATE_BUCKETS_COLLECTION, id);
+    const prev = existing?.data;
+
+    if (prev && hasDebounce && nowMs - prev.lastAcceptedAtMs < input.debounceMs!) {
+      return {
+        allowed: false,
+        code: 'DEBOUNCED',
+        reason: `Debounced "${input.scope}:${input.bucketKey}" (${nowMs - prev.lastAcceptedAtMs}ms < ${input.debounceMs!}ms).`,
+      };
+    }
+
+    let nextWindowStart = nowMs;
+    let nextWindowCount = 1;
+    if (hasRate) {
+      if (prev && nowMs - prev.windowStartMs < input.windowMs!) {
+        if (prev.windowCount >= input.maxPerWindow!) {
+          return {
+            allowed: false,
+            code: 'RATE_LIMITED',
+            reason: `Rate limit exceeded for "${input.scope}:${input.bucketKey}" (${prev.windowCount}/${input.maxPerWindow!} per ${input.windowMs!}ms).`,
+          };
+        }
+        nextWindowStart = prev.windowStartMs;
+        nextWindowCount = prev.windowCount + 1;
+      }
+    }
+
+    const nextBucket: StoredIntakeRateBucket = {
+      id,
+      scope: input.scope,
+      bucketKey: input.bucketKey,
+      lastAcceptedAtMs: nowMs,
+      windowStartMs: nextWindowStart,
+      windowCount: nextWindowCount,
+    };
+    try {
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: INTAKE_RATE_BUCKETS_COLLECTION,
+            id,
+            data: nextBucket as unknown as Record<string, unknown>,
+            expectedVersion: existing?.version ?? 0,
+          },
+        ],
+      });
+      return { allowed: true };
+    } catch (err) {
+      if (!isCasConflict(err) || attempt + 1 >= MAX_THROTTLE_CAS_RETRIES) throw err;
+    }
+  }
+  return { allowed: false, code: 'RATE_LIMITED', reason: 'Concurrent intake rate bucket contention.' };
+};
+
 /**
- * Checks and updates durable per-rule `cooldownMs` and `rateLimit` state. Returns `true` if
- * the rule may fire for `(rule, ev)` at `ctx.nowMs()`, or `false` if throttled.
+ * Checks and updates durable per-rule `cooldownMs`, `debounceMs` and `rateLimit` state.
  */
 export const claimTriggerThrottleSlot = async (
   rt: IntakeRuntime,
@@ -42,11 +118,22 @@ export const claimTriggerThrottleSlot = async (
   ev: StoredEvent
 ): Promise<boolean> => {
   const { handles } = rt;
+  const debounceKey = extractTriggerDebounceKey(rule, ev);
+  if (debounceKey !== undefined && rule.debounceMs !== undefined && rule.debounceMs > 0) {
+    const debounced = await claimRateBucketSlot(rt, ctx, {
+      scope: `trigger:${rule.id}:debounce`,
+      bucketKey: debounceKey,
+      debounceMs: rule.debounceMs,
+    });
+    if (!debounced.allowed) return false;
+  }
+
   if (rule.cooldownMs === undefined && rule.rateLimit === undefined) return true;
   const store = handles.storeFor(ctx);
   const groupKey = extractTriggerGroupKey(rule, ev);
   const stateId = triggerStateId(rule.id, groupKey);
   const nowMs = ctx.nowMs();
+  const maxPerWindow = rule.rateLimit?.maxPerWindow ?? rule.rateLimit?.maxEvents;
 
   for (let attempt = 0; attempt < MAX_THROTTLE_CAS_RETRIES; attempt++) {
     const existing = await store.get<StoredTriggerState>(TRIGGER_STATE_COLLECTION, stateId);
@@ -58,9 +145,9 @@ export const claimTriggerThrottleSlot = async (
 
     let nextWindowStart = nowMs;
     let nextWindowCount = 1;
-    if (rule.rateLimit !== undefined) {
+    if (rule.rateLimit !== undefined && maxPerWindow !== undefined) {
       if (prev && nowMs - prev.windowStartMs < rule.rateLimit.windowMs) {
-        if (prev.windowCount >= rule.rateLimit.maxEvents) return false;
+        if (prev.windowCount >= maxPerWindow) return false;
         nextWindowStart = prev.windowStartMs;
         nextWindowCount = prev.windowCount + 1;
       }

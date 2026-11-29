@@ -13,7 +13,8 @@
   "optional": [],
   "owns": [
     "intake_record",
-    "trigger_state"
+    "trigger_state",
+    "intake_rate_bucket"
   ],
   "collections": [
     {
@@ -41,6 +42,17 @@
           "name": "by_rule",
           "fields": [
             "ruleId"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "intake_rate_buckets",
+      "indexes": [
+        {
+          "name": "by_scope",
+          "fields": [
+            "scope"
           ]
         }
       ]
@@ -85,6 +97,28 @@
         "minimum": 0,
         "default": 300
       },
+      "producerRateLimit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "maxPerWindow",
+          "windowMs"
+        ],
+        "properties": {
+          "maxPerWindow": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "windowMs": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "debounceMs": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "triggers": {
         "description": "Event triggers: each rule admits a task when a live event matching `on` / `onAny` (exact, `<prefix>.*`, or `*`) and symbolic `where` predicates is committed. The prompt may name only envelope fields ({{type}}, {{id}}, {{source}}, {{runId}}, {{taskId}}, {{actorId}}).",
         "type": "array",
@@ -128,6 +162,20 @@
               "type": "string",
               "minLength": 1
             },
+            "priority": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 100
+            },
+            "urgency": {
+              "type": "string",
+              "enum": [
+                "low",
+                "normal",
+                "high",
+                "critical"
+              ]
+            },
             "agentDefId": {
               "type": "string",
               "minLength": 1
@@ -159,15 +207,30 @@
               "type": "integer",
               "minimum": 0
             },
+            "debounceKey": {
+              "type": "string",
+              "minLength": 1
+            },
+            "debounceKeyPath": {
+              "type": "string",
+              "minLength": 1
+            },
+            "debounceMs": {
+              "type": "integer",
+              "minimum": 0
+            },
             "rateLimit": {
               "type": "object",
               "additionalProperties": false,
               "required": [
-                "maxEvents",
                 "windowMs"
               ],
               "properties": {
                 "maxEvents": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "maxPerWindow": {
                   "type": "integer",
                   "minimum": 1
                 },

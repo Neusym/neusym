@@ -22,7 +22,7 @@ import {
   type TasksPort,
 } from '@nsym/contract-tasks';
 import type { RuntimeContext } from '@nsym/sdk';
-import { stampContextItems, verifyProducerAuth } from './auth.js';
+import { claimRateBucketSlot, stampContextItems, verifyProducerAuth } from './auth.js';
 import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT } from './constants.js';
 import { externalEventRecordId, intakeRecordId, isCasConflict, isNonEmptyString } from './helpers.js';
 import type { AdmitInternalOptions, IntakeRuntime, InternalIntakePort, StoredIntakeRecord } from './types.js';
@@ -81,6 +81,8 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
         contextItems: stampContextItems(rt, trigger, authenticated, opts.allowCleanEnvelope === true),
         goalId: trigger.goalId,
         ...(trigger.workerRole !== undefined ? { workerRole: trigger.workerRole } : {}),
+        ...(trigger.priority !== undefined ? { priority: trigger.priority } : {}),
+        ...(trigger.urgency !== undefined ? { urgency: trigger.urgency } : {}),
         ...(trigger.agentDefId !== undefined ? { agentDefId: trigger.agentDefId } : {}),
         ...(trigger.procedureInput !== undefined ? { procedureInput: trigger.procedureInput } : {}),
         ...(trigger.outputSchema !== undefined ? { outputSchema: trigger.outputSchema } : {}),
@@ -167,6 +169,20 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
       const existing = await store.get<StoredIntakeRecord>('intake_records', recId);
       if (existing) {
         return deduplicated(existing.data);
+      }
+
+      if (opts.verifyProducer && rt.producerRateLimit !== undefined) {
+        const bucketKey = trigger.debounceKey ?? trigger.intentKey ?? trigger.source;
+        const slot = await claimRateBucketSlot(rt, ctx, {
+          scope: `producer:${trigger.source}`,
+          bucketKey,
+          maxPerWindow: rt.producerRateLimit.maxPerWindow,
+          windowMs: rt.producerRateLimit.windowMs,
+          ...(rt.producerRateLimit.debounceMs !== undefined ? { debounceMs: rt.producerRateLimit.debounceMs } : {}),
+        });
+        if (!slot.allowed) {
+          return reject(slot.code, slot.reason);
+        }
       }
 
       // contract review #9: a timestamp far ahead of this receiver, once accepted, would mark
@@ -336,6 +352,20 @@ export function createIntakePort(rt: IntakeRuntime): InternalIntakePort {
           code: 'DUPLICATE_EVENT',
           reason: `Duplicate external event "${event.source}:${event.eventId}" was already ingested.`,
         };
+      }
+
+      if (rt.producerRateLimit !== undefined) {
+        const bucketKey = event.intentKey ?? event.subjectId ?? event.source;
+        const slot = await claimRateBucketSlot(rt, ctx, {
+          scope: `producer:${event.source}`,
+          bucketKey,
+          maxPerWindow: rt.producerRateLimit.maxPerWindow,
+          windowMs: rt.producerRateLimit.windowMs,
+          ...(rt.producerRateLimit.debounceMs !== undefined ? { debounceMs: rt.producerRateLimit.debounceMs } : {}),
+        });
+        if (!slot.allowed) {
+          return reject(slot.code, slot.reason);
+        }
       }
 
       if (event.eventTimestampMs !== undefined && event.eventTimestampMs > nowMs + maxEventClockSkewMs) {

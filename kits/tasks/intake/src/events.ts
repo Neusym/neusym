@@ -43,6 +43,8 @@ export function createIntakeEvents(rt: IntakeRuntime, intakePort: InternalIntake
             contextItems: [envelopeOnly ? envelopeOnlyContextItem(rule, ev) : eventContextItem(rule, ev)],
             ...(rule.goalId !== undefined ? { goalId: rule.goalId } : {}),
             ...(rule.workerRole !== undefined ? { workerRole: rule.workerRole } : {}),
+            ...(rule.priority !== undefined ? { priority: rule.priority } : {}),
+            ...(rule.urgency !== undefined ? { urgency: rule.urgency } : {}),
             ...(rule.agentDefId !== undefined ? { agentDefId: rule.agentDefId } : {}),
             ...(rule.procedureInput !== undefined ? { procedureInput: rule.procedureInput } : {}),
             ...(rule.outputSchema !== undefined ? { outputSchema: rule.outputSchema } : {}),

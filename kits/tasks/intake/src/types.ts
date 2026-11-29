@@ -29,6 +29,21 @@ export interface StoredTriggerState {
   readonly windowCount: number;
 }
 
+export interface StoredIntakeRateBucket {
+  readonly id: string;
+  readonly scope: string;
+  readonly bucketKey: string;
+  readonly lastAcceptedAtMs: number;
+  readonly windowStartMs: number;
+  readonly windowCount: number;
+}
+
+export interface ProducerRateLimitConfig {
+  readonly maxPerWindow: number;
+  readonly windowMs: number;
+  readonly debounceMs?: number;
+}
+
 export interface AdmitInternalOptions {
   readonly verifyProducer: boolean;
   /** True ONLY when an internal `envelope_only` trigger rule attaches strictly kernel-stamped scalar metadata. */
@@ -44,6 +59,7 @@ export interface IntakeRuntime {
   readonly handles: RuntimeHandles;
   readonly requireTrustedProducer: boolean;
   readonly maxEventClockSkewMs: number;
+  readonly producerRateLimit?: ProducerRateLimitConfig;
   readonly trustedContextProducers: Set<string>;
   readonly triggerRules: readonly TriggerRule[];
   readonly trustedProducers: Map<string, string>;

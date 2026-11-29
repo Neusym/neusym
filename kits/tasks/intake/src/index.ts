@@ -5,7 +5,7 @@ import { INTAKE_KIT } from './constants.js';
 import { createIntakeEvents } from './events.js';
 import { createIntakePort, createSpannedIntakePort } from './port.js';
 import { EVENT_TRIGGER_SOURCE_PREFIX, parseTriggerRules } from './triggers.js';
-import type { IntakeRuntime } from './types.js';
+import type { IntakeRuntime, ProducerRateLimitConfig } from './types.js';
 
 export { INTAKE_KIT } from './constants.js';
 
@@ -32,12 +32,14 @@ export const intakeKit: KitDefinition = {
     }
     const trustedContextProducers = new Set(rawTrustedContextProducers);
     const triggerRules = parseTriggerRules(config.triggers);
+    const producerRateLimit = config.producerRateLimit as ProducerRateLimitConfig | undefined;
     const trustedProducers = new Map<string, string>();
 
     const rt: IntakeRuntime = {
       handles,
       requireTrustedProducer,
       maxEventClockSkewMs,
+      ...(producerRateLimit !== undefined ? { producerRateLimit } : {}),
       trustedContextProducers,
       triggerRules,
       trustedProducers,

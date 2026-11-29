@@ -17,6 +17,10 @@ export function triggerStateId(ruleId: string, groupKey: string): string {
   return JSON.stringify([ruleId, groupKey]);
 }
 
+export function rateBucketId(scope: string, bucketKey: string): string {
+  return JSON.stringify([scope, bucketKey]);
+}
+
 /** Compares without stopping at the first difference, so timing does not reveal the token. */
 export function constantTimeEqual(a: string, b: string): boolean {
   let diff = a.length ^ b.length;
