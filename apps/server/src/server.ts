@@ -148,7 +148,13 @@ import {
 } from '@nsym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
 import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
-import { readTaskQueueDepths, WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
+import {
+  readTaskQueueDepths,
+  TASK_QUEUE,
+  taskQueueForRole,
+  WORKERS_PORT,
+  type WorkersPort,
+} from '@nsym/contract-workers';
 import {
   WORKSPACE_UI_PORT,
   type WorkspaceTaskTreeNode,
@@ -220,6 +226,9 @@ export interface WebhookSourceConfig {
 export interface ServerWorkerLoopOptions {
   readonly enabled?: boolean;
   readonly intervalMs?: number;
+  readonly minIntervalMs?: number;
+  readonly maxIntervalMs?: number;
+  readonly refill?: boolean;
   readonly limit?: number;
   readonly onError?: (err: unknown) => void;
 }
@@ -296,10 +305,10 @@ export interface OperatorServerOptions {
   readonly queueRoles?: readonly string[];
 }
 
-/** Runs one server worker pass: drains pending cross-process events, fires due timers, then runs queued worker jobs. */
+/** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
 export async function runServerWorkerTick(
   kernel: Kernel,
-  options?: { readonly limit?: number }
+  options?: { readonly limit?: number; readonly refill?: boolean; readonly tenantIds?: readonly string[] }
 ): Promise<{ readonly timersLeased: number; readonly tasksLeased: number }> {
   await kernel.settleEvents();
   await kernel.drainEvents();
@@ -309,10 +318,37 @@ export async function runServerWorkerTick(
     await kernel.settleEvents();
     await kernel.drainEvents();
   }
+  if (options?.tenantIds && options.tenantIds.length > 0) {
+    const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
+    const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
+    if (operations?.sweepUnknown || sagaPort?.resumeStalledCompensations) {
+      let sweptAny = false;
+      for (const tenantId of options.tenantIds) {
+        const ctx = kernel.createContext({ tenantId, actorId: 'system:sweeper' });
+        if (operations?.sweepUnknown) {
+          const swept = await operations.sweepUnknown(ctx);
+          if (swept.confirmed > 0 || swept.rejected > 0) sweptAny = true;
+        }
+        if (sagaPort?.resumeStalledCompensations) {
+          const resumed = await sagaPort.resumeStalledCompensations(ctx);
+          if (resumed.scanned > 0) sweptAny = true;
+        }
+      }
+      if (sweptAny) {
+        await kernel.settleEvents();
+        await kernel.drainEvents();
+      }
+    }
+  }
   const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
-  const summary = workers
-    ? await workers.runPending(options?.limit !== undefined ? { limit: options.limit } : undefined)
-    : undefined;
+  const runOpts =
+    options?.limit !== undefined || options?.refill !== undefined
+      ? {
+          ...(options.limit !== undefined ? { limit: options.limit } : {}),
+          ...(options.refill !== undefined ? { refill: options.refill } : {}),
+        }
+      : undefined;
+  const summary = workers ? await workers.runPending(runOpts) : undefined;
   if (summary && summary.leased > 0) {
     await kernel.settleEvents();
   }
@@ -1523,6 +1559,22 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         return;
       }
 
+      case 'workers.drain': {
+        const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
+        if (!workers?.drain) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKERS_PORT}" with drain is not loaded.`);
+        }
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const timeoutMs =
+          typeof body.timeoutMs === 'number' && Number.isFinite(body.timeoutMs) && body.timeoutMs >= 0
+            ? Math.floor(body.timeoutMs)
+            : undefined;
+        const result = await workers.drain(timeoutMs !== undefined ? { timeoutMs } : undefined);
+        sendJson(res, 200, result);
+        return;
+      }
+
       case 'workers.run_pending': {
         const workers = kernel.getPort<WorkersPort>(WORKERS_PORT);
         if (!workers) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${WORKERS_PORT}" is not loaded.`);
@@ -1661,6 +1713,21 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
           ...(taskId ? { taskId } : {}),
         });
         sendJson(res, 200, { operations: list });
+        return;
+      }
+
+      case 'operations.sweep_unknown': {
+        const operations = kernel.getPort<OperationsPort>(OPERATIONS_PORT);
+        if (!operations?.sweepUnknown) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${OPERATIONS_PORT}" with sweepUnknown is not loaded.`);
+        }
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const limit = typeof body.limit === 'number' && Number.isInteger(body.limit) && body.limit > 0 ? body.limit : undefined;
+        const ctx = makeContext(principal, req);
+        const result = await operations.sweepUnknown(ctx, limit !== undefined ? { limit } : undefined);
+        await kernel.settleEvents();
+        sendJson(res, 200, result);
         return;
       }
 
@@ -4281,6 +4348,22 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         sendJson(res, 200, loaded);
         return;
       }
+      case 'sagas.resume_stalled': {
+        const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
+        if (!sagaPort?.resumeStalledCompensations) {
+          throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SAGA_PORT}" with resumeStalledCompensations is not loaded.`);
+        }
+        const raw = await readRawBody(req, maxBodyBytes);
+        const body = raw.trim().length > 0 ? parseJsonBody(raw) : {};
+        const limit = typeof body.limit === 'number' && Number.isInteger(body.limit) && body.limit > 0 ? body.limit : undefined;
+        const result = await sagaPort.resumeStalledCompensations(
+          makeContext(principal, req),
+          limit !== undefined ? { limit } : undefined
+        );
+        await kernel.settleEvents();
+        sendJson(res, 200, result);
+        return;
+      }
       case 'sagas.compensate': {
         const sagaPort = kernel.getPort<SagaPort>(SAGA_PORT);
         if (!sagaPort) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${SAGA_PORT}" is not loaded.`);
@@ -4637,8 +4720,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   server.requestTimeout = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   server.keepAliveTimeout = options.keepAliveTimeoutMs ?? DEFAULT_KEEP_ALIVE_TIMEOUT_MS;
 
-  let workerTimer: ReturnType<typeof setInterval> | undefined;
+  let workerTimer: ReturnType<typeof setTimeout> | undefined;
   let workerTickInFlight: Promise<void> | undefined;
+  const queueUnsubscribes: (() => void)[] = [];
 
   return {
     server,
@@ -4648,22 +4732,89 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         server.listen(port, host, () => {
           server.removeListener('error', reject);
           if (options.workerLoop?.enabled && !closing && workerTimer === undefined) {
-            const intervalMs = Math.max(10, Math.floor(options.workerLoop.intervalMs ?? 500));
+            const explicitInterval = options.workerLoop.intervalMs;
+            const minIntervalMs = Math.max(
+              10,
+              Math.floor(options.workerLoop.minIntervalMs ?? (explicitInterval !== undefined ? Math.min(50, explicitInterval) : 50))
+            );
+            const maxIntervalMs = Math.max(
+              minIntervalMs,
+              Math.floor(options.workerLoop.maxIntervalMs ?? (explicitInterval ?? 2000))
+            );
+            const refill = options.workerLoop.refill ?? true;
             const limit = options.workerLoop.limit;
             const onError = options.workerLoop.onError;
+            const knownTenantIds = [
+              ...new Set([
+                ...Object.values(options.tokens ?? {}).map((p) => p.tenantId),
+                ...Object.values(options.webhooks ?? {}).map((w) => w.tenantId),
+              ]),
+            ];
+
+            let currentBackoffMs = minIntervalMs;
+            let wakeRequested = false;
+
+            const scheduleNext = (delayMs: number) => {
+              if (closing) return;
+              if (workerTimer !== undefined) clearTimeout(workerTimer);
+              workerTimer = setTimeout(runTick, delayMs);
+              workerTimer.unref?.();
+            };
+
             const runTick = () => {
-              if (closing || workerTickInFlight) return;
-              workerTickInFlight = runServerWorkerTick(kernel, limit !== undefined ? { limit } : undefined)
-                .then(() => undefined)
+              if (closing) return;
+              if (workerTickInFlight) {
+                wakeRequested = true;
+                return;
+              }
+              wakeRequested = false;
+              workerTickInFlight = runServerWorkerTick(kernel, {
+                refill,
+                ...(limit !== undefined ? { limit } : {}),
+                ...(knownTenantIds.length > 0 ? { tenantIds: knownTenantIds } : {}),
+              })
+                .then((res) => {
+                  const didWork = res.timersLeased > 0 || res.tasksLeased > 0;
+                  if (didWork || wakeRequested) {
+                    currentBackoffMs = minIntervalMs;
+                    scheduleNext(wakeRequested ? 0 : minIntervalMs);
+                  } else {
+                    currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
+                    scheduleNext(currentBackoffMs);
+                  }
+                })
                 .catch((err) => {
                   onError?.(err);
+                  currentBackoffMs = Math.min(maxIntervalMs, currentBackoffMs * 2);
+                  scheduleNext(currentBackoffMs);
                 })
                 .finally(() => {
                   workerTickInFlight = undefined;
                 });
             };
-            workerTimer = setInterval(runTick, intervalMs);
-            workerTimer.unref?.();
+
+            const queueEngine = kernel.getPort<QueueEngine>(QUEUE_PORT);
+            if (queueEngine?.subscribe) {
+              const watchedQueues = [
+                TASK_QUEUE,
+                ...new Set((options.queueRoles ?? []).filter((r) => r.length > 0)).values(),
+              ].map((q, idx) => (idx === 0 ? q : taskQueueForRole(q)));
+              for (const qName of watchedQueues) {
+                queueUnsubscribes.push(
+                  queueEngine.subscribe(qName, () => {
+                    if (closing) return;
+                    currentBackoffMs = minIntervalMs;
+                    if (workerTickInFlight) {
+                      wakeRequested = true;
+                    } else {
+                      scheduleNext(0);
+                    }
+                  })
+                );
+              }
+            }
+
+            scheduleNext(minIntervalMs);
           }
           const addr = server.address() as { address: string; port: number };
           resolvePromise({
@@ -4676,11 +4827,18 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     },
     async close() {
       closing = true;
+      for (const unsub of queueUnsubscribes.splice(0)) {
+        try {
+          unsub();
+        } catch {
+          // Ignore unsubscribe errors on shutdown.
+        }
+      }
       for (const stream of [...activeStreams]) {
         stream.close(false);
       }
       if (workerTimer !== undefined) {
-        clearInterval(workerTimer);
+        clearTimeout(workerTimer);
         workerTimer = undefined;
       }
       if (workerTickInFlight !== undefined) {

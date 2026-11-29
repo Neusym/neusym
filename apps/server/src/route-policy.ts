@@ -12,12 +12,14 @@ export interface ServerRoutePolicy {
     | 'tasks.run'
     | 'tasks.cancel'
     | 'workers.run_pending'
+    | 'workers.drain'
     | 'workers.queues'
     | 'approvals.list'
     | 'approvals.get'
     | 'approvals.target_state'
     | 'approvals.decide'
     | 'operations.list'
+    | 'operations.sweep_unknown'
     | 'operations.reconcile'
     | 'audit.list'
     | 'audit.verify'
@@ -119,6 +121,7 @@ export interface ServerRoutePolicy {
     | 'constraints.register'
     | 'constraints.activate'
     | 'sagas.list'
+    | 'sagas.resume_stalled'
     | 'sagas.get'
     | 'sagas.compensate'
     | 'a2a.agent_card'
@@ -184,6 +187,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     port: 'workers@1',
   },
   {
+    id: 'workers.drain',
+    method: 'POST',
+    segments: ['workers', 'drain'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
+    port: 'workers@1',
+  },
+  {
     id: 'workers.queues',
     method: 'GET',
     segments: ['workers', 'queues'],
@@ -235,6 +247,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     roles: ['operator'],
     access: 'read',
+    port: 'operations@1',
+  },
+  {
+    id: 'operations.sweep_unknown',
+    method: 'POST',
+    segments: ['operations', 'sweep-unknown'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
     port: 'operations@1',
   },
   {
@@ -1207,6 +1228,15 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
     auth: 'bearer',
     roles: ['operator', 'approver'],
     access: 'read',
+    port: 'saga@1',
+  },
+  {
+    id: 'sagas.resume_stalled',
+    method: 'POST',
+    segments: ['sagas', 'resume-stalled'],
+    auth: 'bearer',
+    roles: ['operator'],
+    access: 'write',
     port: 'saga@1',
   },
   {
