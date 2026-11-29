@@ -172,7 +172,17 @@ import {
   type StoredEvent,
   isCaptureLevel,
 } from '@nsym/sdk';
-import { EVENT_STREAM_FIELDS, matchRoutePolicy } from './route-policy.js';
+import {
+  deriveRoutePermission,
+  EVENT_STREAM_FIELDS,
+  matchRoutePolicy,
+  principalHasPermission,
+} from './route-policy.js';
+import {
+  OPERATOR_CONSOLE_CSP,
+  renderOperatorConsoleHtml,
+  renderOperatorConsoleJs,
+} from '@nsym/console';
 import {
   collectWaitingSnapshot,
   isRetentionTarget,
@@ -189,6 +199,12 @@ export interface ServerPrincipal {
   readonly tenantId: string;
   readonly actorId: string;
   readonly roles: readonly ServerRole[];
+  /**
+   * Optional fine-grained permissions (e.g. `["approvals:read", "approvals:decide"]`).
+   * When present, the principal is restricted strictly to matching route permissions (least privilege).
+   * When omitted, role-based access (`operator` / `approver` / `client`) applies unchanged.
+   */
+  readonly permissions?: readonly string[];
 }
 
 export interface WebhookSourceConfig {
@@ -303,6 +319,10 @@ export interface OperatorServerOptions {
    * `?role=` (the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles`).
    */
   readonly queueRoles?: readonly string[];
+  /** Whether `GET /console` and `GET /console/app.js` serve the interactive operator UI (default `true`). */
+  readonly enableConsole?: boolean;
+  /** Optional custom title displayed in `GET /console`. */
+  readonly consoleTitle?: string;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
@@ -949,6 +969,9 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
             tenantId: verified.principal.tenantId,
             actorId: verified.principal.actorId,
             roles: verified.principal.roles.filter((r): r is ServerRole => validRoles.has(r as ServerRole)),
+            ...(verified.principal.permissions !== undefined
+              ? { permissions: verified.principal.permissions }
+              : {}),
           };
         }
       }
@@ -962,6 +985,25 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
   const requireRole = (principal: ServerPrincipal, allowed: readonly ServerRole[]): void => {
     if (!principal.roles.some((r) => allowed.includes(r))) {
       throw new HttpError(403, 'FORBIDDEN', `Actor "${principal.actorId}" lacks required role (${allowed.join(' or ')}).`);
+    }
+  };
+
+  const requirePermissions = (
+    principal: ServerPrincipal,
+    policy: NonNullable<ReturnType<typeof matchRoutePolicy>>['policy']
+  ): void => {
+    if (principal.permissions === undefined) return;
+    const required =
+      policy.requiredPermissions && policy.requiredPermissions.length > 0
+        ? policy.requiredPermissions
+        : [deriveRoutePermission(policy)];
+    const ok = required.some((perm) => principalHasPermission(principal.permissions!, perm));
+    if (!ok) {
+      throw new HttpError(
+        403,
+        'INSUFFICIENT_PERMISSIONS',
+        `Actor "${principal.actorId}" lacks required permission (${required.join(' or ')}).`
+      );
     }
   };
 
@@ -1302,6 +1344,32 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const { policy, params } = matched;
 
     if (policy.auth === 'public') {
+      if (policy.id === 'console' || policy.id === 'console.app_js') {
+        if (options.enableConsole === false) {
+          throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
+        }
+        if (policy.id === 'console') {
+          const html = renderOperatorConsoleHtml(
+            options.consoleTitle ? { title: options.consoleTitle } : {}
+          );
+          res.writeHead(200, {
+            ...SECURITY_HEADERS,
+            'content-security-policy': OPERATOR_CONSOLE_CSP,
+            'content-type': 'text/html; charset=utf-8',
+            'content-length': Buffer.byteLength(html, 'utf8'),
+          });
+          res.end(html);
+          return;
+        }
+        const js = renderOperatorConsoleJs();
+        res.writeHead(200, {
+          ...SECURITY_HEADERS,
+          'content-type': 'application/javascript; charset=utf-8',
+          'content-length': Buffer.byteLength(js, 'utf8'),
+        });
+        res.end(js);
+        return;
+      }
       sendJson(res, 200, { status: 'ok' });
       return;
     }
@@ -1334,6 +1402,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       if (policy.roles && policy.roles.length > 0) {
         requireRole(principal, policy.roles);
       }
+      requirePermissions(principal, policy);
 
       const dispatched = await dispatchAuthenticated(policy.id, principal, req, res, parsedUrl, params, method);
       if (dispatched === RESPONSE_TAKEN) return;
@@ -4690,6 +4759,8 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
 
       case 'health':
+      case 'console':
+      case 'console.app_js':
       case 'webhooks.receive':
         throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
 

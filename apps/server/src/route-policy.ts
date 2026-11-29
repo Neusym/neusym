@@ -5,6 +5,8 @@ export type RouteRole = 'operator' | 'approver' | 'client';
 export interface ServerRoutePolicy {
   readonly id:
     | 'health'
+    | 'console'
+    | 'console.app_js'
     | 'webhooks.receive'
     | 'tasks.list'
     | 'tasks.create'
@@ -138,18 +140,49 @@ export interface ServerRoutePolicy {
   readonly auth: RouteAuthMode;
   /** Empty / omitted means any authenticated principal for `bearer` routes. */
   readonly roles?: readonly RouteRole[];
+  /**
+   * Optional fine-grained permissions granting access when a principal carries scoped
+   * `permissions` (when omitted, derived deterministically via `deriveRoutePermission`).
+   */
+  readonly requiredPermissions?: readonly string[];
   readonly access: RouteAccess;
   readonly port?: string;
 }
 
 /**
- * Closed policy table for every HTTP route served by `@nsym/server`.
- *
- * No handler in `server.ts` executes unless the request matches an entry here first, so a newly
- * added endpoint cannot bypass authentication, role enforcement, or audit review.
+ * Canonical fine-grained permission for a server route (e.g. `approvals.decide` -> `approvals:decide`,
+ * `tasks.list` -> `tasks:read`, `releases.promote` -> `releases:promote`).
  */
+export function deriveRoutePermission(policy: Pick<ServerRoutePolicy, 'id' | 'access'>): string {
+  const [domain, ...rest] = policy.id.split('.');
+  if (!domain) return '*';
+  const last = rest[rest.length - 1];
+  if (last === 'list' || last === 'get' || last === 'content' || last === 'active' || last === 'status') {
+    return `${domain}:read`;
+  }
+  if (rest.length === 0) {
+    return `${domain}:${policy.access}`;
+  }
+  return `${domain}:${rest.join('_')}`;
+}
+
+export function principalHasPermission(
+  grantedPermissions: readonly string[],
+  requiredPermission: string
+): boolean {
+  const [reqDomain] = requiredPermission.split(':');
+  for (const raw of grantedPermissions) {
+    const p = raw.trim();
+    if (p === '*' || p === requiredPermission) return true;
+    if (reqDomain && p === `${reqDomain}:*`) return true;
+  }
+  return false;
+}
+
 export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   { id: 'health', method: 'GET', segments: ['health'], auth: 'public', access: 'read' },
+  { id: 'console', method: 'GET', segments: ['console'], auth: 'public', access: 'read' },
+  { id: 'console.app_js', method: 'GET', segments: ['console', 'app.js'], auth: 'public', access: 'read' },
   {
     id: 'webhooks.receive',
     method: 'POST',
@@ -1340,6 +1373,7 @@ export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'GOAL_NOT_FOUND',
   'GRANT_NOT_FOUND',
   'IDENTITY_PROVIDER_UNAVAILABLE',
+  'INSUFFICIENT_PERMISSIONS',
   'INTAKE_REJECTED',
   'INTERNAL_ERROR',
   'INVALID_AGENT_DEF',

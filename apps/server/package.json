@@ -19,6 +19,7 @@
     "@nsym/kernel": "^0.1.0",
     "@nsym/loader": "^0.1.0",
     "@nsym/operator": "^0.1.0",
+    "@nsym/console": "^0.1.0",
     "@nsym/profiles": "^0.1.0",
     "@nsym/contract-levels": "^0.1.0",
     "@nsym/contract-a2a": "^0.1.0",

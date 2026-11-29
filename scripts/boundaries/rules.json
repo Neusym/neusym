@@ -103,6 +103,7 @@
         "@nsym/kernel",
         "@nsym/loader",
         "@nsym/operator",
+        "@nsym/console",
         "declared:@nsym/contract-*",
         "node:fs",
         "node:path",
