@@ -1,6 +1,6 @@
 # @nsym/kit-resilience
 
-Transient retry, circuit-breaker (`retry-and-breaker` on `action.execute`), and cross-process run-lease fencing (`run-lease` on `harness.step` throwing `HALT_LEASE_LOST`).
+Transient retry with exponential backoff (reads, plus writes whose tool declares `idempotentByOpKey` and carries an `opKey`), per-tool circuit-breaker (`retry-and-breaker` on `action.execute`, refusing with `CIRCUIT_OPEN` while open), and cross-process run-lease fencing (`run-lease` on `harness.step` denying with `HALT_LEASE_LOST`, code `LEASE_LOST`).
 
 ## Manifest Overview
 
@@ -19,11 +19,15 @@ Transient retry, circuit-breaker (`retry-and-breaker` on `action.execute`), and 
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `action.execute` | `intercept` | `retry-and-breaker` | `resilience` | No |
 | `harness.step` | `guard` | `run-lease` | `compat` | Yes |
+
+## Events
+
+- **Publishes:** `resilience.breaker_opened`, `resilience.breaker_closed`
+- **Listens:** —
 
 ## Owned State & Collections
 
