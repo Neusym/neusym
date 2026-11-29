@@ -47,6 +47,10 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | `allowedRoles` | `string[]` | `[]` | No | Worker roles whose per-role queues this pool leases. When empty, serves the default tasks queue only. |
 | `serveDefaultQueue` | `boolean` | — | No | Whether this pool leases unroled tasks from the default queue (defaults to true only when allowedRoles is empty). |
 
+## Abandoned Jobs
+
+A worker that crashes or stalls past its lease on a job's last attempt leaves the job `dead` and its task `running` or `queued` with nothing left to run it. At the end of every `runPending` the pool sweeps each served queue's dead jobs (every tenant's): a task whose dead job was given back for a requeue gets a fresh job, any other unsettled task that nobody picked up since is failed with `RETRIES_EXHAUSTED`. Each dead job is looked into (one task read) once per process: the pool remembers, per queue, the dead jobs it settled, trimmed on each sweep to the jobs the queue still lists. One sweep looks into at most 200 dead jobs per queue, newest death first, so a backlog (all of them after a restart) is worked through over several calls without stalling one, and a fresh abandonment is handled first. The dead listing itself is read in full on every call, because `queue@1` has no filter to bound it.
+
 ## Workspace Wiring
 
 ```yaml

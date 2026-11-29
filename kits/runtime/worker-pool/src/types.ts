@@ -28,5 +28,9 @@ export interface WorkerPoolRuntime {
   readonly inFlightRuns: Set<Promise<unknown>>;
   readonly issueContext: (input: IssueContextInput) => RuntimeContext;
   readonly queue: QueuePlatformKitPort;
-  readonly settledDeadJobs: Set<string>;
+  /**
+   * Per queue, the dead jobs already settled, as ids. Each sweep trims it to the dead jobs the queue
+   * still lists, so it never outgrows that listing and never forgets a job the queue still holds.
+   */
+  readonly settledDeadJobs: Map<string, Set<string>>;
 }

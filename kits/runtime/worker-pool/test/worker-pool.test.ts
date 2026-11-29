@@ -952,4 +952,88 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     assert.equal(settled?.haltCode, RETRIES_EXHAUSTED);
     await h.stop();
   });
+
+  it('looks at each dead job once however many pile up, a bounded number per call, newest first', async () => {
+    const reads: string[] = [];
+    const countingTasksKit: KitDefinition = {
+      ...tasksKit,
+      async create(handles, config) {
+        const instance = await tasksKit.create(handles, config);
+        const inner = instance.ports![TASKS_PORT] as TasksPort;
+        const port: TasksPort = {
+          ...inner,
+          getTask: (ctx, taskId) => {
+            reads.push(taskId);
+            return inner.getTask(ctx, taskId);
+          },
+        };
+        return { ...instance, ports: { ...instance.ports, [TASKS_PORT]: port } };
+      },
+    };
+    const h = await createBaseplateHarness({
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['queue', memoryQueueEngine],
+      ]),
+      kits: [countingTasksKit, workerPoolKit],
+      grants: { contextIssuer: ['worker-pool'] },
+      levelRules: [],
+      kitConfigs: { 'worker-pool': { maxAttempts: 1, leaseMs: 1_000 } },
+    });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const workers = h.kernel.requirePort<WorkersPort>(WORKERS_PORT);
+      const queue = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      tasks.registerExecutor(async (ctx, task) => (await tasks.completeTask(ctx, task.id, { output: 'never' })).task);
+
+      // More dead jobs than any in-process memory of settled ids could once hold (1,000).
+      const backlog = 1_200;
+      for (let i = 0; i < backlog; i++) {
+        await queue.enqueue<TaskJobPayload>({
+          tenantId: 't1',
+          queue: TASK_QUEUE,
+          key: `old-${i}`,
+          payload: { taskId: `old-${i}`, origin: { traceId: 'tr', depth: 0 } },
+          maxAttempts: 1,
+        });
+      }
+      for (const lease of await queue.lease<TaskJobPayload>(TASK_QUEUE, { workerId: 'w', limit: backlog, leaseMs: 1_000 })) {
+        await queue.fail(lease, { error: 'boom' });
+      }
+      assert.equal((await queue.listJobs(TASK_QUEUE, { status: 'dead' })).length, backlog);
+
+      // A task whose worker crashed on its last attempt dies after the backlog.
+      h.clock.advance(5_000);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const fresh = await tasks.createTask(ctx, { prompt: 'abandoned' });
+      await h.kernel.drainEvents('t1');
+      assert.equal((await queue.lease(TASK_QUEUE, { workerId: 'crashed', limit: 1, leaseMs: 1_000 })).length, 1);
+      h.clock.advance(2_000);
+
+      // The first call settles the newest death first, and reads a bounded share of the backlog.
+      reads.length = 0;
+      await workers.runPending();
+      assert.deepEqual([(await tasks.getTask(ctx, fresh.id))?.status], ['failed']);
+      const firstCallReads = reads.filter((id) => id.startsWith('old-')).length;
+      assert.ok(firstCallReads > 0 && firstCallReads < backlog, `first call read ${firstCallReads} old tasks`);
+
+      // Later calls work through the rest, each dead job once.
+      for (let call = 0; call < 20 && reads.filter((id) => id.startsWith('old-')).length < backlog; call++) {
+        await workers.runPending();
+      }
+      const oldReads = reads.filter((id) => id.startsWith('old-'));
+      assert.equal(oldReads.length, backlog);
+      assert.equal(new Set(oldReads).size, backlog, 'no dead job is looked at twice');
+
+      // Once every dead job is settled, a call reads no task at all.
+      reads.length = 0;
+      await workers.runPending();
+      await workers.runPending();
+      assert.deepEqual(reads, []);
+    } finally {
+      await h.stop();
+    }
+  });
 });

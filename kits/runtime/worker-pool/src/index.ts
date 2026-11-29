@@ -51,7 +51,7 @@ export const workerPoolKit: KitDefinition = {
       throw new Error('worker-pool runs queued tasks under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
     }
     const queue = handles.requirePort<QueuePlatformKitPort>(QUEUE_PORT);
-    const settledDeadJobs = new Set<string>();
+    const settledDeadJobs = new Map<string, Set<string>>();
     const inFlightRuns = new Set<Promise<unknown>>();
 
     const rt: WorkerPoolRuntime = {

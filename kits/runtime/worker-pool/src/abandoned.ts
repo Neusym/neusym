@@ -2,19 +2,31 @@ import type { QueueJob } from '@nsym/contract-queue';
 import type { TaskRecord } from '@nsym/contract-tasks';
 import type { TaskJobPayload } from '@nsym/contract-workers';
 import type { RuntimeContext } from '@nsym/sdk';
-import { MAX_SETTLED_DEAD_JOBS, REQUEUE_MARKER } from './constants.js';
+import { MAX_DEAD_JOBS_PER_SWEEP, REQUEUE_MARKER } from './constants.js';
 import { resolveTaskPriority } from './helpers.js';
 import { contextFor, contextForTask, giveUp, requeueDelay, settled, takeOrigin, tasks } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';
 
-export const markDeadSettled = (rt: WorkerPoolRuntime, jobId: string): void => {
-  const { settledDeadJobs } = rt;
-  if (settledDeadJobs.size >= MAX_SETTLED_DEAD_JOBS) {
-    const oldest = settledDeadJobs.values().next().value;
-    if (oldest !== undefined) settledDeadJobs.delete(oldest);
+/**
+ * The queue's settled dead job ids, trimmed to the jobs in `dead` (the queue's whole dead listing):
+ * an id the queue no longer lists is never looked up again, and one it still lists is never forgotten.
+ */
+const settledIn = (rt: WorkerPoolRuntime, q: string, dead: readonly QueueJob[]): Set<string> => {
+  let settledIds = rt.settledDeadJobs.get(q);
+  if (settledIds === undefined) {
+    settledIds = new Set<string>();
+    rt.settledDeadJobs.set(q, settledIds);
   }
-  settledDeadJobs.add(jobId);
+  if (settledIds.size > 0) {
+    const listed = new Set(dead.map((job) => job.id));
+    for (const id of settledIds) if (!listed.has(id)) settledIds.delete(id);
+  }
+  return settledIds;
 };
+
+/** Newest death first (a dead job never changes again, so `updatedAt` is when it died). */
+const newestDeathFirst = (a: QueueJob, b: QueueJob): number =>
+  (Date.parse(b.updatedAt) || 0) - (Date.parse(a.updatedAt) || 0) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
 
 /**
  * Whether the task or its run changed after `job` died: someone else (another executor resuming
@@ -35,6 +47,8 @@ export const movedOnSince = async (rt: WorkerPoolRuntime, lookup: RuntimeContext
  * finds it expired, and the task `running` or `queued` with nothing left to run it; that task is
  * failed. A job that died while given back for a requeue gets a fresh job instead. The dead job's
  * tenant is known only from the job, so this lists every tenant's (`listAllJobs`, under `sweep`).
+ * Each dead job is looked into once per process, at most `MAX_DEAD_JOBS_PER_SWEEP` per queue and
+ * call, newest death first; one whose lookup throws is looked at again on the next call.
  */
 export const failAbandoned = async (
   rt: WorkerPoolRuntime,
@@ -42,11 +56,14 @@ export const failAbandoned = async (
   tenantId?: string,
   queues: readonly string[] = rt.servedQueues
 ): Promise<void> => {
-  const { maxAttempts, retryAfterMs, queue, settledDeadJobs } = rt;
+  const { maxAttempts, retryAfterMs, queue } = rt;
   for (const q of queues) {
-    const dead = (await queue.listAllJobs<TaskJobPayload>(sweep, q, { status: 'dead' })).filter(
-      (job) => !settledDeadJobs.has(job.id) && (tenantId === undefined || job.tenantId === tenantId)
-    );
+    const allDead = await queue.listAllJobs<TaskJobPayload>(sweep, q, { status: 'dead' });
+    const settledIds = settledIn(rt, q, allDead);
+    const dead = allDead
+      .filter((job) => !settledIds.has(job.id) && (tenantId === undefined || job.tenantId === tenantId))
+      .sort(newestDeathFirst)
+      .slice(0, MAX_DEAD_JOBS_PER_SWEEP);
     if (dead.length === 0) continue;
     const openKeys = new Set<string>();
     for (const status of ['ready', 'leased'] as const) {
@@ -86,7 +103,7 @@ export const failAbandoned = async (
             }
           }
         }
-        markDeadSettled(rt, job.id);
+        settledIds.add(job.id);
       } catch {
         // Looked at again on the next call.
       }

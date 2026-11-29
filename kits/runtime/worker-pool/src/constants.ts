@@ -19,8 +19,11 @@ export const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
 
 /** `haltCode` of a task whose run kept throwing until the worker gave up. */
 export const RETRIES_EXHAUSTED = 'RETRIES_EXHAUSTED';
-/** Bound on remembered dead job ids so long-running watchers do not grow without limit. */
-export const MAX_SETTLED_DEAD_JOBS = 1_000;
+/**
+ * Dead jobs one sweep looks into per queue (a task read each, newest death first); the rest wait for
+ * the next call, so a backlog (after a restart, say) never stalls one `runPending`.
+ */
+export const MAX_DEAD_JOBS_PER_SWEEP = 200;
 /**
  * Starts the `lastError` of a job given back because its task is `queued` again (requeued on a
  * transient refusal, or woken while the job was leased) rather than because its run failed. When
