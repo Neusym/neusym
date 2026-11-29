@@ -16,7 +16,6 @@ import {
   type SpawnDelegationInput,
   type SpawnDelegationResult,
 } from '@nsym/contract-delegation';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
 import { compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
@@ -307,6 +306,12 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
         positionCount: dispute.positions.length,
         ...(dispute.expiresAtMs !== undefined ? { expiresAtMs: dispute.expiresAtMs } : {}),
       };
+      // The expiry timer is scheduled before the dispute is written, and a deadline that cannot be
+      // scheduled refuses the dispute: a stored expiry nothing fires would leave a parked task
+      // waiting on the arbiter alone. (A timer whose dispute never got written finds nothing.)
+      if (dispute.expiresAtMs !== undefined) {
+        await scheduleDeadline(rt, ctx, `${DISPUTE_TIMER_PREFIX}${dispute.id}`, dispute.expiresAtMs, 'dispute-timeout');
+      }
       await handles.storeFor(ctx).commit({
         writes: [
           {
@@ -326,17 +331,6 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
           },
         ],
       });
-
-      const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
-      if (scheduler && dispute.expiresAtMs !== undefined) {
-        await scheduler
-          .scheduleTimer(ctx, {
-            id: `${DISPUTE_TIMER_PREFIX}${dispute.id}`,
-            dueAtMs: dispute.expiresAtMs,
-            purpose: 'dispute-timeout',
-          })
-          .catch(() => undefined);
-      }
 
       if (input.parkTask === true) {
         await tasks.transitionTask(ctx, task.id, SIGNAL_WAITING, {

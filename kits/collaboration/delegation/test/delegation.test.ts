@@ -867,6 +867,59 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
     }
   });
 
+  it('refuses a dispute deadline it cannot schedule instead of storing one that never fires', async () => {
+    for (const scheduler of [undefined, 'failing'] as const) {
+      const failing: SchedulerPort = {
+        ...recordingScheduler([]),
+        async scheduleTimer() {
+          throw new Error('timer store unavailable');
+        },
+      };
+      const h = await bootKitInIsolation(delegationKit, {
+        engineDefinitions: engines(),
+        extraKits: [tasksKit, budgetKit, toolGatewayKit],
+        ...(scheduler === 'failing' ? { stubPorts: { [SCHEDULER_PORT]: failing } } : {}),
+      });
+      try {
+        const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+        const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+        const task = await tasks.createTask(ctx, { prompt: 'Disputed' });
+        await assert.rejects(
+          () =>
+            delegation.raiseDispute(ctx, {
+              taskId: task.id,
+              topic: 'Approach',
+              positions: [
+                { agentId: 'a1', proposal: 'P1' },
+                { agentId: 'a2', proposal: 'P2' },
+              ],
+              arbiterId: 'arbiter-1',
+              expiresAtMs: ctx.nowMs() + 5_000,
+              parkTask: true,
+            }),
+          (err: unknown) => (err as { code?: string }).code === CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
+          `scheduler: ${scheduler ?? 'not bound'}`
+        );
+        assert.deepEqual(await delegation.listDisputes(ctx, { taskId: task.id }), []);
+        assert.equal((await tasks.getTask(ctx, task.id))!.status, 'queued', 'the task is not parked');
+        // Without a deadline the dispute opens as before.
+        const open = await delegation.raiseDispute(ctx, {
+          taskId: task.id,
+          topic: 'Approach',
+          positions: [
+            { agentId: 'a1', proposal: 'P1' },
+            { agentId: 'a2', proposal: 'P2' },
+          ],
+          arbiterId: 'arbiter-1',
+        });
+        assert.equal(open.status, 'open');
+      } finally {
+        await h.stop();
+      }
+    }
+  });
+
   it('refuses a wait deadline it cannot schedule, before anything is recorded', async () => {
     const h = await bootKitInIsolation(delegationKit, {
       engineDefinitions: engines(),
