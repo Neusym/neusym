@@ -54,6 +54,17 @@ export const DELEGATION_BARRIER_WAIT_KIND = 'delegation_barrier' as const;
 export const HALT_SIBLING_RESOLVED = 'SIBLING_RESOLVED' as const;
 /** Refusal when a task attempts to await a delegation it does not own. */
 export const CODE_DELEGATION_NOT_OWNED = 'DELEGATION_NOT_OWNED' as const;
+/**
+ * Halt code of a delegated child task still running when the wait its parent set a deadline on
+ * expired (`awaitDelegations` `timeoutMs`, `delegation.await` / `delegation.delegate` `timeoutMs`,
+ * or the provider's default wait timeout). Its delegation fails with this code, so the wait ends.
+ */
+export const HALT_DELEGATION_WAIT_TIMED_OUT = 'DELEGATION_WAIT_TIMED_OUT' as const;
+/**
+ * Refusal when a deadline (a wait `timeoutMs`, a dispute `expiresAtMs`) is asked for but cannot be
+ * kept: `scheduler@1` is not bound or would not schedule the timer. Nothing is recorded.
+ */
+export const CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE = 'DELEGATION_TIMEOUT_UNSCHEDULABLE' as const;
 
 export interface DelegationSpawnInput {
   readonly taskId?: string;
@@ -137,6 +148,10 @@ export interface DelegationBarrierRecord {
   readonly outcome?: DelegationBarrierOutcome;
   readonly createdAt: string;
   readonly resolvedAt?: string;
+  /** When the wait gives up (ms): children still running then are halted with `HALT_DELEGATION_WAIT_TIMED_OUT`. */
+  readonly expiresAtMs?: number;
+  /** Set once the deadline passed with children still running (`delegation.barrier_timed_out` was emitted). */
+  readonly timedOut?: boolean;
 }
 
 export interface ListDelegationsOptions {
@@ -212,9 +227,15 @@ export interface DelegationPort {
     ctx: RuntimeContext,
     input: SpawnBatchInput
   ): Promise<{ readonly batch: DelegationBatchRecord; readonly delegations: readonly DelegationRecord[] }>;
+  /**
+   * Records (or finds) the parent's barrier over `delegationIds`. With `timeoutMs` (or the
+   * provider's default wait timeout), a new barrier gets `expiresAtMs`; children still running then
+   * are halted (`HALT_DELEGATION_WAIT_TIMED_OUT`), which settles the barrier and wakes the parent.
+   * A deadline that cannot be scheduled is refused with `CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE`.
+   */
   awaitDelegations?(
     ctx: RuntimeContext,
-    input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any' }
+    input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any'; readonly timeoutMs?: number }
   ): Promise<{ readonly barrier: DelegationBarrierRecord; readonly delegations: readonly DelegationRecord[] }>;
   getDelegation(ctx: RuntimeContext, delegationId: string): Promise<DelegationRecord | undefined>;
   listForParent(

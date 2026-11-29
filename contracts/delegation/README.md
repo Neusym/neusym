@@ -25,4 +25,4 @@ Guarded child-task delegation, shared budget scope inheritance, wait/resume wake
 | Event Type | Publisher | Description |
 |---|---|---|
 | `delegation.dispute_opened` | Kit provider | Emitted when competing agent positions open a formal arbitration dispute. Payload: { disputeId, taskId, arbiterId, positionCount, expiresAtMs? }. |
-| `delegation.barrier_timed_out` | Kit provider | Emitted when a delegation dispute or wait expires by clock timeout. Payload: { kind, ref, taskId, decision }. |
+| `delegation.barrier_timed_out` | Kit provider | Emitted when a delegation dispute or wait expires by clock timeout. Payload: { kind, ref, taskId, decision }. For a dispute, kind is dispute and decision the timeout decision; for a wait, kind is delegation_barrier, ref the barrier id and decision DELEGATION_WAIT_TIMED_OUT (the children still running are halted with that code). |
