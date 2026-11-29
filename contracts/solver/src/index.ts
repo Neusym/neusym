@@ -4,6 +4,12 @@ import contractJson from '../contract.json' with { type: 'json' };
 
 export const SOLVER_PORT = 'solver@1' as const;
 export const SOLVER_SOLVE_TOOL = 'solver.solve' as const;
+/**
+ * Thrown (not retryable) when a problem is malformed: a constraint or objective names an undeclared
+ * variable, a variable is declared twice, a constraint kind is unknown, or a binary constraint has
+ * no right-hand side. Such a constraint would otherwise be ignored and the answer would not hold.
+ */
+export const CODE_INVALID_SOLVER_PROBLEM = 'INVALID_SOLVER_PROBLEM' as const;
 
 export const SOLVER_CONTRACT: PortContract = {
   port: SOLVER_PORT,
