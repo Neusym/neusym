@@ -11,6 +11,7 @@ import {
   isActionNotStarted,
   POINT_ACTION_AUTHORIZE,
   TOOLS_PORT,
+  type ToolProbeResult,
   type ToolsPort,
 } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -709,6 +710,9 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
         inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
         readTargetState: (args, env) => {
           targetReads++;
+          if (args.invoiceId === 'INV-gone') {
+            throw Object.assign(new Error(`bank said 404 for key ${String(env.secretValue)}`), { code: 'BANK_NOT_FOUND' });
+          }
           return { invoiceId: args.invoiceId, status: 'open', seenWith: env.secretValue };
         },
         execute: () => ({ data: { paid: true } }),
@@ -718,6 +722,12 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
       const reading = await tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-1' });
       assert.deepEqual(reading?.state, { invoiceId: 'INV-1', status: 'open', seenWith: '[REDACTED]' });
       assert.deepEqual([leases, targetReads], [1, 1]);
+      // A read that fails rejects with its code, and the credential it may echo redacted.
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-gone' }), {
+        code: 'BANK_NOT_FOUND',
+        message: 'bank said 404 for key [REDACTED]',
+      });
+      assert.deepEqual([leases, targetReads], [2, 2]);
 
       // With the kill switch on, nothing is leased and the live target is not read.
       killSwitch = true;
@@ -728,7 +738,7 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
         assert.equal(e.decidedBy, 'kill-switch-authority:kill-switch');
         return true;
       });
-      assert.deepEqual([leases, targetReads], [1, 1], 'a denied read leases and reads nothing');
+      assert.deepEqual([leases, targetReads], [2, 2], 'a denied read leases and reads nothing');
       const refused = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'guard.refused');
       assert.equal(refused.length, 1, 'the refused read is recorded once');
     } finally {
@@ -902,6 +912,119 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
       assert.equal((failedEvent?.payload as ActionCompletedPayload | undefined)?.status, 'quarantined');
       assert.equal((failedEvent?.payload as ActionCompletedPayload | undefined)?.code, CODE_DECLASSIFICATION_SCHEMA_FAILED);
       assert.equal((failedEvent?.payload as ActionCompletedPayload | undefined)?.declassified, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+  it('probeOperation leases and releases the credential, redacts, declassifies only when allowlisted, and stays live-only', async () => {
+    const SECRET = 'probe-secret-77';
+    const leased: string[] = [];
+    const released: string[] = [];
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leased.push(target);
+        return { leaseId: `l${leased.length}`, refId: 'r1', target, secretValue: SECRET, expiresAtMs: 999999 };
+      },
+      async releaseLease(_ctx, leaseId) {
+        released.push(leaseId);
+      },
+      redactText: (_ctx, s) => s.split(SECRET).join('[REDACTED]'),
+      redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(JSON.stringify(v).split(SECRET).join('[REDACTED]')) as T,
+      containsSecret: (_ctx, s) => s.includes(SECRET),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+      kitConfig: { declassificationAllowlist: ['erp.post'] },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const probeInput = { opKey: 'op-1', args: { invoiceId: 'INV-1' }, paramsHash: 'h-1' };
+      const seen: { opKey?: string; secretValue?: string; args?: unknown }[] = [];
+      let next: () => ToolProbeResult = () => ({ status: 'CONFIRMED' });
+      const probeOutcome = {
+        type: 'object' as const,
+        additionalProperties: false,
+        required: ['postingId'],
+        properties: { postingId: { type: 'string' as const, maxLength: 16 } },
+      };
+      const register = (name: string) =>
+        tools.registerTool({
+          name,
+          description: 'Posts an invoice to the ERP.',
+          effect: 'commit',
+          credentialTarget: 'erp-api',
+          inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+          probeDeclassifies: { outputSchema: probeOutcome },
+          execute: () => ({ data: { posted: true } }),
+          probeOperation: (input, env) => {
+            seen.push({ opKey: env.opKey, secretValue: env.secretValue, args: input.args });
+            return next();
+          },
+        });
+      register('erp.post');
+      register('erp.post_unlisted');
+      assert.equal(tools.getTool('erp.post')?.supportsProbe, true);
+
+      // CONFIRMED with data that fits probeDeclassifies, on an allowlisted tool: declassified.
+      next = () => ({ status: 'CONFIRMED', data: { postingId: 'P-9' }, fetchedAtMs: 1234, errorCode: '' });
+      const confirmed = await tools.probeOperation!(ctx, 'erp.post', probeInput);
+      assert.deepEqual(confirmed, { status: 'CONFIRMED', data: { postingId: 'P-9' }, fetchedAtMs: 1234, declassified: true });
+      assert.deepEqual(seen.at(-1), { opKey: 'op-1', secretValue: SECRET, args: { invoiceId: 'INV-1' } });
+      assert.deepEqual([leased.length, released], [1, ['l1']], 'the probe credential is leased once and released');
+
+      // The same outcome from a tool that is not allowlisted stays untrusted.
+      assert.equal((await tools.probeOperation!(ctx, 'erp.post_unlisted', probeInput))?.declassified, undefined);
+
+      // Data that breaks the schema, or echoes the credential, is redacted and never declassified.
+      next = () => ({ status: 'CONFIRMED', data: { postingId: `P-${SECRET}`, extra: 1 } });
+      const broken = await tools.probeOperation!(ctx, 'erp.post', probeInput);
+      assert.deepEqual(broken?.data, { postingId: 'P-[REDACTED]', extra: 1 });
+      assert.equal(broken?.declassified, undefined);
+
+      // A REJECTED outcome keeps its error code; its reason is redacted; it is never declassified.
+      next = () => ({ status: 'REJECTED', errorCode: 'DUPLICATE', reason: `refused with key ${SECRET}`, data: { postingId: 'P-1' } });
+      assert.deepEqual(await tools.probeOperation!(ctx, 'erp.post', probeInput), {
+        status: 'REJECTED',
+        data: { postingId: 'P-1' },
+        errorCode: 'DUPLICATE',
+        reason: 'refused with key [REDACTED]',
+      });
+
+      // An outcome that is not CONFIRMED, REJECTED or PENDING is refused; the lease is still released.
+      next = () => ({ status: 'MAYBE' }) as unknown as ToolProbeResult;
+      await assert.rejects(tools.probeOperation!(ctx, 'erp.post', probeInput), /invalid status/);
+
+      // A probe that throws: its message is redacted, its code kept, and the lease released.
+      next = () => {
+        throw Object.assign(new Error(`ERP said 401 for token ${SECRET}`), { code: 'ERP_UNAUTHORIZED' });
+      };
+      await assert.rejects(tools.probeOperation!(ctx, 'erp.post', probeInput), (err: unknown) => {
+        const e = err as Error & { code?: unknown; cause?: unknown };
+        assert.equal(e.message, 'ERP said 401 for token [REDACTED]');
+        assert.equal(e.code, 'ERP_UNAUTHORIZED');
+        assert.equal(JSON.stringify({ m: e.message, s: e.stack, c: String(e.cause) }).includes(SECRET), false);
+        return true;
+      });
+      assert.equal(released.length, leased.length, 'every probe lease was released');
+
+      // Only live work probes the external system; unknown tools and tools without a probe give nothing.
+      const before = seen.length;
+      const shadow = h.kernel.createContext({ tenantId: 't1', mode: 'shadow' });
+      assert.equal(await tools.probeOperation!(shadow, 'erp.post', probeInput), undefined);
+      assert.equal(await tools.probeOperation!(ctx, 'no.such_tool', probeInput), undefined);
+      tools.registerTool({
+        name: 'erp.no_probe',
+        description: 'No probe.',
+        effect: 'commit',
+        inputSchema: { type: 'object', properties: {} },
+        execute: () => ({ data: {} }),
+      });
+      assert.equal(await tools.probeOperation!(ctx, 'erp.no_probe', probeInput), undefined);
+      assert.equal(seen.length, before);
     } finally {
       await h.stop();
     }

@@ -9,7 +9,7 @@ import {
 } from '@nsym/contract-tools';
 import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@nsym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
-import { deepFreeze, describeTool } from './helpers.js';
+import { deepFreeze, describeTool, redactedError } from './helpers.js';
 import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
@@ -63,10 +63,16 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
           );
         }
       }
-      const reading = await readTarget(rt, ctx, registered, args);
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      let reading: Awaited<ReturnType<typeof readTarget>>;
+      try {
+        reading = await readTarget(rt, ctx, registered, args);
+      } catch (err) {
+        // A failed read's text comes from the external system and may echo the leased credential.
+        throw redactedError(err, secrets ? (text) => secrets.redactText(ctx, text) : undefined);
+      }
       if (!reading) return undefined;
       // The person deciding sees the state; leased secret values in it are redacted, the hash is not.
-      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
       return { state: secrets ? secrets.redactValue(ctx, reading.state) : reading.state, hash: reading.hash };
     },
     async probeOperation(ctx, toolName, input) {

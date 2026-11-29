@@ -17,6 +17,19 @@ export function notStarted(err: unknown): Error {
   });
 }
 
+/**
+ * A copy of `err` whose message went through `redact`, keeping a string `code`. It has no `cause`
+ * and a fresh stack, since both would carry the original text (and any credential it echoed).
+ */
+export function redactedError(err: unknown, redact: ((text: string) => string) | undefined): Error {
+  const message = err instanceof Error ? err.message : String(err);
+  const code =
+    err && typeof err === 'object' && typeof (err as { code?: unknown }).code === 'string'
+      ? (err as { code: string }).code
+      : undefined;
+  return Object.assign(new Error(redact ? redact(message) : message), code !== undefined ? { code } : {});
+}
+
 export function isPlainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }

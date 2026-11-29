@@ -22,7 +22,7 @@ import {
   type JsonSchema,
   type RuntimeContext,
 } from '@nsym/sdk';
-import { deepFreeze, isPlainObject, notStarted } from './helpers.js';
+import { deepFreeze, isPlainObject, notStarted, redactedError } from './helpers.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 
 /**
@@ -106,18 +106,24 @@ export const probeRegisteredTool = async (
   }
   const lease = credentialTarget ? await secrets!.leaseForTarget(ctx, credentialTarget) : undefined;
   try {
-    const raw = await registered.probeOperation(
-      {
-        opKey: input.opKey,
-        args: structuredClone(input.args),
-        paramsHash: input.paramsHash,
-      },
-      {
-        ctx,
-        opKey: input.opKey,
-        ...(lease !== undefined ? { secretValue: lease.secretValue } : {}),
-      }
-    );
+    let raw: ToolProbeResult;
+    try {
+      raw = await registered.probeOperation(
+        {
+          opKey: input.opKey,
+          args: structuredClone(input.args),
+          paramsHash: input.paramsHash,
+        },
+        {
+          ctx,
+          opKey: input.opKey,
+          ...(lease !== undefined ? { secretValue: lease.secretValue } : {}),
+        }
+      );
+    } catch (err) {
+      // The text comes from the external system and may echo the credential leased for the probe.
+      throw redactedError(err, secrets ? (text) => secrets.redactText(ctx, text) : undefined);
+    }
     if (!raw || (raw.status !== 'CONFIRMED' && raw.status !== 'REJECTED' && raw.status !== 'PENDING')) {
       throw new Error(`Tool "${registered.descriptor.name}" probeOperation returned an invalid status.`);
     }
