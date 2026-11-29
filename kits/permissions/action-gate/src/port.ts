@@ -83,6 +83,45 @@ export const revokeGrantInternal = async (
   throw new Error(`Failed to revoke grant "${grantId}" after repeated concurrent updates.`);
 };
 
+/**
+ * Moves the tenant's active grants that can no longer authorize anything out of `active`: past
+ * `expiresAtMs` to `expired`, used `maxUses` times (records written before the guard set `spent`
+ * itself) to `spent`. The authorization hot path reads only `active` grants, so this keeps it
+ * bounded by the grants still in force. Best effort: a grant changed meanwhile (CAS conflict) or a
+ * failed write is left for the next sweep; the guard refuses such a grant whatever its status says.
+ */
+export async function sweepEndedGrants(rt: ActionGateRuntime, ctx: RuntimeContext): Promise<void> {
+  const store = rt.handles.storeFor(ctx);
+  const nowMs = ctx.nowMs();
+  const active = await store.query<GrantRecord>(GRANTS_COLLECTION, { index: 'by_status', values: ['active'] });
+  for (const doc of active) {
+    const g = doc.data;
+    const status: GrantStatus | undefined =
+      g.expiresAtMs !== undefined && nowMs >= g.expiresAtMs
+        ? 'expired'
+        : g.maxUses !== undefined && g.usedCount >= g.maxUses
+          ? 'spent'
+          : undefined;
+    if (status === undefined) continue;
+    const updated: GrantRecord = { ...g, status, updatedAt: ctx.nowIso() };
+    try {
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: GRANTS_COLLECTION,
+            id: doc.id,
+            data: updated as unknown as Record<string, unknown>,
+            expectedVersion: doc.version,
+          },
+        ],
+      });
+    } catch {
+      // Left active for the next sweep; the guard already treats it as expired or spent.
+    }
+  }
+}
+
 export function createGrantsPort(rt: ActionGateRuntime): GrantsPort {
   const { handles } = rt;
   const grantsPort: GrantsPort = {
@@ -160,6 +199,9 @@ export function createGrantsPort(rt: ActionGateRuntime): GrantsPort {
           },
         ],
       });
+      // Issuing is the point where grants are added, so it is where ended ones are taken out of
+      // the active set: it stays bounded by the grants still in force, not by every grant issued.
+      await sweepEndedGrants(rt, ctx);
 
       return record;
     },

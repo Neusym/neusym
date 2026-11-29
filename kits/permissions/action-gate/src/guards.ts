@@ -98,11 +98,15 @@ export function createActionGateGuards(rt: ActionGateRuntime): NonNullable<KitIn
           continue;
         }
 
-        // Matching active grant found: atomically increment usedCount in Phase 2 when capped (live mode only)
+        // Matching active grant found: atomically increment usedCount in Phase 2 when capped (live mode only).
+        // The use that reaches maxUses also moves the grant to `spent`, so used single-use approval
+        // grants leave the active set this hot path reads instead of piling up in it.
         if (g.maxUses !== undefined && (ctx.mode ?? 'live') === 'live') {
+          const usedCount = g.usedCount + 1;
           const updated: GrantRecord = {
             ...g,
-            usedCount: g.usedCount + 1,
+            ...(usedCount >= g.maxUses ? { status: 'spent' as const } : {}),
+            usedCount,
             updatedAt: ctx.nowIso(),
           };
           return {

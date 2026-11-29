@@ -2,6 +2,8 @@
 
 Authority kit for `action.authorize` (`grants@1`). Once the kernel's level ceiling and earlier guards pass, it allows `read`/`draft` and requires a matching versioned, revocable grant for `execute`/`commit` (`GRANT_REQUIRED`, `GRANT_REVOKED`, `GRANT_EXPIRED`, `GRANT_GOAL_INACTIVE`, `GRANT_GOAL_STALE`). It adds standing seals as a fallback under `standingSealMode: "enforce"` (never for `commit`; `delegation.spawn` then needs an active seal, `STANDING_SEAL_REQUIRED`), automatic `goal.revised` invalidation, and `commit` approval deferral (`require_approval` while no usable grant exists).
 
+A grant leaves the `active` set once it can authorize nothing more: the call that uses it `maxUses` times moves it to `spent`, and an `active` grant past `expiresAtMs` is moved to `expired` when the kit next issues a grant (until then the guard refuses it with `GRANT_EXPIRED`). Authorization reads only `active` grants, so its cost follows the grants still in force rather than every approval ever issued; a call whose only grant is spent reads as `GRANT_REQUIRED` (for a `commit`, a new approval).
+
 ## Manifest Overview
 
 | Field | Value |

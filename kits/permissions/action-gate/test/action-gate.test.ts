@@ -111,9 +111,10 @@ describe('@nsym/kit-action-gate (standalone isolation & grants@1 contract)', () 
         maxUses: 1,
       });
       assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay)).decision, 'allow');
+      // The spent grant left the active set, so the next call asks for an approval as if it never had one.
       const spent = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay);
       assert.equal(spent.decision, 'require_approval');
-      assert.equal(spent.code, 'GRANT_EXPIRED');
+      assert.equal(spent.code, 'GRANT_REQUIRED');
 
       // A revoked grant is a decision against the action, not a missing approval.
       const refund = { toolName: 'bank.refund', effect: 'commit' as const, args: { to: 'acme', amount: 40 } };
@@ -133,6 +134,56 @@ describe('@nsym/kit-action-gate (standalone isolation & grants@1 contract)', () 
       await h.stop();
     }
   });
+  it('moves a used-up grant to spent and an expired one to expired, so neither stays in the active set', async () => {
+    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
+      const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
+      const pay = { toolName: 'bank.send_payment', effect: 'commit' as const, args: { to: 'acme', amount: 120 } };
+      const activeIds = async () => (await grants.listGrants(ctx, { status: 'active' })).map((g) => g.id);
+
+      // A single-use grant leaves the active set on the call that spends it.
+      const single = await grants.issueGrant(ctx, { tools: ['bank.send_payment'], effects: ['commit'], maxUses: 1 });
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay)).decision, 'allow');
+      const spent = await grants.getGrant(ctx, single.id);
+      assert.equal(spent?.status, 'spent');
+      assert.equal(spent?.usedCount, 1);
+      assert.deepEqual(await activeIds(), []);
+      // Spent is not revoked: the next call waits for a new approval instead of being denied.
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, pay)).decision, 'require_approval');
+
+      // A grant with uses left stays active; it is spent on its last use.
+      const double = await grants.issueGrant(ctx, { tools: ['crm.update'], effects: ['execute'], maxUses: 2 });
+      const update = { toolName: 'crm.update', effect: 'execute' as const, args: { id: '1' } };
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, update)).decision, 'allow');
+      assert.equal((await grants.getGrant(ctx, double.id))?.status, 'active');
+      assert.equal((await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, update)).decision, 'allow');
+      assert.equal((await grants.getGrant(ctx, double.id))?.status, 'spent');
+      const third = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, update);
+      assert.equal(third.decision, 'deny');
+      assert.equal(third.code, 'GRANT_REQUIRED');
+
+      // An expired grant is denied at once, and leaves the active set when the next grant is issued.
+      const shortLived = await grants.issueGrant(ctx, {
+        tools: ['crm.delete'],
+        effects: ['execute'],
+        expiresAtMs: h.clock.nowMs() + 1_000,
+      });
+      h.clock.advance(1_000);
+      const expired = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, ctx, { toolName: 'crm.delete', effect: 'execute', args: {} });
+      assert.equal(expired.decision, 'deny');
+      assert.equal(expired.code, 'GRANT_EXPIRED');
+      const next = await grants.issueGrant(ctx, { tools: ['crm.read_all'], effects: ['execute'] });
+      assert.equal((await grants.getGrant(ctx, shortLived.id))?.status, 'expired');
+      assert.deepEqual(await activeIds(), [next.id]);
+
+      // A revoke still lands on an ended grant: an operator's denial is recorded whatever the grant's state.
+      assert.equal((await grants.revokeGrant(ctx, single.id, 'operator')).status, 'revoked');
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('contract review #5: a standing seal never authorizes a commit, and its issue and revoke are on the log', async () => {
     const h = await bootKitInIsolation(actionGateKit, {
       level: 'execute',
