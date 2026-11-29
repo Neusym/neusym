@@ -1,6 +1,8 @@
+import { NOTIFIER_CONTRACT } from '@nsym/contract-notifier';
 import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS, OPERATIONS_PORT } from '@nsym/contract-operations';
+import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_POINTS } from '@nsym/contract-tasks';
+import { TASKS_EVENTS, TASKS_POINTS } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT, TOOLS_POINTS } from '@nsym/contract-tools';
 import type { KitDefinition } from '@nsym/sdk';
 import { OPERATION_JOURNAL_KIT } from './constants.js';
@@ -14,13 +16,23 @@ export { OPERATION_JOURNAL_KIT } from './constants.js';
 export const operationJournalKit: KitDefinition = {
   manifest: OPERATION_JOURNAL_KIT,
   contracts: {
-    ports: [OPERATIONS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
+    ports: [OPERATIONS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT, NOTIFIER_CONTRACT, SCHEDULER_CONTRACT],
     points: [...TASKS_POINTS, ...TOOLS_POINTS],
-    events: [...OPERATIONS_EVENTS],
+    events: [...OPERATIONS_EVENTS, ...TASKS_EVENTS],
   },
-  create(handles) {
+  create(handles, config) {
+    const probeBaseDelayMs = typeof config.probeBaseDelayMs === 'number' ? config.probeBaseDelayMs : 1000;
+    const probeMaxDelayMs = Math.max(
+      probeBaseDelayMs,
+      typeof config.probeMaxDelayMs === 'number' ? config.probeMaxDelayMs : 60_000
+    );
+    const maxProbeAttempts = typeof config.maxProbeAttempts === 'number' ? config.maxProbeAttempts : 5;
+
     const rt: OperationJournalRuntime = {
       handles,
+      probeBaseDelayMs,
+      probeMaxDelayMs,
+      maxProbeAttempts,
     };
     const operationsPort = createOperationsPort(rt);
 

@@ -5,8 +5,9 @@ import {
   type OperationRecord,
   type OperationStatus,
 } from '@nsym/contract-operations';
+import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { isActionNotStarted, type ActionExecuteInput, type ActionExecuteOutput } from '@nsym/contract-tools';
+import { isActionNotStarted, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@nsym/contract-tools';
 import { stableHash, type KitInstance, type RuntimeContext } from '@nsym/sdk';
 import { OPERATION_JOURNAL_KIT, OPERATIONS_COLLECTION } from './constants.js';
 import { isCasConflict, isDefinitiveRejection, isWriteEffect, opDocId, resolveExistingOperation } from './helpers.js';
@@ -46,6 +47,9 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
 
       // 2. Write-ahead PREPARED intent BEFORE invoking external connector
       const now = ctx.nowIso();
+      const safeArgs = secrets
+        ? (secrets.redactValue(ctx, input.args) as Readonly<Record<string, unknown>>)
+        : input.args;
       const prepared: OperationRecord = {
         id: docId,
         opKey,
@@ -53,6 +57,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
         toolName: input.toolName,
         effect: input.effect,
         paramsHash,
+        args: safeArgs,
         status: 'PREPARED',
         ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
         ...(ctx.runId !== undefined ? { runId: ctx.runId } : {}),
@@ -138,6 +143,7 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
           status: nextStatus,
           errorCode: errCode,
           errorMessage: errMsg,
+          ...(nextStatus === 'UNKNOWN' ? { probeAttempts: 0, nextProbeAtMs: ctx.nowMs() } : {}),
           updatedAt: ctx.nowIso(),
         };
         const failedPayload: OperationChangedPayload = {
@@ -167,6 +173,20 @@ export function createOperationJournalIntercepts(rt: OperationJournalRuntime): N
             },
           ],
         });
+        if (nextStatus === 'UNKNOWN') {
+          const tools = handles.getPort<ToolsPort>(TOOLS_PORT);
+          const scheduler = handles.getPort<SchedulerPort>(SCHEDULER_PORT);
+          if (scheduler && tools?.getTool(input.toolName)?.supportsProbe) {
+            await scheduler
+              .scheduleTimer(ctx, {
+                id: `op-probe:${opKey}:1`,
+                delayMs: rt.probeBaseDelayMs,
+                ...(ctx.taskId !== undefined ? { taskId: ctx.taskId } : {}),
+                purpose: 'operation-probe',
+              })
+              .catch(() => undefined);
+          }
+        }
         throw err;
       }
 

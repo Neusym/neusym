@@ -9,7 +9,13 @@
       "path": "../../../core/sdk"
     },
     {
+      "path": "../../../contracts/notifier"
+    },
+    {
       "path": "../../../contracts/operations"
+    },
+    {
+      "path": "../../../contracts/scheduler"
     },
     {
       "path": "../../../contracts/secrets"

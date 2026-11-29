@@ -10,7 +10,9 @@
   "requires": [],
   "optional": [
     "secrets@1",
-    "tools@1"
+    "tools@1",
+    "notifier@1",
+    "scheduler@1"
   ],
   "owns": [
     "operation"
@@ -69,13 +71,30 @@
   ],
   "events": {
     "publishes": [
-      "operation.changed"
+      "operation.changed",
+      "signal.resolved"
     ],
     "listens": []
   },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
-    "properties": {}
+    "properties": {
+      "probeBaseDelayMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 1000
+      },
+      "probeMaxDelayMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      },
+      "maxProbeAttempts": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
+      }
+    }
   }
 }

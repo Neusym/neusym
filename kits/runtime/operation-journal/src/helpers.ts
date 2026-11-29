@@ -21,9 +21,15 @@ export function isWriteEffect(effect: ActionAuthorizeInput['effect']): boolean {
   return effect === 'execute' || effect === 'commit';
 }
 
-/** A record `reconcileOperation` settled; older ones carry only `reconciledBy` or `reconciledNote`. */
+/** A record `reconcileOperation` (or un-declassified `sweepUnknown`) settled. */
 export function wasReconciled(op: OperationRecord): boolean {
-  return op.reconciledAt !== undefined || op.reconciledBy !== undefined || op.reconciledNote !== undefined;
+  if (op.reconciledSource === 'probe' && op.result?.untrusted === false) return false;
+  return (
+    op.reconciledAt !== undefined ||
+    op.reconciledBy !== undefined ||
+    op.reconciledNote !== undefined ||
+    op.reconciledSource !== undefined
+  );
 }
 
 /**

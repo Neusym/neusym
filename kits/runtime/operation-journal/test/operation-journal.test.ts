@@ -11,13 +11,17 @@ import {
   ACTION_OUTCOME_NOT_STARTED,
   POINT_ACTION_AUTHORIZE,
   POINT_ACTION_EXECUTE,
+  TOOLS_CONTRACT,
+  TOOLS_PORT,
   type ActionExecuteInput,
   type ActionExecuteOutput,
+  type ToolDescriptor,
+  type ToolsPort,
 } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
+import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
 import operationJournalKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -28,12 +32,61 @@ const engines = (): Map<string, EngineDefinition> =>
 
 describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contract)', () => {
   for (const tc of buildOperationsContractCases(async () => {
-    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    const clock = new FakeClock();
+    let probeFn:
+      | (() => { status: 'CONFIRMED' | 'REJECTED' | 'PENDING'; data?: Record<string, unknown>; reason?: string })
+      | undefined;
+    const probeStubKit: KitDefinition = {
+      manifest: {
+        id: 'probe-stub',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [TOOLS_PORT],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        contributes: [],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      contracts: { ports: [TOOLS_CONTRACT] },
+      create() {
+        const desc: ToolDescriptor = {
+          name: 'crm.probable',
+          description: 'Probable write tool',
+          effect: 'execute',
+          inputSchema: { type: 'object', properties: {} },
+          supportsProbe: true,
+        };
+        const toolsPort: ToolsPort = {
+          registerTool() {},
+          listTools: () => [desc],
+          getTool: (name) => (name === 'crm.probable' ? desc : undefined),
+          async invoke() {
+            return { status: 'ok', data: {}, untrusted: true };
+          },
+          async probeOperation(_ctx, toolName) {
+            if (toolName !== 'crm.probable' || !probeFn) return undefined;
+            return probeFn();
+          },
+        };
+        return { ports: { [TOOLS_PORT]: toolsPort } };
+      },
+    };
+    const h = await bootKitInIsolation(operationJournalKit, {
+      level: 'execute',
+      clock,
+      extraKits: [probeStubKit],
+      engineDefinitions: engines(),
+    });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 't-1', runId: 'r-1' });
     return {
       operations: h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT),
       ctx,
       otherTenantCtx: h.kernel.createContext({ tenantId: 'tenant-b' }),
+      advanceClock: (ms: number) => clock.advance(ms),
       async runConfirmed(opKey: string) {
         await h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
           POINT_ACTION_EXECUTE,
@@ -48,6 +101,19 @@ describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contr
             POINT_ACTION_EXECUTE,
             ctx,
             { toolName: 'crm.write', effect: 'execute', args: { id: '2' }, opKey },
+            async () => {
+              throw new Error('network timeout');
+            }
+          )
+        );
+      },
+      async runProbableUnknown(opKey, fn) {
+        probeFn = fn;
+        await assert.rejects(() =>
+          h.kernel.runIntercepts<ActionExecuteInput, ActionExecuteOutput>(
+            POINT_ACTION_EXECUTE,
+            ctx,
+            { toolName: 'crm.probable', effect: 'execute', args: { id: '3' }, opKey },
             async () => {
               throw new Error('network timeout');
             }
