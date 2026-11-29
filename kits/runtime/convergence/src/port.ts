@@ -200,6 +200,9 @@ export function createConvergencePort(rt: ConvergenceRuntime): ConvergencePort {
                   ...(newEntry.taskId !== undefined ? { taskId: newEntry.taskId } : {}),
                 },
               ],
+              // The SAW text comes from a failed run's halt reason or tool output, which this kit's
+              // own feedback item marks tainted: the mirrored ledger must stay untrusted too.
+              fromModel: true,
             })
             .catch(() => undefined);
         }

@@ -112,12 +112,17 @@ describe('@nsym/kit-convergence (contract suite + guards + planner integration)'
       // Dead-ends mirrored into working-state
       const ledger = await ws.getState(ctx, 'goal-stagnant');
       assert.equal(ledger?.tried.length, 2);
+      // The SAW text came from a failed run, so the mirrored ledger stays untrusted.
+      assert.equal(ledger?.modelWritten, true);
 
       // Context collector emits structured feedback
       const ctxItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, { goalId: 'goal-stagnant' }, []);
       const fb = ctxItems.find((i) => i.kind === CONVERGENCE_FEEDBACK_CONTEXT_KIND);
       assert.ok(fb);
       assert.equal(fb.tainted, true);
+      const wsLedgerItem = ctxItems.find((i) => i.id === 'working-state:ledger:goal-stagnant');
+      assert.ok(wsLedgerItem);
+      assert.equal(wsLedgerItem.tainted, true);
     } finally {
       await h.stop();
     }
