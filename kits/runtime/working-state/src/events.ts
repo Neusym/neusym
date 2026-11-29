@@ -27,6 +27,8 @@ export function createWorkingStateEvents(rt: WorkingStateRuntime, workingStatePo
               taskId: payload.taskId,
             },
           ],
+          // A halt code is free text whoever halted the task (a tool, a connector) could set.
+          fromModel: true,
         })
         .catch(() => undefined);
     },

@@ -141,7 +141,10 @@ export function createWorkingStatePort(rt: WorkingStateRuntime): WorkingStatePor
         }
       }
 
-      const fromModel = input.fromModel === true;
+      // Untrusted unless the caller vouches for the text: only an operator's own edit passes
+      // `fromModel: false`. A kit relaying a model's, a tool's or a failed run's words that forgets
+      // to say so must not land them in the trusted ledger (and so in the harness system role).
+      const fromModel = input.fromModel !== false;
       const touchedContent =
         goalSummary !== undefined ||
         knownReplace !== undefined ||
