@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import {
   DEFECT_OWNER_LAYERS,
@@ -22,7 +22,12 @@ import {
   type A2aPort,
 } from '@nsym/contract-a2a';
 import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
-import { AUDIT_PORT, type AuditAnchor, type AuditPort } from '@nsym/contract-audit';
+import {
+  AUDIT_PORT,
+  parseAuditWitnessPayload,
+  type AuditAnchor,
+  type AuditPort,
+} from '@nsym/contract-audit';
 import {
   BLACKBOARD_PORT,
   type BlackboardNoteKind,
@@ -240,7 +245,8 @@ const COMMAND_FLAGS: Readonly<Record<string, { values: readonly string[]; switch
   reject: { values: ['as', 'reason'], switches: ['json'] },
   reconcile: { values: ['as', 'note', 'error-code'], switches: ['json'] },
   'audit:anchor': { values: [], switches: ['json'] },
-  'audit:verify': { values: ['anchor'], switches: ['json'] },
+  'audit:witness': { values: ['out'], switches: ['json'] },
+  'audit:verify': { values: ['anchor', 'witness'], switches: ['json'] },
   'proposals:list': { values: ['agent-def', 'target-kind', 'target-name', 'state'], switches: ['json'] },
   'proposals:get': { values: [], switches: ['json'] },
   'proposals:draft': {
@@ -1252,12 +1258,31 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
         : `The audit chain of tenant ${ctx.tenantId} is empty: nothing to anchor yet.`,
     };
   }
+  if (sub === 'witness') {
+    if (!audit.anchorWitness) throw new Error(`Port "${AUDIT_PORT}" does not support anchorWitness.`);
+    const witness = await audit.anchorWitness(ctx);
+    const outPath = one(args, 'out');
+    if (witness && outPath) {
+      writeFileSync(resolve(outPath), witness.payload + '\n', 'utf8');
+    }
+    if (args.switches.has('json')) return json({ witness: witness ?? null });
+    return {
+      exitCode: 0,
+      stdout: witness
+        ? `witness ${witness.payload}` + (witness.blobSha256 ? ` (blob sha256:${witness.blobSha256})` : '')
+        : `The audit chain of tenant ${ctx.tenantId} is empty: nothing to witness yet.`,
+    };
+  }
   if (sub === 'verify') {
     const anchors: AuditAnchor[] = all(args, 'anchor').map((raw) => {
       const match = /^([1-9]\d{0,15}):([0-9a-f]{64})$/.exec(raw);
       if (!match) throw new Error(`--anchor is "<seq>:<64 hex digits>", got "${raw}".`);
       return { tenantId: ctx.tenantId, seq: Number(match[1]), hash: match[2]! };
     });
+    for (const witnessPath of all(args, 'witness')) {
+      const rawText = readFileSync(resolve(witnessPath), 'utf8');
+      anchors.push(parseAuditWitnessPayload(rawText));
+    }
     const verification = await audit.verifyChain(ctx, anchors.length > 0 ? { anchors } : undefined);
     const exitCode = verification.valid ? 0 : 1;
     if (args.switches.has('json')) return { ...json({ verification, auditChainVerified: verification.valid }), exitCode };
@@ -1269,7 +1294,7 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
         : `audit chain BROKEN at seq ${verification.brokenAtSeq ?? '?'}: ${verification.reason ?? 'invalid'}`,
     };
   }
-  throw new Error('Usage: nsym audit anchor <dir> [--json] | nsym audit verify <dir> [--anchor <seq>:<hash>]... [--json]');
+  throw new Error('Usage: nsym audit anchor|witness <dir> [--out <file>] [--json] | nsym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]');
 }
 
 const RELEASE_STATES: readonly ReleaseState[] = [
