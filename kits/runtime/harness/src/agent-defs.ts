@@ -226,6 +226,17 @@ export const pinRunManifest = async (
     harnessVersion: HARNESS_KIT.version,
     modelEngine: model.id,
     config: { maxSteps: effectiveMaxSteps, loopRepeatThreshold },
+    // What the model is sent (context compaction, trimming, attachments) and how the loop ends.
+    // Billing mode, watchdog cadence and requeue patience change neither, so they are left out.
+    settings: {
+      keepRecentTurns: rt.keepRecentTurns,
+      maxAttachmentBytes: rt.maxAttachmentBytes,
+      maxCompletionRetries: rt.maxCompletionRetries,
+      maxContextTokens: rt.configuredMaxContextTokens,
+      maxParallelToolCalls: rt.maxParallelToolCalls,
+      maxSeenToolChars: rt.maxSeenToolChars,
+      synthesizeOnMaxSteps: rt.synthesizeOnMaxSteps,
+    },
     tools: tools
       .map((t) => ({
         name: t.name,

@@ -51,6 +51,10 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | `watchdogIntervalMs` | `integer` | `5000` | No | How often (ms) an in-flight model call polls the kill switch, shared budget scope, and run claim epoch to abort mid-flight via AbortSignal (0 disables polling). *(min: 0)* |
 | `maxCompletionRetries` | `integer` | `0` | No | How many times a non-terminal task.complete refusal (e.g. TASK_CRITERIA_UNMET, GOAL_CRITERIA_UNMET, MISSING_COMPUTED_EVIDENCE) is fed back to the model for another attempt while steps remain (0 keeps legacy terminal fail). *(min: 0)* |
 
+## Run Manifest
+
+Every run is pinned to a `run_manifests` record whose `manifestId` hashes everything the harness controls that changes how a run behaves, so runs with the same id ran the same setup and their outcomes can be grouped: the deployment (level, kit and engine versions), harness version, model engine, tool set (descriptions and schemas), output schema, agent definition, route policy, the loop limits in `config` (`maxSteps`, `loopRepeatThreshold`) and, in `settings`, `synthesizeOnMaxSteps`, `maxCompletionRetries`, `maxContextTokens`, `keepRecentTurns`, `maxSeenToolChars`, `maxParallelToolCalls` and `maxAttachmentBytes`. `billingMode`, `watchdogIntervalMs` and `maxTokenRequeues` are left out: they change who is billed, how often a call is polled and how long a step waits out contention, not what the model is sent or how the loop ends. A run resumed under a different setup keeps its first id and lists the new one in `resumedUnder`.
+
 ## Workspace Wiring
 
 ```yaml

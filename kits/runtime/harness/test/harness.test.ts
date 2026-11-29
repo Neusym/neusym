@@ -897,6 +897,35 @@ describe('@nsym/kit-harness (standalone)', () => {
     assert.ok(first.manifest.deployment.engines.some((e) => e.port === 'model@1' && e.id === 'model-scripted'));
     assert.ok(anotherKit.manifest.deployment.kits.some((k) => k.id === 'bystander'));
     assert.notEqual(anotherKit.manifest.manifestId, first.manifest.manifestId);
+
+    // Every config setting that changes what the model is sent or how the loop ends is pinned too.
+    assert.deepEqual(first.manifest.settings, {
+      keepRecentTurns: 2,
+      maxAttachmentBytes: 10_485_760,
+      maxCompletionRetries: 0,
+      maxContextTokens: 0,
+      maxParallelToolCalls: 1,
+      maxSeenToolChars: 4000,
+      synthesizeOnMaxSteps: false,
+    });
+    const changed: Record<string, unknown>[] = [
+      { synthesizeOnMaxSteps: true },
+      { maxCompletionRetries: 2 },
+      { maxContextTokens: 5000 },
+      { keepRecentTurns: 3 },
+      { maxSeenToolChars: 100 },
+      { maxParallelToolCalls: 2 },
+      { maxAttachmentBytes: 2048 },
+    ];
+    for (const setting of changed) {
+      const other = await runOnce({ maxSteps: 5, ...setting });
+      assert.notEqual(other.manifest.manifestId, first.manifest.manifestId, `${JSON.stringify(setting)} changes the id`);
+    }
+    // Settings that only change billing, polling cadence or patience under contention do not.
+    for (const setting of [{ billingMode: 'external-proxy' }, { watchdogIntervalMs: 50 }, { maxTokenRequeues: 3 }]) {
+      const other = await runOnce({ maxSteps: 5, ...setting });
+      assert.equal(other.manifest.manifestId, first.manifest.manifestId, `${JSON.stringify(setting)} keeps the id`);
+    }
   });
 
   it('injects task.signal once on resume, redacts model errors before slicing, and requeues on TOKENS_RESERVED', async () => {
