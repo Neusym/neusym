@@ -18,7 +18,6 @@ Deterministic structural and invariant validation guards on `action.authorize`, 
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `action.authorize` | `guard` | `invariant-validators` | `validate` | No |
