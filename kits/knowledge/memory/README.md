@@ -1,6 +1,6 @@
 # @nsym/kit-memory
 
-Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating, Markdown audit export, and `Z14` guard isolation.
+Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating ranked by verification, relevance, confidence and recency, candidate expiry (`expiresAtMs`) and confidence decay swept by `decaySweep` (`decayHalfLifeDays`, `minDecayConfidence`; invalidated with reason `ttl_decayed`), contradiction flagging (`flagContradictions`), Markdown audit export, and `Z14` guard isolation.
 
 ## Manifest Overview
 
@@ -45,6 +45,8 @@ Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `pre
 | `maxContextClaims` | `integer` | `8` | No | *(min: 0)* |
 | `minRelevanceScore` | `number` | `0` | No | *(min: 0)* |
 | `includeCandidateClaimsInContext` | `boolean` | `true` | No | — |
+| `decayHalfLifeDays` | `number` | `0` | No | *(min: 0)* |
+| `minDecayConfidence` | `number` | `0.25` | No | *(min: 0, max: 1)* |
 
 ## Workspace Wiring
 
