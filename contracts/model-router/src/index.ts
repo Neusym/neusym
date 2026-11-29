@@ -19,9 +19,13 @@ export interface ModelRouteRule {
   readonly id: string;
   /** Ordered model identifiers (primary first, then fallbacks), e.g. `['anthropic/claude-sonnet-4', 'openai/gpt-4.1']`. */
   readonly candidates: readonly string[];
-  /** Optional list-price ceiling per 1M input tokens (USD); cataloged models above it are filtered out when cheaper options exist. */
+  /**
+   * Optional list-price ceiling per 1M input tokens (USD). Soft: cataloged models above it are
+   * filtered out when cheaper options exist; when none do, the ceiling is relaxed and the decision
+   * says so with `priceCeilingRelaxed`.
+   */
   readonly maxInputUsdPerMillion?: number;
-  /** Optional list-price ceiling per 1M output tokens (USD). */
+  /** Optional list-price ceiling per 1M output tokens (USD); soft, like `maxInputUsdPerMillion`. */
   readonly maxOutputUsdPerMillion?: number;
   readonly requireTools?: boolean;
   readonly requireJsonSchema?: boolean;
@@ -43,6 +47,13 @@ export interface RouteSelectInput {
   readonly maxCostUsd?: number;
 }
 
+/**
+ * A hard per-call requirement a candidate must meet: tool calling (`requireTools`), JSON-schema
+ * output (`requireJsonSchema`), a context window that holds `estimatedInputTokens`, and an
+ * estimated input cost within `maxCostUsd`. The router never relaxes these.
+ */
+export type ModelRouteRequirement = 'tools' | 'json_schema' | 'context_window' | 'max_cost';
+
 export interface ModelRouteDecision {
   readonly routeId: string;
   /** Deterministic hash of the active route rule and requested model, pinned on the run manifest. */
@@ -53,6 +64,14 @@ export interface ModelRouteDecision {
   readonly candidates: readonly string[];
   /** Candidates temporarily skipped because they are in cooldown. */
   readonly skippedInCooldown: readonly string[];
+  /**
+   * Set when route candidates existed but none that is not deprecated met the call's hard
+   * requirements: `candidates` is then empty, and this lists (sorted) every requirement that
+   * removed a candidate. A caller should not treat this like an unconfigured route.
+   */
+  readonly unmetRequirements?: readonly ModelRouteRequirement[];
+  /** `true` when every candidate meeting the requirements was above the route's soft price ceiling, so it was relaxed. */
+  readonly priceCeilingRelaxed?: boolean;
 }
 
 export interface ModelRouteOutcomeInput {
