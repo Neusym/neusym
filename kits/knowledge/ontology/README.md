@@ -35,7 +35,7 @@ Declarative domain vocabulary and schema kit validating structured facts at `mem
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
-| `strictEntityTypes` | `boolean` | `false` | No | — |
+| `strictEntityTypes` | `boolean` | `false` | No | Refuse a `fact` claim (or one with no `kind`) that declares no `entityType` or `term`. Episodes and preferences are free-form and pass when they declare none, structured or not; any claim that declares a term is checked against it, and an unknown term is refused. |
 | `terms` | `object[]` | `[]` | No | — |
 
 ## Workspace Wiring

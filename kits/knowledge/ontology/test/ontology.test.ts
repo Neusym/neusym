@@ -70,6 +70,33 @@ describe('@nsym/kit-ontology (standalone isolation)', () => {
         const freeForm = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, { claimId: 'c-ep', kind, source: 'run-1', content: 'Ran the check.' });
         assert.equal(freeForm.decision, 'allow', kind);
       }
+      // So do structured ones that declare no term (a feedback episode, a consolidation's backing
+      // claim, a style preference); a fact must still declare one.
+      for (const [kind, content] of [
+        ['episode', { topic: 'feedback:timeout', runId: 'r-1', rating: 'down', summary: 'Run r-1 rated down.' }],
+        ['episode', { topic: 'deploy', summary: 'Consolidated.', consolidatedId: 'cons:deploy', sourceClaimIds: ['a'], version: 1 }],
+        ['preference', { style: 'concise bullet lists' }],
+      ] as const) {
+        const structured = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, { claimId: 'c-obj', kind, source: 'run-1', content });
+        assert.equal(structured.decision, 'allow', JSON.stringify(content));
+      }
+      for (const kind of ['fact', undefined] as const) {
+        const untypedFact = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+          claimId: 'c-obj-fact',
+          ...(kind !== undefined ? { kind } : {}),
+          source: 'run-1',
+          content: { summary: 'Deploys need two approvals.' },
+        });
+        assert.equal(untypedFact.code, 'ONTOLOGY_MISSING_TERM', String(kind));
+      }
+      // A structured episode that does declare a term is held to it.
+      const typedEpisode = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
+        claimId: 'c-obj-typed',
+        kind: 'episode',
+        source: 'run-1',
+        content: { entityType: 'WO', status: 'open' },
+      });
+      assert.equal(typedEpisode.code, 'ONTOLOGY_MISSING_FIELD');
 
       const valid = await h.kernel.runGuards(POINT_MEMORY_ADMIT, ctx, {
         claimId: 'c4',

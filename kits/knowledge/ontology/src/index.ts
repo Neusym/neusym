@@ -75,7 +75,10 @@ export const ontologyKit: KitDefinition = {
                 : undefined;
 
           if (rawType === undefined) {
-            if (strictEntityTypes) {
+            // Strict typing applies to facts, structured or not. Episodes and preferences are
+            // free-form records (feedback episodes, consolidated summaries, style notes) whatever
+            // their shape; one that declares a term is still checked against it below.
+            if (strictEntityTypes && (input.kind ?? 'fact') === 'fact') {
               return {
                 decision: 'deny',
                 code: 'ONTOLOGY_MISSING_TERM',
