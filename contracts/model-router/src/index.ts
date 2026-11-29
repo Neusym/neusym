@@ -29,6 +29,8 @@ export interface ModelRouteRule {
 
 export interface RouteSelectInput {
   readonly routeId?: string;
+  /** Optional task category key for online contextual bandit (`ucb1`) model selection. */
+  readonly taskCategory?: string;
   /** Model explicitly requested by an agent definition or caller; tried first when present. */
   readonly requestedModel?: string;
   readonly step?: number;
@@ -114,6 +116,25 @@ export interface ActiveRoutePointer {
   readonly activatedBy?: string;
 }
 
+export interface ModelRouteBanditStats {
+  readonly taskCategory: string;
+  readonly modelId: string;
+  readonly count: number;
+  readonly successes: number;
+  readonly qualityMean: number;
+  readonly meanCostUsd: number;
+  readonly p95LatencyMs: number;
+  readonly updatedAt: string;
+}
+
+export interface RecordBanditSampleInput {
+  readonly taskCategory?: string;
+  readonly modelId: string;
+  readonly succeeded: boolean;
+  readonly costUsd?: number;
+  readonly latencyMs?: number;
+}
+
 export interface ModelRouterPort {
   setRoute(ctx: RuntimeContext, rule: ModelRouteRule): Promise<ModelRouteRule>;
   getRoute(ctx: RuntimeContext, routeId: string): Promise<ModelRouteRule | undefined>;
@@ -131,6 +152,8 @@ export interface ModelRouterPort {
    * without mutating the live route. Pass `undefined` to clear. Ignored in live mode.
    */
   setShadowRouteOverride?(ctx: RuntimeContext, routeVersionId: string | undefined): Promise<void>;
+  recordBanditSample?(ctx: RuntimeContext, input: RecordBanditSampleInput): Promise<ModelRouteBanditStats>;
+  getBanditStats?(ctx: RuntimeContext, taskCategory?: string): Promise<readonly ModelRouteBanditStats[]>;
 }
 
 export interface ModelRouterContractFixture {

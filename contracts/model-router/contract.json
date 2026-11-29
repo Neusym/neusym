@@ -8,7 +8,8 @@
     "fallback",
     "cooldown",
     "cost-cap",
-    "versioned-routes"
+    "versioned-routes",
+    "bandit-routing"
   ],
   "events": [
     {
