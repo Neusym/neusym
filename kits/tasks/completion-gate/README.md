@@ -37,7 +37,8 @@ Besides its goal's `acceptanceCriteria` (`GOAL_CRITERIA_UNMET`), a task's own `a
 `TASK_CRITERIA_UNMET`. They are evaluated the same way: evidence counts and kinds, `requiredEvidenceFields`
 checked against trusted JSON evidence artifacts of the task, and `requiredToolObservations` (a minimum count of `ok`
 observations of a tool, optionally trusted only or after the last mutating tool). When `constraints@1` is bound, the
-`checkSpec` of every matching `required_check` constraint is added to the task's criteria.
+`checkSpec` of every matching `required_check` constraint is added to the task's criteria. An operator check is always
+enforced: a task criterion that reuses its id is checked as well, never in its place.
 
 ## Workspace Wiring
 

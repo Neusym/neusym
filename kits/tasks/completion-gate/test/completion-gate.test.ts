@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@nsym/contract-constraints';
 import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@nsym/contract-goals';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
@@ -545,6 +546,49 @@ describe('@nsym/kit-completion-gate (standalone isolation)', () => {
       assert.equal((await check('t-verify', true)).code, TASK_CRITERIA_UNMET, 'a trusted failing verdict does not count');
       addVerdict('v-passed', 't-verify', true, true);
       assert.equal((await check('t-verify', true)).decision, 'allow');
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it("an operator's required_check is enforced even when the task brings a criterion with the same id", async () => {
+    const operatorCheck: ConstraintEntry = {
+      id: 'c-tests',
+      kind: 'required_check',
+      rule: 'Every task ships a trusted passing test verdict.',
+      checkSpec: { id: 'tests-pass', description: 'tests pass', requiredEvidenceFields: [{ path: 'passed', equals: true }] },
+    };
+    const constraints = {
+      resolveMatchingConstraints: async () => [operatorCheck],
+    } as unknown as ConstraintsPort;
+    const h = await bootKitInIsolation(completionGateKit, {
+      level: 'draft',
+      engineDefinitions: engines(),
+      kitConfig: { requireEvidenceArtifacts: false },
+      stubPorts: {
+        [GOALS_PORT]: stubGoals(new Map()),
+        [ARTIFACTS_PORT]: stubArtifacts([], new Map()),
+        [CONSTRAINTS_PORT]: constraints,
+      },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const check = (acceptanceCriteria?: { id: string; description: string }[]) =>
+        h.kernel.runGuards(POINT_TASK_COMPLETE, ctx, {
+          taskId: 't-1',
+          output: 'done',
+          evidenceIds: ['obs-1'],
+          ...(acceptanceCriteria ? { acceptanceCriteria } : {}),
+        });
+
+      const plain = await check();
+      assert.equal(plain.code, TASK_CRITERIA_UNMET);
+
+      // A criterion that only reuses the id (and asks for nothing) must not replace the operator's check.
+      const shadowed = await check([{ id: 'tests-pass', description: 'trust me' }]);
+      assert.equal(shadowed.decision, 'deny');
+      assert.equal(shadowed.code, TASK_CRITERIA_UNMET);
+      assert.match(String(shadowed.reason), /criterion "tests-pass" was not satisfied by any trusted JSON evidence/);
     } finally {
       await h.stop();
     }

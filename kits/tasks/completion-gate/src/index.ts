@@ -7,6 +7,7 @@ import {
 import {
   CONSTRAINTS_CONTRACT,
   CONSTRAINTS_PORT,
+  mergeRequiredChecks,
   type ConstraintsPort,
 } from '@nsym/contract-constraints';
 import {
@@ -259,14 +260,7 @@ export const completionGateKit: KitDefinition = {
               }
             }
           }
-          const combinedTaskCriteria: TaskAcceptanceCriterion[] = [...(input.acceptanceCriteria ?? [])];
-          const seenTaskCritIds = new Set(combinedTaskCriteria.map((c) => c.id));
-          for (const cc of constraintCriteria) {
-            if (!seenTaskCritIds.has(cc.id)) {
-              seenTaskCritIds.add(cc.id);
-              combinedTaskCriteria.push(cc);
-            }
-          }
+          const combinedTaskCriteria = mergeRequiredChecks(input.acceptanceCriteria, constraintCriteria);
 
           const goalReasons =
             goal && goal.acceptanceCriteria.length > 0
