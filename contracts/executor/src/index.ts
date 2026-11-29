@@ -158,7 +158,7 @@ export interface RunManifestRecord {
   taskId: string;
   /**
    * Same id = same deployment (level, kit and engine versions), harness version, model engine, tool
-   * set (with descriptions and schemas), output schema and loop limits.
+   * set (with descriptions and schemas), output schema, loop limits and `settings`.
    */
   manifestId: string;
   /** The workspace's level and every loaded kit and bound engine, by version. */
@@ -166,6 +166,12 @@ export interface RunManifestRecord {
   harnessVersion: string;
   modelEngine: string;
   config: { maxSteps: number; loopRepeatThreshold: number };
+  /**
+   * The executor's other config settings that change what the model is sent or how the run's loop
+   * ends, by config name (for example the harness's `synthesizeOnMaxSteps` or `maxContextTokens`).
+   * Each executor documents which of its settings it pins here.
+   */
+  settings?: Readonly<Record<string, string | number | boolean>>;
   tools: readonly { name: string; effect: string; specHash: string }[];
   outputSchemaHash?: string;
   agentDefId?: string;
