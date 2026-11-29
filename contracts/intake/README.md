@@ -26,3 +26,4 @@ Trigger admission, delivery deduplication, and business-intent correlation.
 |---|---|---|
 | `intake.accepted` | Kit provider | Emitted when an incoming trigger is admitted as a task. |
 | `intake.rejected` | Kit provider | Emitted when an incoming trigger is rejected. |
+| `external.event.received` | Kit provider | Emitted when an authenticated external domain event is ingested onto the event bus for rule or semantic routing. |
