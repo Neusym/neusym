@@ -6,6 +6,7 @@ import {
   BLACKBOARD_NOTE_LIST_TOOL,
   BLACKBOARD_NOTE_PUT_TOOL,
   BLACKBOARD_RELEASE_TOOL,
+  CODE_DEADLOCK_YIELD,
   CODE_INVALID_LEASE_PATH,
   type BlackboardNoteKind,
   type BlackboardPort,
@@ -63,6 +64,15 @@ export async function registerBlackboardTools(rt: BlackboardRuntime, blackboardP
                 code: res.code,
                 conflictsWith: res.conflictsWith,
                 ...(res.frozenContractKeys !== undefined ? { frozenContractKeys: res.frozenContractKeys } : {}),
+                // A deadlock is not an ordinary wait: this run is the one that must give way, or
+                // every run in the cycle waits until a lease expires.
+                ...(res.code === CODE_DEADLOCK_YIELD
+                  ? {
+                      ...(res.deadlockCycleRunIds !== undefined ? { deadlockCycleRunIds: res.deadlockCycleRunIds } : {}),
+                      reason:
+                        'Deadlock: this run is the youngest in a wait-for cycle. Release the leases it holds (blackboard.release), then acquire them again; waiting will not help.',
+                    }
+                  : {}),
               },
         };
       },

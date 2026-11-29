@@ -3,18 +3,23 @@ import { describe, it } from 'node:test';
 import {
   BLACKBOARD_ACQUIRE_TOOL,
   BLACKBOARD_LIST_TOOL,
+  BLACKBOARD_LIVE_SYNC_CONTEXT_KIND,
   BLACKBOARD_PORT,
   BLACKBOARD_RELEASE_TOOL,
   CODE_CONTRACT_FROZEN,
+  CODE_DEADLOCK_YIELD,
   CODE_INVALID_LEASE_PATH,
   CODE_RESOURCE_LOCK_CONFLICT,
   EVENT_BLACKBOARD_CHANGED,
+  EVENT_BLACKBOARD_CONTRACT_CHANGED,
   buildBlackboardContractCases,
   leasePathsOverlap,
   normalizeLeasePath,
   type BlackboardChangedPayload,
+  type BlackboardContractChangedPayload,
   type BlackboardPort,
 } from '@nsym/contract-blackboard';
+import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -488,6 +493,171 @@ describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () =
         const freezeWon = pub.status === 'fulfilled';
         assert.equal(leaseWon !== freezeWon, true, `race ${i}: lease ${leaseWon}, freeze ${freezeWon}`);
       }
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('asks only the youngest run of a wait-for cycle to yield, and tells the agent which cycle it is in', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const older = h.kernel.createContext({ tenantId: 't1', actorId: 'w-old', runId: 'run-old', taskId: 'task-old' });
+      const younger = h.kernel.createContext({ tenantId: 't1', actorId: 'w-young', runId: 'run-young', taskId: 'task-young' });
+      const scope = 'scope:deadlock';
+
+      assert.equal((await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/alpha.ts'] })).ok, true);
+      h.clock.advance(50);
+      const youngLease = await blackboard.acquireLease(younger, { resourceScope: scope, paths: ['src/beta.ts'] });
+      assert.equal(youngLease.ok, true);
+
+      // older waits for younger: a plain conflict, no cycle yet.
+      const oldWaits = await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/beta.ts'] });
+      assert.equal(oldWaits.ok, false);
+      if (!oldWaits.ok) assert.equal(oldWaits.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // younger now waits for older: the cycle closes and younger (the youngest member) must yield.
+      const viaTool = await tools.invoke(younger, {
+        toolName: BLACKBOARD_ACQUIRE_TOOL,
+        args: { resourceScope: scope, paths: ['src/alpha.ts'] },
+      });
+      assert.equal(viaTool.status, 'ok');
+      const data = viaTool.data as { ok: boolean; code?: string; deadlockCycleRunIds?: string[]; reason?: string };
+      assert.equal(data.ok, false);
+      assert.equal(data.code, CODE_DEADLOCK_YIELD);
+      assert.deepEqual([...new Set(data.deadlockCycleRunIds)].sort(), ['run-old', 'run-young']);
+      assert.match(data.reason ?? '', /release/i, 'the agent is told to release its leases');
+
+      // The older member is never the one asked to yield.
+      const oldAgain = await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/beta.ts'] });
+      assert.equal(oldAgain.ok, false);
+      if (!oldAgain.ok) assert.equal(oldAgain.code, CODE_RESOURCE_LOCK_CONFLICT);
+
+      // younger yields; older gets beta at once (no TTL wait) and stops waiting.
+      if (youngLease.ok) assert.equal(await blackboard.releaseLease(younger, youngLease.lease.id), true);
+      assert.equal((await blackboard.acquireLease(older, { resourceScope: scope, paths: ['src/beta.ts'] })).ok, true);
+      // older's wait edge is gone, so younger asking again is an ordinary conflict, not a cycle.
+      const youngAgain = await blackboard.acquireLease(younger, { resourceScope: scope, paths: ['src/beta.ts'] });
+      assert.equal(youngAgain.ok, false);
+      if (!youngAgain.ok) assert.equal(youngAgain.code, CODE_RESOURCE_LOCK_CONFLICT);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('blackboard-live-sync feeds frozen contracts and other runs’ notes on the scopes the run leases', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const ctxA = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' });
+      const ctxB = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-b', runId: 'run-b', taskId: 'task-b' });
+      const sysCtx = h.kernel.createContext({ tenantId: 't1', actorId: 'planner' });
+      const contract = (resourceScope: string, contractKey: string, freeze: boolean) => ({
+        resourceScope,
+        contractKey,
+        boundPaths: [`src/${contractKey}.ts`],
+        summary: `${contractKey} interface`,
+        schemaOrSignature: { key: contractKey },
+        freeze,
+      });
+
+      assert.equal((await blackboard.acquireLease(ctxA, { resourceScope: 'scope:sync', paths: ['src/a.ts'] })).ok, true);
+      await blackboard.publishContract(ctxB, contract('scope:sync', 'peer-frozen', true));
+      await blackboard.publishContract(ctxB, contract('scope:sync', 'peer-draft', false));
+      await blackboard.publishContract(sysCtx, { ...contract('scope:sync', 'system-frozen', true), authorKind: 'system' });
+      await blackboard.publishContract(ctxB, contract('scope:sync', 'peer-dropped', true));
+      await blackboard.invalidateContract(ctxB, 'scope:sync', 'peer-dropped', 'superseded');
+      await blackboard.putNote(ctxB, { resourceScope: 'scope:sync', key: 'peer-note', kind: 'discovery', data: { rps: 50 } });
+      await blackboard.putNote(ctxB, {
+        resourceScope: 'scope:sync',
+        key: 'peer-stale',
+        kind: 'discovery',
+        data: { old: true },
+        ttlMs: 1_000,
+      });
+      await blackboard.putNote(ctxA, { resourceScope: 'scope:sync', key: 'own-note', kind: 'discovery', data: { mine: true } });
+      // A scope run A holds no lease on stays out of its context.
+      await blackboard.publishContract(ctxB, contract('scope:elsewhere', 'elsewhere-frozen', true));
+      await blackboard.putNote(ctxB, { resourceScope: 'scope:elsewhere', key: 'elsewhere-note', kind: 'discovery', data: {} });
+      h.clock.advance(2_000);
+
+      const items = (await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctxA, { taskId: 'task-a' })).filter(
+        (i) => i.kind === BLACKBOARD_LIVE_SYNC_CONTEXT_KIND
+      );
+      const byKey = new Map(
+        items.map((i) => {
+          const c = i.content as { syncKind: string; contractKey?: string; key?: string };
+          return [`${c.syncKind}:${c.contractKey ?? c.key}`, i];
+        })
+      );
+      assert.deepEqual([...byKey.keys()].sort(), [
+        'frozen_contract:peer-frozen',
+        'frozen_contract:system-frozen',
+        'peer_note:peer-note',
+      ]);
+      assert.equal(byKey.get('frozen_contract:peer-frozen')!.tainted, true, 'an agent-written contract is untrusted');
+      assert.equal(byKey.get('frozen_contract:system-frozen')!.tainted, false);
+      assert.equal(byKey.get('peer_note:peer-note')!.tainted, true);
+
+      // A run that leases nothing gets nothing.
+      const idle = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-c', runId: 'run-c', taskId: 'task-c' });
+      const idleItems = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, idle, { taskId: 'task-c' });
+      assert.equal(idleItems.filter((i) => i.kind === BLACKBOARD_LIVE_SYNC_CONTEXT_KIND).length, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('publishes blackboard.contract_changed for publish, revision and invalidation, and nothing for a refused revision', async () => {
+    const h = await bootKitInIsolation(blackboardKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
+    });
+    try {
+      const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'worker-a', runId: 'run-a', taskId: 'task-a' });
+      const input = {
+        resourceScope: 'scope:events',
+        contractKey: 'orders-api',
+        boundPaths: ['src/orders.ts'],
+        summary: 'createOrder(cart) => Order',
+        schemaOrSignature: { createOrder: '(cart) => Order' },
+        freeze: true,
+      };
+      const v1 = await blackboard.publishContract(ctx, input);
+      await assert.rejects(
+        () => blackboard.publishContract(ctx, { ...input, summary: 'not allowed' }),
+        (err: unknown) => (err as { code?: string }).code === CODE_CONTRACT_FROZEN
+      );
+      const v2 = await blackboard.publishContract(ctx, { ...input, summary: 'createOrder(cart, opts) => Order', allowRevision: true });
+      await blackboard.invalidateContract(ctx, 'scope:events', 'orders-api', 'replaced by orders-api-v2');
+
+      const events = await h.store.readEvents({ tenantId: 't1', types: [EVENT_BLACKBOARD_CONTRACT_CHANGED] });
+      const payloads = events.map((e) => e.payload as unknown as BlackboardContractChangedPayload);
+      assert.deepEqual(
+        payloads.map((p) => [p.action, p.version]),
+        [
+          ['published', 1],
+          ['revised', 2],
+          ['invalidated', 3],
+        ]
+      );
+      assert.ok(payloads.every((p) => p.resourceScope === 'scope:events' && p.contractKey === 'orders-api'));
+      assert.equal(payloads[0]!.sha256, v1.sha256);
+      assert.equal(payloads[1]!.sha256, v2.sha256);
+      assert.notEqual(v1.sha256, v2.sha256);
+      // The event names the contract and its digest, never its content.
+      assert.ok(events.every((e) => !JSON.stringify(e.payload).includes('createOrder')));
     } finally {
       await h.stop();
     }
