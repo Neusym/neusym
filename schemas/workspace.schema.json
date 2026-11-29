@@ -366,6 +366,16 @@
           }
         }
       }
+    },
+    "isolation": {
+      "description": "Per-kit execution boundary ('inproc' default or 'worker' isolate thread sandbox).",
+      "type": "object",
+      "additionalProperties": {
+        "enum": [
+          "inproc",
+          "worker"
+        ]
+      }
     }
   }
 }
