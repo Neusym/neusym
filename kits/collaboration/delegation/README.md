@@ -1,6 +1,6 @@
 # @nsym/kit-delegation
 
-Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out batches, `all`/`any` barriers, shared parent budget scope inheritance, named-arbiter disputes with optional scheduler timeouts, and `delegation.*` wait/resume tools.
+Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out batches, `all`/`any` barriers, shared parent budget scope inheritance, named-arbiter disputes with optional scheduler timeouts, and `delegation.*` wait/resume tools. A wait can carry a deadline (`awaitDelegations` / `delegation.await` / `delegation.delegate` `timeoutMs`, or the `defaultWaitTimeoutMs` config): when it passes with children still running, they are halted with `DELEGATION_WAIT_TIMED_OUT`, their delegations fail, the wait resolves and `delegation.barrier_timed_out` is emitted once. A deadline needs `scheduler@1`; without it the wait is refused with `DELEGATION_TIMEOUT_UNSCHEDULABLE` and nothing is recorded.
 
 ## Manifest Overview
 
@@ -43,6 +43,7 @@ Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out 
 | `maxDepth` | `integer` | `2` | No | *(min: 0)* |
 | `defaultArbiterId` | `string` | — | No | *(minLength: 1)* |
 | `maxBatchSize` | `integer` | `8` | No | *(min: 1, max: 32)* |
+| `defaultWaitTimeoutMs` | `integer` | — | No | Deadline (ms) of every delegation wait that sets no timeoutMs; children still running then are halted. Requires scheduler@1. *(min: 1)* |
 
 ## Workspace Wiring
 

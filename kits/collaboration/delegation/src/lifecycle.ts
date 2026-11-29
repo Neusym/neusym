@@ -22,20 +22,27 @@ import {
 import { casRetryDelay, evaluateBarrier, isCasConflict } from './helpers.js';
 import type { DelegationRuntime } from './types.js';
 
-/** Best-effort halt of a non-terminal sibling task when an `any` barrier resolves first_completed. */
-export const haltSiblingBestEffort = async (rt: DelegationRuntime, ctx: RuntimeContext, childTaskId: string): Promise<void> => {
+/** Best-effort halt of a non-terminal delegated child task (a finished one is left alone). */
+export const haltChildBestEffort = async (
+  rt: DelegationRuntime,
+  ctx: RuntimeContext,
+  childTaskId: string,
+  haltCode: string,
+  haltReason: string
+): Promise<void> => {
   const { tasks } = rt;
   try {
     const cur = await tasks.getTask(ctx, childTaskId);
     if (!cur || isTerminalTaskStatus(cur.status)) return;
-    await tasks.transitionTask(ctx, childTaskId, 'halted', {
-      haltCode: HALT_SIBLING_RESOLVED,
-      haltReason: 'A sibling delegation in the same any-barrier completed first.',
-    });
+    await tasks.transitionTask(ctx, childTaskId, 'halted', { haltCode, haltReason });
   } catch {
-    // Tolerate races: sibling may have transitioned to a terminal state concurrently.
+    // Tolerate races: the child may have transitioned to a terminal state concurrently.
   }
 };
+
+/** Best-effort halt of a non-terminal sibling task when an `any` barrier resolves first_completed. */
+export const haltSiblingBestEffort = (rt: DelegationRuntime, ctx: RuntimeContext, childTaskId: string): Promise<void> =>
+  haltChildBestEffort(rt, ctx, childTaskId, HALT_SIBLING_RESOLVED, 'A sibling delegation in the same any-barrier completed first.');
 
 /**
  * Finalizes active delegation records for `childTaskId` AND resolves any newly satisfied

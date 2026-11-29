@@ -1,4 +1,5 @@
 import {
+  CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
   DELEGATION_AWAIT_TOOL,
   DELEGATION_BARRIER_WAIT_KIND,
   DELEGATION_DELEGATE_TOOL,
@@ -7,10 +8,13 @@ import {
   DELEGATION_START_TOOL,
   type DelegationPort,
 } from '@nsym/contract-delegation';
+import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
 import { spawnBatchInternal } from './batches.js';
 import { SIGNAL_WAITING } from './constants.js';
 import { codedError, formatFinishedDelegation, requireNonEmptyString, validateBatchItem } from './helpers.js';
+import { haltChildBestEffort } from './lifecycle.js';
+import { resolveWaitTimeoutMs } from './timeouts.js';
 import type { DelegationRuntime } from './types.js';
 
 export function registerDelegationTools(rt: DelegationRuntime, delegationPort: DelegationPort): void {
@@ -21,7 +25,8 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
   if (!tools.getTool(DELEGATION_DELEGATE_TOOL)) {
     tools.registerTool({
       name: DELEGATION_DELEGATE_TOOL,
-      description: 'Delegate a bounded sub-task inheriting the caller scope and wait until it completes.',
+      description:
+        'Delegate a bounded sub-task inheriting the caller scope and wait until it completes (or until timeoutMs passes, when the sub-task is halted).',
       effect: 'read',
       inputSchema: {
         type: 'object',
@@ -31,6 +36,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           prompt: { type: 'string', minLength: 1 },
           assignee: { type: 'string', minLength: 1 },
           arbiterId: { type: 'string', minLength: 1 },
+          timeoutMs: { type: 'integer', minimum: 1 },
         },
       },
       async execute(args, env) {
@@ -68,6 +74,19 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
           }
         }
 
+        // A deadline that cannot be scheduled refuses the delegation before a child is started.
+        const timeoutMs = resolveWaitTimeoutMs(rt, args.timeoutMs);
+        if (timeoutMs !== undefined && !handles.getPort<SchedulerPort>(SCHEDULER_PORT)) {
+          return {
+            untrusted: false,
+            data: {
+              status: 'denied',
+              code: CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
+              reason: `A delegation wait deadline needs ${SCHEDULER_PORT}, which is not bound.`,
+            },
+          };
+        }
+
         const res = await delegationPort.spawn(env.ctx, {
           parentTaskId,
           prompt: args.prompt as string,
@@ -89,6 +108,29 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
         }
         if (res.delegation.status !== 'active') {
           return formatFinishedDelegation(res.delegation);
+        }
+        if (timeoutMs !== undefined) {
+          // The deadline rides on a one-delegation barrier: when it passes with the child still
+          // running, the child is halted, its delegation fails, and this wait resolves.
+          try {
+            const { barrier, delegations } = await delegationPort.awaitDelegations!(env.ctx, {
+              delegationIds: [res.delegation.id],
+              mode: 'all',
+              timeoutMs,
+            });
+            if (barrier.status === 'resolved' && delegations[0] !== undefined) {
+              return formatFinishedDelegation(delegations[0]);
+            }
+          } catch (err) {
+            await haltChildBestEffort(
+              rt,
+              env.ctx,
+              res.delegation.childTaskId,
+              CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
+              'The wait deadline for this delegation could not be scheduled.'
+            );
+            throw err;
+          }
         }
         return {
           untrusted: false,
@@ -255,7 +297,8 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
   if (!tools.getTool(DELEGATION_AWAIT_TOOL)) {
     tools.registerTool({
       name: DELEGATION_AWAIT_TOOL,
-      description: 'Wait for delegated sub-tasks (all or any) to settle.',
+      description:
+        'Wait for delegated sub-tasks (all or any) to settle; with timeoutMs, sub-tasks still running when it passes are halted.',
       effect: 'read',
       inputSchema: {
         type: 'object',
@@ -264,6 +307,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
         properties: {
           delegationIds: { type: 'array' },
           mode: { type: 'string', enum: ['all', 'any'] },
+          timeoutMs: { type: 'integer', minimum: 1 },
         },
       },
       async execute(args, env) {
@@ -284,6 +328,7 @@ export function registerDelegationTools(rt: DelegationRuntime, delegationPort: D
         const { barrier, delegations } = await delegationPort.awaitDelegations!(env.ctx, {
           delegationIds: ids,
           mode,
+          ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
         });
         if (barrier.status === 'waiting') {
           return {

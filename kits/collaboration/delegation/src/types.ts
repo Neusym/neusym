@@ -24,4 +24,6 @@ export interface DelegationRuntime {
   readonly maxDepth: number;
   readonly maxBatchSize: number;
   readonly defaultArbiterId: string | undefined;
+  /** Deadline (ms) of every wait that does not set its own `timeoutMs`; none when unset. */
+  readonly defaultWaitTimeoutMs: number | undefined;
 }

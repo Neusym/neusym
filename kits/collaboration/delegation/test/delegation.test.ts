@@ -4,6 +4,9 @@ import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/con
 import {
   buildDelegationContractCases,
   CODE_DELEGATION_NOT_OWNED,
+  CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE,
+  EVENT_DELEGATION_BARRIER_TIMED_OUT,
+  HALT_DELEGATION_WAIT_TIMED_OUT,
   DELEGATION_AWAIT_TOOL,
   DELEGATION_BARRIER_WAIT_KIND,
   DELEGATION_DELEGATE_TOOL,
@@ -705,4 +708,177 @@ describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () =
       await h.stop();
     }
   });
+
+  it('a wait with a deadline halts the children still running when it passes, so the parent wakes', async () => {
+    const timers: Array<{ id: string; dueAtMs: number }> = [];
+    const clock = new FakeClock(1_767_225_600_000);
+    const h = await bootKitInIsolation(delegationKit, {
+      clock,
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+      stubPorts: { [SCHEDULER_PORT]: recordingScheduler(timers) },
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+      tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: `out:${task.prompt}` })).task);
+      const fireTimer = async (ref: string) => {
+        await h.store.commit({
+          tenantId: 't1',
+          events: [
+            {
+              type: EVENT_SIGNAL_RESOLVED,
+              source: 'scheduler',
+              traceId: ctx.traceId,
+              payload: { kind: TIMER_SIGNAL_KIND, ref, outcome: 'fired', byClock: true },
+            },
+          ],
+        });
+        await h.kernel.drainEvents('t1');
+      };
+
+      // 1. An `all` barrier over a child that finishes and a child that never runs.
+      const parent = await tasks.createTask(ctx, { prompt: 'Parent' });
+      const batch = await delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items: [{ prompt: 'quick' }, { prompt: 'stuck' }] });
+      await tasks.runTask(ctx, batch.batch.childTaskIds[0]!);
+      await h.kernel.drainEvents('t1');
+      const parentCtx = { ...ctx, taskId: parent.id };
+      const waiting = await delegation.awaitDelegations!(parentCtx, {
+        delegationIds: batch.batch.delegationIds,
+        mode: 'all',
+        timeoutMs: 60_000,
+      });
+      assert.equal(waiting.barrier.status, 'waiting');
+      assert.equal(waiting.barrier.expiresAtMs, clock.nowMs() + 60_000);
+      const timer = timers.find((t) => t.dueAtMs === waiting.barrier.expiresAtMs);
+      assert.ok(timer, 'the deadline is scheduled');
+
+      // A timer delivered early changes nothing.
+      await fireTimer(timer.id);
+      assert.equal((await tasks.getTask(ctx, batch.batch.childTaskIds[1]!))!.status, 'queued');
+
+      clock.advance(60_000);
+      await fireTimer(timer.id);
+      const stuck = (await tasks.getTask(ctx, batch.batch.childTaskIds[1]!))!;
+      assert.equal(stuck.status, 'halted');
+      assert.equal(stuck.haltCode, HALT_DELEGATION_WAIT_TIMED_OUT);
+      const after = await delegation.awaitDelegations!(parentCtx, { delegationIds: batch.batch.delegationIds, mode: 'all' });
+      assert.equal(after.barrier.status, 'resolved');
+      assert.equal(after.barrier.outcome, 'all_settled');
+      assert.equal(after.barrier.timedOut, true);
+      const byChild = new Map(after.delegations.map((d) => [d.childTaskId, d]));
+      assert.equal(byChild.get(batch.batch.childTaskIds[0]!)?.status, 'completed');
+      assert.equal(byChild.get(batch.batch.childTaskIds[1]!)?.status, 'failed');
+      assert.equal(byChild.get(batch.batch.childTaskIds[1]!)?.haltCode, HALT_DELEGATION_WAIT_TIMED_OUT);
+      const woke = (await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] })).filter((e) => {
+        const p = e.payload as SignalResolvedPayload;
+        return p.kind === DELEGATION_BARRIER_WAIT_KIND && p.ref === waiting.barrier.id;
+      });
+      assert.equal(woke.length, 1, 'the parent is woken');
+
+      // Delivered again: nothing new.
+      await fireTimer(timer.id);
+      const timedOut = await h.store.readEvents({ tenantId: 't1', types: [EVENT_DELEGATION_BARRIER_TIMED_OUT] });
+      assert.equal(timedOut.length, 1);
+      assert.deepEqual(timedOut[0]!.payload, {
+        kind: DELEGATION_BARRIER_WAIT_KIND,
+        ref: waiting.barrier.id,
+        taskId: parent.id,
+        decision: HALT_DELEGATION_WAIT_TIMED_OUT,
+      });
+
+      // 2. delegation.delegate with timeoutMs: the child that never runs is halted at the deadline
+      //    and the parent's wait on the delegation resolves.
+      const toolParent = await tasks.createTask(ctx, { prompt: 'Tool parent' });
+      const toolCtx = { ...ctx, taskId: toolParent.id, runId: 'run-tool' };
+      const started = await tools.invoke(toolCtx, {
+        toolName: DELEGATION_DELEGATE_TOOL,
+        args: { prompt: 'slow work', timeoutMs: 30_000 },
+        callId: 'c-slow',
+      });
+      assert.equal(started.status, 'ok');
+      assert.equal(started.wait?.kind, DELEGATION_SIGNAL_KIND);
+      const delegationId = started.wait!.ref;
+      const toolTimer = timers.find((t) => t.dueAtMs === clock.nowMs() + 30_000);
+      assert.ok(toolTimer);
+      clock.advance(30_000);
+      await fireTimer(toolTimer.id);
+      const rec = (await delegation.getDelegation(ctx, delegationId))!;
+      assert.equal(rec.status, 'failed');
+      assert.equal(rec.haltCode, HALT_DELEGATION_WAIT_TIMED_OUT);
+      assert.ok(
+        (await h.store.readEvents({ tenantId: 't1', types: [EVENT_SIGNAL_RESOLVED] })).some((e) => {
+          const p = e.payload as SignalResolvedPayload;
+          return p.kind === DELEGATION_SIGNAL_KIND && p.ref === delegationId;
+        })
+      );
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('refuses a wait deadline it cannot schedule, before anything is recorded', async () => {
+    const h = await bootKitInIsolation(delegationKit, {
+      engineDefinitions: engines(),
+      extraKits: [tasksKit, budgetKit, toolGatewayKit],
+    });
+    try {
+      const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'lead' });
+      const parent = await tasks.createTask(ctx, { prompt: 'Parent' });
+      const batch = await delegation.spawnBatch!(ctx, { parentTaskId: parent.id, items: [{ prompt: 'child' }] });
+      await assert.rejects(
+        () =>
+          delegation.awaitDelegations!({ ...ctx, taskId: parent.id }, {
+            delegationIds: batch.batch.delegationIds,
+            mode: 'all',
+            timeoutMs: 60_000,
+          }),
+        (err: unknown) => (err as { code?: string }).code === CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE
+      );
+      assert.deepEqual(await h.store.query('t1', 'delegation_barriers', { index: 'by_parent', values: [parent.id] }), []);
+
+      const toolParent = await tasks.createTask(ctx, { prompt: 'Tool parent' });
+      const res = await tools.invoke(
+        { ...ctx, taskId: toolParent.id, runId: 'run-tool' },
+        { toolName: DELEGATION_DELEGATE_TOOL, args: { prompt: 'work', timeoutMs: 30_000 }, callId: 'c-1' }
+      );
+      assert.equal((res.data as { code?: string } | undefined)?.code ?? res.code, CODE_DELEGATION_TIMEOUT_UNSCHEDULABLE);
+      assert.deepEqual(await delegation.listForParent(ctx, toolParent.id), [], 'no child was started');
+    } finally {
+      await h.stop();
+    }
+  });
 });
+
+function recordingScheduler(timers: Array<{ id: string; dueAtMs: number }>): SchedulerPort {
+  return {
+    async scheduleTimer(ctx, input) {
+      const id = input.id ?? ctx.nextId('tmr');
+      const dueAtMs = input.dueAtMs ?? ctx.nowMs() + (input.delayMs ?? 0);
+      timers.push({ id, dueAtMs });
+      return {
+        id,
+        tenantId: ctx.tenantId,
+        dueAtMs,
+        status: 'scheduled',
+        ...(input.purpose !== undefined ? { purpose: input.purpose } : {}),
+        createdAt: ctx.nowIso(),
+        updatedAt: ctx.nowIso(),
+      };
+    },
+    async getTimer() {
+      return undefined;
+    },
+    async listTimers() {
+      return [];
+    },
+    async cancelTimer() {
+      return undefined;
+    },
+  };
+}

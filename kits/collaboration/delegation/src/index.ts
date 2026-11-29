@@ -1,6 +1,6 @@
 import { BUDGET_CONTRACT, BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
 import { DELEGATION_CONTRACT, DELEGATION_EVENTS, DELEGATION_POINTS, DELEGATION_PORT } from '@nsym/contract-delegation';
-import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
+import { SCHEDULER_CONTRACT, SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
 import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT } from '@nsym/contract-tools';
 import type { KitDefinition } from '@nsym/sdk';
@@ -29,12 +29,18 @@ export const delegationKit: KitDefinition = {
         ? config.defaultArbiterId.trim()
         : undefined;
 
+    const defaultWaitTimeoutMs =
+      typeof config.defaultWaitTimeoutMs === 'number' && Number.isInteger(config.defaultWaitTimeoutMs) && config.defaultWaitTimeoutMs >= 1
+        ? config.defaultWaitTimeoutMs
+        : undefined;
+
     const rt: DelegationRuntime = {
       handles,
       tasks,
       maxDepth,
       maxBatchSize,
       defaultArbiterId,
+      defaultWaitTimeoutMs,
     };
     const delegationPort = createDelegationPort(rt);
 
@@ -42,6 +48,10 @@ export const delegationKit: KitDefinition = {
       ports: { [DELEGATION_PORT]: delegationPort },
       events: createDelegationEvents(rt),
       start() {
+        // A default deadline nothing can fire would refuse every wait: say so at boot instead.
+        if (defaultWaitTimeoutMs !== undefined && !handles.getPort<SchedulerPort>(SCHEDULER_PORT)) {
+          throw new Error(`delegation: defaultWaitTimeoutMs needs ${SCHEDULER_PORT}, which is not bound.`);
+        }
         return registerDelegationTools(rt, delegationPort);
       },
     };

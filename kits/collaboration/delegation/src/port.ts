@@ -21,6 +21,7 @@ import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contrac
 import { compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
 import {
+  BARRIER_TIMER_PREFIX,
   BARRIERS_COLLECTION,
   DELEGATION_KIT,
   DELEGATIONS_COLLECTION,
@@ -31,6 +32,7 @@ import {
 } from './constants.js';
 import { casRetryDelay, codedError, evaluateBarrier, isCasConflict, requireNonEmptyString } from './helpers.js';
 import { haltSiblingBestEffort } from './lifecycle.js';
+import { resolveWaitTimeoutMs, scheduleDeadline } from './timeouts.js';
 import type { DelegationRuntime } from './types.js';
 
 export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
@@ -73,7 +75,7 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
 
     async awaitDelegations(
       ctx: RuntimeContext,
-      input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any' }
+      input: { readonly delegationIds: readonly string[]; readonly mode: 'all' | 'any'; readonly timeoutMs?: number }
     ): Promise<{ readonly barrier: DelegationBarrierRecord; readonly delegations: readonly DelegationRecord[] }> {
       if (!Array.isArray(input.delegationIds) || input.delegationIds.length === 0) {
         throw codedError('INVALID_DELEGATION_BARRIER', 'awaitDelegations requires a non-empty delegationIds array.');
@@ -85,6 +87,7 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
         requireNonEmptyString(id, 'delegationIds[]', 'INVALID_DELEGATION_BARRIER')
       );
       const sortedIds = [...new Set(cleanedIds)].sort(compareText);
+      const timeoutMs = resolveWaitTimeoutMs(rt, input.timeoutMs);
 
       const callerTaskId = ctx.taskId;
       const store = handles.storeFor(ctx);
@@ -110,6 +113,16 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
       const barrierId = `bar_${stableHash([parentTaskId, input.mode, sortedIds])}`;
       const existingBarrier = await store.get<DelegationBarrierRecord>(BARRIERS_COLLECTION, barrierId);
       if (!existingBarrier) {
+        // The deadline's timer is scheduled before the barrier is written: a deadline that cannot
+        // be kept refuses the wait instead of being stored and never firing.
+        // (A set that has already settled needs no deadline.)
+        const expiresAtMs =
+          timeoutMs !== undefined && evaluateBarrier(input.mode, initialRecords) === undefined
+            ? ctx.nowMs() + timeoutMs
+            : undefined;
+        if (expiresAtMs !== undefined) {
+          await scheduleDeadline(rt, ctx, `${BARRIER_TIMER_PREFIX}${barrierId}`, expiresAtMs, 'delegation-wait');
+        }
         const createdBarrier: DelegationBarrierRecord = {
           id: barrierId,
           tenantId: ctx.tenantId,
@@ -118,6 +131,7 @@ export function createDelegationPort(rt: DelegationRuntime): DelegationPort {
           delegationIds: sortedIds,
           status: 'waiting',
           createdAt: ctx.nowIso(),
+          ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
         };
         try {
           await store.commit({

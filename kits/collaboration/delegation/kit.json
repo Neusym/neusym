@@ -112,6 +112,11 @@
         "minimum": 1,
         "maximum": 32,
         "default": 8
+      },
+      "defaultWaitTimeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "description": "Deadline (ms) of every delegation wait that sets no timeoutMs; children still running then are halted. Requires scheduler@1."
       }
     }
   }
