@@ -14,11 +14,10 @@ Authority kit for `task.complete` verifying computed evidence observations, trus
 | **Minimum Level** | `draft` |
 | **Provides Ports** | — |
 | **Requires Ports** | `goals@1` |
-| **Optional Ports** | `artifacts@1`, `operations@1` |
+| **Optional Ports** | `artifacts@1`, `operations@1`, `constraints@1` |
 | **Authority For** | `task.complete` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
@@ -29,13 +28,16 @@ Authority kit for `task.complete` verifying computed evidence observations, trus
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `requireEvidenceArtifacts` | `boolean` | `true` | No | — |
+| `requireTrustedEvidence` | `boolean` | `false` | No | When true, only platform-vouched artifacts (trusted === true) satisfy requireEvidenceArtifacts, minEvidenceCount, and requiredEvidenceKinds for kind 'evidence'. |
 
 ## Task Criteria
 
 Besides its goal's `acceptanceCriteria` (`GOAL_CRITERIA_UNMET`), a task's own `acceptanceCriteria` (`tasks@1`
 `TaskAcceptanceCriterion`, set at creation, for example by a planner step) must hold, or completion is refused with
-`TASK_CRITERIA_UNMET`. They are evaluated the same way: evidence counts and kinds, and `requiredEvidenceFields`
-checked against trusted JSON evidence artifacts of the task.
+`TASK_CRITERIA_UNMET`. They are evaluated the same way: evidence counts and kinds, `requiredEvidenceFields`
+checked against trusted JSON evidence artifacts of the task, and `requiredToolObservations` (a minimum count of `ok`
+observations of a tool, optionally trusted only or after the last mutating tool). When `constraints@1` is bound, the
+`checkSpec` of every matching `required_check` constraint is added to the task's criteria.
 
 ## Workspace Wiring
 
