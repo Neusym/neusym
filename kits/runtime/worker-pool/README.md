@@ -1,6 +1,6 @@
 # @nsym/kit-worker-pool
 
-Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) serving default and per-role queues (`tasks:<role>`), maintaining heartbeats, re-routing role mismatches, and preserving causal event origin across processes.
+Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) serving default and per-role queues (`tasks:<role>`), enqueuing at the task's `priority` or its urgency-mapped priority (`priorityByUrgency`), leasing with optional cross-tenant fairness and per-tenant concurrency caps, maintaining heartbeats, re-routing role mismatches, preserving causal event origin across processes (wake origins are stored in `worker_wake_origins`), and supporting graceful `drain`.
 
 ## Manifest Overview
 
@@ -26,13 +26,20 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 
 ## Owned State & Collections
 
-- **Owns:** `worker_lease`
+- **Owns:** `worker_lease`, `worker_wake_origin`
+
+| Collection | Indexes |
+|---|---|
+| `worker_wake_origins` | `by_task` (`taskId`) |
 
 ## Configuration (`configSchema`)
 
 | Option | Type | Default | Required | Description |
 |---|---|---|---|---|
 | `concurrency` | `integer` | `2` | No | Jobs one runPending call takes and runs at once. *(min: 1)* |
+| `perTenantMaxConcurrency` | `integer` | — | No | Optional ceiling on active leases held concurrently for a single tenant. *(min: 1)* |
+| `fairness` | `"fifo"` \| `"tenant_round_robin"` | `"fifo"` | No | Cross-tenant leasing fairness mode. |
+| `priorityByUrgency` | `object` | — | No | Maps TaskRecord.urgency tiers to numeric queue priorities (0..100). |
 | `leaseMs` | `integer` | `60000` | No | How long a worker holds a job before another may take it over; renewed while the run goes on. *(min: 1)* |
 | `maxAttempts` | `integer` | `3` | No | Runs that throw before the task is marked failed (RETRIES_EXHAUSTED). *(min: 1)* |
 | `retryAfterMs` | `integer` | `5000` | No | Wait before a run that threw is tried again (it resumes from its checkpoint). *(min: 0)* |
