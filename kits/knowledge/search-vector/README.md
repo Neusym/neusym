@@ -18,7 +18,6 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 
 ## Extension Points
 
-
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
 | `retrieval.search` | `collect` | `vector-search` | `retrieve` | No |
