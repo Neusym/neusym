@@ -96,6 +96,12 @@ export interface ReversibilityEvaluation {
   readonly matchedRuleIds: readonly string[];
   readonly labels: readonly string[];
   readonly policyNames: readonly string[];
+  /**
+   * Archives the action names whose changed paths could not be read (missing, not readable through
+   * artifacts@1, or an unparseable tree delta). When a policy rule looks at mutated paths, such an
+   * action is classified `no_undo`: what it changes is unknown.
+   */
+  readonly unreadableArchiveIds?: readonly string[];
 }
 
 export interface ReversibilityEvaluatedPayload {
