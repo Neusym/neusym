@@ -112,4 +112,21 @@ describe('@nsym/kit-diagnostics automatic defect rules', () => {
       await h.stop();
     }
   });
+
+  it('stores an automatic tag as synthesized, so readers of the record can tell it from a verifier tag', async () => {
+    const { h, ctx, diagnostics, emit, startRun } = await bootAutoDefects();
+    try {
+      const auto = await startRun(1);
+      await emit(auto, EVENT_TASK_CHANGED, { taskId: 'task-1', runId: 'run-1', status: 'halted', haltCode: 'LOOP_DETECTED' });
+      await startRun(2);
+      await diagnostics.registerDefectDefinition!(ctx, { id: 'wrong-total', title: 'Wrong total', severity: 'high' });
+      await diagnostics.tagRunDefect!(ctx, { runId: 'run-2', defectId: 'wrong-total', source: 'verifier' });
+
+      const byRun = new Map((await diagnostics.listRunDefects!(ctx)).map((r) => [r.runId, r]));
+      assert.deepEqual([byRun.get('run-1')?.source, byRun.get('run-1')?.synthesized], ['verifier', true]);
+      assert.deepEqual([byRun.get('run-2')?.source, byRun.get('run-2')?.synthesized], ['verifier', undefined]);
+    } finally {
+      await h.stop();
+    }
+  });
 });

@@ -460,6 +460,7 @@ export async function tagRunDefectWithOptions(
     ...(run.taskId !== undefined ? { taskId: run.taskId } : {}),
     defectId: defDoc.data.id,
     source: input.source,
+    ...(synthesized ? { synthesized: true } : {}),
     ...(summary !== undefined ? { summary } : {}),
     ...(input.evidenceArtifactId !== undefined ? { evidenceArtifactId: input.evidenceArtifactId } : {}),
     ...(run.manifestId !== undefined ? { manifestId: run.manifestId } : {}),
