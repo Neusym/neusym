@@ -12,6 +12,11 @@ export const CODE_BROWSER_DOMAIN_DENIED = 'BROWSER_DOMAIN_DENIED' as const;
  * fill or submit happened and no snapshot is returned for it.
  */
 export const CODE_BROWSER_ACT_UNSUPPORTED = 'BROWSER_ACT_UNSUPPORTED' as const;
+/**
+ * `act` was refused without running: no `tools@1` is bound (or `browser.act` belongs to another
+ * kit), so nothing could put the action through `action.authorize`.
+ */
+export const CODE_BROWSER_ACT_UNGUARDED = 'BROWSER_ACT_UNGUARDED' as const;
 
 export const BROWSER_AGENT_CONTRACT: PortContract = {
   port: BROWSER_AGENT_PORT,
@@ -55,6 +60,13 @@ export interface BrowserPageSnapshot {
 export interface BrowserAgentPort {
   navigate(ctx: RuntimeContext, input: BrowserNavigateInput): Promise<BrowserPageSnapshot>;
   extract(ctx: RuntimeContext, input: BrowserExtractInput): Promise<BrowserPageSnapshot>;
+  /**
+   * Changes a page, so it is an `execute` action: it runs as the `browser.act` tool through
+   * `tools@1`, where the level ceiling, `action.authorize` guards, approvals and `action.execute`
+   * intercepts decide it. A call that does not end `ok` rejects with the gateway's `code`, plus
+   * `status` and, when set, `decidedBy` and `wait`; without `tools@1` it rejects with
+   * `BROWSER_ACT_UNGUARDED` and nothing runs.
+   */
   act(ctx: RuntimeContext, input: BrowserActInput): Promise<BrowserPageSnapshot>;
 }
 
