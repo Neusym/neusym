@@ -13,7 +13,7 @@ In-memory leased work queue with rising fencing epochs for CI.
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
-| **Capabilities** | `lease`, `fencing` |
+| **Capabilities** | `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
 | **Requires Ports** | — |
 
 ## Configuration (`configSchema`)
