@@ -203,6 +203,97 @@ describe('@nsym/kit-ingestion (standalone isolation)', () => {
     }
   });
 
+  it('keeps one source per externalId when first ingests race', async () => {
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: engines(),
+      stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+
+      const results = await Promise.all([
+        ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'First copy of the message.' }),
+        ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'Second copy of the message.' }),
+        ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'First copy of the message.' }),
+      ]);
+      const sources = await ingestion.listSources(ctx, { includeDeleted: true });
+      assert.equal(sources.length, 1, 'one source for the externalId');
+      assert.deepEqual(new Set(results.map((r) => r.doc.id)), new Set([sources[0]!.id]));
+      const stored = await ingestion.getSourceByExternalId(ctx, 'mail:42');
+      assert.equal(stored?.id, sources[0]!.id);
+      // Only the stored version's chunks are indexed.
+      assert.equal(await index.count('tenant-a'), stored!.chunkCount);
+      assert.equal((await ingestion.listChunks(ctx, stored!.id)).length, stored!.chunkCount);
+
+      // Racing updates of an existing source both land, one after the other.
+      const [a, b] = await Promise.all([
+        ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'Third copy.' }),
+        ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'Fourth copy.' }),
+      ]);
+      assert.deepEqual([a.doc.id, b.doc.id], [stored!.id, stored!.id]);
+      assert.equal((await ingestion.getSourceByExternalId(ctx, 'mail:42'))?.version, stored!.version + 2);
+      assert.equal((await ingestion.listSources(ctx, { includeDeleted: true })).length, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('leaves the index holding the stored version when racing ingests index out of order', async () => {
+    // The first upsert is held back, so it lands after the second ingest has indexed its chunks.
+    let holdFirst = true;
+    const slowIndex: EngineDefinition = {
+      ...memoryIndexEngine,
+      async create(env, config) {
+        const inner = (await memoryIndexEngine.create(env, config)) as IndexEngine;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop !== 'upsert') return bound;
+            return async (...args: unknown[]) => {
+              if (holdFirst) {
+                holdFirst = false;
+                await new Promise((resolve) => setTimeout(resolve, 20));
+              }
+              return bound(...args);
+            };
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(ingestionKit, {
+      level: 'review',
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['index', slowIndex]]),
+      kitConfig: { defaultChunkSize: 64, defaultChunkOverlap: 0 },
+      stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const long = 'Alpha runbook paragraph that is long enough to need several chunks of sixty-four characters each.';
+      await Promise.all([
+        ingestion.ingestSource(ctx, { externalId: 'doc:race', content: long }),
+        ingestion.ingestSource(ctx, { externalId: 'doc:race', content: 'Beta short note.' }),
+      ]);
+      const stored = await ingestion.getSourceByExternalId(ctx, 'doc:race');
+      assert.ok(stored);
+      const hits = await index.search({ tenantId: 'tenant-a', query: 'alpha beta runbook note', limit: 10 });
+      assert.deepEqual(
+        hits.map((hit) => hit.text).sort(),
+        (await ingestion.listChunks(ctx, stored.id)).map((c) => c.text).sort(),
+        'the index holds exactly the stored chunks'
+      );
+      assert.equal(await index.count('tenant-a'), stored.chunkCount);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('chunks large documents, replaces stale index entries on update, clears on delete, and emits source.changed', async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',

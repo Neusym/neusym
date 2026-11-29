@@ -16,6 +16,14 @@ Deterministic source ingestion and chunking kit (`ingestion@1`) with actor/scope
 | **Requires Ports** | `scopes@1`, `index@1` |
 | **Optional Ports** | — |
 
+## Sources
+
+A tenant has one source per `externalId`. A new source's id derives from its `externalId` (`src_<hash>`), so two
+first ingests that race write the same document: the store's version check lets one create it and the other runs
+again as an update (or as a no-op for the same content). Racing ingests of one source land one after the other, and
+whichever finishes indexing last leaves `index@1` holding the chunks the store holds. Sources created before this
+keep their random ids and are still found by `externalId`.
+
 ## Events
 
 - **Publishes:** `source.changed`

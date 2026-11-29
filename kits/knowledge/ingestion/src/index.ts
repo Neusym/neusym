@@ -16,9 +16,11 @@ import { SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@nsym/contract-sc
 import {
   sha256Hex,
   stableJson,
+  StoreError,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
+  type StoredDoc,
   type WriteOp,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
@@ -27,6 +29,40 @@ export const INGESTION_KIT: KitManifest = kitJson as KitManifest;
 
 const DOCS_COLLECTION = 'source_docs' as const;
 const CHUNKS_COLLECTION = 'source_chunks' as const;
+const MAX_CAS_ATTEMPTS = 5;
+
+/**
+ * A new source's id, derived from its externalId, so two first ingests of one externalId write the
+ * same document and the store's version check lets only one create it. Sources created before keep
+ * their random ids: they are found by externalId.
+ */
+function sourceIdFor(externalId: string): string {
+  return `src_${sha256Hex(externalId).slice(0, 32)}`;
+}
+
+function toIndexDocs(
+  ctx: RuntimeContext,
+  doc: SourceDocRecord,
+  chunks: readonly SourceChunkRecord[]
+): IndexDocument[] {
+  return chunks.map((ch) => ({
+    id: ch.id,
+    tenantId: ctx.tenantId,
+    kind: 'chunk',
+    sourceId: doc.id,
+    ...(doc.title !== undefined ? { title: doc.title } : {}),
+    text: ch.text,
+    ...(ch.allowedScopes !== undefined ? { allowedScopes: ch.allowedScopes } : {}),
+    ...(ch.allowedActors !== undefined ? { allowedActors: ch.allowedActors } : {}),
+    metadata: {
+      externalId: doc.externalId,
+      version: doc.version,
+      chunkIndex: ch.chunkIndex,
+      ...(ch.metadata ?? {}),
+    },
+    updatedAt: doc.updatedAt,
+  }));
+}
 
 function chunkText(text: string, chunkSize: number, chunkOverlap: number): string[] {
   const normalized = text.trim();
@@ -80,37 +116,37 @@ export const ingestionKit: KitDefinition = {
         (rec.allowedScopes === undefined || rec.allowedScopes.length === 0 || rec.allowedScopes.some((s) => active.has(s)));
     };
 
-    /** Replaces a source's chunks in `index@1`, then records which content the index holds. */
+    /**
+     * Replaces a source's chunks in `index@1`, then records which content the index holds. When the
+     * stored source changed meanwhile (a racing ingest or delete, whose own index writes may have
+     * landed before these), it indexes what the store now holds instead, so the last writer to
+     * finish leaves the index matching the store.
+     */
     const indexChunks = async (
       ctx: RuntimeContext,
       doc: SourceDocRecord,
       chunks: readonly SourceChunkRecord[]
     ): Promise<SourceDocRecord> => {
       const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
-      await index.deleteBySource(ctx, ctx.tenantId, doc.id);
-      if (chunks.length > 0) {
-        const indexDocs: IndexDocument[] = chunks.map((ch) => ({
-          id: ch.id,
-          tenantId: ctx.tenantId,
-          kind: 'chunk',
-          sourceId: doc.id,
-          ...(doc.title !== undefined ? { title: doc.title } : {}),
-          text: ch.text,
-          ...(ch.allowedScopes !== undefined ? { allowedScopes: ch.allowedScopes } : {}),
-          ...(ch.allowedActors !== undefined ? { allowedActors: ch.allowedActors } : {}),
-          metadata: {
-            externalId: doc.externalId,
-            version: doc.version,
-            chunkIndex: ch.chunkIndex,
-            ...(ch.metadata ?? {}),
-          },
-          updatedAt: doc.updatedAt,
-        }));
-        await index.upsert(ctx, indexDocs);
-      }
       const store = handles.storeFor(ctx);
-      const stored = await store.get<SourceDocRecord>(DOCS_COLLECTION, doc.id);
-      if (!stored || stored.data.contentHash !== doc.contentHash || stored.data.status !== 'active') return doc;
+      let target = doc;
+      let targetChunks = chunks;
+      let stored: StoredDoc<SourceDocRecord> | undefined;
+      for (let attempt = 1; ; attempt++) {
+        await index.deleteBySource(ctx, ctx.tenantId, target.id);
+        if (targetChunks.length > 0) await index.upsert(ctx, toIndexDocs(ctx, target, targetChunks));
+        stored = await store.get<SourceDocRecord>(DOCS_COLLECTION, doc.id);
+        if (!stored || stored.data.status !== 'active') {
+          // Deleted meanwhile: these writes may have landed after the delete cleared the index.
+          await index.deleteBySource(ctx, ctx.tenantId, doc.id);
+          return doc;
+        }
+        if (stored.data.contentHash === target.contentHash) break;
+        if (attempt >= MAX_CAS_ATTEMPTS) return doc;
+        target = stored.data;
+        targetChunks = await loadChunks(ctx, doc.id);
+      }
+      if (stored.data.contentHash !== doc.contentHash) return doc;
       const marked: SourceDocRecord = { ...stored.data, indexedContentHash: doc.contentHash };
       try {
         await store.commit({
@@ -158,13 +194,6 @@ export const ingestionKit: KitDefinition = {
         }
 
         const store = handles.storeFor(ctx);
-        const existingMatches = await store.query<SourceDocRecord>(DOCS_COLLECTION, {
-          index: 'by_external_id',
-          values: [externalId],
-        });
-        const existingStored = existingMatches[0];
-        const existingDoc = existingStored?.data;
-
         const contentHash = sha256Hex(
           stableJson({
             title: input.title ?? null,
@@ -177,107 +206,123 @@ export const ingestionKit: KitDefinition = {
           })
         );
 
-        if (existingDoc && existingDoc.status === 'active' && existingDoc.contentHash === contentHash) {
-          const existingChunks = await loadChunks(ctx, existingDoc.id);
-          // review #80: saved but never indexed (indexing failed last time): index it now.
-          const doc =
-            existingDoc.indexedContentHash === contentHash ? existingDoc : await indexChunks(ctx, existingDoc, existingChunks);
-          return { doc, chunks: existingChunks, changed: false };
-        }
+        // A racing ingest of the same externalId loses the CAS on the source document (a new source's
+        // id derives from its externalId, so both write the same document) and runs again on top of it.
+        for (let attempt = 1; ; attempt++) {
+          const existingMatches = await store.query<SourceDocRecord>(DOCS_COLLECTION, {
+            index: 'by_external_id',
+            values: [externalId],
+          });
+          const existingStored = existingMatches[0];
+          const existingDoc = existingStored?.data;
 
-        const now = ctx.nowIso();
-        const sourceId = existingDoc ? existingDoc.id : handles.ids.next('src');
-        const version = existingDoc ? existingDoc.version + 1 : 1;
-        const action: SourceChangedPayload['action'] =
-          existingDoc && existingDoc.status === 'active' ? 'updated' : 'added';
+          if (existingDoc && existingDoc.status === 'active' && existingDoc.contentHash === contentHash) {
+            const existingChunks = await loadChunks(ctx, existingDoc.id);
+            // review #80: saved but never indexed (indexing failed last time): index it now.
+            const doc =
+              existingDoc.indexedContentHash === contentHash ? existingDoc : await indexChunks(ctx, existingDoc, existingChunks);
+            return { doc, chunks: existingChunks, changed: false };
+          }
 
-        const pieces = chunkText(input.content, chunkSize, chunkOverlap);
-        const chunks: SourceChunkRecord[] = pieces.map((text, idx) => ({
-          id: `${sourceId}:c${idx}`,
-          tenantId: ctx.tenantId,
-          sourceId,
-          chunkIndex: idx,
-          text,
-          contentHash: sha256Hex(text),
-          ...(input.allowedScopes !== undefined ? { allowedScopes: [...input.allowedScopes] } : {}),
-          ...(input.allowedActors !== undefined ? { allowedActors: [...input.allowedActors] } : {}),
-          ...(input.metadata !== undefined ? { metadata: structuredClone(input.metadata) } : {}),
-          updatedAt: now,
-        }));
+          const now = ctx.nowIso();
+          const sourceId = existingDoc ? existingDoc.id : sourceIdFor(externalId);
+          const version = existingDoc ? existingDoc.version + 1 : 1;
+          const action: SourceChangedPayload['action'] =
+            existingDoc && existingDoc.status === 'active' ? 'updated' : 'added';
 
-        const doc: SourceDocRecord = {
-          id: sourceId,
-          tenantId: ctx.tenantId,
-          externalId,
-          ...(input.title !== undefined ? { title: input.title } : {}),
-          content: input.content,
-          contentHash,
-          version,
-          status: 'active',
-          chunkCount: chunks.length,
-          ...(input.allowedScopes !== undefined ? { allowedScopes: [...input.allowedScopes] } : {}),
-          ...(input.allowedActors !== undefined ? { allowedActors: [...input.allowedActors] } : {}),
-          ...(input.metadata !== undefined ? { metadata: structuredClone(input.metadata) } : {}),
-          createdAt: existingDoc?.createdAt ?? now,
-          updatedAt: now,
-        };
+          const pieces = chunkText(input.content, chunkSize, chunkOverlap);
+          const chunks: SourceChunkRecord[] = pieces.map((text, idx) => ({
+            id: `${sourceId}:c${idx}`,
+            tenantId: ctx.tenantId,
+            sourceId,
+            chunkIndex: idx,
+            text,
+            contentHash: sha256Hex(text),
+            ...(input.allowedScopes !== undefined ? { allowedScopes: [...input.allowedScopes] } : {}),
+            ...(input.allowedActors !== undefined ? { allowedActors: [...input.allowedActors] } : {}),
+            ...(input.metadata !== undefined ? { metadata: structuredClone(input.metadata) } : {}),
+            updatedAt: now,
+          }));
 
-        const oldChunks = existingDoc
-          ? await store.query<SourceChunkRecord>(CHUNKS_COLLECTION, {
-              index: 'by_source',
-              values: [sourceId],
-            })
-          : [];
-
-        const writes: WriteOp[] = [
-          {
-            kind: 'put',
-            collection: DOCS_COLLECTION,
+          const doc: SourceDocRecord = {
             id: sourceId,
-            data: doc as unknown as Record<string, unknown>,
-            expectedVersion: existingStored?.version ?? 0,
-          },
-        ];
+            tenantId: ctx.tenantId,
+            externalId,
+            ...(input.title !== undefined ? { title: input.title } : {}),
+            content: input.content,
+            contentHash,
+            version,
+            status: 'active',
+            chunkCount: chunks.length,
+            ...(input.allowedScopes !== undefined ? { allowedScopes: [...input.allowedScopes] } : {}),
+            ...(input.allowedActors !== undefined ? { allowedActors: [...input.allowedActors] } : {}),
+            ...(input.metadata !== undefined ? { metadata: structuredClone(input.metadata) } : {}),
+            createdAt: existingDoc?.createdAt ?? now,
+            updatedAt: now,
+          };
 
-        for (const old of oldChunks) {
-          writes.push({
-            kind: 'delete',
-            collection: CHUNKS_COLLECTION,
-            id: old.id,
-            expectedVersion: old.version,
-          });
-        }
-        for (const ch of chunks) {
-          writes.push({
-            kind: 'put',
-            collection: CHUNKS_COLLECTION,
-            id: ch.id,
-            data: ch as unknown as Record<string, unknown>,
-          });
-        }
+          const oldChunks = existingDoc
+            ? await store.query<SourceChunkRecord>(CHUNKS_COLLECTION, {
+                index: 'by_source',
+                values: [sourceId],
+              })
+            : [];
 
-        const payload: SourceChangedPayload = {
-          sourceId,
-          action,
-          version: String(version),
-          contentHash,
-          chunkIds: chunks.map((c) => c.id),
-        };
-
-        await store.commit({
-          writes,
-          events: [
+          const writes: WriteOp[] = [
             {
-              type: EVENT_SOURCE_CHANGED,
-              source: INGESTION_KIT.id,
-              traceId: ctx.traceId,
-              payload,
+              kind: 'put',
+              collection: DOCS_COLLECTION,
+              id: sourceId,
+              data: doc as unknown as Record<string, unknown>,
+              expectedVersion: existingStored?.version ?? 0,
             },
-          ],
-        });
+          ];
 
-        const indexed = await indexChunks(ctx, doc, chunks);
-        return { doc: indexed, chunks, changed: true };
+          for (const old of oldChunks) {
+            writes.push({
+              kind: 'delete',
+              collection: CHUNKS_COLLECTION,
+              id: old.id,
+              expectedVersion: old.version,
+            });
+          }
+          for (const ch of chunks) {
+            writes.push({
+              kind: 'put',
+              collection: CHUNKS_COLLECTION,
+              id: ch.id,
+              data: ch as unknown as Record<string, unknown>,
+            });
+          }
+
+          const payload: SourceChangedPayload = {
+            sourceId,
+            action,
+            version: String(version),
+            contentHash,
+            chunkIds: chunks.map((c) => c.id),
+          };
+
+          try {
+            await store.commit({
+              writes,
+              events: [
+                {
+                  type: EVENT_SOURCE_CHANGED,
+                  source: INGESTION_KIT.id,
+                  traceId: ctx.traceId,
+                  payload,
+                },
+              ],
+            });
+          } catch (err) {
+            if (err instanceof StoreError && err.code === 'CAS_CONFLICT' && attempt < MAX_CAS_ATTEMPTS) continue;
+            throw err;
+          }
+
+          const indexed = await indexChunks(ctx, doc, chunks);
+          return { doc: indexed, chunks, changed: true };
+        }
       },
 
       async deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult> {
