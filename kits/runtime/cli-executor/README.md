@@ -49,15 +49,15 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | `relaySocketPath` | `string` | — | No | Optional host Unix relay socket path forwarded to runner.openSession. *(minLength: 1)* |
 | `maxRawStreamBytes` | `integer` | `1048576` | No | Maximum raw stream log bytes saved as a data artifact (0 disables saving raw stream). *(min: 0)* |
 | `maxTokenRequeues` | `integer` | `10` | No | Consecutive transient step refusals (TOKENS_RESERVED, GUARD_COMMIT_CONFLICT) allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
-| `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking `procedureInput.lease` (`CLI_LEASE_REQUIRED`). |
-| `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported archive is covered by the held lease paths (`CLI_LEASE_SCOPE_VIOLATION`, forensic archive still saved with `leaseViolationPaths`). |
-| `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when `blackboard.acquireLease` returns `RESOURCE_LOCK_CONFLICT`. |
-| `maxLeaseRequeues` | `integer` | `10` | No | Consecutive `RESOURCE_LOCK_CONFLICT` requeues allowed before halting with `REQUEUE_LIMIT_EXCEEDED`. *(min: 0)* |
-| `leaseTtlMs` | `integer` | `300000` | No | Default lease TTL when `procedureInput.lease.ttlMs` is omitted; at least twice `watchdogIntervalMs`. *(min: 1000)* |
+| `requireBlackboardLease` | `boolean` | `false` | No | When true, fail closed at boot if blackboard@1 is unbound and refuse tasks lacking procedureInput.lease. |
+| `enforceLeasePaths` | `boolean` | `true` | No | Verify every mutated entry in the exported RunnerSessionArchive is covered by the held lease paths. |
+| `leaseConflictBehavior` | `"requeue"` \| `"fail"` | `"requeue"` | No | Action when blackboard.acquireLease returns RESOURCE_LOCK_CONFLICT. |
+| `maxLeaseRequeues` | `integer` | `10` | No | Consecutive RESOURCE_LOCK_CONFLICT requeues allowed before halting with REQUEUE_LIMIT_EXCEEDED. *(min: 0)* |
+| `leaseTtlMs` | `integer` | `300000` | No | Default blackboard path lease TTL in milliseconds when procedureInput.lease.ttlMs is omitted; must be at least twice watchdogIntervalMs (the watchdog renews below half the TTL). *(min: 1000)* |
 
 ### Path leases (`procedureInput.lease`)
 
-A task may carry `procedureInput.lease: { resourceScope, paths, ttlMs? }`. The lease is acquired before the session opens, renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
+A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }` (`mode` is `exclusive`, the default, or `symbol-write`). The lease is acquired before the session opens, renewed by the watchdog once less than half its TTL is left, checked again before the run's outcome is recorded (a lapsed or lost lease halts the run with `RESOURCE_LOCK_CONFLICT`), and released in `finally` only while this worker still holds the run's claim epoch. A coded blackboard refusal (for example a TTL above its maximum) fails the task with `CLI_LEASE_INVALID`.
 
 ## Workspace Wiring
 
@@ -75,9 +75,9 @@ Retaining partial in-session work across takeovers requires `onTakeover: 'adopt'
 
 ## Session Source, Image and Refusals
 
-A task picks its session source with `procedureInput.session` (`workspace` or `baseDir`, plus `excludeDirs`, `excludePatterns`, `exportIgnoreDirs`); without one, the kit's `defaultSession` applies. The container image comes only from the kit's `image` config and is pinned in the run manifest. A task that sets `procedureInput.session.image` fails with `CLI_SESSION_IMAGE_NOT_ALLOWED` before any session opens.
+A task picks its session source with `procedureInput.session` (`workspace` or `baseDir`, plus `excludeDirs`, `replaceDefaultExcludes`, `excludePatterns`, `exportIgnoreDirs`); without one, the kit's `defaultSession` applies. The session can start from earlier runs' tree-delta archives with `applyArchiveArtifactId` or `applyArchiveArtifactIds` (merged per `archiveConflictStrategy`: `fail`, `text-merge-3way` or `ast-merge-3way`); a task that gives only these inherits `defaultSession`'s source, and a missing or malformed archive fails the task with `ARCHIVE_ARTIFACT_NOT_FOUND` or `INVALID_ARCHIVE_ARTIFACT`. The container image comes only from the kit's `image` config and is pinned in the run manifest. A task that sets `procedureInput.session.image` fails with `CLI_SESSION_IMAGE_NOT_ALLOWED` before any session opens.
 
-Refusals that a retry would repeat end the task `failed` with the refusal's code instead of throwing, so a worker pool does not rerun the whole agent for each retry: `SESSION_ARCHIVE_TOO_LARGE`, `SESSION_UNREPRESENTABLE_ENTRY`, `SESSION_UNSAFE_SYMLINK`, `SESSION_BASE_CHANGED`, `SESSION_EXPIRED`, `RELAY_SOCKET_NOT_ALLOWED`, `UNKNOWN_RUNNER_WORKSPACE`, `CLI_ADAPTER_NOT_FOUND` and `INSTRUCTIONS_SHA256_MISMATCH`. Other errors (the runner being unavailable, `SESSION_BUSY`, `SESSION_NOT_FOUND`, uncoded I/O errors) still throw and are retried. A lost claim throws `LEASE_LOST`.
+Refusals that a retry would repeat end the task `failed` with the refusal's code instead of throwing, so a worker pool does not rerun the whole agent for each retry: `SESSION_ARCHIVE_CONFLICT`, `SESSION_ARCHIVE_TOO_LARGE`, `SESSION_UNREPRESENTABLE_ENTRY`, `SESSION_UNSAFE_SYMLINK`, `SESSION_BASE_CHANGED`, `SESSION_EXPIRED`, `RELAY_SOCKET_NOT_ALLOWED`, `SESSION_SOURCE_INVALID`, `RUNNER_IMAGE_NOT_ALLOWED`, `UNKNOWN_RUNNER_WORKSPACE`, `CLI_ADAPTER_NOT_FOUND` and `INSTRUCTIONS_SHA256_MISMATCH`. Other errors (the runner being unavailable, `SESSION_BUSY`, `SESSION_NOT_FOUND`, uncoded I/O errors) still throw and are retried. A lost claim throws `LEASE_LOST`.
 
 ## Taint and Evidence
 
