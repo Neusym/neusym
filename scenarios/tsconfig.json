@@ -57,6 +57,9 @@
       "path": "../contracts/diagnostics"
     },
     {
+      "path": "../contracts/embedding"
+    },
+    {
       "path": "../contracts/evals"
     },
     {
