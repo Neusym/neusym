@@ -338,10 +338,13 @@ export function createDiagnosticsEvents(rt: DiagnosticsRuntime): NonNullable<Kit
       if (!rt.autoDefectRules.enabled || !rt.autoDefectRules.onReviewRejected) return;
       const p = (ev.payload ?? {}) as Partial<ReviewCompletedPayload>;
       if (p.status !== 'rejected') return;
-      const taskId = p.subjectKind === 'task' ? p.subjectId : ev.taskId;
+      // The event is committed from a reviewer's run (or the arbiter's context), so its envelope
+      // never names the work under review: the defect belongs to the reviewed task's latest run, or,
+      // for an action or artifact, to the run of the task that requested the review.
+      const taskId = p.subjectKind === 'task' ? p.subjectId : p.parentTaskId;
+      if (taskId === undefined) return;
       await synthesizeAutoDefect(rt, ctx, {
-        ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
-        ...(taskId !== undefined ? { taskId } : {}),
+        taskId,
         defectId: 'auto.review.rejected',
         title: 'Independent review quorum rejected output or action',
         severity: 'high',
