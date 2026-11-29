@@ -222,6 +222,8 @@ export interface WorkspaceResilienceConfig {
   readonly kitBudgets?: Readonly<Record<string, KitResilienceBudget>>;
 }
 
+export type KitIsolationMode = 'inproc' | 'worker';
+
 export interface WorkspaceConfig {
   /** Authority level of this workspace. The kernel checks the level's required sockets at boot. */
   level: WorkspaceLevel;
@@ -242,6 +244,8 @@ export interface WorkspaceConfig {
   observe?: ObserveSettings;
   /** Per-kit stage latency budgets and circuit-breaker policies. */
   resilience?: WorkspaceResilienceConfig;
+  /** Per-kit isolation mode (`inproc` default or `worker` isolate sandbox). */
+  isolation?: Readonly<Record<string, KitIsolationMode>>;
 }
 
 /**
