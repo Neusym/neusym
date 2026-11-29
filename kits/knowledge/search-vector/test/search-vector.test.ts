@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
 import { INGESTION_PORT, type IngestionPort } from '@nsym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
+import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
 import { RETRIEVAL_PORT, type RetrievalPort } from '@nsym/contract-retrieval';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
@@ -256,6 +258,96 @@ describe('@nsym/kit-search-vector query tool', () => {
       const res = await query.execute({ query: 'refund duplicate charge' }, { ctx });
       assert.ok(((res.data as { hits: unknown[] }).hits).length > 0);
       assert.equal(res.untrusted, true);
+    } finally {
+      await h.stop();
+    }
+  });
+});
+
+describe('@nsym/kit-search-vector keeps embeddings current', () => {
+  const boot = async () => {
+    const registered = new Map<string, ToolDefinition>();
+    const tools = {
+      getTool: (name: string) => registered.get(name),
+      registerTool: (def: ToolDefinition) => void registered.set(def.name, def),
+    } as unknown as ToolsPort;
+    const h = await bootKitInIsolation(searchVectorKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([
+        ['store', memoryStoreEngine],
+        ['bus', inprocBusEngine],
+        ['index', memoryIndexEngine],
+        ['embedding', openAiCompatEmbeddingEngine],
+      ]),
+      extraKits: [ingestionKit],
+      stubPorts: { [SCOPES_PORT]: makeScopesPort(), [TOOLS_PORT]: tools },
+      bindingOverrides: {
+        embedding: { config: { baseUrl: 'https://embeddings.example.test/v1', defaultModel: 'text-embedding-3-small' } },
+      },
+      runtimeOverrides: { embedding: { fetchFn: semanticFetch() } },
+      kitConfig: { minSimilarity: 0.7 },
+    });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const query = async (text: string) =>
+      (
+        (await registered.get('search_vector.query')!.execute({ query: text }, { ctx })).data as {
+          hits: { id: string; content: unknown; meta?: { sourceId?: string } }[];
+        }
+      ).hits;
+    return { h, ctx, query };
+  };
+
+  it('re-embeds an updated source from its new text and drops what it no longer says', async () => {
+    const { h, ctx, query } = await boot();
+    try {
+      const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
+      const first = await ingestion.ingestSource(ctx, {
+        externalId: 'doc:howto',
+        title: 'How-to',
+        content: 'Refund a duplicate invoice charge through billing.',
+      });
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual((await query('refund duplicate charge')).map((hit) => hit.meta?.sourceId), [first.doc.id]);
+
+      const updated = await ingestion.ingestSource(ctx, {
+        externalId: 'doc:howto',
+        title: 'How-to',
+        content: 'Workspace setup and onboarding checklist for new accounts.',
+      });
+      assert.equal(updated.doc.id, first.doc.id);
+      await h.kernel.drainEvents('t1');
+      assert.deepEqual(await query('refund duplicate charge'), []);
+      const onboarding = await query('onboarding workspace setup');
+      assert.deepEqual(onboarding.map((hit) => hit.meta?.sourceId), [first.doc.id]);
+      assert.match(String(onboarding[0]!.content), /onboarding checklist/);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('follows memory.changed: embeds an added claim, re-embeds an updated one, drops an invalidated one', async () => {
+    const { h, ctx, query } = await boot();
+    try {
+      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const docId = memoryIndexDocId('claim-1');
+      const memoryEvent = async (action: string) => {
+        await h.store.commit({
+          tenantId: 't1',
+          events: [{ type: EVENT_MEMORY_CHANGED, source: 'test', traceId: ctx.traceId, payload: { claimId: 'claim-1', action } }],
+        });
+        await h.kernel.drainEvents('t1');
+      };
+
+      await index.upsert([{ id: docId, tenantId: 't1', kind: 'memory_claim', text: 'Refunds for duplicate invoice charges go through billing.' }]);
+      await memoryEvent('added');
+      assert.deepEqual((await query('refund duplicate charge')).map((hit) => hit.id), [docId]);
+
+      await index.upsert([{ id: docId, tenantId: 't1', kind: 'memory_claim', text: 'New accounts get a workspace onboarding checklist.' }]);
+      await memoryEvent('updated');
+      assert.deepEqual(await query('refund duplicate charge'), []);
+      assert.deepEqual((await query('onboarding workspace')).map((hit) => hit.id), [docId]);
+
+      await memoryEvent('invalidated');
+      assert.deepEqual(await query('onboarding workspace'), []);
     } finally {
       await h.stop();
     }
