@@ -6,6 +6,8 @@
 // an import, a module load, a network call, a non-deterministic global or a raw contract literal.
 // Every check below reads tokens, never raw text.
 
+import { scanAstSecurity } from './ast-security-scan.mjs';
+
 const EXPR_KEYWORDS = new Set([
   'return', 'typeof', 'instanceof', 'in', 'of', 'new', 'delete', 'void', 'throw', 'case', 'do', 'else',
   'yield', 'await', 'extends', 'default',
@@ -707,6 +709,25 @@ export function checkSourceFile({ code, fileRel, pkgRel, rule, pkgDeps, netAllow
     deterministic: rule.allowNonDeterminism === false ? deterministic : null,
     knownLiterals,
   });
+  const astFindings = scanAstSecurity(code, {
+    forbidModuleLoading: rule.dynamicImport === false,
+    forbidNetwork: !netAllowed,
+    deterministic: rule.allowNonDeterminism === false ? deterministic : null,
+    forbidPrototypeMutation: rule.allowNonDeterminism === false || rule.dynamicImport === false,
+  });
+  const existingKeys = new Set(findings.map((f) => `${f.kind}\0${f.line}\0${f.label ?? f.what}`));
+  for (const af of astFindings) {
+    // Skip if scanSource already reported the exact same kind + line (e.g. direct `Date.now()` vs alias)
+    const sameKindAndLine = findings.some(
+      (f) => f.kind === af.kind && f.line === af.line && (f.label === af.label || f.what === af.what)
+    );
+    const key = `${af.kind}\0${af.line}\0${af.label ?? af.what}`;
+    if (!sameKindAndLine && !existingKeys.has(key)) {
+      existingKeys.add(key);
+      findings.push(af);
+    }
+  }
+  findings.sort((a, b) => a.line - b.line);
   const out = [];
   for (const imp of imports) {
     const via = imp.via === 'import' || imp.via === 'export' ? '' : ` via ${imp.via}`;
@@ -729,6 +750,8 @@ export function checkSourceFile({ code, fileRel, pkgRel, rule, pkgDeps, netAllow
       out.push(`${fileRel}:${f.line}: forbidden non-deterministic global "${f.label}" (as \`${f.what}\`) in deterministic layer (${pkgRel})`);
     } else if (f.kind === 'raw-literal') {
       out.push(`${fileRel}:${f.line}: raw connection string literal "${f.what}" in kit code (import constant from @nsym/contract-* instead; Rule 3)`);
+    } else if (f.kind === 'prototype-mutation') {
+      out.push(`${fileRel}:${f.line}: intrinsic prototype mutation (${f.what}) is forbidden in ${pkgRel}`);
     }
   }
   return out;

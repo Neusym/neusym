@@ -374,6 +374,23 @@ const s = new WebSocket(url);
 `,
     expect: [],
   },
+  {
+    name: 'AST lexical alias, destructuring, computed string folding, and prototype mutation checks (WP 5.4)',
+    layer: kit,
+    code: `const D = Date; export const t = D.now();
+const { random: r } = Math; export const x = r();
+export const y = Date['no' + 'w']();
+const g = globalThis; export const z = g['ev' + 'al']('1');
+Object.prototype.polluted = 1;
+`,
+    expect: [
+      '1: "Date.now"',
+      '2: "Math.random"',
+      '3: "Date.now"',
+      '4: code built at runtime (eval)',
+      '5: intrinsic prototype mutation (Object.prototype.polluted)',
+    ],
+  },
 ];
 
 let failed = 0;
