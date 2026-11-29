@@ -1,6 +1,6 @@
 # @nsym/kit-scheduler
 
-Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`, rule `Z10`) driving approval expiries, continuous monitoring plans, and opt-in `scheduler.wait` agent pauses via `queue@1` and `signal.resolved`.
+Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; rule `Z10` requires a `budget@1` provider in any workspace that binds it) driving approval expiries, continuous monitoring plans, and opt-in `scheduler.wait` agent pauses via `queue@1` and `signal.resolved`.
 
 ## Manifest Overview
 
@@ -19,7 +19,7 @@ Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`, r
 
 ## Events
 
-- **Publishes:** `signal.resolved`
+- **Publishes:** `signal.resolved`, `schedule.tick`
 - **Listens:** —
 
 ## Owned State & Collections
