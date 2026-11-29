@@ -110,6 +110,9 @@
       "path": "./contracts/model-registry"
     },
     {
+      "path": "./kits/model/model-registry"
+    },
+    {
       "path": "./engines/telemetry/memory"
     },
     {
