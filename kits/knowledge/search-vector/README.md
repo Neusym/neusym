@@ -1,6 +1,6 @@
 # @nsym/kit-search-vector
 
-Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenant-scoped embeddings and enforcing `Z12` scope intersection during hybrid `retrieval.search`.
+Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenant-scoped embeddings and enforcing `Z12` scope intersection during hybrid `retrieval.search`. With `tools@1` bound it registers `search_vector.query`, whose hits (ingested document text) are returned untrusted so the reading run is tainted, and `search_vector.sync`.
 
 ## Manifest Overview
 

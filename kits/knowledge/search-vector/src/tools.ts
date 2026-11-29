@@ -36,7 +36,9 @@ export function registerSearchVectorTools(rt: SearchVectorRuntime): void {
             ? { callerScopes: args.callerScopes as readonly string[] }
             : {}),
         });
-        return { untrusted: false, data: { hits } };
+        // Hits carry ingested document text: the gateway must taint the run that reads them, as the
+        // context collector does for the same documents.
+        return { untrusted: true, data: { hits } };
       },
     });
   }
