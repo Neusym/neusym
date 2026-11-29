@@ -64,8 +64,23 @@ export const APPROVALS_CONTRACT: PortContract = {
  * task parked on `{ kind: APPROVAL_SIGNAL_KIND, ref }` wakes then.
  */
 export const APPROVAL_SIGNAL_KIND = 'approval' as const;
+export const CODE_APPROVER_ROLE_FORBIDDEN = 'APPROVER_ROLE_FORBIDDEN' as const;
+export const CODE_DUPLICATE_APPROVER = 'DUPLICATE_APPROVER' as const;
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'stale' | 'expired';
+
+export interface ApproverDecisionRecord {
+  readonly actorId: string;
+  readonly decision: 'approved' | 'rejected';
+  readonly reason?: string;
+  readonly decidedAt: string;
+}
+
+export interface ApprovalEscalationStep {
+  readonly afterMs: number;
+  readonly escalateToRoles: readonly string[];
+  readonly notifyChannel?: string;
+}
 
 export interface ApprovalRecord {
   readonly id: string;
@@ -88,6 +103,16 @@ export interface ApprovalRecord {
   readonly policyVersion: string;
   readonly requestedBy?: string;
   readonly reason?: string;
+  /** Number of distinct approvers required before the approval completes (1..5, default 1). */
+  readonly requiredApprovers?: number;
+  /** Optional role allow-list restricting who can approve this request. */
+  readonly allowedApproverRoles?: readonly string[];
+  /** Optional progressive escalation steps scheduled via scheduler@1. */
+  readonly escalationSteps?: readonly ApprovalEscalationStep[];
+  /** Individual multi-sig approver decisions collected so far. */
+  readonly approverDecisions?: readonly ApproverDecisionRecord[];
+  /** Highest escalation step index fired so far. */
+  readonly escalatedStepIndex?: number;
   /** Single-use `commit` grant id issued via `grants@1` when approved. */
   readonly grantId?: string;
   /** Number of times this approval has been consumed by an authorized commit action. */
@@ -115,6 +140,9 @@ export interface RequestApprovalInput {
   policyVersion?: string;
   reason?: string;
   expiresAtMs?: number;
+  requiredApprovers?: number;
+  allowedApproverRoles?: readonly string[];
+  escalationSteps?: readonly ApprovalEscalationStep[];
 }
 
 export interface DecideApprovalInput {
