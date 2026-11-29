@@ -50,6 +50,10 @@ export interface UpsertModelEntryInput {
   readonly inputUsdPerMillion: number;
   readonly outputUsdPerMillion: number;
   readonly capabilities?: readonly ModelCapabilityTag[];
+  /**
+   * Omitted: keep the model's current status (the stored entry, else its
+   * seed entry), or `healthy` for a model the tenant has never seen.
+   */
   readonly status?: ModelLifecycleStatus;
   readonly baseModelId?: string;
   readonly weightsDigest?: string;
@@ -139,6 +143,29 @@ export function buildModelRegistryContractCases(
 
           const reasoningModels = await registry.listModels(ctx, { capability: 'reasoning' });
           assert.deepEqual(reasoningModels.map((m) => m.modelId), ['acme/reason-v2']);
+        }),
+    },
+    {
+      name: 'an upsert that omits status keeps the stored lifecycle status',
+      run: () =>
+        withFixture(async ({ registry, ctx }) => {
+          const base = {
+            modelId: 'acme/retired-v1',
+            provider: 'acme',
+            contextWindow: 64_000,
+            inputUsdPerMillion: 1.0,
+            outputUsdPerMillion: 4.0,
+          };
+          await registry.upsertModel(ctx, base);
+          await registry.setModelStatus(ctx, base.modelId, 'deprecated');
+
+          const repriced = await registry.upsertModel(ctx, { ...base, inputUsdPerMillion: 0.5 });
+          assert.equal(repriced.status, 'deprecated');
+          assert.equal(repriced.inputUsdPerMillion, 0.5);
+          assert.equal((await registry.getModel(ctx, base.modelId))?.status, 'deprecated');
+
+          const revived = await registry.upsertModel(ctx, { ...base, status: 'healthy' });
+          assert.equal(revived.status, 'healthy');
         }),
     },
   ];
