@@ -67,6 +67,8 @@ A finite plan can run a build → verify → retry loop by itself:
 - **Retries.** When a step with `retry` does not complete and has attempts left, it and the steps in `rerun` (which it
   must depend on), plus every step between them, go back to `pending` instead of the plan pausing. Their next tasks get
   the failure as an untrusted `plan.retry` context item. Every attempt is a new subtask (`maxSubtasksPerGoal` counts it).
+  The trusted `active-plan` item shows only a step's failure facts (step, task, attempt, status, halt code); the halt
+  reason and diagnostic excerpt, which can quote a failed run's output, travel in a separate untrusted item.
   With `convergence@1` bound, a repeated failure fingerprint stops the retries and the plan pauses with
   `PLAN_STEP_STALLED`. Out of attempts, the step fails and the plan pauses with `PLAN_STEP_FAILED` as before, unless the
   step sets `onExhausted: "replan"` (or `retry.onExhausted`).

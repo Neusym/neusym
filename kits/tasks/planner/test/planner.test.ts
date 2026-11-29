@@ -604,6 +604,16 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
       ]);
       assert.equal(afterFail.steps[1]!.lastFailure?.haltCode, 'TESTS_FAILED');
 
+      // The plan context stays trusted only for what the planner itself decides: the failure text
+      // (the halt reason, any diagnostic excerpt) travels in its own untrusted item.
+      const planContext = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, { goalId: g.id }, []);
+      const trustedPlan = planContext.filter((c) => c.id.startsWith(`plan:${p.id}:`) && !c.tainted);
+      assert.equal(trustedPlan.length, 1);
+      assert.doesNotMatch(JSON.stringify(trustedPlan[0]!.content), /2 tests failed/);
+      assert.match(JSON.stringify(trustedPlan[0]!.content), /TESTS_FAILED/);
+      const failureItems = planContext.filter((c) => c.tainted && JSON.stringify(c.content).includes('2 tests failed'));
+      assert.equal(failureItems.length, 1);
+
       const build2 = (await tasks.getTask(ctx, `${p.id}-s-build-a2`))!;
       const retryContext = build2.contextItems.find((c) => c.kind === PLAN_RETRY_CONTEXT_KIND);
       assert.ok(retryContext, 'the rerun build is told why');
