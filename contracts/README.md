@@ -8,7 +8,7 @@
 | [`a2a-transport`](./a2a-transport/README.md) | `a2a-transport@1` | `engine` | — | — | — | Yes |
 | [`approvals`](./approvals/README.md) | `approvals@1` | `kit` | — | — | `approval.requested`, `approval.decided`, `approval.expired`, `approval.stale` | Yes |
 | [`artifacts`](./artifacts/README.md) | `artifacts@1` | `kit` | — | — | `artifact.created` | Yes |
-| [`audit`](./audit/README.md) | `audit@1` | `kit` | — | — | — | Yes |
+| [`audit`](./audit/README.md) | `audit@1` | `kit` | — | — | `audit.witness_failed` | Yes |
 | [`blackboard`](./blackboard/README.md) | `blackboard@1` | `kit` | — | — | `blackboard.changed`, `blackboard.contract_changed` | Yes |
 | [`blobs`](./blobs/README.md) | `blobs@1` | `engine` | — | — | — | Yes |
 | [`browser-agent`](./browser-agent/README.md) | `browser-agent@1` | `kit` | — | — | — | Yes |
