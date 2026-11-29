@@ -1,6 +1,6 @@
 # @nsym/kit-action-gate
 
-Authority kit for `action.authorize` (`grants@1`) enforcing level ceilings, versioned revocable grants, standing seals, automatic `goal.revised` invalidation, and `commit` approval deferral.
+Authority kit for `action.authorize` (`grants@1`). Once the kernel's level ceiling and earlier guards pass, it allows `read`/`draft` and requires a matching versioned, revocable grant for `execute`/`commit` (`GRANT_REQUIRED`, `GRANT_REVOKED`, `GRANT_EXPIRED`, `GRANT_GOAL_INACTIVE`, `GRANT_GOAL_STALE`). It adds standing seals as a fallback under `standingSealMode: "enforce"` (never for `commit`; `delegation.spawn` then needs an active seal, `STANDING_SEAL_REQUIRED`), automatic `goal.revised` invalidation, and `commit` approval deferral (`require_approval` while no usable grant exists).
 
 ## Manifest Overview
 
@@ -18,7 +18,6 @@ Authority kit for `action.authorize` (`grants@1`) enforcing level ceilings, vers
 | **Authority For** | `action.authorize` |
 
 ## Extension Points
-
 
 | Point | Kind | Stage | Phase | Optional |
 |---|---|---|---|---|
