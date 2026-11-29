@@ -11,7 +11,7 @@ Deterministic model routing policy, fallback chains, cost caps, and per-model co
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
-| **Capabilities** | `fallback`, `cooldown`, `cost-cap`, `versioned-routes` |
+| **Capabilities** | `fallback`, `cooldown`, `cost-cap`, `versioned-routes`, `bandit-routing` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
 ## Owned Events
