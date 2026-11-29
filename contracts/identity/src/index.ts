@@ -19,6 +19,8 @@ export interface IdentityPrincipal {
   readonly actorId: string;
   readonly roles: readonly string[];
   readonly scopes?: readonly string[];
+  /** Optional fine-grained permission grants (e.g. `["approvals:read", "approvals:decide"]`). */
+  readonly permissions?: readonly string[];
 }
 
 export type BearerAuthResult =
