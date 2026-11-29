@@ -1,6 +1,6 @@
 # @nsym/kit-observability
 
-Event-to-telemetry forwarding kit exporting every event as a telemetry event (carrying its run, task and span ids so it joins the run's span tree), redacted event payloads (respecting capture ceilings), and one cost record per `model.called` event to `telemetry@1`.
+Event-to-telemetry forwarding kit exporting every event as a telemetry event (carrying its run, task and span ids so it joins the run's span tree), redacted event payloads (respecting capture ceilings), and one cost record per `model.called` event to `telemetry@1`. A model call's event is exported first and its cost last, in the `model.called` listener (the wildcard listener skips model calls), so a delivery retried after a failed export never records the cost twice (and one whose cost export failed does not export its event again in the same process).
 
 ## Manifest Overview
 

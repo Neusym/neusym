@@ -200,6 +200,56 @@ describe('@nsym/kit-observability (standalone)', () => {
     await h.stop();
   });
 
+  it('records a model call cost once, however often the event export fails and is retried', async () => {
+    let eventFailures = 2;
+    let costFailures = 1;
+    const flaky: EngineDefinition = {
+      manifest: memoryTelemetryEngine.manifest,
+      contract: memoryTelemetryEngine.contract,
+      async create(env, config) {
+        const inner = (await memoryTelemetryEngine.create(env, config)) as MemoryTelemetry;
+        return new Proxy(inner, {
+          get(target, prop) {
+            if (prop === 'recordEvent') {
+              return (event: Parameters<MemoryTelemetry['recordEvent']>[0]) => {
+                if (event.traceId === 'tr-event' && eventFailures-- > 0) throw new Error('exporter busy');
+                return target.recordEvent(event);
+              };
+            }
+            if (prop === 'recordCost') {
+              return (cost: Parameters<MemoryTelemetry['recordCost']>[0]) => {
+                if (cost.traceId === 'tr-cost' && costFailures-- > 0) throw new Error('exporter busy');
+                return target.recordCost(cost);
+              };
+            }
+            const value: unknown = Reflect.get(target, prop, target);
+            return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(observabilityKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['telemetry', flaky]]),
+    });
+    const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
+    const called = (traceId: string, costUsd: number) => ({
+      type: EVENT_MODEL_CALLED,
+      source: 'harness',
+      traceId,
+      payload: { modelId: 'm', inputTokens: 10, outputTokens: 5, costUsd },
+    });
+    await h.store.commit({ tenantId: 't1', events: [called('tr-event', 0.5), called('tr-cost', 0.25)] });
+    for (let i = 0; i < 6 && (telemetry.getEvents().length < 2 || telemetry.getCosts().length < 2); i++) {
+      await h.kernel.drainEvents('t1');
+    }
+    // Every retry of a failed delivery runs the listener again: the cost is still recorded once,
+    // and an event already exported is not exported again when only its cost failed.
+    assert.deepEqual(telemetry.getCosts().map((c) => c.traceId).sort(), ['tr-cost', 'tr-event']);
+    assert.equal(telemetry.totalCostUsd('t1'), 0.75);
+    assert.deepEqual(telemetry.getEvents().map((e) => e.traceId).sort(), ['tr-cost', 'tr-event']);
+    await h.stop();
+  });
+
   it('works cleanly when optional secrets@1 is absent', async () => {
     const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);

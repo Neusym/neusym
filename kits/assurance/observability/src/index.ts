@@ -1,10 +1,21 @@
 import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS, type ModelCalledPayload } from '@nsym/contract-executor';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryKitPort } from '@nsym/contract-telemetry';
-import { captureAllows, captureOf, EVENT_WILDCARD, type KitDefinition, type KitManifest } from '@nsym/sdk';
+import {
+  captureAllows,
+  captureOf,
+  EVENT_WILDCARD,
+  type KitDefinition,
+  type KitManifest,
+  type RuntimeContext,
+  type StoredEvent,
+} from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const OBSERVABILITY_KIT: KitManifest = kitJson as KitManifest;
+
+/** At most this many events are remembered as exported while their cost export is retried. */
+const MAX_PENDING_COSTS = 1_000;
 
 export const observabilityKit: KitDefinition = {
   manifest: OBSERVABILITY_KIT,
@@ -18,53 +29,83 @@ export const observabilityKit: KitDefinition = {
     const forwardEvents = config.forwardEvents as boolean;
     const eventPayloads = config.eventPayloads as boolean;
     const recordCost = config.recordCost as boolean;
+    /**
+     * Model-call events already exported whose cost export failed. A failed delivery is retried as a
+     * whole, so the retry skips the event it already exported and records only the cost.
+     */
+    const exportedAwaitingCost = new Set<string>();
+
+    const exportEvent = async (ev: StoredEvent, ctx: RuntimeContext): Promise<void> => {
+      if (!forwardEvents || !captureAllows(captureOf(ctx), 'metadata')) return;
+      const withPayload = eventPayloads && captureAllows(captureOf(ctx), 'content');
+      const rawAttrs: Record<string, unknown> = {
+        source: ev.source,
+        eventId: ev.id,
+        ...(withPayload ? { payload: ev.payload } : {}),
+      };
+      const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
+      const scrubbedAttrs = withPayload && secrets ? secrets.redactValue(ctx, rawAttrs) : rawAttrs;
+
+      await telemetry.recordEvent(ctx, {
+        traceId: ev.traceId,
+        tenantId: ev.tenantId,
+        // The kernel stamps these on the envelope, so events join their run's span tree.
+        ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
+        ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
+        ...(ev.spanId !== undefined ? { spanId: ev.spanId } : {}),
+        ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+        name: ev.type,
+        timestamp: ev.occurredAt,
+        attributes: scrubbedAttrs,
+      });
+    };
+
+    const exportCost = async (ev: StoredEvent, ctx: RuntimeContext): Promise<void> => {
+      if (!recordCost || !captureAllows(captureOf(ctx), 'metadata')) return;
+      const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
+      // A call that failed before the model answered used nothing; there is no cost to record.
+      if (p.status === 'error' && !p.inputTokens && !p.outputTokens && !p.costUsd) return;
+      await telemetry.recordCost(ctx, {
+        traceId: ev.traceId,
+        tenantId: ev.tenantId,
+        taskId: p.taskId ?? ev.taskId,
+        runId: p.runId ?? ev.runId,
+        ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
+        modelId: p.modelId ?? 'unknown',
+        inputTokens: p.inputTokens ?? 0,
+        outputTokens: p.outputTokens ?? 0,
+        costUsd: p.costUsd ?? 0,
+        timestamp: ev.occurredAt,
+      });
+    };
 
     return {
       events: {
         // The delivery context carries the capture of the work that committed the event: nothing is
         // exported for `none`, and payloads (which may hold content) only for `content`.
+        //
         [EVENT_WILDCARD]: async (ev, ctx) => {
-          if (!forwardEvents || !captureAllows(captureOf(ctx), 'metadata')) return;
-          const withPayload = eventPayloads && captureAllows(captureOf(ctx), 'content');
-          const rawAttrs: Record<string, unknown> = {
-            source: ev.source,
-            eventId: ev.id,
-            ...(withPayload ? { payload: ev.payload } : {}),
-          };
-          const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
-          const scrubbedAttrs = withPayload && secrets ? secrets.redactValue(ctx, rawAttrs) : rawAttrs;
-
-          await telemetry.recordEvent(ctx, {
-            traceId: ev.traceId,
-            tenantId: ev.tenantId,
-            // The kernel stamps these on the envelope, so events join their run's span tree.
-            ...(ev.runId !== undefined ? { runId: ev.runId } : {}),
-            ...(ev.taskId !== undefined ? { taskId: ev.taskId } : {}),
-            ...(ev.spanId !== undefined ? { spanId: ev.spanId } : {}),
-            ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
-            name: ev.type,
-            timestamp: ev.occurredAt,
-            attributes: scrubbedAttrs,
-          });
+          // A model call is exported by its own listener below, event and cost in order.
+          if (ev.type !== EVENT_MODEL_CALLED) await exportEvent(ev, ctx);
         },
-        // For a model call the kernel runs this listener and the wildcard one: cost here, the event above.
+        // A model call's event, then its cost. The cost is the last step, so a delivery retried
+        // because the event export failed never records the cost twice (the cost used to run first
+        // and was recorded again on every retry).
         [EVENT_MODEL_CALLED]: async (ev, ctx) => {
-          if (!recordCost || !captureAllows(captureOf(ctx), 'metadata')) return;
-          const p = (ev.payload ?? {}) as Partial<ModelCalledPayload>;
-          // A call that failed before the model answered used nothing; there is no cost to record.
-          if (p.status === 'error' && !p.inputTokens && !p.outputTokens && !p.costUsd) return;
-          await telemetry.recordCost(ctx, {
-            traceId: ev.traceId,
-            tenantId: ev.tenantId,
-            taskId: p.taskId ?? ev.taskId,
-            runId: p.runId ?? ev.runId,
-            ...(ev.sessionId !== undefined ? { sessionId: ev.sessionId } : {}),
-            modelId: p.modelId ?? 'unknown',
-            inputTokens: p.inputTokens ?? 0,
-            outputTokens: p.outputTokens ?? 0,
-            costUsd: p.costUsd ?? 0,
-            timestamp: ev.occurredAt,
-          });
+          const key = `${ev.tenantId}\u0000${ev.id}`;
+          if (!exportedAwaitingCost.has(key)) await exportEvent(ev, ctx);
+          try {
+            await exportCost(ev, ctx);
+            exportedAwaitingCost.delete(key);
+          } catch (err) {
+            if (!exportedAwaitingCost.has(key)) {
+              if (exportedAwaitingCost.size >= MAX_PENDING_COSTS) {
+                exportedAwaitingCost.delete(exportedAwaitingCost.values().next().value!);
+              }
+              exportedAwaitingCost.add(key);
+            }
+            throw err;
+          }
         },
       },
     };
