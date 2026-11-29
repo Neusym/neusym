@@ -1,5 +1,5 @@
 import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
+import { CONSTRAINTS_PORT, mergeRequiredChecks, type ConstraintsPort } from '@nsym/contract-constraints';
 import type { GoalRecord } from '@nsym/contract-goals';
 import {
   CODE_STEP_REFERENCE_UNRESOLVED,
@@ -166,14 +166,7 @@ export const spawnCheckOrStepTask = async (
             .filter((c) => c.kind === 'required_check' && c.checkSpec !== undefined)
             .map((c) => c.checkSpec!);
           if (extras.length > 0) {
-            mergedCriteria = mergedCriteria ?? [];
-            const seen = new Set(mergedCriteria.map((c) => c.id));
-            for (const ex of extras) {
-              if (!seen.has(ex.id)) {
-                seen.add(ex.id);
-                mergedCriteria.push(ex);
-              }
-            }
+            mergedCriteria = mergeRequiredChecks(mergedCriteria, extras);
           }
         }
         await tasks.createTask(ctx, {
