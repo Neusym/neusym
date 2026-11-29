@@ -24,6 +24,9 @@
       "path": "../../../contracts/model-router"
     },
     {
+      "path": "../../../contracts/releases"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {

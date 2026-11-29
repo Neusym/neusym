@@ -9,6 +9,7 @@ import {
 } from '@nsym/contract-executor';
 import { MODEL_CONTRACT } from '@nsym/contract-model';
 import { MODEL_ROUTER_CONTRACT } from '@nsym/contract-model-router';
+import { RELEASES_CONTRACT } from '@nsym/contract-releases';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
 import { TASKS_CONTRACT } from '@nsym/contract-tasks';
 import { TOOLS_CONTRACT } from '@nsym/contract-tools';
@@ -54,6 +55,7 @@ export const harnessKit: KitDefinition = {
       EXECUTOR_CONTRACT,
       SECRETS_CONTRACT,
       BLOBS_CONTRACT,
+      RELEASES_CONTRACT,
     ],
     points: EXECUTOR_POINTS,
     events: EXECUTOR_EVENTS,

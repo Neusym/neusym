@@ -36,6 +36,7 @@ import {
   type ModelStreamChunk,
 } from '@nsym/contract-model';
 import { MODEL_ROUTER_PORT, type ModelRouteDecision, type ModelRouterPort } from '@nsym/contract-model-router';
+import { RELEASES_PORT, type ReleasesPort } from '@nsym/contract-releases';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   TASK_PROMPT_CONTEXT_KIND,
@@ -139,7 +140,24 @@ export const executeTask = async (
     }
   } else {
     const defaultActive = await getActiveAgentDef(rt, ctx);
-    if (defaultActive) {
+    const releasesPort =
+      (ctx.mode ?? 'live') === 'live' && task.evalTrial === undefined
+        ? handles.getPort<ReleasesPort>(RELEASES_PORT)
+        : undefined;
+    const routed =
+      defaultActive && releasesPort?.resolveActiveTargetForTask
+        ? await releasesPort.resolveActiveTargetForTask(ctx, defaultActive.name, task.id)
+        : undefined;
+    if (routed && routed.target.kind === 'agent_def') {
+      pinnedAgentDef = await getAgentDef(rt, ctx, routed.target.id);
+      if (!pinnedAgentDef) {
+        return tasks.transitionTask(ctx, task.id, 'failed', {
+          haltCode: 'AGENT_DEF_NOT_FOUND',
+          haltReason: `Canary/active agent definition "${routed.target.id}" was not found.`,
+        });
+      }
+      pinnedReleaseId = routed.releaseId;
+    } else if (defaultActive) {
       pinnedAgentDef = await getAgentDef(rt, ctx, defaultActive.agentDefId);
       if (!pinnedAgentDef) {
         return tasks.transitionTask(ctx, task.id, 'failed', {
