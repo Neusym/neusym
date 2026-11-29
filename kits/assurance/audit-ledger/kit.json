@@ -48,7 +48,9 @@
   "runs": [],
   "contributes": [],
   "events": {
-    "publishes": [],
+    "publishes": [
+      "audit.witness_failed"
+    ],
     "listens": [
       "*"
     ]

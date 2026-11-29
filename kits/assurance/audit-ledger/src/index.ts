@@ -1,11 +1,16 @@
 import {
   AUDIT_CONTRACT,
+  AUDIT_EVENTS,
   AUDIT_PORT,
+  CODE_AUDIT_CHAIN_INVALID,
+  CODE_AUDIT_WITNESS_FAILED,
+  EVENT_AUDIT_WITNESS_FAILED,
   type AnchorWitnessOptions,
   type AuditAnchor,
   type AuditChainVerification,
   type AuditEntry,
   type AuditPort,
+  type AuditWitnessFailedPayload,
   type AuditWitnessRecord,
   type ListAuditEntriesFilter,
   type VerifyChainOptions,
@@ -13,139 +18,29 @@ import {
 import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
 import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import {
-  StoreError,
-  hmacSha256Hex,
-  sha256Hex,
-  stableJson,
-  type KitDefinition,
-  type KitManifest,
-  type RuntimeContext,
-  type StoredEvent,
-} from '@nsym/sdk';
+import type { KitDefinition, KitManifest, RuntimeContext, StoredEvent } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import {
+  ENTRIES_COLLECTION,
+  GENESIS_HASH,
+  HEAD_COLLECTION,
+  HEAD_DOC_ID,
+  MAX_CAS_RETRIES,
+  MAX_WITNESS_REASON_CHARS,
+  computeEntryHash,
+  entryDocId,
+  isCasConflict,
+  summarizePayload,
+  type AuditHead,
+} from './chain.js';
 
 export const AUDIT_LEDGER_KIT: KitManifest = kitJson as KitManifest;
-
-const ENTRIES_COLLECTION = 'audit_entries' as const;
-const HEAD_COLLECTION = 'audit_head' as const;
-const HEAD_DOC_ID = 'head' as const;
-const GENESIS_HASH = 'GENESIS' as const;
-const MAX_CAS_RETRIES = 6;
-
-/** Safe metadata fields retained in every audit entry regardless of capture ceiling. */
-const SAFE_SUMMARY_KEYS = [
-  'point',
-  'decision',
-  'code',
-  'decidedBy',
-  'authorityKit',
-  'toolName',
-  'effect',
-  'status',
-  'declassified',
-  'grantId',
-  'policyVersion',
-  'version',
-  'goalId',
-  'goalRevision',
-  'revision',
-  'opKey',
-  'previousStatus',
-  'taskId',
-  'runId',
-  'haltCode',
-  'scopeId',
-  'enabled',
-  'modelId',
-  'inputTokens',
-  'outputTokens',
-  'costUsd',
-  'usedTokens',
-  'usedCostUsd',
-  'kind',
-  'ref',
-  'outcome',
-  'approvalId',
-  'paramsHash',
-  'bindingHash',
-  'releaseId',
-  'state',
-  'evalRunId',
-  'passRate',
-  'passAllRate',
-  'regressed',
-] as const;
-
-interface AuditHead {
-  readonly lastSeq: number;
-  readonly lastHash: string;
-  readonly lastEventSeq: number;
-  readonly updatedAt: string;
-}
-
-function isCasConflict(err: unknown): boolean {
-  return err instanceof StoreError && err.code === 'CAS_CONFLICT';
-}
-
-function entryDocId(eventId: string): string {
-  return `audit_${eventId}`;
-}
-
-function summarizePayload(payload: unknown): {
-  summary: Readonly<Record<string, unknown>>;
-  policyVersion?: string;
-} {
-  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
-    return { summary: {} };
-  }
-  const src = payload as Record<string, unknown>;
-  const summary: Record<string, unknown> = {};
-  for (const key of SAFE_SUMMARY_KEYS) {
-    const val = src[key];
-    if (
-      val !== undefined &&
-      (typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')
-    ) {
-      summary[key] = val;
-    }
-  }
-  const policyVersion = typeof src.policyVersion === 'string' ? src.policyVersion : undefined;
-  return { summary, ...(policyVersion !== undefined ? { policyVersion } : {}) };
-}
-
-/** HMAC-SHA256 under the chain key when one is configured (review #95), else plain SHA-256. */
-function computeEntryHash(
-  hashAlgorithm: string,
-  entry: Omit<AuditEntry, 'hash'>,
-  chainKey?: string
-): string {
-  const digest = (text: string): string => (chainKey !== undefined ? hmacSha256Hex(chainKey, text) : sha256Hex(text));
-  return digest(
-    stableJson({
-      alg: chainKey !== undefined ? 'hmac-sha256' : hashAlgorithm,
-      seq: entry.seq,
-      tenantId: entry.tenantId,
-      eventId: entry.eventId,
-      eventSeq: entry.eventSeq,
-      eventType: entry.eventType,
-      source: entry.source,
-      actorId: entry.actorId,
-      taskId: entry.taskId,
-      runId: entry.runId,
-      traceId: entry.traceId,
-      policyVersion: entry.policyVersion,
-      payloadSummary: entry.payloadSummary,
-      prevHash: entry.prevHash,
-      recordedAt: entry.recordedAt,
-    })
-  );
-}
 
 export const auditLedgerKit: KitDefinition = {
   manifest: AUDIT_LEDGER_KIT,
   contracts: {
     ports: [AUDIT_CONTRACT, BLOBS_CONTRACT, NOTIFIER_CONTRACT, SECRETS_CONTRACT],
+    events: AUDIT_EVENTS,
   },
   create(handles, config) {
     const hashAlgorithm = config.hashAlgorithm as string;
@@ -305,7 +200,7 @@ export const auditLedgerKit: KitDefinition = {
         if (!verification.valid) {
           throw Object.assign(
             new Error(`The audit chain does not verify, so its head is not anchored: ${verification.reason ?? 'invalid'}`),
-            { code: 'AUDIT_CHAIN_INVALID' }
+            { code: CODE_AUDIT_CHAIN_INVALID }
           );
         }
         if (verification.count === 0) return undefined;
@@ -382,6 +277,28 @@ export const auditLedgerKit: KitDefinition = {
       },
     };
 
+    /**
+     * The automatic witness of entry `seq`. A witness that cannot be published (blobs@1 or
+     * notifier@1 failing, or a chain that does not verify, whose head is never anchored) is
+     * published as `audit.witness_failed`, never dropped: the entry is already appended, so a
+     * redelivery would not try again, and a tampered chain must be reported, not hidden.
+     */
+    const witnessOrReport = async (ctx: RuntimeContext, seq: number): Promise<void> => {
+      try {
+        await auditPort.anchorWitness!(ctx);
+      } catch (err) {
+        const raw = (err as { code?: unknown } | undefined)?.code;
+        const payload: AuditWitnessFailedPayload = {
+          witnessSeq: seq,
+          code: typeof raw === 'string' && raw.length > 0 ? raw : CODE_AUDIT_WITNESS_FAILED,
+          reason: (err instanceof Error ? err.message : String(err)).slice(0, MAX_WITNESS_REASON_CHARS),
+        };
+        await handles.storeFor(ctx).commit({
+          events: [{ type: EVENT_AUDIT_WITNESS_FAILED, source: AUDIT_LEDGER_KIT.id, traceId: ctx.traceId, payload }],
+        });
+      }
+    };
+
     const appendEvent = async (ev: StoredEvent, ctx: RuntimeContext): Promise<void> => {
       const store = handles.storeFor(ctx);
       const id = entryDocId(ev.id);
@@ -446,14 +363,16 @@ export const auditLedgerKit: KitDefinition = {
               },
             ],
           });
-          if (witnessEveryNEntries > 0 && seq % witnessEveryNEntries === 0) {
-            await auditPort.anchorWitness?.(ctx).catch(() => undefined);
-          }
-          return;
         } catch (err) {
           if (isCasConflict(err)) continue;
           throw err;
         }
+        // Appending a reported failure never witnesses again, so a chain that keeps failing to
+        // witness cannot feed itself an endless run of failure events.
+        if (witnessEveryNEntries > 0 && seq % witnessEveryNEntries === 0 && ev.type !== EVENT_AUDIT_WITNESS_FAILED) {
+          await witnessOrReport(ctx, seq);
+        }
+        return;
       }
 
       throw new Error(`Audit ledger failed to append event "${ev.id}" after ${MAX_CAS_RETRIES} CAS attempts.`);

@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@nsym/contract-audit';
+import { BLOBS_CONTRACT, type BlobsEngine } from '@nsym/contract-blobs';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
 import { bootKitInIsolation } from '@nsym/testkit';
 import auditLedgerKit from '../src/index.js';
 
@@ -13,6 +14,43 @@ const engines = (): Map<string, EngineDefinition> =>
     ['store', memoryStoreEngine],
     ['bus', inprocBusEngine],
   ]);
+
+/** A blobs@1 engine whose writes fail while `down()` says so, and otherwise keep the payloads. */
+const flakyBlobs = (down: () => boolean): { engine: EngineDefinition; written: string[] } => {
+  const written: string[] = [];
+  const engine: EngineDefinition<BlobsEngine> = {
+    manifest: {
+      id: 'blobs-flaky',
+      version: '0.1.0',
+      port: 'blobs@1',
+      profile: 'test',
+      network: false,
+      capabilities: [],
+      requires: [],
+      configSchema: EMPTY_CONFIG_SCHEMA,
+      description: 'Test blobs engine that can be taken down.',
+    },
+    contract: BLOBS_CONTRACT,
+    create: () => ({
+      async put(_tenantId, data) {
+        if (down()) throw Object.assign(new Error('blob store unreachable'), { code: 'BLOBS_UNAVAILABLE' });
+        const text = typeof data === 'string' ? data : new TextDecoder().decode(data);
+        written.push(text);
+        return { sha256: sha256Hex(text), sizeBytes: text.length, contentType: 'text/plain', created: true };
+      },
+      async get() {
+        return undefined;
+      },
+      async has() {
+        return false;
+      },
+      async delete() {
+        return false;
+      },
+    }),
+  };
+  return { engine: engine as unknown as EngineDefinition, written };
+};
 
 describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () => {
   for (const tc of buildAuditContractCases(async () => {
@@ -415,6 +453,107 @@ describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () 
       const tampered = await audit.verifyChain(ctx);
       assert.equal(tampered.valid, false);
       assert.equal(tampered.brokenAtSeq, 1);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('reports an automatic witness that fails, and a tampered chain it refuses to witness, as audit.witness_failed', async () => {
+    let blobsDown = true;
+    const blobs = flakyBlobs(() => blobsDown);
+    const h = await bootKitInIsolation(auditLedgerKit, {
+      level: 'execute',
+      engineDefinitions: new Map([...engines(), ['blobs', blobs.engine]]),
+      kitConfig: { witnessEveryNEntries: 2 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
+      const grant = (n: number) => ({
+        type: 'grant.issued',
+        source: 'action-gate',
+        traceId: ctx.traceId,
+        payload: { grantId: `g-${n}` },
+      });
+      const failures = async () =>
+        (await h.store.readEvents({ tenantId: 'tenant-a', types: ['audit.witness_failed'] })).map(
+          (e) => e.payload as { witnessSeq: number; code: string; reason: string }
+        );
+
+      // The blob store is down when entry 2 is due a witness: the failure is published, not lost.
+      await h.store.commit({ tenantId: 'tenant-a', events: [grant(1), grant(2)] });
+      await h.kernel.drainEvents('tenant-a');
+      assert.deepEqual(
+        (await failures()).map((f) => [f.witnessSeq, f.code]),
+        [[2, 'BLOBS_UNAVAILABLE']]
+      );
+      assert.deepEqual(blobs.written, []);
+      // The failure is itself audited (entry 3), and its append does not try to witness again.
+      const afterOutage = await audit.listEntries(ctx);
+      assert.deepEqual(
+        afterOutage.map((e) => e.eventType),
+        ['grant.issued', 'grant.issued', 'audit.witness_failed']
+      );
+      assert.equal(afterOutage[2]?.payloadSummary.code, 'BLOBS_UNAVAILABLE');
+      assert.equal(afterOutage[2]?.payloadSummary.witnessSeq, 2);
+      assert.equal((await audit.verifyChain(ctx)).valid, true);
+
+      // Back up: the next witness point (entry 4) is witnessed.
+      blobsDown = false;
+      await h.store.commit({ tenantId: 'tenant-a', events: [grant(4)] });
+      await h.kernel.drainEvents('tenant-a');
+      assert.equal(blobs.written.length, 1);
+      assert.match(blobs.written[0]!, /^tenant-a:4:[0-9a-f]{64}:/);
+
+      // Someone rewrites entry 1 in place. The next witness point refuses to anchor the head, and
+      // says why, instead of going quiet; the chain still reports the break.
+      const [first] = await audit.listEntries(ctx);
+      const stored = await h.store.get('tenant-a', 'audit_entries', first!.id);
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        writes: [
+          {
+            kind: 'put',
+            collection: 'audit_entries',
+            id: first!.id,
+            data: { ...first!, eventType: 'grant.revoked' },
+            expectedVersion: stored!.version,
+          },
+        ],
+      });
+      await h.store.commit({ tenantId: 'tenant-a', events: [grant(5), grant(6)] });
+      await h.kernel.drainEvents('tenant-a');
+      const reported = await failures();
+      assert.deepEqual(reported.map((f) => [f.witnessSeq, f.code]), [
+        [2, 'BLOBS_UNAVAILABLE'],
+        [6, 'AUDIT_CHAIN_INVALID'],
+      ]);
+      assert.match(reported[1]!.reason, /seq 1/);
+      assert.equal(blobs.written.length, 1, 'a tampered head is never witnessed');
+      const verdict = await audit.verifyChain(ctx);
+      assert.deepEqual([verdict.valid, verdict.brokenAtSeq], [false, 1]);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('never loops reporting its own witness failures when every entry is due a witness', async () => {
+    const blobs = flakyBlobs(() => true);
+    const h = await bootKitInIsolation(auditLedgerKit, {
+      level: 'execute',
+      engineDefinitions: new Map([...engines(), ['blobs', blobs.engine]]),
+      kitConfig: { witnessEveryNEntries: 1 },
+    });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
+      await h.store.commit({
+        tenantId: 'tenant-a',
+        events: [{ type: 'grant.issued', source: 'action-gate', traceId: ctx.traceId, payload: { grantId: 'g-1' } }],
+      });
+      const report = await h.kernel.drainEvents('tenant-a');
+      assert.equal(report.failed, 0);
+      const entries = await h.kernel.requirePort<AuditPort>(AUDIT_PORT).listEntries(ctx);
+      assert.deepEqual(entries.map((e) => e.eventType), ['grant.issued', 'audit.witness_failed']);
     } finally {
       await h.stop();
     }
