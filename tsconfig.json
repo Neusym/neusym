@@ -107,6 +107,9 @@
       "path": "./kits/model/model-router"
     },
     {
+      "path": "./contracts/model-registry"
+    },
+    {
       "path": "./engines/telemetry/memory"
     },
     {

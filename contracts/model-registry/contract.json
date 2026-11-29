@@ -1,0 +1,18 @@
+{
+  "port": "model-registry@1",
+  "kind": "kit",
+  "rules": [],
+  "hasContractSuite": true,
+  "description": "Tenant-scoped model catalog tracking provider, context window, token pricing, capability tags, and lifecycle health status.",
+  "capabilities": [
+    "pricing",
+    "capabilities",
+    "lifecycle"
+  ],
+  "events": [
+    {
+      "type": "model.registry_changed",
+      "description": "Emitted when a cataloged model entry is registered or its pricing/lifecycle status changes. Payload: { modelId, provider, status, action }."
+    }
+  ]
+}
