@@ -454,6 +454,12 @@
     },
     {
       "path": "../apps/server"
+    },
+    {
+      "path": "../contracts/solver"
+    },
+    {
+      "path": "../kits/reasoning/solver"
     }
   ],
   "include": [
