@@ -3,6 +3,7 @@ import type { TaskRecord } from '@nsym/contract-tasks';
 import type { TaskJobPayload } from '@nsym/contract-workers';
 import type { RuntimeContext } from '@nsym/sdk';
 import { MAX_SETTLED_DEAD_JOBS, REQUEUE_MARKER } from './constants.js';
+import { resolveTaskPriority } from './helpers.js';
 import { contextFor, contextForTask, giveUp, requeueDelay, settled, takeOrigin, tasks } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';
 
@@ -64,12 +65,13 @@ export const failAbandoned = async (
             if (job.lastError?.startsWith(REQUEUE_MARKER)) {
               // Not a failure: the task still wants running. Until this enqueue succeeds the dead
               // job stays unsettled and is looked at again on the next call.
-              const origin = takeOrigin(rt, job.tenantId, taskId, job.payload.origin);
+              const origin = await takeOrigin(rt, lookup, taskId, job.payload.origin);
               await queue.enqueue(lookup, {
                 tenantId: job.tenantId,
                 queue: q,
                 key: taskId,
                 payload: { taskId, origin },
+                priority: resolveTaskPriority(rt, task),
                 delayMs: task.status === 'queued' ? requeueDelay(rt, task) : retryAfterMs,
                 maxAttempts,
               });

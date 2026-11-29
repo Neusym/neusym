@@ -1,23 +1,20 @@
-import { QUEUE_CONTRACT, QUEUE_PORT, type QueuePlatformKitPort } from '@nsym/contract-queue';
+import {
+  QUEUE_CONTRACT,
+  QUEUE_PORT,
+  type QueueFairnessMode,
+  type QueuePlatformKitPort,
+} from '@nsym/contract-queue';
 import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT, type TaskOrigin } from '@nsym/contract-workers';
+import { TASKS_CONTRACT, TASKS_EVENTS, type TaskUrgency } from '@nsym/contract-tasks';
+import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT } from '@nsym/contract-workers';
 import type { KitDefinition } from '@nsym/sdk';
-import { WORKER_POOL_KIT } from './constants.js';
+import { DEFAULT_PRIORITY_BY_URGENCY, WORKER_POOL_KIT } from './constants.js';
 import { createWorkerPoolEvents } from './events.js';
 import { createWorkersPort } from './port.js';
 import type { WorkerPoolRuntime } from './types.js';
 
 export { RETRIES_EXHAUSTED, WORKER_POOL_KIT } from './constants.js';
 
-/**
- * Runs tasks from a durable queue instead of in the caller. A task that becomes `queued` (created, or
- * woken from a wait) is put on `queue@1` with the origin of its `queued` event; `workers@1`
- * `runPending` leases jobs and runs each task through `tasks@1` under a context the kernel issues from
- * that origin (this kit's `contextIssuer` grant), so the run acts for the same actor, continues the
- * same trace, and its events extend the same event chain (and its depth limit) as the work that
- * queued it. A run that throws keeps its checkpoint and is retried; the task fails after `maxAttempts`.
- */
 export const workerPoolKit: KitDefinition = {
   manifest: WORKER_POOL_KIT,
   contracts: {
@@ -26,6 +23,16 @@ export const workerPoolKit: KitDefinition = {
   },
   create(handles, config) {
     const concurrency = config.concurrency as number;
+    const perTenantMaxConcurrency =
+      typeof config.perTenantMaxConcurrency === 'number' ? config.perTenantMaxConcurrency : undefined;
+    const fairness = ((config.fairness as QueueFairnessMode | undefined) ?? 'fifo');
+    const rawUrgencyMap = (config.priorityByUrgency as Partial<Record<TaskUrgency, number>> | undefined) ?? {};
+    const priorityByUrgency: Readonly<Record<TaskUrgency, number>> = {
+      low: rawUrgencyMap.low ?? DEFAULT_PRIORITY_BY_URGENCY.low,
+      normal: rawUrgencyMap.normal ?? DEFAULT_PRIORITY_BY_URGENCY.normal,
+      high: rawUrgencyMap.high ?? DEFAULT_PRIORITY_BY_URGENCY.high,
+      critical: rawUrgencyMap.critical ?? DEFAULT_PRIORITY_BY_URGENCY.critical,
+    };
     const leaseMs = config.leaseMs as number;
     const maxAttempts = config.maxAttempts as number;
     const retryAfterMs = config.retryAfterMs as number;
@@ -43,19 +50,16 @@ export const workerPoolKit: KitDefinition = {
     if (!issueContext) {
       throw new Error('worker-pool runs queued tasks under contexts it issues: grant it "contextIssuer" in workspace.json "grants".');
     }
-    // review #2: context-first and tenant-bound. `lease`, `heartbeat`, `complete`, `fail` and
-    // `listAllJobs` cross tenants and are there for this kit only because it holds `contextIssuer`;
-    // it calls them under the context of its sweep (`runPending`), which acts for no tenant.
     const queue = handles.requirePort<QueuePlatformKitPort>(QUEUE_PORT);
-    /** Latest waking origin seen while a task already had an open job; consumed if re-enqueued in `finish`. */
-    const latestWakeOrigin = new Map<string, TaskOrigin>();
-
-    /** Bounded set of dead jobs this pool has already looked at (their task is finished, or has a newer job). */
     const settledDeadJobs = new Set<string>();
+    const inFlightRuns = new Set<Promise<unknown>>();
 
     const rt: WorkerPoolRuntime = {
       handles,
       concurrency,
+      ...(perTenantMaxConcurrency !== undefined ? { perTenantMaxConcurrency } : {}),
+      fairness,
+      priorityByUrgency,
       leaseMs,
       maxAttempts,
       retryAfterMs,
@@ -64,9 +68,10 @@ export const workerPoolKit: KitDefinition = {
       serveDefault,
       servedQueues,
       nextQueueIndex: 0,
+      draining: false,
+      inFlightRuns,
       issueContext,
       queue,
-      latestWakeOrigin,
       settledDeadJobs,
     };
     const workers = createWorkersPort(rt);

@@ -2,6 +2,8 @@ import { PLATFORM_CONTEXT_TENANT, type JobLease } from '@nsym/contract-queue';
 import {
   CODE_WORKER_ROLE_NOT_ALLOWED,
   taskQueueForRole,
+  type DrainWorkersOptions,
+  type DrainWorkersResult,
   type RunPendingOptions,
   type TaskJobPayload,
   type WorkersPort,
@@ -9,14 +11,26 @@ import {
   type WorkReport,
 } from '@nsym/contract-workers';
 import { failAbandoned } from './abandoned.js';
-import { REFILL_POLL_MS } from './constants.js';
+import { DEFAULT_DRAIN_TIMEOUT_MS, REFILL_POLL_MS } from './constants.js';
 import { runJob } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';
 
 export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
-  const { handles, concurrency, leaseMs, servedQueues, issueContext, queue } = rt;
+  const { handles, concurrency, perTenantMaxConcurrency, fairness, leaseMs, servedQueues, issueContext, queue, inFlightRuns } = rt;
+  const trackRun = (lease: JobLease<TaskJobPayload>, sweep: ReturnType<typeof issueContext>): Promise<WorkOutcome> => {
+    const p = runJob(rt, sweep, lease);
+    inFlightRuns.add(p);
+    void p.finally(() => {
+      inFlightRuns.delete(p);
+    });
+    return p;
+  };
+
   const workers: WorkersPort = {
     async runPending(options: RunPendingOptions = {}): Promise<WorkReport> {
+      if (rt.draining) {
+        return { leased: 0, outcomes: [] };
+      }
       let queuesToPoll: readonly string[];
       if (options.role !== undefined) {
         const targetQueue = taskQueueForRole(options.role);
@@ -32,12 +46,11 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
         rt.nextQueueIndex = (start + 1) % servedQueues.length;
         queuesToPoll = [...servedQueues.slice(start), ...servedQueues.slice(0, start)];
       }
-      // The host calls this with no context, and the lease takes queued tasks of every tenant: the
-      // kernel issues the sweep a context of the platform's own, which acts for no tenant.
       const sweep = issueContext({ tenantId: PLATFORM_CONTEXT_TENANT });
       const workerId = options.workerId ?? handles.ids.next('worker');
       const maxLimit = options.limit ?? concurrency;
       const leaseUpTo = async (n: number): Promise<JobLease<TaskJobPayload>[]> => {
+        if (rt.draining) return [];
         const leases: JobLease<TaskJobPayload>[] = [];
         for (const q of queuesToPoll) {
           const remaining = n - leases.length;
@@ -46,6 +59,8 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
             workerId,
             limit: remaining,
             leaseMs,
+            fairness,
+            ...(perTenantMaxConcurrency !== undefined ? { maxPerTenant: perTenantMaxConcurrency } : {}),
             ...(options.tenantId !== undefined ? { tenantId: options.tenantId } : {}),
           });
           leases.push(...batch);
@@ -58,15 +73,13 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
       if (!options.refill) {
         const leases = await leaseUpTo(maxLimit);
         leased = leases.length;
-        outcomes = await Promise.all(leases.map((lease) => runJob(rt, sweep, lease)));
+        outcomes = await Promise.all(leases.map((lease) => trackRun(lease, sweep)));
       } else {
-        // Keep up to `maxLimit` jobs running: a slot that frees up (a run ended, or was requeued)
-        // takes the next ready job at once instead of waiting for the slowest job of a batch.
         outcomes = [];
         const running = new Set<Promise<void>>();
         const start = (lease: JobLease<TaskJobPayload>): void => {
           leased++;
-          const run: Promise<void> = runJob(rt, sweep, lease)
+          const run: Promise<void> = trackRun(lease, sweep)
             .then((outcome) => {
               outcomes.push(outcome);
             })
@@ -87,13 +100,42 @@ export function createWorkersPort(rt: WorkerPoolRuntime): WorkersPort {
           } finally {
             clearTimeout(timer);
           }
+          if (rt.draining) continue;
           const free = maxLimit - running.size;
           if (free > 0) for (const lease of await leaseUpTo(free)) start(lease);
         }
       }
-      // After leasing, which is when expired jobs on their last attempt are marked dead.
       await failAbandoned(rt, sweep, options.tenantId, options.role !== undefined ? queuesToPoll : servedQueues);
       return { leased, outcomes };
+    },
+
+    async drain(options: DrainWorkersOptions = {}): Promise<DrainWorkersResult> {
+      rt.draining = true;
+      const timeoutMs = Math.max(0, Math.floor(options.timeoutMs ?? DEFAULT_DRAIN_TIMEOUT_MS));
+      if (inFlightRuns.size === 0) {
+        return { drained: true, remainingInFlight: 0 };
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), timeoutMs);
+        timer.unref?.();
+      });
+      try {
+        while (inFlightRuns.size > 0) {
+          const snapshot = [...inFlightRuns];
+          const winner = await Promise.race([
+            Promise.allSettled(snapshot).then(() => 'settled' as const),
+            timeout,
+          ]);
+          if (winner === 'timeout') break;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+      return {
+        drained: inFlightRuns.size === 0,
+        remainingInFlight: inFlightRuns.size,
+      };
     },
   };
   return workers;

@@ -3,6 +3,20 @@ import kitJson from '../kit.json' with { type: 'json' };
 
 export const WORKER_POOL_KIT: KitManifest = kitJson as KitManifest;
 
+/** Durable per-tenant collection storing wake origins across multi-process workers. */
+export const WORKER_WAKE_ORIGINS_COLLECTION = 'worker_wake_origins' as const;
+
+/** Default urgency -> numeric priority mapping (0..100). */
+export const DEFAULT_PRIORITY_BY_URGENCY = Object.freeze({
+  low: 25,
+  normal: 50,
+  high: 75,
+  critical: 95,
+});
+
+/** Default drain timeout in ms. */
+export const DEFAULT_DRAIN_TIMEOUT_MS = 10_000;
+
 /** `haltCode` of a task whose run kept throwing until the worker gave up. */
 export const RETRIES_EXHAUSTED = 'RETRIES_EXHAUSTED';
 /** Bound on remembered dead job ids so long-running watchers do not grow without limit. */

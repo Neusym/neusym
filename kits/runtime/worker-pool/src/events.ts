@@ -1,12 +1,12 @@
 import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
 import { taskQueueForRole, type TaskJobPayload } from '@nsym/contract-workers';
 import type { KitInstance } from '@nsym/sdk';
-import { originOf, wakeKey } from './helpers.js';
-import { tasks } from './job-runner.js';
+import { originOf, resolveTaskPriority } from './helpers.js';
+import { saveWakeOrigin, tasks } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';
 
 export function createWorkerPoolEvents(rt: WorkerPoolRuntime): NonNullable<KitInstance['events']> {
-  const { maxAttempts, retryAfterMs, queue, latestWakeOrigin } = rt;
+  const { maxAttempts, retryAfterMs, queue } = rt;
   return {
     [EVENT_TASK_CHANGED]: async (ev, ctx) => {
       const changed = (ev.payload ?? {}) as Partial<TaskChangedPayload>;
@@ -17,6 +17,7 @@ export function createWorkerPoolEvents(rt: WorkerPoolRuntime): NonNullable<KitIn
       if (!task) return;
       const origin = originOf(ev);
       const payload: TaskJobPayload = { taskId: task.id, origin };
+      const priority = resolveTaskPriority(rt, task);
       // Consumer `kit:worker-pool` is shared across all workspaces on one DB: enqueue on the
       // task's own role queue regardless of which roles this pool serves.
       const enq = await queue.enqueue(ctx, {
@@ -24,11 +25,12 @@ export function createWorkerPoolEvents(rt: WorkerPoolRuntime): NonNullable<KitIn
         queue: taskQueueForRole(task.workerRole),
         key: task.id,
         payload,
+        priority,
         ...(changed.haltCode !== undefined ? { delayMs: retryAfterMs } : {}),
         maxAttempts,
       });
       if (enq.deduplicated) {
-        latestWakeOrigin.set(wakeKey(ev.tenantId, task.id), origin);
+        await saveWakeOrigin(rt, ctx, task.id, origin);
       }
     },
   };

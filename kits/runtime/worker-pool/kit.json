@@ -24,9 +24,22 @@
     "contextIssuer": true
   },
   "owns": [
-    "worker_lease"
+    "worker_lease",
+    "worker_wake_origin"
   ],
-  "collections": [],
+  "collections": [
+    {
+      "name": "worker_wake_origins",
+      "indexes": [
+        {
+          "name": "by_task",
+          "fields": [
+            "taskId"
+          ]
+        }
+      ]
+    }
+  ],
   "runs": [],
   "contributes": [],
   "events": {
@@ -48,6 +61,47 @@
         "type": "integer",
         "minimum": 1,
         "default": 2
+      },
+      "perTenantMaxConcurrency": {
+        "description": "Optional ceiling on active leases held concurrently for a single tenant.",
+        "type": "integer",
+        "minimum": 1
+      },
+      "fairness": {
+        "description": "Cross-tenant leasing fairness mode.",
+        "type": "string",
+        "enum": [
+          "fifo",
+          "tenant_round_robin"
+        ],
+        "default": "fifo"
+      },
+      "priorityByUrgency": {
+        "description": "Maps TaskRecord.urgency tiers to numeric queue priorities (0..100).",
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "low": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "normal": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "high": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          },
+          "critical": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 100
+          }
+        }
       },
       "leaseMs": {
         "description": "How long a worker holds a job before another may take it over; renewed while the run goes on.",
