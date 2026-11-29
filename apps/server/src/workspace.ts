@@ -172,6 +172,7 @@ export async function openServerWorkspace(
       ...(ws.grants ? { grants: ws.grants } : {}),
       ...(Object.keys(mergedKitConfigs).length > 0 ? { kitConfigs: mergedKitConfigs } : {}),
       ...(ws.observe ? { observe: ws.observe } : {}),
+      ...(ws.resilience ? { resilience: ws.resilience } : {}),
       eventDelivery: 'auto',
       ...(options.onDeliveryIssue ? { onDeliveryIssue: options.onDeliveryIssue } : {}),
     });
