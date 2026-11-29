@@ -1064,4 +1064,121 @@ console.log('ext mounted check passed');
       rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  it('sandbox.integrate_archives records whether the symbol drift check ran, and never reports an unchecked merge as integrated', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-drift-check-'));
+    try {
+      const repoDir = join(tmpRoot, 'repo');
+      mkdirSync(repoDir, { recursive: true });
+      writeFileSync(join(repoDir, 'verify.mjs'), "console.log('ok');\n", 'utf8');
+
+      const boot = async (sessionRoot: string, withReadSessionFiles: boolean) => {
+        let runnerRef!: RunnerEngine;
+        const wrappedRunner: EngineDefinition<RunnerEngine> = {
+          ...processRunnerEngine,
+          async create(env, cfg) {
+            runnerRef = await processRunnerEngine.create(env, cfg);
+            if (withReadSessionFiles) return runnerRef;
+            const { readSessionFiles: _omit, ...withoutRead } = runnerRef;
+            return withoutRead as RunnerEngine;
+          },
+        };
+        const h = await bootKitInIsolation(sandboxKit, {
+          level: 'draft',
+          engineDefinitions: new Map<string, EngineDefinition>([
+            ['store', memoryStoreEngine],
+            ['bus', inprocBusEngine],
+            ['blobs', memoryBlobsEngine],
+            ['runner', wrappedRunner],
+          ]),
+          bindingOverrides: {
+            runner: { config: { testOnly: true, sessionRootDir: sessionRoot, workspaces: { main: { baseDir: repoDir } } } },
+          },
+          extraKits: [toolGatewayKit, artifactsKit],
+          kitConfig: {
+            defaultWorkspace: 'main',
+            enableArchiveVerify: true,
+            allowedVerifyCommands: [{ command: process.execPath, args: ['verify.mjs'] }],
+          },
+        });
+        const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'integrator-1', taskId: 'task-int' });
+        const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+        const artifacts = h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
+        const produce = async (key: string, file: string): Promise<string> => {
+          const ses = await runnerRef.openSession!({ tenantId: 't1', sessionKey: key, claimEpoch: 1, workspace: 'main' });
+          await runnerRef.execInSession!({
+            tenantId: 't1',
+            sessionId: ses.sessionId,
+            claimEpoch: 1,
+            command: process.execPath,
+            args: ['-e', `require("fs").writeFileSync(${JSON.stringify(file)}, "x", "utf8");`],
+          });
+          const arch = await runnerRef.exportSessionArchive!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+          await runnerRef.closeSession!({ tenantId: 't1', sessionId: ses.sessionId, claimEpoch: 1 });
+          const saved = await artifacts.saveArtifact(ctx, {
+            key: `arch/${key}`,
+            kind: 'data',
+            content: JSON.stringify(arch),
+            contentType: 'application/vnd.nsym.tree-delta+json',
+          });
+          return saved.artifact.id;
+        };
+        const integrate = (archiveArtifactIds: string[], extra: Record<string, unknown> = {}) =>
+          tools.invoke(ctx, {
+            toolName: SANDBOX_INTEGRATE_ARCHIVES_TOOL,
+            args: { archiveArtifactIds, command: process.execPath, args: ['verify.mjs'], ...extra },
+          });
+        return { h, tools, produce, integrate };
+      };
+
+      const full = await boot(join(tmpRoot, 'sessions-full'), true);
+      try {
+        const evidenceFields = full.tools.getTool(SANDBOX_INTEGRATE_ARCHIVES_TOOL)?.dataContract?.evidenceFields ?? [];
+        assert.ok(evidenceFields.includes('symbolDriftCheck'), 'a gate can read whether drift was checked');
+        assert.ok(evidenceFields.includes('failOnSymbolDrift'));
+
+        const a = await full.produce('a', 'a.txt');
+        const b = await full.produce('b', 'b.txt');
+        const checked = await full.integrate([a, b]);
+        assert.equal(checked.status, 'ok', checked.reason ?? '');
+        assert.equal(checked.data?.status, 'integrated');
+        assert.equal(checked.data?.symbolDriftCheck, 'checked');
+        assert.equal(checked.data?.failOnSymbolDrift, false);
+
+        const off = await full.integrate([a, b], { checkSymbolDrift: false });
+        assert.equal(off.status, 'ok', off.reason ?? '');
+        assert.equal(off.data?.passed, true);
+        assert.equal(off.data?.status, 'integrated_unchecked');
+        assert.equal(off.data?.symbolDriftCheck, 'off');
+
+        // Asked to fail on drift it was not allowed to look for: fail closed.
+        const contradictory = await full.integrate([a, b], { checkSymbolDrift: false, failOnSymbolDrift: true });
+        assert.equal(contradictory.status, 'ok', contradictory.reason ?? '');
+        assert.equal(contradictory.data?.passed, false);
+        assert.equal(contradictory.data?.status, 'integrated_unchecked');
+        assert.equal(contradictory.data?.failOnSymbolDrift, true);
+
+        // One archive has no other archive to drift against.
+        const single = await full.integrate([a], { checkSymbolDrift: false });
+        assert.equal(single.data?.status, 'integrated');
+        assert.equal(single.data?.symbolDriftCheck, 'not_needed');
+      } finally {
+        await full.h.stop();
+      }
+
+      const bare = await boot(join(tmpRoot, 'sessions-bare'), false);
+      try {
+        const a = await bare.produce('a', 'a.txt');
+        const b = await bare.produce('b', 'b.txt');
+        const unsupported = await bare.integrate([a, b]);
+        assert.equal(unsupported.status, 'ok', unsupported.reason ?? '');
+        assert.equal(unsupported.data?.status, 'integrated_unchecked');
+        assert.equal(unsupported.data?.symbolDriftCheck, 'unsupported');
+      } finally {
+        await bare.h.stop();
+      }
+    } finally {
+      rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });

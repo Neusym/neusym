@@ -13,6 +13,13 @@ export interface SymbolDriftFinding {
   readonly consumerPath: string;
 }
 
+/**
+ * Whether `sandbox.integrate_archives` looked for cross-archive symbol drift: `checked`, `not_needed`
+ * (fewer than two archives), `off` (the caller passed `checkSymbolDrift: false`) or `unsupported`
+ * (the runner cannot read session files).
+ */
+export type SymbolDriftCheck = 'checked' | 'not_needed' | 'off' | 'unsupported';
+
 /** One operator-allowlisted verification: exactly this command, argv and working directory. */
 export interface VerifyInvocation {
   readonly command: string;

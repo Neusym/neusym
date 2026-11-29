@@ -22,7 +22,7 @@ import {
 } from '../constants.js';
 import { assertZeroSecretSandboxInputs } from '../env-hygiene.js';
 import { boundVerifyLogUtf8, consumerReferencesSymbol, decodeBase64Utf8, sameInvocation } from '../helpers.js';
-import type { SandboxRuntime, SymbolDriftFinding, VerifyInvocation } from '../types.js';
+import type { SandboxRuntime, SymbolDriftCheck, SymbolDriftFinding, VerifyInvocation } from '../types.js';
 
 export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPort, artifacts: ArtifactsPort | undefined): void {
   const { handles, runner, blobs, maxTimeoutMs, defaultTimeoutMs, allowedImages, allowedWorkspaces, defaultWorkspace, enableArchiveVerify, allowBaseDir, maxVerifyLogBytes, verifyMounts, allowedVerifications } = rt;
@@ -48,6 +48,8 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
           'mergedArchiveArtifactId',
           'conflictArtifactId',
           'symbolDriftDetected',
+          'symbolDriftCheck',
+          'failOnSymbolDrift',
           'exitCode',
           'timedOut',
           'baseDigestSha256',
@@ -214,9 +216,19 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
           });
         }
 
-        // Cross-archive exported symbol drift detection before merge
+        // Cross-archive exported symbol drift detection before merge. Whether it ran is evidence of
+        // its own: a merge nobody checked for drift must not read like a clean one.
+        const symbolDriftCheck: SymbolDriftCheck =
+          loadedArchives.length < 2
+            ? 'not_needed'
+            : !checkSymbolDrift
+              ? 'off'
+              : runner.readSessionFiles
+                ? 'checked'
+                : 'unsupported';
+        const driftKnown = symbolDriftCheck === 'checked' || symbolDriftCheck === 'not_needed';
         const symbolDriftFindings: SymbolDriftFinding[] = [];
-        if (checkSymbolDrift && loadedArchives.length > 1 && runner.readSessionFiles) {
+        if (symbolDriftCheck === 'checked' && runner.readSessionFiles) {
           const candidatePaths = new Set<string>();
           for (const item of loadedArchives) {
             for (const entry of item.archive.entries) {
@@ -368,6 +380,8 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
                 ...(conflictPath !== undefined ? { conflictPath } : {}),
                 conflictArtifactId: savedConflict.artifact.id,
                 symbolDriftDetected,
+                symbolDriftCheck,
+                failOnSymbolDrift,
                 symbolDriftCount: symbolDriftFindings.length,
                 symbolDriftFindings: symbolDriftFindings.slice(0, 20),
                 archiveArtifactIds: archiveIds,
@@ -427,6 +441,7 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
                 stderrBlobSha256,
                 conflictStrategy,
                 symbolDriftDetected,
+                symbolDriftCheck,
               },
             });
             logArtifactId = savedLog.artifact.id;
@@ -450,15 +465,19 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
               baseDigestSha256: mergedArchive.baseDigestSha256,
               resultDigestSha256: mergedArchive.resultDigestSha256,
               symbolDriftDetected,
+              symbolDriftCheck,
             },
           });
 
           const cmdPassed = result.exitCode === 0 && !result.timedOut;
-          const passed = cmdPassed && !(failOnSymbolDrift && symbolDriftDetected);
+          // Failing on drift fails closed when drift was not looked for.
+          const passed = cmdPassed && !(failOnSymbolDrift && (symbolDriftDetected || !driftKnown));
           const status = cmdPassed
             ? symbolDriftDetected
               ? 'passed_with_drift'
-              : 'integrated'
+              : driftKnown
+                ? 'integrated'
+                : 'integrated_unchecked'
             : 'verify_failed';
 
           return {
@@ -470,6 +489,8 @@ export function registerIntegrateArchivesTool(rt: SandboxRuntime, tools: ToolsPo
               conflictStrategy,
               mergedArchiveArtifactId: savedMerged.artifact.id,
               symbolDriftDetected,
+              symbolDriftCheck,
+              failOnSymbolDrift,
               symbolDriftCount: symbolDriftFindings.length,
               symbolDriftFindings: symbolDriftFindings.slice(0, 20),
               exitCode: result.exitCode,
