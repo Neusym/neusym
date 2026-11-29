@@ -196,6 +196,9 @@ export interface DomainSeedsManifest {
   readonly grants?: readonly Readonly<Record<string, unknown>>[];
   readonly actorScopeFiles?: readonly string[];
   readonly actorScopes?: readonly Readonly<Record<string, unknown>>[];
+  /** Trial suites and their created cases (`{ suite, cases: [{ name, input, check }] }`), applied through `evals@1`. */
+  readonly trialSuiteFiles?: readonly string[];
+  readonly trialSuites?: readonly Readonly<Record<string, unknown>>[];
 }
 
 export interface DomainConfigManifest {
