@@ -48,6 +48,12 @@ export const EVENT_ACTION_COMPLETED = 'action.completed' as const;
 /** Quarantine code when an allowlisted declassifying tool's output violates its bounded `outputSchema` or content bounds. */
 export const CODE_DECLASSIFICATION_SCHEMA_FAILED = 'DECLASSIFICATION_SCHEMA_FAILED' as const;
 
+/**
+ * `ToolsPort.readTargetState` refused before leasing or reading: the `action.authorize` precheck
+ * denied the call it would serve. The error also carries the guard's own `guardCode` and `decidedBy`.
+ */
+export const CODE_TARGET_STATE_READ_DENIED = 'TARGET_STATE_READ_DENIED' as const;
+
 /** Hard upper bound on `maxLength` for any declassified string field (characters). */
 export const MAX_DECLASSIFY_STRING_LENGTH = 256 as const;
 /** Hard upper bound on `maxItems` for any declassified array field. */
@@ -493,7 +499,11 @@ export interface ToolsPort {
   /**
    * The current state of what a commit tool's call with `args` would change, so the person deciding
    * its approval can see it and present its `hash` (`currentTargetStateHash`). Undefined when the
-   * tool cannot read its target. Optional, so providers without target reads keep compiling.
+   * tool cannot read its target. The read leases the tool's credential and reaches the live system,
+   * so it first runs the read-only `action.authorize` precheck that `invoke` runs (with `ctx`, the
+   * tool and `args`): when that denies (a kill switch, a revoked grant, a policy denial), it rejects
+   * with `TARGET_STATE_READ_DENIED` and nothing is leased or read. Optional, so providers without
+   * target reads keep compiling.
    */
   readTargetState?(ctx: RuntimeContext, toolName: string, args: Record<string, unknown>): Promise<TargetStateReading | undefined>;
   /**
