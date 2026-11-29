@@ -14,7 +14,26 @@ Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness engin
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Network Access** | No (`network: false`) |
 | **Capabilities** | `streaming`, `multi-adapter` |
-| **Requires Ports** | `runner@1` (`sessions`, `interactive-sessions`) |
+| **Requires Ports** | `runner@1` |
+| **Requires Capabilities** | `runner@1`: `sessions`, `interactive-sessions` |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `adapters` | `object` | `{}` | No | Operator-configured ACP stdio adapters keyed by arbitrary adapter identifier. |
+
+## Profile / Override Binding
+
+```json
+{
+  "cli-harness": {
+    "driver": "@nsym/engine-cli-harness-acp",
+    "config": {},
+    "secrets": {}
+  }
+}
+```
 
 ## Behavior & Security
 
