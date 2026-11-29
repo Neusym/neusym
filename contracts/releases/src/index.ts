@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EvalCostComparison } from '@nsym/contract-evals';
+import type { EvalCostComparison, EvalStatisticalSignificance } from '@nsym/contract-evals';
 import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
@@ -26,12 +26,23 @@ export const CODE_EVAL_GATE_REQUIRED = 'EVAL_GATE_REQUIRED' as const;
 export const CODE_EVAL_AGENT_DEF_MISMATCH = 'EVAL_AGENT_DEF_MISMATCH' as const;
 /** Error code thrown when `rollback` names a release that was never active (a candidate or a blocked release). */
 export const CODE_ROLLBACK_TARGET_INELIGIBLE = 'ROLLBACK_TARGET_INELIGIBLE' as const;
+/** Error code thrown when promoting a high-risk canary target before human approval settles. */
+export const CODE_CANARY_APPROVAL_REQUIRED = 'CANARY_APPROVAL_REQUIRED' as const;
 
-export type ReleaseState = 'candidate' | 'evaluating' | 'active' | 'blocked' | 'superseded' | 'rolled_back' | 'revoked';
+export type ReleaseState =
+  | 'candidate'
+  | 'evaluating'
+  | 'canary'
+  | 'active'
+  | 'blocked'
+  | 'superseded'
+  | 'rolled_back'
+  | 'revoked';
 
 export const RELEASE_STATES: readonly ReleaseState[] = [
   'candidate',
   'evaluating',
+  'canary',
   'active',
   'blocked',
   'superseded',
@@ -48,6 +59,9 @@ export const RELEASE_TARGET_KINDS: readonly ReleaseTargetKind[] = [
   'model_route',
   'constraint_set',
 ];
+
+/** High-risk target kinds that never auto-promote to 100% active without human approval. */
+export const HIGH_RISK_RELEASE_TARGETS: readonly ReleaseTargetKind[] = ['agent_def', 'rule_table'];
 
 export interface ReleaseTargetRef {
   readonly kind: ReleaseTargetKind;
@@ -66,6 +80,7 @@ export interface ReleaseGateCriteria {
   readonly minDeterministicPassRate?: number;
   readonly minScoredPassRate?: number;
   readonly minPassAllRate?: number;
+  readonly minLowerConfidenceBound?: number;
   readonly maxRegressed?: number;
   readonly minFixed?: number;
   readonly maxCostRatio?: number;
@@ -116,6 +131,7 @@ export function tightenGateCriteria(
     minDeterministicPassRate: higher(floor?.minDeterministicPassRate, adjust?.minDeterministicPassRate),
     minScoredPassRate: higher(floor?.minScoredPassRate, adjust?.minScoredPassRate),
     minPassAllRate: higher(floor?.minPassAllRate, adjust?.minPassAllRate),
+    minLowerConfidenceBound: higher(floor?.minLowerConfidenceBound, adjust?.minLowerConfidenceBound),
     maxRegressed: lower(floor?.maxRegressed, adjust?.maxRegressed),
     minFixed: higher(floor?.minFixed, adjust?.minFixed),
     maxCostRatio: lower(floor?.maxCostRatio, adjust?.maxCostRatio),
@@ -153,7 +169,46 @@ export interface ReleaseGateVerdict {
   readonly pairedBaselineAgentDefId?: string;
   /** Baseline non-agent target version used in paired trial evaluation (`pairWithTarget`). */
   readonly pairedBaselineTarget?: ReleaseTargetRef;
+  readonly statisticalSignificance?: EvalStatisticalSignificance;
   readonly evaluatedAt: string;
+}
+
+export interface CanaryPolicy {
+  readonly stagesPercent: readonly number[];
+  readonly minSamplesPerStage: number;
+  readonly maxErrorRateDelta: number;
+  readonly maxCostRatioDelta: number;
+  readonly autoPromoteTargets: readonly ReleaseTargetKind[];
+}
+
+export interface CanaryProgress {
+  readonly stageIndex: number;
+  readonly currentStagePercent: number;
+  readonly stageSamples: number;
+  readonly stageFailures: number;
+  readonly stageCostUsd: number;
+  readonly totalSamples: number;
+  readonly totalFailures: number;
+  readonly baselineErrorRate: number;
+  readonly baselineMeanCostUsd: number;
+  readonly awaitingApproval?: boolean;
+  readonly startedAt: string;
+  readonly updatedAt: string;
+}
+
+export interface StartCanaryInput {
+  readonly releaseId: string;
+  readonly evalRunId?: string;
+  readonly criteria?: ReleaseGateCriteria;
+  readonly allowCostIncrease?: boolean;
+  readonly policy?: Partial<CanaryPolicy>;
+}
+
+export interface ResolvedTaskTarget {
+  readonly releaseId: string;
+  readonly target: ReleaseTargetRef;
+  readonly bundleTargets?: readonly ReleaseTargetRef[];
+  readonly canary: boolean;
 }
 
 export interface ReleaseRecord {
@@ -164,6 +219,8 @@ export interface ReleaseRecord {
   readonly agentDefId: string;
   /** Explicit multi-target reference (`skill`, `rule_table`, `model_route`, or `agent_def`). */
   readonly target?: ReleaseTargetRef;
+  /** Optional coordinated bundle of targets promoted and rolled back together. */
+  readonly bundleTargets?: readonly ReleaseTargetRef[];
   readonly state: ReleaseState;
   readonly minCompatibleVersion: number;
   readonly description?: string;
@@ -178,6 +235,10 @@ export interface ReleaseRecord {
   readonly gateCriteria?: ReleaseGateCriteria;
   /** Present while `state === 'evaluating'` for an in-flight asynchronous trial eval run. */
   readonly pendingEvalRunId?: string;
+  readonly canaryPolicy?: CanaryPolicy;
+  readonly canary?: CanaryProgress;
+  readonly canaryApprovalId?: string;
+  readonly autoRolledBack?: boolean;
   readonly previousReleaseId?: string;
   readonly revokeReason?: string;
   readonly createdAt: string;
@@ -193,16 +254,21 @@ export interface ReleaseChangedPayload {
   readonly version: number;
   readonly agentDefId: string;
   readonly target?: ReleaseTargetRef;
+  readonly bundleTargets?: readonly ReleaseTargetRef[];
   readonly state: ReleaseState;
   readonly previousReleaseId?: string;
+  readonly autoRolledBack?: boolean;
+  readonly canaryStagePercent?: number;
 }
 
 export interface CreateReleaseInput {
   readonly name?: string;
-  /** Versioned agent definition id (required when `target` is omitted). */
+  /** Versioned agent definition id (required when `target` and `bundleTargets` are omitted). */
   readonly agentDefId?: string;
   /** Optional multi-target version reference (`agent_def`, `skill`, `rule_table`, or `model_route`). */
   readonly target?: ReleaseTargetRef;
+  /** Optional coordinated multi-target bundle promoted and rolled back atomically. */
+  readonly bundleTargets?: readonly ReleaseTargetRef[];
   readonly minCompatibleVersion?: number;
   readonly description?: string;
 }
@@ -266,6 +332,12 @@ export interface ReleasesPort {
   getRelease(ctx: RuntimeContext, releaseId: string): Promise<ReleaseRecord | undefined>;
   getActiveRelease(ctx: RuntimeContext, name?: string): Promise<ReleaseRecord | undefined>;
   listReleases(ctx: RuntimeContext, options?: ListReleasesOptions): Promise<readonly ReleaseRecord[]>;
+  startCanary?(ctx: RuntimeContext, input: StartCanaryInput): Promise<ReleaseRecord>;
+  resolveActiveTargetForTask?(
+    ctx: RuntimeContext,
+    name: string,
+    taskId: string
+  ): Promise<ResolvedTaskTarget | undefined>;
 }
 
 export interface SeedEvalRunSpec {
