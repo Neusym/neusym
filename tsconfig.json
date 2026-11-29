@@ -501,6 +501,9 @@
     },
     {
       "path": "./contracts/solver"
+    },
+    {
+      "path": "./kits/reasoning/solver"
     }
   ]
 }
