@@ -1,6 +1,6 @@
 # @nsym/kit-evals
 
-Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls, Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance. Replays can shadow-apply several candidate targets at once (`bundleTargets`), every run report carries `statisticalSignificance` (95% Wilson lower bound on the pass rate and, when cases are paired against a baseline, a McNemar p-value over regressed/fixed cases), and `rotateHeldOutSuite` marks a new (empty or already held-out) suite `heldOut` and locks the previous held-out suite unless `lock: false`.
+Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls, Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance. Replays can shadow-apply several candidate targets at once (`bundleTargets`, recorded on the run report so a release gate can check the run covered a whole bundle), every run report carries `statisticalSignificance` (95% Wilson lower bound on the pass rate and, when cases are paired against a baseline, a McNemar p-value over regressed/fixed cases), and `rotateHeldOutSuite` marks a new (empty or already held-out) suite `heldOut` and locks the previous held-out suite unless `lock: false`.
 
 ## Manifest Overview
 

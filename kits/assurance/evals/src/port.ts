@@ -439,9 +439,12 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
       // the replay commits says it was a shadow run (diagnostics leaves those out of live reports).
       // When evaluating a non-agent candidate (`skill`, `rule_table`, `model_route`), scope a
       // dedicated shadow traceId so the candidate overrides ONLY this shadow evaluation.
+      const bundleShadowTargets = (options.bundleTargets ?? [])
+        .filter((t) => t.kind !== 'agent_def')
+        .map((t) => ({ kind: t.kind, id: t.id }));
       const shadowTargets: EvalTargetRef[] = [
         ...(options.target !== undefined && options.target.kind !== 'agent_def' ? [options.target] : []),
-        ...(options.bundleTargets ?? []).filter((t) => t.kind !== 'agent_def'),
+        ...bundleShadowTargets,
       ];
       const hasShadowTarget = shadowTargets.length > 0;
       const shadow: RuntimeContext = hasShadowTarget
@@ -568,6 +571,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         heldOut,
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.target !== undefined ? { target: options.target } : {}),
+        ...(bundleShadowTargets.length > 0 ? { bundleTargets: bundleShadowTargets } : {}),
         ...(manifestIds.length > 0 ? { manifestIds } : {}),
         deterministicPassRate,
         ...(scoredPassRate !== undefined ? { scoredPassRate } : {}),
