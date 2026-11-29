@@ -10,6 +10,7 @@
     { "path": "../../../contracts/tools" },
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/artifacts" },
+    { "path": "../../../contracts/digital-twin" },
     { "path": "../../../contracts/review" },
     { "path": "../../../contracts/approvals" },
     { "path": "../../../core/testkit" },

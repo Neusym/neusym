@@ -1,5 +1,6 @@
 import { APPROVALS_CONTRACT } from '@nsym/contract-approvals';
 import { ARTIFACTS_CONTRACT } from '@nsym/contract-artifacts';
+import { DIGITAL_TWIN_CONTRACT } from '@nsym/contract-digital-twin';
 import {
   REVERSIBILITY_CONTRACT,
   REVERSIBILITY_EVENTS,
@@ -29,6 +30,7 @@ export const reversibilityGateKit: KitDefinition = {
       ARTIFACTS_CONTRACT,
       REVIEW_CONTRACT,
       APPROVALS_CONTRACT,
+      DIGITAL_TWIN_CONTRACT,
     ],
     points: [...TOOLS_POINTS, ...TASKS_POINTS],
     events: [...REVERSIBILITY_EVENTS],

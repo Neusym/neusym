@@ -14,7 +14,8 @@
   "optional": [
     "artifacts@1",
     "review@1",
-    "approvals@1"
+    "approvals@1",
+    "digital-twin@1"
   ],
   "owns": [
     "reversibility_policy"

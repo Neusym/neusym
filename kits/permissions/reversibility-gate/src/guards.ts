@@ -1,9 +1,15 @@
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
 import {
+  DIGITAL_TWIN_PORT,
+  type DigitalTwinPort,
+  type TwinTransitionOp,
+} from '@nsym/contract-digital-twin';
+import {
   CODE_UNDO_TIER_EVIDENCE_REQUIRED,
   CODE_UNDO_TIER_NO_UNDO,
   CODE_UNDO_TIER_REVIEW_REQUIRED,
   CODE_UNDO_TIER_TRACE_REQUIRED,
+  CODE_UNDO_TIER_TWIN_VIOLATION,
   EVENT_REVERSIBILITY_EVALUATED,
   type ReversibilityEvaluatedPayload,
 } from '@nsym/contract-reversibility';
@@ -50,6 +56,24 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
       // Action authorization path
       const proposal = input as ActionAuthorizeInput;
       if (proposal.effect === 'read') return { decision: 'abstain' };
+
+      // Optional Digital Twin pre-simulation check when candidate twinOperations are supplied
+      const rawTwinOps = (proposal.args as Record<string, unknown> | undefined)?.twinOperations;
+      if (Array.isArray(rawTwinOps) && rawTwinOps.length > 0) {
+        const twin = handles.getPort<DigitalTwinPort>(DIGITAL_TWIN_PORT);
+        if (twin) {
+          const sim = await twin.simulateTransition(ctx, {
+            operations: rawTwinOps as readonly TwinTransitionOp[],
+          });
+          if (!sim.valid) {
+            return {
+              decision: 'deny',
+              code: CODE_UNDO_TIER_TWIN_VIOLATION,
+              reason: `Action "${proposal.toolName}" failed digital-twin precheck (blastRadius=${sim.blastRadius}): ${sim.violations.map((v) => v.message).join('; ')}`,
+            };
+          }
+        }
+      }
 
       const { paths, digests } = await collectMutatedPathsAndDigests(rt, ctx, proposal.args);
       const evaluation = evaluateWithPolicies(policies, {

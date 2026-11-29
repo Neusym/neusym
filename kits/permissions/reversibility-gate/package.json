@@ -18,6 +18,7 @@
     "@nsym/contract-tools": "^0.1.0",
     "@nsym/contract-tasks": "^0.1.0",
     "@nsym/contract-artifacts": "^0.1.0",
+    "@nsym/contract-digital-twin": "^0.1.0",
     "@nsym/contract-review": "^0.1.0",
     "@nsym/contract-approvals": "^0.1.0"
   },
