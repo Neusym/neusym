@@ -47,18 +47,40 @@ export function createMemoryCollectors(rt: MemoryRuntime): NonNullable<KitInstan
         }
       }
 
-      // Stage 1: retrieval_gate (exclude invalidated, revoked scopes, disallowed candidates)
+      const nowMs = ctx.nowMs();
+      const halfLifeMs = rt.decayHalfLifeDays > 0 ? rt.decayHalfLifeDays * 86_400_000 : 30 * 86_400_000;
+
+      // Stage 1: retrieval_gate (exclude invalidated, expired TTL candidates, revoked scopes, disallowed candidates)
       const stage1 = ranked.filter(({ claim }) => {
         if (claim.status === 'invalidated') return false;
-        if (claim.status === 'candidate' && !includeCandidateClaimsInContext) return false;
+        if (claim.status === 'candidate') {
+          if (!includeCandidateClaimsInContext) return false;
+          if (claim.expiresAtMs !== undefined && nowMs >= claim.expiresAtMs) return false;
+        }
         return isClaimVisible(claim, ctx, scope);
       });
 
-      // Stage 2: slot_gate (verified claims prioritized, deterministic score/id ordering, bounded slots)
+      const slotScoreOf = (entry: { claim: MemoryClaimRecord; score: number }): number => {
+        const { claim, score } = entry;
+        const verPriority = claim.status === 'verified' ? 2 : 1;
+        const relevance = Math.max(score, 0.001);
+        const conf = Math.max(0.1, Math.min(1, claim.confidence ?? (claim.status === 'verified' ? 1 : 0.7)));
+        const updatedMs = Date.parse(claim.updatedAt);
+        const refMs = claim.lastRecalledAtMs ?? (Number.isFinite(updatedMs) ? updatedMs : nowMs);
+        const ageMs = Math.max(0, nowMs - refMs);
+        const recency = Math.pow(0.5, ageMs / halfLifeMs);
+        const contradictionPenalty = (claim.contradictsClaimIds?.length ?? 0) > 0 && claim.status === 'candidate' ? 0.7 : 1;
+        return verPriority * relevance * (0.5 * conf + 0.5 * recency) * contradictionPenalty;
+      };
+
+      // Stage 2: slot_gate (verified priority x relevance x recency/confidence, deterministic tie-breaker)
       stage1.sort((a, b) => {
         const aVer = a.claim.status === 'verified' ? 1 : 0;
         const bVer = b.claim.status === 'verified' ? 1 : 0;
         if (bVer !== aVer) return bVer - aVer;
+        const aComposite = slotScoreOf(a);
+        const bComposite = slotScoreOf(b);
+        if (Math.abs(bComposite - aComposite) > 1e-12) return bComposite - aComposite;
         if (b.score !== a.score) return b.score - a.score;
         return a.claim.id < b.claim.id ? -1 : a.claim.id > b.claim.id ? 1 : 0;
       });

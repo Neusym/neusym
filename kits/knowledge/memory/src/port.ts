@@ -47,6 +47,19 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
       }
       const recalled = [...new Set(input.recalledClaimIds ?? [])];
       const derivedFrom = [...new Set(input.derivedFromClaimIds ?? [])];
+      const contradicts = [...new Set((input.contradictsClaimIds ?? []).map((c) => c.trim()).filter(Boolean))];
+      const confidence =
+        typeof input.confidence === 'number' && Number.isFinite(input.confidence)
+          ? Math.max(0, Math.min(1, input.confidence))
+          : undefined;
+      const expiresAtMs =
+        typeof input.expiresAtMs === 'number' && Number.isFinite(input.expiresAtMs)
+          ? Math.floor(input.expiresAtMs)
+          : undefined;
+      const supersedesClaimId =
+        typeof input.supersedesClaimId === 'string' && input.supersedesClaimId.trim().length > 0
+          ? input.supersedesClaimId.trim()
+          : undefined;
       const requiredScopeSets = normalizeScopeSets(input.requiredScopeSets);
 
       if (recalled.includes(claimId) || derivedFrom.includes(claimId)) {
@@ -97,6 +110,10 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
         ...(ctx.actorId !== undefined ? { actorId: ctx.actorId } : {}),
         ...(recalled.length > 0 ? { recalledClaimIds: recalled } : {}),
         ...(derivedFrom.length > 0 ? { derivedFromClaimIds: derivedFrom } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        ...(supersedesClaimId !== undefined ? { supersedesClaimId } : {}),
+        ...(contradicts.length > 0 ? { contradictsClaimIds: contradicts } : {}),
       };
 
       const guardRes = await handles.runGuards(POINT_MEMORY_ADMIT, ctx, admitInput);
@@ -126,6 +143,13 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
         ...(requiredScopeSets !== undefined ? { requiredScopeSets } : {}),
         ...(recalled.length > 0 ? { recalledClaimIds: recalled } : {}),
         ...(derivedFrom.length > 0 ? { derivedFromClaimIds: derivedFrom } : {}),
+        ...(confidence !== undefined ? { confidence } : {}),
+        ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+        ...(existing?.data.lastRecalledAtMs !== undefined
+          ? { lastRecalledAtMs: existing.data.lastRecalledAtMs }
+          : {}),
+        ...(supersedesClaimId !== undefined ? { supersedesClaimId } : {}),
+        ...(contradicts.length > 0 ? { contradictsClaimIds: contradicts } : {}),
         createdAt: existing?.data.createdAt ?? now,
         updatedAt: now,
       };
@@ -313,6 +337,91 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
         lines.push(`- [${c.status}] (${c.kind}) \`${c.id}\`: ${rendered} _(source: ${c.source})_`);
       }
       return lines.join('\n');
+    },
+
+    async decaySweep(ctx: RuntimeContext) {
+      const store = handles.storeFor(ctx);
+      const docs = await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
+        index: 'by_status',
+        values: ['candidate'],
+      });
+      const tenantDocs = docs.filter((d) => d.data.tenantId === ctx.tenantId && d.data.status === 'candidate');
+      const nowMs = ctx.nowMs();
+      const halfLifeMs = rt.decayHalfLifeDays > 0 ? rt.decayHalfLifeDays * 86_400_000 : 0;
+      const toInvalidate = tenantDocs.filter((doc) => {
+        const c = doc.data;
+        if (c.expiresAtMs !== undefined && nowMs >= c.expiresAtMs) {
+          return true;
+        }
+        if (halfLifeMs > 0) {
+          const updatedMs = Date.parse(c.updatedAt);
+          const refMs = c.lastRecalledAtMs ?? (Number.isFinite(updatedMs) ? updatedMs : nowMs);
+          const ageMs = Math.max(0, nowMs - refMs);
+          const baseConf = c.confidence ?? 0.5;
+          const decayed = baseConf * Math.pow(0.5, ageMs / halfLifeMs);
+          if (decayed <= rt.minDecayConfidence && ageMs > 0) {
+            return true;
+          }
+        }
+        return false;
+      });
+      if (toInvalidate.length > 0) {
+        await invalidateDocs(rt, ctx, toInvalidate, 'ttl_decayed');
+      }
+      return {
+        scanned: tenantDocs.length,
+        invalidated: toInvalidate.length,
+        invalidatedClaimIds: toInvalidate.map((d) => d.id),
+      };
+    },
+
+    async flagContradictions(ctx: RuntimeContext, claimId: string, contradictsClaimIds: readonly string[]) {
+      const store = handles.storeFor(ctx);
+      const existing = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, claimId);
+      if (!existing || !isClaimVisible(existing.data, ctx, await resolveScope(rt, ctx))) {
+        throw claimNotFound(claimId);
+      }
+      if (existing.data.status !== 'candidate') {
+        return existing.data;
+      }
+      const merged = [
+        ...new Set([
+          ...(existing.data.contradictsClaimIds ?? []),
+          ...contradictsClaimIds.map((id) => id.trim()).filter((id) => id.length > 0 && id !== claimId),
+        ]),
+      ].sort();
+      const now = ctx.nowIso();
+      const updated: MemoryClaimRecord = {
+        ...existing.data,
+        ...(merged.length > 0 ? { contradictsClaimIds: merged } : {}),
+        updatedAt: now,
+      };
+      await store.commit({
+        writes: [
+          {
+            kind: 'put',
+            collection: CLAIMS_COLLECTION,
+            id: claimId,
+            data: updated as unknown as Record<string, unknown>,
+            expectedVersion: existing.version,
+          },
+        ],
+        events: [
+          {
+            type: EVENT_MEMORY_CHANGED,
+            source: MEMORY_KIT.id,
+            traceId: ctx.traceId,
+            payload: {
+              claimId,
+              action: 'updated',
+              ...(updated.sourceId !== undefined ? { sourceId: updated.sourceId } : {}),
+              kind: updated.kind,
+            } satisfies MemoryChangedPayload,
+          },
+        ],
+      });
+      await upsertInIndex(rt, ctx, updated);
+      return updated;
     },
   };
   return port;

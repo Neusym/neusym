@@ -93,6 +93,17 @@
       "includeCandidateClaimsInContext": {
         "type": "boolean",
         "default": true
+      },
+      "decayHalfLifeDays": {
+        "type": "number",
+        "minimum": 0,
+        "default": 0
+      },
+      "minDecayConfidence": {
+        "type": "number",
+        "minimum": 0,
+        "maximum": 1,
+        "default": 0.25
       }
     }
   }

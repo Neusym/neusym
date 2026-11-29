@@ -6,4 +6,6 @@ export interface MemoryRuntime {
   readonly maxContextClaims: number;
   readonly minRelevanceScore: number;
   readonly includeCandidateClaimsInContext: boolean;
+  readonly decayHalfLifeDays: number;
+  readonly minDecayConfidence: number;
 }

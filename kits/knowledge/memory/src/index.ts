@@ -24,6 +24,8 @@ export const memoryKit: KitDefinition = {
     const maxContextClaims = config.maxContextClaims as number;
     const minRelevanceScore = config.minRelevanceScore as number;
     const includeCandidateClaimsInContext = config.includeCandidateClaimsInContext as boolean;
+    const decayHalfLifeDays = Math.max(0, (config.decayHalfLifeDays as number | undefined) ?? 0);
+    const minDecayConfidence = Math.min(1, Math.max(0, (config.minDecayConfidence as number | undefined) ?? 0.25));
 
     const rt: MemoryRuntime = {
       handles,
@@ -31,6 +33,8 @@ export const memoryKit: KitDefinition = {
       maxContextClaims,
       minRelevanceScore,
       includeCandidateClaimsInContext,
+      decayHalfLifeDays,
+      minDecayConfidence,
     };
     const port = createMemoryPort(rt);
 
