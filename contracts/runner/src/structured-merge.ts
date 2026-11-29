@@ -1,5 +1,24 @@
 import { sha256Hex } from '@nsym/sdk';
 import { mergeText3Way, type TextMergeConflict } from './index.js';
+import {
+  BUILTIN_POLYGLOT_DRIVERS,
+  GO_LANGUAGE_DRIVER,
+  PYTHON_LANGUAGE_DRIVER,
+  RUST_LANGUAGE_DRIVER,
+  SQL_LANGUAGE_DRIVER,
+  YAML_LANGUAGE_DRIVER,
+  findPolyglotDriver,
+} from './polyglot-drivers.js';
+
+export {
+  BUILTIN_POLYGLOT_DRIVERS,
+  GO_LANGUAGE_DRIVER,
+  PYTHON_LANGUAGE_DRIVER,
+  RUST_LANGUAGE_DRIVER,
+  SQL_LANGUAGE_DRIVER,
+  YAML_LANGUAGE_DRIVER,
+  findPolyglotDriver,
+};
 
 export interface StructuredMergeConflict extends TextMergeConflict {
   /** Optional entity/symbol or JSON pointer (e.g. "export:processCheckout", "#/taxRatesByRegion/US-CA"). */
@@ -7,17 +26,55 @@ export interface StructuredMergeConflict extends TextMergeConflict {
   readonly reason?: string;
 }
 
+export type StructuredMergeStrategy =
+  | 'json-3way'
+  | 'ecmascript-entity-3way'
+  | 'python-entity-3way'
+  | 'go-entity-3way'
+  | 'rust-entity-3way'
+  | 'yaml-3way'
+  | 'sql-entity-3way'
+  | 'external-ast-3way'
+  | 'text-merge-3way';
+
 export type StructuredMerge3WayResult =
   | {
       readonly ok: true;
       readonly merged: string;
-      readonly strategyUsed: 'json-3way' | 'ecmascript-entity-3way' | 'text-merge-3way';
+      readonly strategyUsed: StructuredMergeStrategy;
     }
   | { readonly ok: false; readonly conflicts: readonly StructuredMergeConflict[] };
 
+export interface StructuredLanguageDriver {
+  readonly id: string;
+  readonly strategyName: StructuredMergeStrategy;
+  readonly extensions: readonly string[];
+  extractExportedSymbols(relPath: string, content: string): readonly ExportedSymbolDescriptor[];
+  merge3Way(base: string, ours: string, theirs: string): StructuredMerge3WayResult;
+  checkSymbolWriteScope(
+    relPath: string,
+    beforeText: string,
+    afterText: string,
+    allowedSymbols: ReadonlySet<string>
+  ): readonly string[];
+}
+
 export interface ExportedSymbolDescriptor {
   readonly name: string;
-  readonly kind: 'function' | 'class' | 'variable' | 'type' | 'interface' | 'enum' | 'default' | 'json-key';
+  readonly kind:
+    | 'function'
+    | 'class'
+    | 'variable'
+    | 'type'
+    | 'interface'
+    | 'enum'
+    | 'struct'
+    | 'trait'
+    | 'table'
+    | 'index'
+    | 'yaml-key'
+    | 'default'
+    | 'json-key';
   /** Normalized parameter list or structural signature (e.g. "(subtotal, options) => {discountAmount,effectivePct}" or JSON value shape). */
   readonly signature: string;
   /** SHA-256 of normalized body/declaration for change detection. */
@@ -1202,29 +1259,28 @@ export function mergeStructured3Way(
   relPath: string,
   base: string,
   ours: string,
-  theirs: string
+  theirs: string,
+  extraDrivers?: readonly StructuredLanguageDriver[]
 ): StructuredMerge3WayResult {
   const ext = getExtension(relPath);
+  const polyDriver = findPolyglotDriver(ext, extraDrivers);
+  const fastStrategy: StructuredMergeStrategy =
+    ext === '.json'
+      ? 'json-3way'
+      : ECMASCRIPT_EXTENSIONS.has(ext)
+        ? 'ecmascript-entity-3way'
+        : polyDriver
+          ? polyDriver.strategyName
+          : 'text-merge-3way';
+
   if (ours === theirs) {
-    return {
-      ok: true,
-      merged: ours,
-      strategyUsed: ext === '.json' ? 'json-3way' : ECMASCRIPT_EXTENSIONS.has(ext) ? 'ecmascript-entity-3way' : 'text-merge-3way',
-    };
+    return { ok: true, merged: ours, strategyUsed: fastStrategy };
   }
   if (ours === base) {
-    return {
-      ok: true,
-      merged: theirs,
-      strategyUsed: ext === '.json' ? 'json-3way' : ECMASCRIPT_EXTENSIONS.has(ext) ? 'ecmascript-entity-3way' : 'text-merge-3way',
-    };
+    return { ok: true, merged: theirs, strategyUsed: fastStrategy };
   }
   if (theirs === base) {
-    return {
-      ok: true,
-      merged: ours,
-      strategyUsed: ext === '.json' ? 'json-3way' : ECMASCRIPT_EXTENSIONS.has(ext) ? 'ecmascript-entity-3way' : 'text-merge-3way',
-    };
+    return { ok: true, merged: ours, strategyUsed: fastStrategy };
   }
 
   if (ext === '.json') {
@@ -1232,6 +1288,9 @@ export function mergeStructured3Way(
   }
   if (ECMASCRIPT_EXTENSIONS.has(ext)) {
     return mergeEcmaScript3Way(base, ours, theirs);
+  }
+  if (polyDriver) {
+    return polyDriver.merge3Way(base, ours, theirs);
   }
 
   const fb = mergeText3Way(base, ours, theirs);
@@ -1372,7 +1431,8 @@ export function extractExportedSymbols(relPath: string, content: string): readon
   }
 
   if (!ECMASCRIPT_EXTENSIONS.has(ext)) {
-    return [];
+    const polyDriver = findPolyglotDriver(ext);
+    return polyDriver ? polyDriver.extractExportedSymbols(relPath, content) : [];
   }
 
   const units = segmentEcmaScriptUnits(content);
@@ -1558,6 +1618,10 @@ export function checkSymbolWriteScope(
   }
 
   if (!ECMASCRIPT_EXTENSIONS.has(ext)) {
+    const polyDriver = findPolyglotDriver(ext);
+    if (polyDriver) {
+      return polyDriver.checkSymbolWriteScope(relPath, beforeText, afterText, allowedSymbols);
+    }
     return [`${relPath}#<unsupported-language>`];
   }
 
