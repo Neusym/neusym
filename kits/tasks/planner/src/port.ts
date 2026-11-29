@@ -1,6 +1,7 @@
 import {
   CODE_PLAN_MANDATORY_STEP_DROPPED,
   HALT_PLAN_CANCELLED,
+  MAX_PLAN_REPLANS,
   PLAN_BUDGET_LIMIT_EXCEEDED,
   PLAN_CLOSED,
   type CreatePlanInput,
@@ -66,6 +67,12 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
       if (interval !== undefined && (!Number.isInteger(interval) || interval < 1_000)) {
         throw codedError('INVALID_PLAN', 'checkIntervalMs must be an integer >= 1000.');
       }
+      if (
+        input.maxReplans !== undefined &&
+        (!Number.isInteger(input.maxReplans) || input.maxReplans < 0 || input.maxReplans > MAX_PLAN_REPLANS)
+      ) {
+        throw codedError('INVALID_PLAN', `maxReplans must be an integer from 0 to ${MAX_PLAN_REPLANS}.`);
+      }
 
       const now = ctx.nowIso();
       const plan: PlanRecord = {
@@ -78,6 +85,9 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         status: 'active',
         steps,
         ...(input.continueOnStepFailure === true && goal.kind === 'finite' ? { continueOnStepFailure: true } : {}),
+        ...(input.maxReplans !== undefined ? { maxReplans: input.maxReplans } : {}),
+        ...(input.replanAgentDefId !== undefined ? { replanAgentDefId: input.replanAgentDefId.trim() } : {}),
+        ...(input.replanWorkerRole !== undefined ? { replanWorkerRole: input.replanWorkerRole.trim() } : {}),
         ...(interval !== undefined ? { checkIntervalMs: interval } : {}),
         ...(goal.kind === 'continuous' ? { checkPrompt: input.checkPrompt?.trim() || goal.title } : {}),
         checksCompleted: 0,
@@ -209,6 +219,10 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
         for (const s of curr.steps) {
           if (s.status === 'running' && s.taskId !== undefined) halt.add(s.taskId);
         }
+        // Do not self-halt a live replanning task invoking revisePlan mid-run!
+        if (ctx.taskId !== undefined && curr.activeReplanTaskId === ctx.taskId) {
+          halt.delete(ctx.taskId);
+        }
         toHalt = [...halt];
         const used = usedStepAttempts(curr);
         const mergedSteps = nextSteps.map((s) => {
@@ -216,9 +230,10 @@ export function createPlannerPort(rt: PlannerRuntime): PlannerPort {
           if (frozenStep) return frozenStep;
           return used[s.id] !== undefined ? { ...s, attempt: used[s.id] } : s;
         });
+        const { activeReplanTaskId: _clearedReplan, ...baseWithoutReplan } = base;
         return withActiveIds(
           {
-            ...base,
+            ...baseWithoutReplan,
             steps: mergedSteps,
             ...(Object.keys(used).length > 0 ? { stepAttempts: used } : {}),
           },

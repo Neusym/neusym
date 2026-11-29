@@ -1,8 +1,11 @@
 import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
 import {
+  MAX_PLAN_REPLANS,
   PLAN_BUDGET_LIMIT_EXCEEDED,
+  PLAN_REPLAN_CONTEXT_KIND,
   PLAN_STEP_FAILED,
   PLAN_STEP_STALLED,
+  type PlannerPort,
   type PlanRecord,
   type PlanStatus,
   type PlanStep,
@@ -11,17 +14,22 @@ import {
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import { isTerminalTaskStatus, type TaskChangedPayload } from '@nsym/contract-tasks';
 import { sha256Hex, type RuntimeContext } from '@nsym/sdk';
-import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANS_COLLECTION } from '../constants.js';
+import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANNER_KIT, PLANS_COLLECTION } from '../constants.js';
 import { isCasConflict } from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
 import { loadRetryFailureDetail } from './context-refs.js';
 import { activeIdsOf, causalRerunSet, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
 import { spawnCheckOrStepTask } from './dispatch.js';
-import { isNoActionOutput } from './validation.js';
+import { isNoActionOutput, parseStepsFromToolArg } from './validation.js';
 
-export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: RuntimeContext, payload: TaskChangedPayload): Promise<void> => {
-  const { handles, goals, tasks, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs } = rt;
+export const handleTaskCompletedOrEnded = async (
+  rt: PlannerRuntime,
+  plannerPort: PlannerPort,
+  ctx: RuntimeContext,
+  payload: TaskChangedPayload
+): Promise<void> => {
+  const { handles, goals, tasks, scheduler, maxSubtasksPerGoal, defaultCheckIntervalMs, allowModelProcedureInput } = rt;
   if (!isTerminalTaskStatus(payload.status)) return;
   const store = handles.storeFor(ctx);
   const candidates =
@@ -42,6 +50,77 @@ export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: Runtim
 
   const task = await tasks.getTask(ctx, payload.taskId);
   const now = ctx.nowIso();
+
+  // Handle completion/failure of a bounded live replanning task (`activeReplanTaskId`).
+  if (matched.goalKind === 'finite' && matched.activeReplanTaskId === payload.taskId) {
+    const rawStructured = task?.structuredOutput as Record<string, unknown> | undefined;
+    if (payload.status === 'completed' && rawStructured && Array.isArray(rawStructured.steps)) {
+      try {
+        let revisedSteps = parseStepsFromToolArg(rawStructured.steps, allowModelProcedureInput) ?? [];
+        const inputsById = !allowModelProcedureInput
+          ? new Map(
+              matched.steps
+                .filter((st) => st.procedureInput !== undefined)
+                .map((st) => [st.id, st.procedureInput!] as const)
+            )
+          : undefined;
+        const mandatoryIds = new Set(matched.steps.filter((st) => st.mandatory === true).map((st) => st.id));
+        revisedSteps = revisedSteps.map((st) => {
+          const id = typeof st?.id === 'string' ? st.id.trim() : undefined;
+          const carriedInput = id !== undefined ? inputsById?.get(id) : undefined;
+          const carriedMandatory = id !== undefined && mandatoryIds.has(id);
+          return {
+            ...st,
+            ...(carriedInput !== undefined ? { procedureInput: carriedInput } : {}),
+            ...(carriedMandatory ? { mandatory: true } : {}),
+          };
+        });
+        await plannerPort.revisePlan(ctx, matched.id, {
+          steps: revisedSteps,
+          preserveFrozen: true,
+        });
+        return;
+      } catch {
+        // Fall through to pause cleanly if proposed revision violates mandatory steps or split_rules
+      }
+    }
+    for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+      const doc = await store.get<PlanRecord>(PLANS_COLLECTION, matched.id);
+      if (!doc || doc.data.activeReplanTaskId !== payload.taskId) return;
+      const curr = doc.data;
+      const remaining = activeIdsOf(curr).filter((id) => id !== payload.taskId);
+      const { activeReplanTaskId: _cleared, ...rest } = curr;
+      const pausedPlan = withActiveIds(
+        {
+          ...rest,
+          status: 'paused',
+          haltCode: PLAN_STEP_FAILED,
+          lastTaskId: payload.taskId,
+          updatedAt: now,
+        },
+        remaining
+      );
+      const evs = planTransitionEvents(rt, ctx, curr, pausedPlan);
+      try {
+        await store.commit({
+          writes: [
+            {
+              kind: 'put',
+              collection: PLANS_COLLECTION,
+              id: curr.id,
+              data: pausedPlan as unknown as Record<string, unknown>,
+              expectedVersion: doc.version,
+            },
+          ],
+          ...(evs.length > 0 ? { events: evs } : {}),
+        });
+        return;
+      } catch (err) {
+        if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
+      }
+    }
+    return;
+  }
   const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
   const safeHaltReason =
     task?.haltReason !== undefined
@@ -80,7 +159,14 @@ export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: Runtim
   }
 
   let transitioned: PlanRecord | undefined;
+  let claimedReplanSpec:
+    | {
+        readonly replanTaskId: string;
+        readonly failedStep: PlanStep;
+      }
+    | undefined;
   for (let attempt = 0; attempt < MAX_CAS_RETRIES; attempt++) {
+    claimedReplanSpec = undefined;
     const doc = await store.get<PlanRecord>(PLANS_COLLECTION, matched.id);
     if (!doc) return;
     const curr = doc.data;
@@ -130,18 +216,38 @@ export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: Runtim
             }
           : s;
       });
-      const remainingActive = currActive.filter((id) => id !== payload.taskId);
+      let remainingActive = currActive.filter((id) => id !== payload.taskId);
       const anyFailed = nextSteps.some((s) => s.status === 'failed');
       const allCompleted = nextSteps.every((s) => s.status === 'completed' || s.status === 'skipped');
 
       let nextStatus: PlanStatus = curr.status;
       let haltCode = curr.haltCode;
-      // With continueOnStepFailure, steps that do not depend on the failed one may still be ready:
-      // the plan pauses only once nothing runs and nothing else can start.
+      let nextReplanCount = curr.replanCount;
+      let nextSubtasksCreated = curr.subtasksCreated;
+      let nextActiveReplanTaskId = curr.activeReplanTaskId;
+
       const moreCanRun = curr.continueOnStepFailure === true && readyStepIndices(nextSteps).length > 0;
+      const exhaustedAction = step.onExhausted ?? step.retry?.onExhausted ?? 'pause';
+      const usedReplans = curr.replanCount ?? 0;
+      const maxReplans = curr.maxReplans ?? MAX_PLAN_REPLANS;
+
       if (anyFailed && remainingActive.length === 0 && !moreCanRun) {
-        nextStatus = 'paused';
-        haltCode = stalledByConvergence ? PLAN_STEP_STALLED : PLAN_STEP_FAILED;
+        if (
+          payload.status !== 'completed' &&
+          exhaustedAction === 'replan' &&
+          usedReplans < maxReplans &&
+          curr.subtasksCreated < maxSubtasksPerGoal
+        ) {
+          const replanTaskId = `${curr.id}-replan-${usedReplans + 1}`;
+          nextReplanCount = usedReplans + 1;
+          nextSubtasksCreated = curr.subtasksCreated + 1;
+          nextActiveReplanTaskId = replanTaskId;
+          remainingActive = [replanTaskId];
+          claimedReplanSpec = { replanTaskId, failedStep: nextSteps[stepIdx]! };
+        } else {
+          nextStatus = 'paused';
+          haltCode = stalledByConvergence ? PLAN_STEP_STALLED : PLAN_STEP_FAILED;
+        }
       } else if (allCompleted && remainingActive.length === 0) {
         nextStatus = 'completed';
       }
@@ -151,7 +257,10 @@ export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: Runtim
           ...curr,
           status: nextStatus,
           steps: nextSteps,
+          subtasksCreated: nextSubtasksCreated,
           lastTaskId: payload.taskId,
+          ...(nextReplanCount !== undefined ? { replanCount: nextReplanCount } : {}),
+          ...(nextActiveReplanTaskId !== undefined ? { activeReplanTaskId: nextActiveReplanTaskId } : {}),
           ...(haltCode !== undefined ? { haltCode } : {}),
           updatedAt: now,
         },
@@ -220,6 +329,56 @@ export const handleTaskCompletedOrEnded = async (rt: PlannerRuntime, ctx: Runtim
         if (!isCasConflict(err) || attempt + 1 >= MAX_CAS_RETRIES) throw err;
       }
     }
+  }
+
+  if (claimedReplanSpec !== undefined && transitioned !== undefined) {
+    const frozenIds = transitioned.steps.filter((s) => s.status === 'completed' && s.frozen).map((s) => s.id);
+    const mandatoryIds = transitioned.steps.filter((s) => s.mandatory).map((s) => s.id);
+    const failureExcerpt = await loadRetryFailureDetail(rt, ctx, payload.taskId);
+    try {
+      await tasks.createTask(ctx, {
+        id: claimedReplanSpec.replanTaskId,
+        goalId: transitioned.goalId,
+        prompt: `Replan goal "${transitioned.goalId}" (plan "${transitioned.id}") after step "${claimedReplanSpec.failedStep.id}" exhausted attempts. Preserve frozen steps [${frozenIds.join(', ')}] and mandatory steps [${mandatoryIds.join(', ')}].`,
+        ...(transitioned.replanAgentDefId !== undefined ? { agentDefId: transitioned.replanAgentDefId } : {}),
+        ...(transitioned.replanWorkerRole !== undefined ? { workerRole: transitioned.replanWorkerRole } : {}),
+        contextItems: [
+          {
+            id: `plan-replan:${transitioned.id}:${claimedReplanSpec.replanTaskId}`,
+            source: PLANNER_KIT.id,
+            tenantId: ctx.tenantId,
+            kind: PLAN_REPLAN_CONTEXT_KIND,
+            tainted: true,
+            content: {
+              planId: transitioned.id,
+              goalId: transitioned.goalId,
+              failedStepId: claimedReplanSpec.failedStep.id,
+              failedTaskId: payload.taskId,
+              frozenStepIds: frozenIds,
+              mandatoryStepIds: mandatoryIds,
+              ...(safeHaltReason !== undefined ? { haltReason: safeHaltReason } : {}),
+              ...(failureExcerpt !== undefined ? { detail: failureExcerpt } : {}),
+            },
+          },
+        ],
+      });
+    } catch {
+      await mutatePlan(rt, ctx, transitioned.id, (curr) => {
+        if (curr.activeReplanTaskId !== claimedReplanSpec!.replanTaskId) return undefined;
+        const { activeReplanTaskId: _cleared, ...rest } = curr;
+        return withActiveIds(
+          {
+            ...rest,
+            status: 'paused',
+            haltCode: PLAN_STEP_FAILED,
+            subtasksCreated: Math.max(0, curr.subtasksCreated - 1),
+            updatedAt: ctx.nowIso(),
+          },
+          activeIdsOf(curr).filter((id) => id !== claimedReplanSpec!.replanTaskId)
+        );
+      });
+    }
+    return;
   }
 
   if (!transitioned || transitioned.status !== 'active' || transitioned.stale) return;

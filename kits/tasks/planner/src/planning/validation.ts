@@ -2,15 +2,19 @@ import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
   CODE_INVALID_STEP_CONDITION,
+  CODE_INVALID_STEP_FOREACH,
   CODE_INVALID_STEP_REFERENCE,
   CODE_INVALID_STEP_RETRY,
   CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN,
+  MAX_FOREACH_ITEMS,
   STEP_OUTPUT_REF_KEY,
   type PlanStep,
   type PlanStepInput,
   type PlanStepRetry,
   type StepCondition,
   type StepContextRef,
+  type StepExhaustedAction,
+  type StepForEachSpec,
 } from '@nsym/contract-planner';
 import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@nsym/contract-tasks';
 import { EVIDENCE_FIELD_PATH_RE } from '@nsym/sdk';
@@ -145,7 +149,70 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
         }
         rerun = [...new Set((r.rerun as string[]).map((x) => x.trim()))];
       }
-      retry = { maxAttempts: max as number, ...(rerun !== undefined ? { rerun } : {}) };
+      if (r.onExhausted !== undefined && r.onExhausted !== 'pause' && r.onExhausted !== 'replan') {
+        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" retry.onExhausted must be "pause" or "replan".`);
+      }
+      retry = {
+        maxAttempts: max as number,
+        ...(rerun !== undefined ? { rerun } : {}),
+        ...(r.onExhausted !== undefined ? { onExhausted: r.onExhausted as StepExhaustedAction } : {}),
+      };
+    }
+
+    let onExhausted: StepExhaustedAction | undefined;
+    if (s.onExhausted !== undefined) {
+      if (s.onExhausted !== 'pause' && s.onExhausted !== 'replan') {
+        throw codedError(CODE_INVALID_STEP_RETRY, `Plan step "${id}" onExhausted must be "pause" or "replan".`);
+      }
+      onExhausted = s.onExhausted;
+    }
+
+    let forEach: StepForEachSpec | undefined;
+    if (s.forEach !== undefined) {
+      const fe = s.forEach as unknown as Record<string, unknown> | null;
+      if (fe === null || typeof fe !== 'object' || Array.isArray(fe)) {
+        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach must be an object.`);
+      }
+      for (const k of Object.keys(fe)) {
+        if (!['$fromStep', 'path', 'maxItems', 'itemVar'].includes(k)) {
+          throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach has unknown field "${k}".`);
+        }
+      }
+      if (typeof fe.$fromStep !== 'string' || fe.$fromStep.trim().length === 0) {
+        throw codedError(CODE_INVALID_STEP_FOREACH, `Plan step "${id}" forEach.$fromStep must be a non-empty string.`);
+      }
+      if (typeof fe.path !== 'string' || !EVIDENCE_FIELD_PATH_RE.test(fe.path)) {
+        throw codedError(
+          CODE_INVALID_STEP_FOREACH,
+          `Plan step "${id}" forEach.path "${String(fe.path)}" must match ${EVIDENCE_FIELD_PATH_RE}.`
+        );
+      }
+      let maxItems: number | undefined;
+      if (fe.maxItems !== undefined) {
+        if (!Number.isInteger(fe.maxItems) || (fe.maxItems as number) < 1 || (fe.maxItems as number) > MAX_FOREACH_ITEMS) {
+          throw codedError(
+            CODE_INVALID_STEP_FOREACH,
+            `Plan step "${id}" forEach.maxItems must be an integer from 1 to ${MAX_FOREACH_ITEMS}.`
+          );
+        }
+        maxItems = fe.maxItems as number;
+      }
+      let itemVar: string | undefined;
+      if (fe.itemVar !== undefined) {
+        if (typeof fe.itemVar !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(fe.itemVar)) {
+          throw codedError(
+            CODE_INVALID_STEP_FOREACH,
+            `Plan step "${id}" forEach.itemVar must be a valid identifier.`
+          );
+        }
+        itemVar = fe.itemVar;
+      }
+      forEach = {
+        $fromStep: fe.$fromStep.trim(),
+        path: fe.path,
+        ...(maxItems !== undefined ? { maxItems } : {}),
+        ...(itemVar !== undefined ? { itemVar } : {}),
+      };
     }
 
     if (s.mandatory !== undefined && typeof s.mandatory !== 'boolean') {
@@ -302,6 +369,8 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       ...(procedureInput !== undefined ? { procedureInput } : {}),
       ...(s.mandatory === true ? { mandatory: true } : {}),
       ...(when !== undefined ? { when } : {}),
+      ...(forEach !== undefined ? { forEach } : {}),
+      ...(onExhausted !== undefined ? { onExhausted } : {}),
       ...(contextFromSteps !== undefined ? { contextFromSteps } : {}),
       ...(blackboardContractsScope !== undefined ? { blackboardContractsScope } : {}),
       ...(acceptanceCriteria !== undefined ? { acceptanceCriteria } : {}),
@@ -370,6 +439,12 @@ export function normalizeSteps(rawSteps: readonly PlanStepInput[] | undefined): 
       throw codedError(
         CODE_INVALID_STEP_CONDITION,
         `Plan step "${step.id}" when refers to step "${step.when.$fromStep}", which it does not depend on.`
+      );
+    }
+    if (step.forEach !== undefined && !mine.has(step.forEach.$fromStep)) {
+      throw codedError(
+        CODE_INVALID_STEP_FOREACH,
+        `Plan step "${step.id}" forEach refers to step "${step.forEach.$fromStep}", which it does not depend on.`
       );
     }
     for (const ctxRef of step.contextFromSteps ?? []) {

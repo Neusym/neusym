@@ -70,7 +70,7 @@ export const plannerKit: KitDefinition = {
         return registerPlannerTools(rt, plannerPort);
       },
       ...createPlannerExtensions(rt, plannerPort),
-      events: createPlannerEvents(rt),
+      events: createPlannerEvents(rt, plannerPort),
     };
   },
 };

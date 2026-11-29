@@ -20,6 +20,7 @@ import {
   retryContextItem,
 } from './context-refs.js';
 import { activeIdsOf, readyStepIndices, resetStepToPending, withActiveIds } from './dag.js';
+import { expandReadyForEachSteps } from './fanout.js';
 
 export const spawnCheckOrStepTask = async (
   rt: PlannerRuntime,
@@ -33,6 +34,8 @@ export const spawnCheckOrStepTask = async (
   }
   if (plan.goalKind === 'finite') {
     plan = await evaluateConditionalSkips(rt, ctx, plan);
+    if (plan.status !== 'active') return plan;
+    plan = await expandReadyForEachSteps(rt, ctx, plan);
     if (plan.status !== 'active') return plan;
   }
   if (plan.subtasksCreated >= maxSubtasksPerGoal) {
