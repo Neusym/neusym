@@ -52,7 +52,7 @@ import { captureCase, listCases, redactValue } from './recording.js';
 import { replay } from './replay.js';
 import { compareEvalCosts } from './scorers.js';
 import { verdictOf } from './scoring.js';
-import { applyShadowTargets, pruneRecordings, rotateHeldOutSuite } from './suites.js';
+import { applyShadowTargets, assertShadowTargetsSupported, pruneRecordings, rotateHeldOutSuite } from './suites.js';
 import { closeOpenTrialRun, listTrialCases } from './trial-lifecycle.js';
 import {
   placeholderTrialVerifyInput,
@@ -447,6 +447,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         ...bundleShadowTargets,
       ];
       const hasShadowTarget = shadowTargets.length > 0;
+      assertShadowTargetsSupported(rt, shadowTargets);
       const shadow: RuntimeContext = hasShadowTarget
         ? { ...ctx, mode: 'shadow', traceId: `${ctx.traceId}:eval:${evalRunId}` }
         : { ...ctx, mode: 'shadow' };

@@ -6,6 +6,7 @@ import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPa
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
 import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { SKILLS_PORT } from '@nsym/contract-skills';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
 import memoryStoreEngine from '@nsym/engine-store-memory';
 import {
@@ -628,6 +629,36 @@ describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
     const rec = await record(ctx, 'Look it up', [{ toolCalls: [{ id: 'c1', toolName: 'lookup', args: { id: '1' } }] }, { text: 'done' }]);
     assert.deepEqual(world.raws, [{ data: { id: '1' }, untrusted: false }], 'the live result still reaches the run');
     assert.equal(await h.store.get('t1', 'eval_recordings', rec.runId), undefined, 'nothing recorded for the failed call');
+    await h.stop();
+  });
+
+  it('refuses to replay a candidate no bound provider can apply, instead of running the baseline under its name', async () => {
+    const overrides: (string | undefined)[] = [];
+    const withOverride = { async setShadowSkillOverride(_ctx: RuntimeContext, id: string | undefined) { overrides.push(id); } };
+    const target = { kind: 'skill' as const, id: 'triage@v2' };
+    const unsupported = (err: unknown) => (err as { code?: unknown }).code === 'EVAL_TARGET_UNSUPPORTED';
+
+    for (const skills of [undefined, {}]) {
+      // No skills@1 at all, or one that cannot override a skill for one shadow trace.
+      const { h, world, record, evals } = await bootEvals(undefined, skills ? { stubPorts: { [SKILLS_PORT]: skills } } : {});
+      const ctx = h.kernel.createContext({ tenantId: 't1' });
+      const rec = await record(ctx, 'Triage ticket 4', [{ text: 'Ticket 4 triaged' }]);
+      await evals.captureCase(ctx, { suite: 'triage', runId: rec.runId });
+      world.script([{ text: 'Ticket 4 triaged' }]);
+      await assert.rejects(evals.runSuite(ctx, 'triage', { target }), unsupported);
+      await assert.rejects(evals.runSuite(ctx, 'triage', { bundleTargets: [target] }), unsupported);
+      assert.equal((await evals.listSuites(ctx)).find((s) => s.suite === 'triage')?.lastRun, undefined, 'no report names the candidate');
+      await h.stop();
+    }
+
+    const { h, world, record, evals } = await bootEvals(undefined, { stubPorts: { [SKILLS_PORT]: withOverride } });
+    const ctx = h.kernel.createContext({ tenantId: 't1' });
+    const rec = await record(ctx, 'Triage ticket 4', [{ text: 'Ticket 4 triaged' }]);
+    await evals.captureCase(ctx, { suite: 'triage', runId: rec.runId });
+    world.script([{ text: 'Ticket 4 triaged' }]);
+    const report = await evals.runSuite(ctx, 'triage', { target });
+    assert.deepEqual(report.target, target);
+    assert.deepEqual(overrides, ['triage@v2', undefined], 'applied for the replay, then cleared');
     await h.stop();
   });
 });

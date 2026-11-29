@@ -1,6 +1,7 @@
 import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
 import {
   CODE_EVAL_SUITE_LOCKED,
+  CODE_EVAL_TARGET_UNSUPPORTED,
   type EvalSuiteSummary,
   type EvalTargetRef,
   type PruneRecordingsOptions,
@@ -17,25 +18,59 @@ import { codedError, isCasConflict, toSuiteSummary } from './helpers.js';
 import { redactValue } from './recording.js';
 import type { EvalsRuntime, StoredRecording, StoredSuite } from './types.js';
 
+type ShadowOverride = (ctx: RuntimeContext, id: string | undefined) => Promise<void>;
+
+/** The bound provider's per-trace shadow override for a target kind, or undefined when there is none. */
+function shadowOverrideFor(rt: EvalsRuntime, kind: EvalTargetRef['kind']): ShadowOverride | undefined {
+  const { handles } = rt;
+  if (kind === 'skill') {
+    const skills = handles.getPort<SkillsPort>(SKILLS_PORT);
+    return skills?.setShadowSkillOverride?.bind(skills);
+  }
+  if (kind === 'rule_table') {
+    const rules = handles.getPort<RulesPort>(RULES_PORT);
+    return rules?.setShadowRuleTableOverride?.bind(rules);
+  }
+  if (kind === 'model_route') {
+    const router = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
+    return router?.setShadowRouteOverride?.bind(router);
+  }
+  if (kind === 'constraint_set') {
+    const constraints = handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT);
+    return constraints?.setShadowConstraintSetOverride?.bind(constraints);
+  }
+  return undefined;
+}
+
+/**
+ * Refuses (`EVAL_TARGET_UNSUPPORTED`) any non-agent target no bound provider can apply to a shadow
+ * replay. Checked before anything runs: a suite replayed without the candidate would report the
+ * baseline under the candidate's name, and a release gate would take it as the candidate's evidence.
+ */
+export function assertShadowTargetsSupported(rt: EvalsRuntime, targets: readonly EvalTargetRef[]): void {
+  for (const t of targets) {
+    if (t.kind === 'agent_def' || shadowOverrideFor(rt, t.kind) !== undefined) continue;
+    throw codedError(
+      CODE_EVAL_TARGET_UNSUPPORTED,
+      `No bound provider can apply ${t.kind} "${t.id}" to a shadow replay (its port is not bound or has no shadow override), so the suite is not run.`
+    );
+  }
+}
+
 export async function applyShadowTargets(
   rt: EvalsRuntime,
   shadowCtx: RuntimeContext,
   targets: readonly EvalTargetRef[],
   clear = false
 ): Promise<void> {
-  const { handles } = rt;
   for (const t of targets) {
     if (t.kind === 'agent_def') continue;
-    const id = clear ? undefined : t.id;
-    if (t.kind === 'skill') {
-      await handles.getPort<SkillsPort>(SKILLS_PORT)?.setShadowSkillOverride?.(shadowCtx, id);
-    } else if (t.kind === 'rule_table') {
-      await handles.getPort<RulesPort>(RULES_PORT)?.setShadowRuleTableOverride?.(shadowCtx, id);
-    } else if (t.kind === 'model_route') {
-      await handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT)?.setShadowRouteOverride?.(shadowCtx, id);
-    } else if (t.kind === 'constraint_set') {
-      await handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT)?.setShadowConstraintSetOverride?.(shadowCtx, id);
+    const override = shadowOverrideFor(rt, t.kind);
+    if (!override) {
+      if (clear) continue;
+      assertShadowTargetsSupported(rt, [t]);
     }
+    await override!(shadowCtx, clear ? undefined : t.id);
   }
 }
 
