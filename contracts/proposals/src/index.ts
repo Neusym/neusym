@@ -5,6 +5,7 @@ import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PROPOSALS_PORT = 'proposals@1' as const;
+export const PROPOSALS_DRAFT_OPEN_TOOL = 'proposals.draft_open' as const;
 
 export const PROPOSALS_CONTRACT: PortContract = {
   port: PROPOSALS_PORT,
@@ -91,8 +92,8 @@ export function isOpenProposalState(state: ProposalState): boolean {
   return OPEN_PROPOSAL_STATES.includes(state);
 }
 
-/** What opened a proposal: an explicit `draftProposal` call, or enough corrections arriving. */
-export type ProposalTrigger = 'on_demand' | 'feedback';
+/** What opened a proposal: an explicit `draftProposal` call, or enough corrections/defects arriving. */
+export type ProposalTrigger = 'on_demand' | 'feedback' | 'defect';
 
 /** One correction or defect record a proposal learned from on the base definition. */
 export interface ProposalSource {
@@ -175,6 +176,10 @@ export interface ProposalRecord {
   /** The candidate's release state as last seen. */
   readonly releaseState?: ReleaseState;
   readonly draftUsage?: ProposalUsage;
+  /** Number of candidate drafts evaluated across evolutionary search rounds (when > 1). */
+  readonly candidatesEvaluated?: number;
+  /** Number of post-eval refinement rounds used (when > 0). */
+  readonly refinementRoundsUsed?: number;
   /** Why the proposal failed or closed, or the last transient error while it stays open. */
   readonly code?: string;
   readonly reason?: string;
