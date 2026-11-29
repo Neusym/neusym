@@ -28,6 +28,28 @@ export const GOALS_EVENTS: readonly EventContract[] = contractJson.events as rea
 export type GoalKind = 'finite' | 'continuous';
 export type GoalStatus = 'active' | 'achieved' | 'paused' | 'cancelled';
 
+/**
+ * The goal status machine every `goals@1` provider implements: from each status, the statuses
+ * `setGoalStatus` may move a goal to. `cancelled` is final (a cancelled goal is never revised or
+ * revived either); an `achieved` goal may only be reopened to `active` (for example after a revision
+ * shows it no longer holds); `active` and `paused` may move to any other status. Setting a goal to
+ * the status it already has changes nothing.
+ */
+export const GOAL_STATUS_TRANSITIONS: Readonly<Record<GoalStatus, readonly GoalStatus[]>> = Object.freeze({
+  active: Object.freeze(['paused', 'achieved', 'cancelled'] as const),
+  paused: Object.freeze(['active', 'achieved', 'cancelled'] as const),
+  achieved: Object.freeze(['active'] as const),
+  cancelled: Object.freeze([] as const),
+}) as Readonly<Record<GoalStatus, readonly GoalStatus[]>>;
+
+/** Whether `GOAL_STATUS_TRANSITIONS` allows a goal in `from` to move to `to`. */
+export function isAllowedGoalStatusTransition(from: GoalStatus, to: GoalStatus): boolean {
+  return Object.hasOwn(GOAL_STATUS_TRANSITIONS, from) && GOAL_STATUS_TRANSITIONS[from].includes(to);
+}
+
+/** The error code `setGoalStatus` refuses a move `GOAL_STATUS_TRANSITIONS` does not allow with. */
+export const CODE_GOAL_STATUS_TRANSITION_FORBIDDEN = 'GOAL_STATUS_TRANSITION_FORBIDDEN' as const;
+
 export interface GoalCriterion {
   readonly id: string;
   readonly description: string;
@@ -93,6 +115,11 @@ export interface GoalsPort {
   getGoal(ctx: RuntimeContext, goalId: string): Promise<GoalRecord | undefined>;
   listGoals(ctx: RuntimeContext, filter?: { status?: GoalStatus; limit?: number }): Promise<readonly GoalRecord[]>;
   reviseGoal(ctx: RuntimeContext, goalId: string, patch: ReviseGoalInput): Promise<GoalRecord>;
+  /**
+   * Moves a goal along `GOAL_STATUS_TRANSITIONS`. A move it does not allow (reviving a cancelled
+   * goal, pausing an achieved one) is refused with `CODE_GOAL_STATUS_TRANSITION_FORBIDDEN` and the
+   * goal is left as it is; setting the status the goal already has returns it unchanged.
+   */
   setGoalStatus(ctx: RuntimeContext, goalId: string, status: GoalStatus): Promise<GoalRecord>;
 }
 
@@ -184,6 +211,36 @@ export function buildGoalsContractCases(
             pausedOnly.map((g) => g.id),
             [g1.id]
           );
+        } finally {
+          await fixture.cleanup?.();
+        }
+      },
+    },
+    {
+      name: 'moves goal status only along GOAL_STATUS_TRANSITIONS: a cancelled goal stays cancelled',
+      run: async () => {
+        const fixture = await createFixture();
+        const refused = (err: unknown) =>
+          (err as { code?: unknown } | null)?.code === CODE_GOAL_STATUS_TRANSITION_FORBIDDEN;
+        try {
+          const cancelled = await fixture.goals.createGoal(fixture.ctx, { title: 'Retired goal' });
+          await fixture.goals.setGoalStatus(fixture.ctx, cancelled.id, 'cancelled');
+          for (const status of ['active', 'paused', 'achieved'] as const) {
+            await assert.rejects(() => fixture.goals.setGoalStatus(fixture.ctx, cancelled.id, status), refused);
+          }
+          assert.equal((await fixture.goals.getGoal(fixture.ctx, cancelled.id))?.status, 'cancelled');
+
+          // An achieved goal may be reopened, but not paused or cancelled.
+          const done = await fixture.goals.createGoal(fixture.ctx, { title: 'Finished goal' });
+          await fixture.goals.setGoalStatus(fixture.ctx, done.id, 'achieved');
+          await assert.rejects(() => fixture.goals.setGoalStatus(fixture.ctx, done.id, 'paused'), refused);
+          await assert.rejects(() => fixture.goals.setGoalStatus(fixture.ctx, done.id, 'cancelled'), refused);
+          assert.equal((await fixture.goals.setGoalStatus(fixture.ctx, done.id, 'active')).status, 'active');
+
+          // Setting the status a goal already has changes nothing.
+          const paused = await fixture.goals.setGoalStatus(fixture.ctx, done.id, 'paused');
+          const again = await fixture.goals.setGoalStatus(fixture.ctx, done.id, 'paused');
+          assert.deepEqual(again, paused);
         } finally {
           await fixture.cleanup?.();
         }
