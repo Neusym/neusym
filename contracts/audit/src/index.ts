@@ -56,6 +56,54 @@ export interface AuditAnchor {
   readonly hash: string;
 }
 
+export interface AuditWitnessRecord {
+  readonly tenantId: string;
+  readonly seq: number;
+  readonly hash: string;
+  readonly timestamp: string;
+  /** Canonical witness string `<tenantId>:<seq>:<hash>:<timestamp>`. */
+  readonly payload: string;
+  readonly blobSha256?: string;
+  readonly notified?: boolean;
+}
+
+export interface AnchorWitnessOptions {
+  readonly objectLockMode?: 'GOVERNANCE' | 'COMPLIANCE';
+  readonly retentionUntilIso?: string;
+}
+
+/**
+ * Parses an external audit witness record (either JSON `AuditWitnessRecord` or canonical
+ * `<tenantId>:<seq>:<hash>:<timestamp>` text) into an `AuditAnchor` for `verifyChain`.
+ */
+export function parseAuditWitnessPayload(rawText: string): AuditAnchor {
+  const trimmed = rawText.trim();
+  if (trimmed.startsWith('{')) {
+    const parsed = JSON.parse(trimmed) as Partial<AuditWitnessRecord>;
+    if (
+      typeof parsed.tenantId === 'string' &&
+      parsed.tenantId.length > 0 &&
+      typeof parsed.seq === 'number' &&
+      Number.isInteger(parsed.seq) &&
+      parsed.seq >= 1 &&
+      typeof parsed.hash === 'string' &&
+      /^[0-9a-f]{64}$/.test(parsed.hash)
+    ) {
+      return { tenantId: parsed.tenantId, seq: parsed.seq, hash: parsed.hash };
+    }
+    throw new Error('Invalid JSON audit witness record.');
+  }
+  const match = /^([^:\s]+):([1-9]\d{0,15}):([0-9a-f]{64}):(\S+)$/.exec(trimmed);
+  if (!match) {
+    throw new Error(`Invalid audit witness payload "${trimmed}" (expected "<tenantId>:<seq>:<64-hex-hash>:<timestamp>").`);
+  }
+  return {
+    tenantId: match[1]!,
+    seq: Number(match[2]),
+    hash: match[3]!,
+  };
+}
+
 export interface VerifyChainOptions {
   /** Anchors kept outside the store: the chain must still hold each one. */
   readonly anchors?: readonly AuditAnchor[];
@@ -71,6 +119,11 @@ export interface AuditPort {
    * the chain is empty.
    */
   getAnchor(ctx: RuntimeContext): Promise<AuditAnchor | undefined>;
+  /**
+   * Verifies the chain and anchors its head externally to `blobs@1` (with WORM Object Lock options
+   * when configured) and/or `notifier@1`, so even a complete store + head rewrite is caught.
+   */
+  anchorWitness?(ctx: RuntimeContext, options?: AnchorWitnessOptions): Promise<AuditWitnessRecord | undefined>;
   /**
    * O(1) lookup of the tenant's latest recorded chain head without scanning or re-hashing the
    * ledger. For fast status views (`verifyAudit: false`); use `getAnchor` or `verifyChain` whenever
