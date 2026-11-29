@@ -12,6 +12,12 @@
       "path": "../../../contracts/audit"
     },
     {
+      "path": "../../../contracts/blobs"
+    },
+    {
+      "path": "../../../contracts/notifier"
+    },
+    {
       "path": "../../../contracts/secrets"
     },
     {

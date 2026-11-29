@@ -1,13 +1,17 @@
 import {
   AUDIT_CONTRACT,
   AUDIT_PORT,
+  type AnchorWitnessOptions,
   type AuditAnchor,
   type AuditChainVerification,
   type AuditEntry,
   type AuditPort,
+  type AuditWitnessRecord,
   type ListAuditEntriesFilter,
   type VerifyChainOptions,
 } from '@nsym/contract-audit';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
   StoreError,
@@ -141,11 +145,13 @@ function computeEntryHash(
 export const auditLedgerKit: KitDefinition = {
   manifest: AUDIT_LEDGER_KIT,
   contracts: {
-    ports: [AUDIT_CONTRACT, SECRETS_CONTRACT],
+    ports: [AUDIT_CONTRACT, BLOBS_CONTRACT, NOTIFIER_CONTRACT, SECRETS_CONTRACT],
   },
   create(handles, config) {
     const hashAlgorithm = config.hashAlgorithm as string;
     const chainKeyTarget = config.chainKeyTarget as string | undefined;
+    const witnessEveryNEntries = Math.max(0, Math.floor((config.witnessEveryNEntries as number | undefined) ?? 0));
+    const witnessRetentionDays = Math.max(0, Math.floor((config.witnessRetentionDays as number | undefined) ?? 0));
 
     /**
      * review #95: the key the chain is computed under, leased from secrets@1 (never stored with the
@@ -307,6 +313,64 @@ export const auditLedgerKit: KitDefinition = {
         return last ? { tenantId: ctx.tenantId, seq: last.seq, hash: last.hash } : undefined;
       },
 
+      async anchorWitness(
+        ctx: RuntimeContext,
+        options?: AnchorWitnessOptions
+      ): Promise<AuditWitnessRecord | undefined> {
+        const anchor = await auditPort.getAnchor(ctx);
+        if (!anchor) return undefined;
+        const timestamp = ctx.nowIso();
+        const payload = `${anchor.tenantId}:${anchor.seq}:${anchor.hash}:${timestamp}`;
+
+        let blobSha256: string | undefined;
+        const blobs = handles.getPort<BlobsKitPort>(BLOBS_PORT);
+        if (blobs) {
+          const objectLockMode =
+            options?.objectLockMode ?? (witnessRetentionDays > 0 ? 'COMPLIANCE' : undefined);
+          const retentionUntilIso =
+            options?.retentionUntilIso ??
+            (witnessRetentionDays > 0
+              ? new Date(ctx.nowMs() + witnessRetentionDays * 86_400_000).toISOString()
+              : undefined);
+          const stored = await blobs.put(ctx, ctx.tenantId, payload, {
+            contentType: 'application/vnd.nsym.audit-witness+plain',
+            ...(objectLockMode !== undefined ? { objectLockMode } : {}),
+            ...(retentionUntilIso !== undefined ? { retentionUntilIso } : {}),
+          });
+          blobSha256 = stored.sha256;
+        }
+
+        let notified = false;
+        const notifier = handles.getPort<NotifierKitPort>(NOTIFIER_PORT);
+        if (notifier) {
+          await notifier.notify(ctx, {
+            id: `audit-witness:${anchor.tenantId}:${anchor.seq}`,
+            tenantId: ctx.tenantId,
+            kind: 'audit_witness',
+            ref: `${anchor.seq}:${anchor.hash}`,
+            title: `Audit witness seq=${anchor.seq}`,
+            summary: payload,
+            metadata: {
+              seq: anchor.seq,
+              hash: anchor.hash,
+              timestamp,
+              ...(blobSha256 !== undefined ? { blobSha256 } : {}),
+            },
+          });
+          notified = true;
+        }
+
+        return {
+          tenantId: anchor.tenantId,
+          seq: anchor.seq,
+          hash: anchor.hash,
+          timestamp,
+          payload,
+          ...(blobSha256 !== undefined ? { blobSha256 } : {}),
+          ...(notified ? { notified: true } : {}),
+        };
+      },
+
       async getHead(ctx: RuntimeContext): Promise<AuditAnchor | undefined> {
         const headDoc = await handles.storeFor(ctx).get<AuditHead>(HEAD_COLLECTION, HEAD_DOC_ID);
         if (!headDoc || headDoc.data.lastSeq <= 0) return undefined;
@@ -382,6 +446,9 @@ export const auditLedgerKit: KitDefinition = {
               },
             ],
           });
+          if (witnessEveryNEntries > 0 && seq % witnessEveryNEntries === 0) {
+            await auditPort.anchorWitness?.(ctx).catch(() => undefined);
+          }
           return;
         } catch (err) {
           if (isCasConflict(err)) continue;

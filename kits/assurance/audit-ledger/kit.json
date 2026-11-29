@@ -9,6 +9,8 @@
   ],
   "requires": [],
   "optional": [
+    "blobs@1",
+    "notifier@1",
     "secrets@1"
   ],
   "owns": [
@@ -67,6 +69,18 @@
         "description": "secrets@1 credential target whose leased value keys the chain (HMAC-SHA256). Set, every entry is keyed and verifyChain requires it, so someone who can write the store cannot recompute the chain. Unset, the chain is an unkeyed SHA-256 chain.",
         "type": "string",
         "minLength": 1
+      },
+      "witnessEveryNEntries": {
+        "description": "When > 0, automatically publishes an external audit witness every N appended entries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
+      "witnessRetentionDays": {
+        "description": "When > 0, requests COMPLIANCE WORM retention for N days when writing witnesses to blobs@1.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
       }
     }
   }
