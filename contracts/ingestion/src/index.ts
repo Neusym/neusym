@@ -12,6 +12,8 @@ export const INGESTION_CONTRACT: PortContract = {
 };
 
 export const EVENT_SOURCE_CHANGED = 'source.changed' as const;
+/** `ingestSource` refused: the actor may not read the existing source with that externalId. */
+export const CODE_SOURCE_WRITE_DENIED = 'SOURCE_WRITE_DENIED' as const;
 
 export const INGESTION_EVENTS: readonly EventContract[] =
   contractJson.events as readonly EventContract[];
@@ -83,8 +85,14 @@ export interface DeleteSourceResult {
   readonly removedChunks: number;
 }
 
+/**
+ * Writes follow the read rule: an actor may overwrite or delete only a source it may read (its
+ * `allowedActors` name the actor, its `allowedScopes` one of the actor's active scopes).
+ */
 export interface IngestionPort {
+  /** Refuses with `SOURCE_WRITE_DENIED` when the externalId's existing source is one the actor may not read. */
   ingestSource(ctx: RuntimeContext, input: IngestSourceInput): Promise<IngestSourceResult>;
+  /** `deleted: false`, as for a missing source, when the actor may not read it. */
   deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult>;
   getSource(ctx: RuntimeContext, sourceId: string): Promise<SourceDocRecord | undefined>;
   getSourceByExternalId(ctx: RuntimeContext, externalId: string): Promise<SourceDocRecord | undefined>;
