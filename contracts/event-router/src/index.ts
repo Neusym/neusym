@@ -122,9 +122,18 @@ export interface RoutingDecisionRecord {
   readonly confidence?: number;
   readonly entityIds?: readonly string[];
   readonly reasonCode?: string;
+  /**
+   * When a `pending_llm_check` decision stops waiting for its check task (set only when the provider
+   * has a check timeout). Past it, the decision settles under the failure policy with reason code
+   * `ROUTER_TASK_TIMEOUT`, so an event whose check never finishes is never left unrouted.
+   */
+  readonly checkDeadlineAt?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
+
+/** The reason code of a decision whose semantic check did not finish before `checkDeadlineAt`. */
+export const REASON_ROUTER_TASK_TIMEOUT = 'ROUTER_TASK_TIMEOUT' as const;
 
 export interface RouteDecidedPayload {
   readonly decisionId: string;
