@@ -13,7 +13,7 @@ import {
   type QueryClaimsInput,
 } from '@nsym/contract-memory';
 import { sha256Hex, stableJson, type RuntimeContext } from '@nsym/sdk';
-import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MEMORY_KIT, WITHHELD_TEXT } from './constants.js';
+import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MAX_QUERY_HITS, MEMORY_KIT, WITHHELD_TEXT } from './constants.js';
 import {
   claimNotFound,
   isClaimVisible,
@@ -328,46 +328,63 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
       const kindsSet = input?.kinds ? new Set(input.kinds) : undefined;
       const statusSet = input?.statuses ? new Set(input.statuses) : undefined;
 
-      let candidates: MemoryClaimRecord[];
+      const matches = (c: MemoryClaimRecord): boolean =>
+        (!kindsSet || kindsSet.has(c.kind)) &&
+        (!statusSet || statusSet.has(c.status)) &&
+        (input?.sourceId === undefined || c.sourceId === input.sourceId) &&
+        !isSweptOut(c, nowMs, rt.decayHalfLifeDays, rt.minDecayConfidence) &&
+        isClaimVisible(c, ctx, scope);
+
       if (input?.query && input.query.trim().length > 0) {
+        // index@1 cannot filter by status or kind, so filtered-out hits are made up for by asking
+        // again for more (four times as many each time) until `limit` match or the hits run out.
         const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
-        const hits = await index.search(ctx, {
-          tenantId: ctx.tenantId,
-          query: input.query,
-          kinds: [INDEX_KIND_MEMORY_CLAIM],
-          ...(input.sourceId !== undefined ? { sourceIds: [input.sourceId] } : {}),
-          limit: Math.max(limit * 2, 20),
-          scope,
-        });
-        candidates = [];
-        for (const h of hits) {
-          const cId = typeof h.metadata?.claimId === 'string' ? h.metadata.claimId : h.id.replace(/^mem:/, '');
-          const doc = await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, cId);
-          if (doc) candidates.push(doc.data);
+        const loaded = new Map<string, MemoryClaimRecord | undefined>();
+        for (let want = Math.min(Math.max(limit * 2, 20), MAX_QUERY_HITS); ; want = Math.min(want * 4, MAX_QUERY_HITS)) {
+          const hits = await index.search(ctx, {
+            tenantId: ctx.tenantId,
+            query: input.query,
+            kinds: [INDEX_KIND_MEMORY_CLAIM],
+            ...(input.sourceId !== undefined ? { sourceIds: [input.sourceId] } : {}),
+            limit: want,
+            scope,
+          });
+          const out: MemoryClaimRecord[] = [];
+          for (const h of hits) {
+            const cId = typeof h.metadata?.claimId === 'string' ? h.metadata.claimId : h.id.replace(/^mem:/, '');
+            if (!loaded.has(cId)) loaded.set(cId, (await store.get<MemoryClaimRecord>(CLAIMS_COLLECTION, cId))?.data);
+            const claim = loaded.get(cId);
+            if (claim && matches(claim) && !out.some((c) => c.id === claim.id)) out.push(claim);
+            if (out.length >= limit) return out;
+          }
+          if (hits.length < want || want >= MAX_QUERY_HITS) return out;
         }
-      } else {
-        const docs = input?.sourceId
-          ? await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
-              index: 'by_source',
-              values: [input.sourceId],
-            })
-          : await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
-              index: 'by_tenant',
-              values: [ctx.tenantId],
-            });
-        candidates = docs.map((d) => d.data);
       }
 
-      return candidates
-        .filter(
-          (c) =>
-            (!kindsSet || kindsSet.has(c.kind)) &&
-            (!statusSet || statusSet.has(c.status)) &&
-            (input?.sourceId === undefined || c.sourceId === input.sourceId) &&
-            !isSweptOut(c, nowMs, rt.decayHalfLifeDays, rt.minDecayConfidence) &&
-            isClaimVisible(c, ctx, scope)
-        )
-        .slice(0, limit);
+      // No query: page through the narrowest store index, in id order, until `limit` match.
+      const filter =
+        input?.sourceId !== undefined
+          ? { index: 'by_source', values: [input.sourceId] }
+          : input?.statuses?.length === 1
+            ? { index: 'by_status', values: [input.statuses[0]!] }
+            : input?.kinds?.length === 1
+              ? { index: 'by_kind', values: [input.kinds[0]!] }
+              : { index: 'by_tenant', values: [ctx.tenantId] };
+      const pageSize = Math.max(limit * 2, 50);
+      const out: MemoryClaimRecord[] = [];
+      for (let afterId: string | undefined; ; ) {
+        const page = await store.query<MemoryClaimRecord>(CLAIMS_COLLECTION, {
+          ...filter,
+          ...(afterId !== undefined ? { afterId } : {}),
+          limit: pageSize,
+        });
+        for (const d of page) {
+          if (matches(d.data)) out.push(d.data);
+          if (out.length >= limit) return out;
+        }
+        if (page.length < pageSize) return out;
+        afterId = page[page.length - 1]!.id;
+      }
     },
 
     async exportAuditMarkdown(ctx: RuntimeContext): Promise<string> {
