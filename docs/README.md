@@ -4,11 +4,11 @@
 
 In one sentence: **AI models suggest what to do; simple plug-in kits written in deterministic code check permissions, guard secrets, log receipts, pause for humans, and verify results before anything happens.**
 
-> **New here?** Start with **[Start Here: How Neusym Works in Plain English](./start-here.md)** (3-minute read, zero jargon), or jump straight into the **Kit-by-Kit Guide** to inspect any brick one by one.
+> **New here?** Start with **[Start Here: How Neusym Works in Plain English](./start-here.md)** (3-minute read, zero jargon), or jump straight into the **[Kit-by-Kit Guide](../kits/README.md)** to inspect any brick one by one.
 
 ```mermaid
 flowchart LR
-    IN["Your App / Webhooks / CLI"] --> KERN["Thin Core Kernel + 60 Open Contracts<br/>(Apache-2.0 · Zero vendor lock-in)"]
+    IN["Your App / Webhooks / CLI"] --> KERN["Thin Core Kernel + 65 Open Contracts<br/>(Apache-2.0 · Zero vendor lock-in)"]
     KERN --> KITS["Plug-in Kits (1 Job Each)<br/>44 Open Source · 18 Enterprise"]
     KERN --> ENG["Swappable Backends (Engines)<br/>Local SQLite/Docker ↔ Enterprise Postgres/S3/Firecracker"]
 ```
@@ -20,11 +20,11 @@ flowchart LR
 | Layer | What It Is | Open Source (`Apache-2.0`) | Enterprise (Commercial) |
 |---|---|---:|---:|
 | **Core Runtime (`core/`)** | Thin kernel, SDK, YAML loader, operator helpers, testkit | **5** | 0 |
-| **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **60** | 0 |
-| **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (56 built + 6 scaffolds) | **44** | **18** |
+| **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **65** | 0 |
+| **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (61 built + 1 shelved) | **44** | **18** |
 | **Swappable Engines (`engines/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
-| **Apps & Profiles** | `@nsym/cli`, `@nsym/server` (125 routes), `test`/`local` vs `self-host` | **3** | **1** |
-| **Total Publishable Packages** | *(+ 2 private test/example packages = 171 workspace packages)* | **139** | **30** |
+| **Apps & Profiles** | `@nsym/cli`, `@nsym/server` (131 routes), `@nsym/console`, `test`/`local` vs `self-host` | **4** | **1** |
+| **Total Publishable Packages** | *(includes 1 example connector, `@nsym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
 
 ---
 
@@ -46,5 +46,5 @@ flowchart LR
 - **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@nsym/server`.
 
 ### 4. Interactive Reference & Specs
-- **Catalogs:** [Kits Catalog](../kits/README.md) · [Engines Catalog](../engines/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md)
+- **Catalogs:** [Kits Catalog](../kits/README.md) · [Engines Catalog](../engines/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)
 - **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [ROADMAP.md](../ROADMAP.md) · [Engine Tenant Facades](./design/engine-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
