@@ -12,7 +12,7 @@ Leased work queue with heartbeat renewal and rising fencing epochs.
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
-| **Capabilities** | `durable`, `lease`, `fencing` |
+| **Capabilities** | `durable`, `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
 ## Engine Port Members & Tenant Binding
