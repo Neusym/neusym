@@ -28,11 +28,19 @@ export const CONSTRAINT_KINDS: readonly ConstraintKind[] = Object.freeze([
   'split_rule',
 ] as const);
 
+/**
+ * Which work a constraint applies to. Resolvers fill `workerRole` (the task's role) and `paths` (its
+ * lease paths); nothing fills a work kind, tool names or goal tags yet, so the constraints kit refuses
+ * `workKinds`, `toolNames` and `goalTags` rather than store a rule that would never apply.
+ */
 export interface ConstraintScopeMatch {
+  /** Reserved: refused at registration until a resolver supplies `workKind`. */
   readonly workKinds?: readonly string[];
   readonly workerRoles?: readonly string[];
   readonly pathPrefixes?: readonly string[];
+  /** Reserved: refused at registration until a resolver supplies `toolNames`. */
   readonly toolNames?: readonly string[];
+  /** Reserved: refused at registration until a resolver supplies `goalTags`. */
   readonly goalTags?: readonly string[];
 }
 
