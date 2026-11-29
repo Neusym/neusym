@@ -4,7 +4,9 @@ import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
 import {
   buildGoalsContractCases,
   EVENT_GOAL_REVISED,
+  EVENT_GOAL_STATUS_CHANGED,
   GOALS_PORT,
+  type GoalStatusChangedPayload,
   type GoalsPort,
 } from '@nsym/contract-goals';
 import inprocBusEngine from '@nsym/engine-bus-inproc';
@@ -66,6 +68,33 @@ describe('@nsym/kit-goals (standalone isolation & goals@1 contract)', () => {
       // No goalId -> collects nothing
       const empty = await h.kernel.runContextPipeline(POINT_CONTEXT_BUILD, ctx, {}, []);
       assert.equal(empty.length, 0);
+    } finally {
+      await h.stop();
+    }
+  });
+
+  it('publishes goal.status_changed with each status change, and nothing for a status the goal already has', async () => {
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    try {
+      const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
+      const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
+      const goal = await goals.createGoal(ctx, { title: 'Watch the queue', kind: 'continuous' });
+      await goals.reviseGoal(ctx, goal.id, { title: 'Watch the main queue' });
+
+      await goals.setGoalStatus(ctx, goal.id, 'paused');
+      await goals.setGoalStatus(ctx, goal.id, 'paused');
+      await goals.setGoalStatus(ctx, goal.id, 'active');
+      await goals.setGoalStatus(ctx, goal.id, 'cancelled');
+
+      const events = await h.kernel.readEvents('tenant-a', { types: [EVENT_GOAL_STATUS_CHANGED] });
+      assert.deepEqual(
+        events.map((e) => e.payload as GoalStatusChangedPayload),
+        [
+          { goalId: goal.id, status: 'paused', previousStatus: 'active', revision: 2 },
+          { goalId: goal.id, status: 'active', previousStatus: 'paused', revision: 2 },
+          { goalId: goal.id, status: 'cancelled', previousStatus: 'active', revision: 2 },
+        ]
+      );
     } finally {
       await h.stop();
     }

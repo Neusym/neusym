@@ -2,6 +2,7 @@ import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor
 import {
   CODE_GOAL_STATUS_TRANSITION_FORBIDDEN,
   EVENT_GOAL_REVISED,
+  EVENT_GOAL_STATUS_CHANGED,
   GOALS_CONTRACT,
   GOALS_EVENTS,
   GOALS_PORT,
@@ -11,6 +12,7 @@ import {
   type GoalRecord,
   type GoalRevisedPayload,
   type GoalStatus,
+  type GoalStatusChangedPayload,
   type GoalsPort,
   type ReviseGoalInput,
   isAllowedGoalStatusTransition,
@@ -314,7 +316,15 @@ export const goalsKit: KitDefinition = {
             status,
             updatedAt: ctx.nowIso(),
           };
+          const payload: GoalStatusChangedPayload = {
+            goalId,
+            status,
+            previousStatus: existing.data.status,
+            revision: existing.data.revision,
+          };
           try {
+            // The event commits with the change, so kits that react (the planner resumes or cancels
+            // the goal's plans) see every change exactly once.
             await store.commit({
               writes: [
                 {
@@ -325,6 +335,7 @@ export const goalsKit: KitDefinition = {
                   expectedVersion: existing.version,
                 },
               ],
+              events: [{ type: EVENT_GOAL_STATUS_CHANGED, source: GOALS_KIT.id, traceId: ctx.traceId, payload }],
             });
             return updated;
           } catch (err) {

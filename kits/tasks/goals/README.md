@@ -1,6 +1,6 @@
 # @nsym/kit-goals
 
-Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to invalidate stale grants/approvals/plans and contributing goal summaries to `context.build`.
+Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to invalidate stale grants/approvals/plans, `goal.status_changed` so plans pause, resume and cancel with their goal, and contributing goal summaries to `context.build`.
 
 ## Manifest Overview
 
@@ -24,7 +24,7 @@ Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to 
 
 ## Events
 
-- **Publishes:** `goal.revised`
+- **Publishes:** `goal.revised`, `goal.status_changed`
 - **Listens:** —
 
 ## Owned State & Collections
@@ -37,7 +37,7 @@ Finite and continuous goal lifecycle kit (`goals@1`) emitting `goal.revised` to 
 
 ## Status Lifecycle
 
-`setGoalStatus` moves a goal only along `GOAL_STATUS_TRANSITIONS` (`@nsym/contract-goals`): `active` and `paused` may move to any other status, an `achieved` goal may only be reopened to `active`, and `cancelled` is final (like `reviseGoal`, which refuses a cancelled goal). Any other move is refused with `GOAL_STATUS_TRANSITION_FORBIDDEN` and leaves the goal as it is; setting the status a goal already has returns it unchanged.
+`setGoalStatus` moves a goal only along `GOAL_STATUS_TRANSITIONS` (`@nsym/contract-goals`): `active` and `paused` may move to any other status, an `achieved` goal may only be reopened to `active`, and `cancelled` is final (like `reviseGoal`, which refuses a cancelled goal). Any other move is refused with `GOAL_STATUS_TRANSITION_FORBIDDEN` and leaves the goal as it is; setting the status a goal already has returns it unchanged. Every change publishes `goal.status_changed` (`{ goalId, status, previousStatus, revision }`) in the same commit; a no-op set publishes nothing.
 
 ## Configuration (`configSchema`)
 
