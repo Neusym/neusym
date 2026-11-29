@@ -18,6 +18,11 @@ export const LINEAGE_EVENTS: readonly EventContract[] =
 
 export interface DerivedInvalidatedPayload {
   readonly sourceId: string;
+  /**
+   * Every id downstream of `sourceId` whose edges were invalidated. Empty when the source has no
+   * edges: the event is still published (a listener may key on `sourceId` alone), so a listener that
+   * already handles the source's own change should act only on these ids.
+   */
   readonly derivedIds: readonly string[];
   readonly reason?: string;
 }
