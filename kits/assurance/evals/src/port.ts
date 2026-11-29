@@ -11,6 +11,8 @@ import {
   CODE_EVAL_TRIAL_CANCELLED,
   CODE_EVAL_TRIAL_DEADLINE,
   CODE_EVAL_TRIAL_EVIDENCE_UNAVAILABLE,
+  computePairedMcNemarPValue,
+  computeWilsonLowerBound,
   EVAL_CAPTURE_NOT_ALLOWED,
   EVENT_EVAL_COMPLETED,
   type ConfigureSuiteInput,
@@ -21,6 +23,7 @@ import {
   type EvalCostPreview,
   type EvalRunReport,
   type EvalsPort,
+  type EvalStatisticalSignificance,
   type EvalTargetRef,
   type ImplicitSessionSignalResult,
   type StartTrialRunOptions,
@@ -34,12 +37,9 @@ import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
 import { captureAllows, captureOf, compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
 import {
-  DAY_MS,
   EVAL_TRIAL_LIVE_ONLY,
   EVALS_KIT,
   MAX_CAS_ATTEMPTS,
-  RECORDING_KIND,
-  RECORDINGS,
   RUN_NOT_FOUND,
   RUNS,
   SUITE_KIND,
@@ -52,6 +52,7 @@ import { captureCase, listCases, redactValue } from './recording.js';
 import { replay } from './replay.js';
 import { compareEvalCosts } from './scorers.js';
 import { verdictOf } from './scoring.js';
+import { applyShadowTargets, pruneRecordings, rotateHeldOutSuite } from './suites.js';
 import { closeOpenTrialRun, listTrialCases } from './trial-lifecycle.js';
 import {
   placeholderTrialVerifyInput,
@@ -63,10 +64,10 @@ import {
   type StoredTrialRun,
   type TrialSlot,
 } from './trials.js';
-import type { EvalsRuntime, StoredRecording, StoredSuite, SuiteRunState } from './types.js';
+import type { EvalsRuntime, StoredSuite, SuiteRunState } from './types.js';
 
 export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
-  const { handles, maxRepeats, recordingRetentionDays, maxJudgeCallsPerRun, judgeEstimatedCostPerCallUsd, costRegressionRatio, trialRole, verifyRole, trialDeadlineMs } = rt;
+  const { handles, maxRepeats, maxJudgeCallsPerRun, judgeEstimatedCostPerCallUsd, costRegressionRatio, trialRole, verifyRole, trialDeadlineMs } = rt;
   const port: EvalsPort = {
     captureCase: (ctx, input) => captureCase(rt, ctx, input),
 
@@ -438,8 +439,11 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
       // the replay commits says it was a shadow run (diagnostics leaves those out of live reports).
       // When evaluating a non-agent candidate (`skill`, `rule_table`, `model_route`), scope a
       // dedicated shadow traceId so the candidate overrides ONLY this shadow evaluation.
-      const target = options.target;
-      const hasShadowTarget = target !== undefined && target.kind !== 'agent_def';
+      const shadowTargets: EvalTargetRef[] = [
+        ...(options.target !== undefined && options.target.kind !== 'agent_def' ? [options.target] : []),
+        ...(options.bundleTargets ?? []).filter((t) => t.kind !== 'agent_def'),
+      ];
+      const hasShadowTarget = shadowTargets.length > 0;
       const shadow: RuntimeContext = hasShadowTarget
         ? { ...ctx, mode: 'shadow', traceId: `${ctx.traceId}:eval:${evalRunId}` }
         : { ...ctx, mode: 'shadow' };
@@ -456,21 +460,10 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         judgeSkippedCooldown: 0,
       };
 
-      const setShadowTarget = async (id: string | undefined): Promise<void> => {
-        if (!hasShadowTarget) return;
-        if (target.kind === 'skill') {
-          await handles.getPort<SkillsPort>(SKILLS_PORT)?.setShadowSkillOverride?.(shadow, id);
-        } else if (target.kind === 'rule_table') {
-          await handles.getPort<RulesPort>(RULES_PORT)?.setShadowRuleTableOverride?.(shadow, id);
-        } else if (target.kind === 'model_route') {
-          await handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT)?.setShadowRouteOverride?.(shadow, id);
-        } else if (target.kind === 'constraint_set') {
-          await handles.getPort<ConstraintsPort>(CONSTRAINTS_PORT)?.setShadowConstraintSetOverride?.(shadow, id);
-        }
-      };
-
       const results: EvalCaseResult[] = [];
-      await setShadowTarget(hasShadowTarget ? target.id : undefined);
+      if (hasShadowTarget) {
+        await applyShadowTargets(rt, shadow, shadowTargets, false);
+      }
       try {
         for (const evalCase of cases) {
           const attempts: EvalAttempt[] = [];
@@ -504,7 +497,9 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
           });
         }
       } finally {
-        await setShadowTarget(undefined);
+        if (hasShadowTarget) {
+          await applyShadowTargets(rt, shadow, shadowTargets, true);
+        }
       }
 
       const allAttempts = results.flatMap((r) => r.attempts);
@@ -552,6 +547,13 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
               };
             }),
           }));
+      const fixedCount = results.filter((r) => r.verdict === 'fixed').length;
+      const regressedCount = results.filter((r) => r.verdict === 'regressed').length;
+      const statisticalSignificance: EvalStatisticalSignificance = {
+        wilsonLowerBound: computeWilsonLowerBound(passedAttempts, attemptCount),
+        pairedMcNemarPValue: computePairedMcNemarPValue(regressedCount, fixedCount),
+        sampleSize: attemptCount,
+      };
       const report: EvalRunReport = {
         id: evalRunId,
         suite,
@@ -561,8 +563,8 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         cases: keptResults,
         passRate: round(passedAttempts / attemptCount),
         passAllRate: round(results.filter((r) => r.passedAll).length / results.length),
-        fixed: results.filter((r) => r.verdict === 'fixed').length,
-        regressed: results.filter((r) => r.verdict === 'regressed').length,
+        fixed: fixedCount,
+        regressed: regressedCount,
         heldOut,
         ...(options.agentDefId !== undefined ? { agentDefId: options.agentDefId } : {}),
         ...(options.target !== undefined ? { target: options.target } : {}),
@@ -575,6 +577,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         judgeSkippedCooldown: runState.judgeSkippedCooldown,
         judgeCostUsd: round(runState.judgeCostUsed),
         unscoredAttempts,
+        statisticalSignificance,
       };
       const hasCostMetrics =
         costSummary.baselineCostUsd > 0 ||
@@ -596,6 +599,7 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
         ...(scoredPassRate !== undefined ? { deterministicPassRate, scoredPassRate } : {}),
         ...((hasCostMetrics || costRegressed) ? { costSummary, costRegressed } : {}),
         ...(unscoredAttempts > 0 ? { unscoredAttempts } : {}),
+        statisticalSignificance,
       };
 
       for (let attempt = 1; ; attempt++) {
@@ -976,35 +980,8 @@ export function createEvalsPort(rt: EvalsRuntime): EvalsPort {
       return stripTrialInternal(doc);
     },
 
-    async pruneRecordings(ctx, options = {}) {
-      if (options.beforeIso !== undefined && options.olderThanDays !== undefined) {
-        throw new Error('pruneRecordings accepts either olderThanDays or beforeIso, not both.');
-      }
-      let before: string;
-      if (options.beforeIso !== undefined) {
-        const parsed = Date.parse(options.beforeIso);
-        if (!Number.isFinite(parsed)) throw new Error(`Invalid beforeIso timestamp: "${options.beforeIso}".`);
-        before = new Date(parsed).toISOString();
-      } else {
-        const days = options.olderThanDays ?? recordingRetentionDays;
-        if (!Number.isFinite(days) || days < 0) throw new Error(`olderThanDays must be a non-negative number, got ${days}.`);
-        before = new Date(ctx.nowMs() - days * DAY_MS).toISOString();
-      }
-      const store = handles.storeFor(ctx);
-      const docs = await store.query<StoredRecording>(RECORDINGS, { index: 'by_kind', values: [RECORDING_KIND] });
-      let removed = 0;
-      for (const doc of docs) {
-        if ((doc.data.updatedAt ?? '') >= before) continue;
-        try {
-          await store.commit({ writes: [{ kind: 'delete', collection: RECORDINGS, id: doc.id, expectedVersion: doc.version }] });
-          removed++;
-        } catch (err) {
-          // A call was appended meanwhile: the recording is in use again, so it stays.
-          if (!isCasConflict(err)) throw err;
-        }
-      }
-      return { removed, kept: docs.length - removed, before };
-    },
+    pruneRecordings: (ctx, options) => pruneRecordings(rt, ctx, options),
+    rotateHeldOutSuite: (ctx, input) => rotateHeldOutSuite(rt, ctx, input),
   };
   return port;
 }

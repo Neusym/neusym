@@ -1,6 +1,8 @@
 import type { ArtifactRecord, ArtifactsPort } from '@nsym/contract-artifacts';
 import { BUDGET_HALT_CODE_PREFIX } from '@nsym/contract-budget';
 import {
+  computePairedMcNemarPValue,
+  computeWilsonLowerBound,
   TRIAL_OUTPUT_REF_KEY,
   type EvalAttempt,
   type EvalCaseResult,
@@ -8,6 +10,7 @@ import {
   type EvalOutcome,
   type EvalRunReport,
   type EvalRunState,
+  type EvalStatisticalSignificance,
   type EvalTargetRef,
   type EvalVerdict,
   type EvidenceFieldCheck,
@@ -541,6 +544,11 @@ export function finalizeTrialRun(
   const passAllRate = round(results.filter((r) => r.passedAll).length / caseCount);
   const fixed = state.paired ? results.filter((r) => r.verdict === 'fixed').length : 0;
   const regressed = state.paired ? results.filter((r) => r.verdict === 'regressed').length : 0;
+  const statisticalSignificance: EvalStatisticalSignificance = {
+    wilsonLowerBound: computeWilsonLowerBound(passedAttempts, allCandidateAttempts.length),
+    ...(state.paired ? { pairedMcNemarPValue: computePairedMcNemarPValue(regressed, fixed) } : {}),
+    sampleSize: allCandidateAttempts.length,
+  };
 
   const report: EvalRunReport = {
     id: doc.id,
@@ -576,6 +584,7 @@ export function finalizeTrialRun(
     judgeSkippedCooldown: state.judgeSkippedCooldown,
     judgeCostUsd: round(state.judgeCostUsed),
     unscoredAttempts,
+    statisticalSignificance,
   };
 
   const hasCostMetrics =
@@ -605,6 +614,7 @@ export function finalizeTrialRun(
     ...(unscoredAttempts > 0 ? { unscoredAttempts } : {}),
     ...(durationDeltaMs !== undefined ? { durationDeltaMs } : {}),
     ...(durationRatio !== undefined ? { durationRatio } : {}),
+    statisticalSignificance,
   };
 
   return { report, payload };

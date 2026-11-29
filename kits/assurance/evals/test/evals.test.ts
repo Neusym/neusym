@@ -377,6 +377,11 @@ describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
       passAllRate: 1,
       regressed: 0,
       fixed: 1,
+      statisticalSignificance: {
+        wilsonLowerBound: 0.206543,
+        pairedMcNemarPValue: 1,
+        sampleSize: 1,
+      },
     });
     await h.stop();
   });
