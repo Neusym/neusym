@@ -71,6 +71,64 @@ describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     }
   });
 
+  it('{tenantId} in allowedVaultKeys confines each tenant to its own vault keys', async () => {
+    const h = await bootKitInIsolation(secretsKit, {
+      engineDefinitions: engines(),
+      kitConfig: { allowedVaultKeys: ['tenants/{tenantId}/*', 'models/{tenantId}', 'shared/geo'] },
+      runtimeOverrides: {
+        vault: {
+          env: {
+            'tenants/t1/crm': 'crm-t1',
+            'tenants/t2/crm': 'crm-t2',
+            'tenants/t2/evil/crm': 'crm-t2-evil',
+            'models/t1': 'model-t1',
+            'shared/geo': 'geo-all',
+            PLATFORM_MODEL_KEY: 'platform-1',
+          },
+        },
+      },
+    });
+    try {
+      const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
+      const t1 = h.kernel.createContext({ tenantId: 't1' });
+      const t2 = h.kernel.createContext({ tenantId: 't2' });
+      await secrets.registerRef(t1, { id: 'crm', target: 'crm', vaultKey: 'tenants/t1/crm' });
+      await secrets.registerRef(t1, { id: 'model', target: 'model', vaultKey: 'models/t1' });
+      await secrets.registerRef(t2, { id: 'geo', target: 'geo', vaultKey: 'shared/geo' });
+      assert.equal((await secrets.leaseForTarget(t1, 'crm')).secretValue, 'crm-t1');
+      assert.equal((await secrets.leaseForTarget(t1, 'model')).secretValue, 'model-t1');
+      assert.equal((await secrets.leaseForTarget(t2, 'geo')).secretValue, 'geo-all');
+
+      // Another tenant's key, a platform key, and an exact entry meant for another tenant are refused.
+      for (const vaultKey of ['tenants/t2/crm', 'PLATFORM_MODEL_KEY', 'tenants/{tenantId}/crm']) {
+        await assert.rejects(secrets.registerRef(t1, { id: 'x', target: 'x', vaultKey }), { code: 'VAULT_KEY_NOT_ALLOWED' });
+      }
+      await assert.rejects(secrets.registerRef(t2, { id: 'm', target: 'm', vaultKey: 'models/t1' }), {
+        code: 'VAULT_KEY_NOT_ALLOWED',
+      });
+      // A tenant id holding the separator could reach into another tenant's subtree: it matches nothing.
+      const sneaky = h.kernel.createContext({ tenantId: 't2/evil' });
+      await assert.rejects(
+        secrets.registerRef(sneaky, { id: 'crm', target: 'crm', vaultKey: 'tenants/t2/evil/crm' }),
+        { code: 'VAULT_KEY_NOT_ALLOWED' }
+      );
+      // A ref written straight to the store for another tenant's key is not leased either.
+      await h.store.commit({
+        tenantId: 't1',
+        writes: [{ kind: 'put', collection: 'credential_refs', id: 'old', data: { id: 'old', target: 'stolen', vaultKey: 'tenants/t2/crm' } }],
+      });
+      await assert.rejects(secrets.leaseForTarget(t1, 'stolen'), { code: 'VAULT_KEY_NOT_ALLOWED' });
+    } finally {
+      await h.stop();
+    }
+
+    // `{tenantId}` straight before the '*' would let tenant "a" name every key of tenant "ab".
+    await assert.rejects(
+      bootKitInIsolation(secretsKit, { engineDefinitions: engines(), kitConfig: { allowedVaultKeys: ['tenants/{tenantId}*'] } }),
+      { code: 'INVALID_VAULT_KEY_PATTERN' }
+    );
+  });
+
   it('§7 #10: after a restart, a static secret leased before it is redacted before anything is leased again', async () => {
     const SECRET = 'sk-before-restart-42';
     const env = { vault: { env: { MY_KEY: SECRET, DB_CREDS: 'db-user-1' } } };

@@ -18,6 +18,7 @@ import {
   type RuntimeContext,
 } from '@nsym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
+import { parseVaultKeyPatterns, vaultKeyMatches } from './vault-keys.js';
 
 export const SECRETS_KIT: KitManifest = kitJson as KitManifest;
 
@@ -48,8 +49,10 @@ export const secretsKit: KitDefinition = {
     const vault = handles.requirePort<KitEnginePort<VaultEngine>>(VAULT_PORT);
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
     const warmCacheTtlMs = typeof config.warmCacheTtlMs === 'number' ? config.warmCacheTtlMs : 30_000;
-    // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*').
-    const allowedVaultKeys = config.allowedVaultKeys as readonly string[] | undefined;
+    // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*'),
+    // each entry maybe naming the ref's own tenant (`{tenantId}`).
+    const allowedVaultKeys =
+      config.allowedVaultKeys === undefined ? undefined : parseVaultKeyPatterns(config.allowedVaultKeys as readonly string[]);
     const redactBuiltInPatterns = config.redactBuiltInPatterns !== false;
     const customPatterns: RegExp[] = [];
     if (Array.isArray(config.redactPatterns)) {
@@ -85,16 +88,14 @@ export const secretsKit: KitDefinition = {
       }
       return false;
     };
-    const isVaultKeyAllowed = (vaultKey: string): boolean =>
-      allowedVaultKeys === undefined ||
-      allowedVaultKeys.some((pattern) =>
-        pattern.endsWith('*') ? vaultKey.startsWith(pattern.slice(0, -1)) : vaultKey === pattern
-      );
-    const assertVaultKeyAllowed = (vaultKey: string): void => {
-      if (!isVaultKeyAllowed(vaultKey)) {
-        throw Object.assign(new Error(`Vault key "${vaultKey}" is not on the secrets allowedVaultKeys list.`), {
-          code: 'VAULT_KEY_NOT_ALLOWED',
-        });
+    const isVaultKeyAllowed = (tenantId: string, vaultKey: string): boolean =>
+      allowedVaultKeys === undefined || vaultKeyMatches(allowedVaultKeys, tenantId, vaultKey);
+    const assertVaultKeyAllowed = (tenantId: string, vaultKey: string): void => {
+      if (!isVaultKeyAllowed(tenantId, vaultKey)) {
+        throw Object.assign(
+          new Error(`Vault key "${vaultKey}" is not on the secrets allowedVaultKeys list for this tenant.`),
+          { code: 'VAULT_KEY_NOT_ALLOWED' }
+        );
       }
     };
     // Secrets leased through this kit are scoped per tenant so one tenant's leased value never
@@ -178,7 +179,7 @@ export const secretsKit: KitDefinition = {
       entry.promise = (async () => {
         const docs = await store.query<StoredCredentialRef>('credential_refs', { index: 'by_tenant', values: [tenantId] });
         for (const { data: ref } of docs) {
-          if (ref.dynamic === true || !isVaultKeyAllowed(ref.vaultKey)) continue;
+          if (ref.dynamic === true || !isVaultKeyAllowed(tenantId, ref.vaultKey)) continue;
           try {
             remember(tenantId, (await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl)).value);
           } catch (err) {
@@ -300,7 +301,7 @@ export const secretsKit: KitDefinition = {
 
     const secretsPort: SecretsPort = {
       async registerRef(ctx, ref) {
-        assertVaultKeyAllowed(ref.vaultKey);
+        assertVaultKeyAllowed(handles.storeFor(ctx).tenantId, ref.vaultKey);
         await handles.storeFor(ctx).commit({
           writes: [
             {
@@ -323,7 +324,7 @@ export const secretsKit: KitDefinition = {
         if (!ref) {
           throw new Error(`No credential_ref registered for target "${target}".`);
         }
-        assertVaultKeyAllowed(ref.vaultKey);
+        assertVaultKeyAllowed(store.tenantId, ref.vaultKey);
         const lease = await vault.lease(ctx, ref.vaultKey, ref.ttlSeconds ?? defaultTtl);
         forgetExpired(store.tenantId, ctx.nowMs());
         remember(store.tenantId, lease.value, ref.dynamic === true ? lease.expiresAtMs : undefined);
@@ -387,7 +388,7 @@ export const secretsKit: KitDefinition = {
               values: [ctx.tenantId],
             });
             const hasStaticRefs = docs.some(
-              ({ data: ref }) => ref.dynamic !== true && isVaultKeyAllowed(ref.vaultKey)
+              ({ data: ref }) => ref.dynamic !== true && isVaultKeyAllowed(ctx.tenantId, ref.vaultKey)
             );
             if (hasStaticRefs) {
               return {
