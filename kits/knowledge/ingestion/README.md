@@ -1,6 +1,6 @@
 # @nsym/kit-ingestion
 
-Deterministic source ingestion and chunking kit (`ingestion@1`) with actor/scope read filtering, `indexedContentHash` tracking, `source.changed` publication, and index/vector synchronization.
+Deterministic source ingestion and chunking kit (`ingestion@1`) with actor/scope read filtering, `indexedContentHash` tracking, `index@1` chunk synchronization, and `source.changed` publication (which `search-vector` consumes to re-embed changed chunks).
 
 ## Manifest Overview
 
