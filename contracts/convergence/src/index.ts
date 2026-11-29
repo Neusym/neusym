@@ -59,6 +59,8 @@ export interface ConvergenceAttemptEntry {
   readonly saw: string;
   readonly sawHash: string;
   readonly recordedAt: string;
+  /** Recorded with `provisional: true`: a later non-provisional record with the same `attemptKey` replaces it. */
+  readonly provisional?: true;
 }
 
 export interface ConvergenceLedger {
@@ -90,6 +92,15 @@ export interface RecordConvergenceAttemptInput {
   readonly notRunCount?: number;
   readonly failureSignatures: readonly string[];
   readonly haltCode?: string;
+  /**
+   * A generic record that a richer recorder of the same attempt may supersede (convergence's own
+   * `autoTrackTaskFailures` record of a failed task, which the planner records again per step).
+   * A later record with the same `attemptKey` that is not provisional replaces it in place: the
+   * provisional fingerprint stops counting, the new one counts, and the status follows the new one.
+   * A provisional record never replaces or duplicates an entry that already has its `attemptKey`,
+   * so the richer record wins whichever of the two lands first.
+   */
+  readonly provisional?: boolean;
 }
 
 /** Ids, hashes, and counts only — never raw error prose. */
@@ -205,6 +216,46 @@ export function buildConvergenceContractCases(
           const reset = await convergence.resetScope(ctx, 'conv-1');
           assert.equal(reset?.status, 'active');
           assert.deepEqual(reset?.sawCounts, {});
+        }),
+    },
+    {
+      name: 'a non-provisional record replaces a provisional one with the same attemptKey, never the reverse',
+      run: () =>
+        withFixture(async ({ convergence, ctx }) => {
+          const generic = { stageReached: 'task', failureSignatures: ['RED'], haltCode: 'RED', saw: 'Task ended failed.' };
+          // Two generic records of different attempts share a fingerprint: on their own they stall.
+          const p1 = await convergence.recordAttempt(ctx, { scopeId: 'conv-p', attemptKey: 'k1', provisional: true, ...generic });
+          assert.equal(p1.status, 'active');
+          assert.equal(p1.attempts[0]!.provisional, true);
+
+          // The richer record of attempt k1 replaces the generic one in place.
+          const r1 = await convergence.recordAttempt(ctx, {
+            scopeId: 'conv-p',
+            attemptKey: 'k1',
+            stepId: 'build',
+            stageReached: 'build',
+            failureSignatures: ['RED'],
+            haltCode: 'RED',
+            saw: 'Build assertion failed.',
+          });
+          assert.equal(r1.attempts.length, 1);
+          assert.equal(r1.attempts[0]!.attempt, 1);
+          assert.equal(r1.attempts[0]!.stageReached, 'build');
+          assert.equal(r1.attempts[0]!.provisional, undefined);
+          assert.equal(r1.sawCounts[p1.attempts[0]!.sawHash], undefined);
+          assert.equal(r1.sawCounts[r1.attempts[0]!.sawHash], 1);
+
+          // A generic record arriving after the richer one is a no-op.
+          const late = await convergence.recordAttempt(ctx, { scopeId: 'conv-p', attemptKey: 'k1', provisional: true, ...generic });
+          assert.deepEqual(late, r1);
+
+          // So the next generic record (another attempt) does not meet a stale twin and stall.
+          const p2 = await convergence.recordAttempt(ctx, { scopeId: 'conv-p', attemptKey: 'k2', provisional: true, ...generic });
+          assert.equal(p2.status, 'active');
+          assert.equal(p2.attempts.length, 2);
+          // A second provisional record of k2 is a no-op too.
+          const p2again = await convergence.recordAttempt(ctx, { scopeId: 'conv-p', attemptKey: 'k2', provisional: true, ...generic });
+          assert.deepEqual(p2again, p2);
         }),
     },
   ];
