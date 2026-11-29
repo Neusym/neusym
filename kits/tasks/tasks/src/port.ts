@@ -5,7 +5,6 @@ import {
   EVENT_TASK_CHANGED,
   POINT_OUTPUT_RELEASE,
   POINT_TASK_COMPLETE,
-  TASK_STATUSES,
   TERMINAL_TASK_STATUSES,
   type CompleteTaskPayload,
   type CompleteTaskResult,
@@ -19,7 +18,6 @@ import {
   type TaskCompleteInput,
   type TaskRecord,
   type TasksPort,
-  type TaskStatus,
 } from '@nsym/contract-tasks';
 import {
   compareText,
@@ -483,29 +481,42 @@ export function createTasksPort(runtime: TasksRuntime): TasksPort {
 
     async listTasks(ctx, filter: ListTasksFilter = {}): Promise<readonly TaskRecord[]> {
       const store = handles.storeFor(ctx);
-      const statuses: readonly TaskStatus[] = filter.status !== undefined ? [filter.status] : TASK_STATUSES;
       const limit =
         filter.limit !== undefined && Number.isInteger(filter.limit) && filter.limit > 0
           ? Math.min(filter.limit, 200)
           : 50;
+      // Read the most selective index newest-first, a page at a time from the keyset cursor, and stop
+      // once `limit` tasks match: a call costs about one page, not a scan of the tenant's tasks.
+      const index =
+        filter.status !== undefined
+          ? { index: 'by_status', values: [filter.status] as const }
+          : filter.goalId !== undefined
+            ? { index: 'by_goal', values: [filter.goalId] as const }
+            : { index: 'by_tenant', values: [ctx.tenantId] as const };
+      const pageSize = Math.min(200, limit * 2);
       const items: TaskRecord[] = [];
-      const seen = new Set<string>();
-      for (const status of statuses) {
-        const docs = await store.query<TaskRecord>('tasks', { index: 'by_status', values: [status] });
+      let cursor = filter.afterId;
+      for (;;) {
+        const docs = await store.query<TaskRecord>('tasks', {
+          index: index.index,
+          values: index.values,
+          order: 'desc',
+          limit: pageSize,
+          ...(cursor !== undefined ? { afterId: cursor } : {}),
+        });
         for (const doc of docs) {
-          if (seen.has(doc.id)) continue;
-          seen.add(doc.id);
           const t = doc.data;
+          if (filter.status !== undefined && t.status !== filter.status) continue;
           if (!filter.includeTrials && t.evalTrial !== undefined) continue;
           if (filter.goalId !== undefined && t.goalId !== filter.goalId) continue;
           if (filter.workerRole !== undefined && t.workerRole !== filter.workerRole) continue;
           if (filter.actorId !== undefined && t.actorId !== filter.actorId) continue;
-          if (filter.afterId !== undefined && compareText(t.id, filter.afterId) >= 0) continue;
           items.push(t);
+          if (items.length >= limit) return items;
         }
+        if (docs.length < pageSize) return items;
+        cursor = docs[docs.length - 1]!.id;
       }
-      items.sort((a, b) => compareText(b.id, a.id));
-      return items.slice(0, limit);
     },
   };
   return tasksPort;

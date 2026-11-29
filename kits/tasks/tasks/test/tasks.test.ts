@@ -621,3 +621,66 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
     await h.stop();
   });
 });
+
+describe('@nsym/kit-tasks listTasks cost', () => {
+  it('reads a page of tasks per call, not every task of the tenant, and pages with afterId', async () => {
+    const counter = { docsRead: 0 };
+    const countingStore: EngineDefinition = {
+      ...memoryStoreEngine,
+      async create(env, config) {
+        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        return new Proxy(inner, {
+          get(target, prop, receiver) {
+            const value = Reflect.get(target, prop, receiver) as unknown;
+            if (typeof value !== 'function') return value;
+            const bound = (value as (...args: unknown[]) => unknown).bind(target);
+            if (prop !== 'query') return bound;
+            return async (...args: unknown[]) => {
+              const docs = (await bound(...args)) as readonly unknown[];
+              if (args[1] === 'tasks') counter.docsRead += docs.length;
+              return docs;
+            };
+          },
+        });
+      },
+    };
+    const h = await bootKitInIsolation(tasksKit, {
+      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore]]),
+    });
+    try {
+      const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
+      const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
+      const created: string[] = [];
+      for (let i = 0; i < 40; i++) {
+        const t = await tasks.createTask(ctx, { prompt: `p${i}`, ...(i % 2 === 0 ? { goalId: 'g1' } : {}) });
+        created.push(t.id);
+      }
+      const newestFirst = [...created].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
+      await tasks.transitionTask(ctx, newestFirst[0]!, 'failed');
+
+      counter.docsRead = 0;
+      const page1 = await tasks.listTasks!(ctx, { limit: 5 });
+      assert.deepEqual(page1.map((t) => t.id), newestFirst.slice(0, 5));
+      assert.ok(counter.docsRead <= 10, `first page read ${counter.docsRead} tasks`);
+
+      counter.docsRead = 0;
+      const page2 = await tasks.listTasks!(ctx, { limit: 5, afterId: page1[4]!.id });
+      assert.deepEqual(page2.map((t) => t.id), newestFirst.slice(5, 10));
+      assert.ok(counter.docsRead <= 10, `second page read ${counter.docsRead} tasks`);
+
+      // Filters still apply, on top of the index the call reads.
+      const goalTasks = await tasks.listTasks!(ctx, { goalId: 'g1', limit: 3 });
+      assert.deepEqual(
+        goalTasks.map((t) => t.id),
+        newestFirst.filter((id) => created.indexOf(id) % 2 === 0).slice(0, 3)
+      );
+      const queued = await tasks.listTasks!(ctx, { status: 'queued', limit: 2 });
+      assert.deepEqual(queued.map((t) => t.id), newestFirst.slice(1, 3));
+      const failed = await tasks.listTasks!(ctx, { status: 'failed' });
+      assert.deepEqual(failed.map((t) => t.id), [newestFirst[0]]);
+      assert.equal((await tasks.listTasks!(ctx, { limit: 500 })).length, 40);
+    } finally {
+      await h.stop();
+    }
+  });
+});

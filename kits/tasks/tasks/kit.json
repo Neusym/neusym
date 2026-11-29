@@ -33,6 +33,18 @@
           "fields": [
             "waitingFor.ref"
           ]
+        },
+        {
+          "name": "by_tenant",
+          "fields": [
+            "tenantId"
+          ]
+        },
+        {
+          "name": "by_goal",
+          "fields": [
+            "goalId"
+          ]
         }
       ]
     },

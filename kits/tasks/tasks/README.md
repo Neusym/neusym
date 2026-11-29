@@ -32,9 +32,11 @@ Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownersh
 
 | Collection | Indexes |
 |---|---|
-| `tasks` | `by_status` (`status`), `by_wait_ref` (`waitingFor.ref`) |
+| `tasks` | `by_status` (`status`), `by_wait_ref` (`waitingFor.ref`), `by_tenant` (`tenantId`), `by_goal` (`goalId`) |
 | `runs` | `by_task` (`taskId`) |
 | `signal_waits` | — |
+
+`listTasks` reads one index newest-first (`by_status` with a status filter, else `by_goal` with a goal filter, else `by_tenant`) a page at a time from the `afterId` keyset cursor and stops once `limit` tasks (default 50, at most 200) match its other filters, so a call costs about one page rather than a scan of the tenant's tasks. The store rebuilds the new indexes for existing tasks when the workspace opens.
 
 ## Configuration (`configSchema`)
 
