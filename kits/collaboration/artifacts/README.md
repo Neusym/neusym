@@ -16,6 +16,11 @@ Immutable, versioned deliverable storage (`artifacts@1`) backed by SHA-256 conte
 | **Requires Ports** | `blobs@1` |
 | **Optional Ports** | `secrets@1`, `tools@1` |
 
+## Events
+
+- **Publishes:** `artifact.created`
+- **Listens:** —
+
 ## Owned State & Collections
 
 - **Owns:** `artifact`
