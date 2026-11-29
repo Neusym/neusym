@@ -5,6 +5,7 @@ import {
   type ActionCompletedPayload,
   buildToolsContractCases,
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
+  CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   findUnsafeDeclassificationSchema,
   isActionNotStarted,
@@ -648,6 +649,90 @@ describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
       assert.equal(refusedEvents.length, 1, 'denied precheck should emit guard.refused exactly once');
     } finally {
       await commitHost.stop();
+    }
+  });
+
+  it('readTargetState runs the action.authorize precheck before it leases or reads the live target', async () => {
+    let leases = 0;
+    let targetReads = 0;
+    const fakeSecrets: SecretsPort = {
+      async registerRef() {},
+      async leaseForTarget(_ctx, target) {
+        leases++;
+        return { leaseId: `l${leases}`, refId: 'r1', target, secretValue: 'bank-secret', expiresAtMs: 999999 };
+      },
+      redactText: (_ctx, s) => s.split('bank-secret').join('[REDACTED]'),
+      redactValue: <T>(_ctx: unknown, v: T) => JSON.parse(JSON.stringify(v).split('bank-secret').join('[REDACTED]')) as T,
+      containsSecret: (_ctx, s) => s.includes('bank-secret'),
+    };
+    // The kill switch is a policy flag the test flips; commits otherwise wait for a person.
+    let killSwitch = false;
+    const authorityKit: KitDefinition = {
+      manifest: {
+        id: 'kill-switch-authority',
+        version: '0.1.0',
+        needs: { minLevel: 'review' },
+        provides: [],
+        requires: [],
+        optional: [],
+        owns: [],
+        collections: [],
+        runs: [],
+        authorityFor: ['action.authorize'],
+        contributes: [{ point: POINT_ACTION_AUTHORIZE, kind: 'guard', stage: 'kill-switch', phase: 'policy' }],
+        events: { publishes: [], listens: [] },
+        configSchema: { type: 'object', additionalProperties: false, properties: {} },
+      },
+      create: () => ({
+        guards: {
+          'kill-switch': () =>
+            killSwitch
+              ? { decision: 'deny', code: 'KILL_SWITCH_ACTIVE', reason: 'Kill switch engaged.' }
+              : { decision: 'require_approval', code: 'APPROVAL_REQUIRED', reason: 'A person approves payments.' },
+        },
+      }),
+    };
+    const h = await bootKitInIsolation(toolGatewayKit, {
+      level: 'commit',
+      engineDefinitions: engines(),
+      extraKits: [authorityKit],
+      stubPorts: { [SECRETS_PORT]: fakeSecrets },
+    });
+    try {
+      const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
+      const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'approver-1' });
+      tools.registerTool({
+        name: 'bank.pay',
+        description: 'Pay invoice',
+        effect: 'commit',
+        credentialTarget: 'bank-api',
+        inputSchema: { type: 'object', properties: { invoiceId: { type: 'string' } } },
+        readTargetState: (args, env) => {
+          targetReads++;
+          return { invoiceId: args.invoiceId, status: 'open', seenWith: env.secretValue };
+        },
+        execute: () => ({ data: { paid: true } }),
+      });
+
+      // A pending approval's target is shown to the person deciding it, with the credential redacted.
+      const reading = await tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-1' });
+      assert.deepEqual(reading?.state, { invoiceId: 'INV-1', status: 'open', seenWith: '[REDACTED]' });
+      assert.deepEqual([leases, targetReads], [1, 1]);
+
+      // With the kill switch on, nothing is leased and the live target is not read.
+      killSwitch = true;
+      await assert.rejects(tools.readTargetState!(approver, 'bank.pay', { invoiceId: 'INV-1' }), (err: unknown) => {
+        const e = err as { code?: unknown; guardCode?: unknown; decidedBy?: unknown };
+        assert.equal(e.code, CODE_TARGET_STATE_READ_DENIED);
+        assert.equal(e.guardCode, 'KILL_SWITCH_ACTIVE');
+        assert.equal(e.decidedBy, 'kill-switch-authority:kill-switch');
+        return true;
+      });
+      assert.deepEqual([leases, targetReads], [1, 1], 'a denied read leases and reads nothing');
+      const refused = (await h.store.readEvents({ tenantId: 't1' })).filter((e) => e.type === 'guard.refused');
+      assert.equal(refused.length, 1, 'the refused read is recorded once');
+    } finally {
+      await h.stop();
     }
   });
 

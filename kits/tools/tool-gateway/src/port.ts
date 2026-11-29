@@ -1,5 +1,6 @@
 import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
 import {
+  CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
   type ActionCompletedPayload,
   type ToolInvocationRequest,
@@ -8,8 +9,8 @@ import {
 } from '@nsym/contract-tools';
 import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@nsym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
-import { describeTool } from './helpers.js';
-import { invokeTool, probeRegisteredTool, readTarget } from './invoke.js';
+import { deepFreeze, describeTool } from './helpers.js';
+import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';
 import type { ToolGatewayRuntime } from './types.js';
 import { assertValidToolDefinition } from './validation.js';
 
@@ -39,6 +40,28 @@ export function createToolsPort(rt: ToolGatewayRuntime): ToolsPort {
       const registered = registry.get(toolName);
       if (!registered || validateJsonValue(registered.descriptor.inputSchema as unknown as JsonSchema, args).length > 0) {
         return undefined;
+      }
+      // Reading the target leases the tool's credential and reaches the live system, so it passes the
+      // same authorization precheck `invoke` runs first: a kill switch, a revoked grant or a policy
+      // denial stops it here too. The call it would serve is not authorized by this.
+      if (readsTargetState(registered, ctx)) {
+        const { descriptor } = registered;
+        const denied = await precheckTargetRead(rt, ctx, {
+          toolName: descriptor.name,
+          effect: descriptor.effect,
+          args: deepFreeze(structuredClone(args)),
+          ...(descriptor.idempotentByOpKey === true ? { idempotentByOpKey: true } : {}),
+        });
+        if (denied) {
+          throw Object.assign(
+            new Error(`Reading the target of "${descriptor.name}" was denied: ${denied.reason ?? 'action.authorize denied it.'}`),
+            {
+              code: CODE_TARGET_STATE_READ_DENIED,
+              guardCode: denied.code ?? 'ACTION_DENIED',
+              ...(denied.decidedBy !== undefined ? { decidedBy: denied.decidedBy } : {}),
+            }
+          );
+        }
       }
       const reading = await readTarget(rt, ctx, registered, args);
       if (!reading) return undefined;

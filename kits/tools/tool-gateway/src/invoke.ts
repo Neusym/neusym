@@ -18,6 +18,7 @@ import {
   stableJson,
   validateJsonValue,
   type ActionProposal,
+  type GuardTallyResult,
   type JsonSchema,
   type RuntimeContext,
 } from '@nsym/sdk';
@@ -30,11 +31,32 @@ import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
  * or a simulation never asks a person), and only when an approvals@1 provider is bound. A call
  * refused again for the same reason gets the same request back (`ensureApproval`).
  */
+/** Whether `readTarget` reads anything: a commit or execute tool that can read its target, in live work. */
+export const readsTargetState = (registered: RegisteredTool, ctx: RuntimeContext): boolean =>
+  registered.readTargetState !== undefined &&
+  (registered.descriptor.effect === 'commit' || registered.descriptor.effect === 'execute') &&
+  (ctx.mode ?? 'live') === 'live';
+
+/**
+ * The read-only `action.authorize` precheck run before a live target read: level ceilings, kill
+ * switches, taint guards, revoked grants, budgets and policy denials stop it BEFORE any credential
+ * is leased or the external target is read. A denial is recorded (`guard.refused`) and returned;
+ * anything else (allow, or an approval still to give) lets the read go ahead.
+ */
+export const precheckTargetRead = async (
+  rt: ToolGatewayRuntime,
+  ctx: RuntimeContext,
+  proposal: ActionProposal
+): Promise<GuardTallyResult | undefined> => {
+  const precheck = await rt.handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, proposal, { dryRun: true, recordDeny: true });
+  return precheck.decision === 'deny' ? precheck : undefined;
+};
+
 /**
  * Reads the current state of what a commit tool's call would change, and its digest. Only for
  * commit tools that can read it, and only in live work: a replay or a simulation never reaches the
  * system the tool acts on. The credential the tool declares is leased for the read and released
- * after it, like any call's.
+ * after it, like any call's. Callers run `precheckTargetRead` first.
  */
 export const readTarget = async (
   rt: ToolGatewayRuntime,
@@ -44,11 +66,7 @@ export const readTarget = async (
   callId?: string
 ): Promise<{ state: unknown; hash: string } | undefined> => {
   const { handles } = rt;
-  if (
-    !registered.readTargetState ||
-    (registered.descriptor.effect !== 'commit' && registered.descriptor.effect !== 'execute') ||
-    (ctx.mode ?? 'live') !== 'live'
-  ) {
+  if (!registered.readTargetState || !readsTargetState(registered, ctx)) {
     return undefined;
   }
   const secrets = handles.getPort<SecretsPort>(SECRETS_PORT);
@@ -228,16 +246,9 @@ export const invokeTool = async (
     // so level ceilings, kill switches, taint guards, revoked grants, budgets, and policy denials
     // block the call BEFORE any credential is leased or live external target read occurs.
     let targetStateHash: string | undefined;
-    if (
-      registered.readTargetState &&
-      (tool.effect === 'commit' || tool.effect === 'execute') &&
-      (ctx.mode ?? 'live') === 'live'
-    ) {
-      const precheck = await handles.runGuards(POINT_ACTION_AUTHORIZE, ctx, baseProposal, {
-        dryRun: true,
-        recordDeny: true,
-      });
-      if (precheck.decision === 'deny') {
+    if (readsTargetState(registered, ctx)) {
+      const precheck = await precheckTargetRead(rt, ctx, baseProposal);
+      if (precheck) {
         return {
           status: 'denied',
           code: precheck.code ?? 'ACTION_DENIED',
