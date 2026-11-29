@@ -21,3 +21,9 @@ Invokes remote MCP servers to inspect tool schemas and execute pinned remote too
 |---|---|---|
 | `listTools` | Yes | `{"arg":0,"field":"tenantId"}` |
 | `callTool` | No | `{"arg":0,"field":"tenantId"}` |
+
+## Owned Events
+
+| Event Type | Publisher | Description |
+|---|---|---|
+| `mcp.schema_drift` | Kit provider | Emitted when a pinned remote MCP tool schema hash differs from its expected pin or disappears. Payload: { server, remoteName, expectedSha256, actualSha256?, reason }. |
