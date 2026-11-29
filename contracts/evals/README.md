@@ -13,7 +13,7 @@ Eval cases captured from recorded runs, replayed in shadow mode against recorded
 | **Composition Rules** | — |
 | **Capabilities** | — |
 | **Contract Suite** | Yes (`build*ContractCases`) |
-| **Host-Only Members** | `configureSuite`, `createTrialCase` |
+| **Host-Only Members** | `configureSuite`, `createTrialCase`, `rotateHeldOutSuite` |
 
 ## Owned Events
 
