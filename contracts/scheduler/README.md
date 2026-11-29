@@ -1,6 +1,6 @@
 # @nsym/contract-scheduler
 
-Durable one-shot timers: a timer that comes due fires once, as a signal.resolved of kind timer (Z10: a workspace that binds it binds budget@1).
+Durable one-shot timers and recurring schedules: timers fire as signal.resolved and recurring schedules emit schedule.tick (Z10: a workspace that binds it binds budget@1).
 
 ## Contract Overview
 
@@ -13,3 +13,9 @@ Durable one-shot timers: a timer that comes due fires once, as a signal.resolved
 | **Composition Rules** | `Z10` |
 | **Capabilities** | — |
 | **Contract Suite** | Yes (`build*ContractCases`) |
+
+## Owned Events
+
+| Event Type | Publisher | Description |
+|---|---|---|
+| `schedule.tick` | Kit provider | Emitted when a recurring schedule ticks. Payload: { scheduleId, scheduleKey, tickCount, dueAtMs, purpose? }. |
