@@ -84,6 +84,8 @@ export interface OpenWorkspaceOptions {
   supplyChainTenantId?: string;
   /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
+  /** When true, skips automatic boot-time tenant schema migrations (used by `nsym migrate --dry-run`). */
+  skipBootMigrations?: boolean;
 }
 
 export interface WorkspaceSession {
@@ -217,6 +219,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       onDeliveryIssue: (issue) => deliveryIssues.push(issue),
       ...(ws.observe ? { observe: ws.observe } : {}),
       ...(ws.resilience ? { resilience: ws.resilience } : {}),
+      ...(options.skipBootMigrations ? {} : { migrationTenants: [options.tenantId ?? 'default'] }),
     });
   } catch (err) {
     await loaded.stop().catch(() => undefined);

@@ -3,6 +3,15 @@ import { readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeCommand, SESSION_COMMANDS, SUBCOMMAND_COMMANDS } from './commands.js';
+import {
+  canonicalKitRegistryPayload,
+  runKitCliSubcommand,
+  scaffoldKitPackage,
+  verifyKitDirectory,
+  verifyKitRegistrySignature,
+  type RegistryKitEntry,
+  type SignedKitRegistryIndex,
+} from './kit-scaffold.js';
 import { assertSeedPortsAvailable } from '@nsym/operator';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
@@ -209,6 +218,11 @@ export const USAGE = [
   'Usage:',
   '  nsym plan <dir>',
   '  nsym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
+  '  nsym migrate <dir> [--dry-run | --apply] [--json]',
+  '  nsym kit init <section>/<kit-id> [--dir <rootDir>]',
+  '  nsym kit verify <kitDir>',
+  '  nsym kit search <query> --registry <registry-index.json>',
+  '  nsym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]',
   '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]',
   '  nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]',
   '  nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]',
@@ -383,6 +397,48 @@ export async function runCli(
     }
     return { exitCode: 0, stdout: out };
   }
+  if (cmd === 'kit') {
+    return runKitCliSubcommand(afterCmd[0], afterCmd.slice(1), options.env ?? process.env);
+  }
+  if (cmd === 'migrate') {
+    const { rest, tenantId, capture } = takeGlobalOptions(afterCmd);
+    let dryRun = false;
+    const positional: string[] = [];
+    for (const arg of rest) {
+      if (arg === '--dry-run') dryRun = true;
+      else if (arg === '--apply' || arg === '--json') {
+        // default mode is apply; output is always structured JSON
+      } else {
+        positional.push(arg);
+      }
+    }
+    const dir = positional[0];
+    if (!dir) return { exitCode: 1, stdout: USAGE };
+    const session = await openWorkspace(dir, {
+      ...options,
+      skipBootMigrations: true,
+      ...(fallbackRoot !== undefined ? { fallbackRoot } : {}),
+      ...(tenantId !== undefined ? { tenantId } : {}),
+      ...(capture !== undefined ? { capture } : {}),
+    });
+    try {
+      const reports = await session.kernel.migrateTenant(session.tenantId, { dryRun });
+      return {
+        exitCode: 0,
+        stdout: JSON.stringify(
+          {
+            tenantId: session.tenantId,
+            dryRun,
+            migrations: reports,
+          },
+          null,
+          2
+        ),
+      };
+    } finally {
+      await session.close();
+    }
+  }
   if (cmd === undefined || !SESSION_COMMANDS.has(cmd)) {
     return { exitCode: 1, stdout: USAGE };
   }
@@ -417,6 +473,15 @@ export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type Applie
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
+export {
+  canonicalKitRegistryPayload,
+  runKitCliSubcommand,
+  scaffoldKitPackage,
+  verifyKitDirectory,
+  verifyKitRegistrySignature,
+  type RegistryKitEntry,
+  type SignedKitRegistryIndex,
+} from './kit-scaffold.js';
 
 /** True when this file is the process entry point (the `nsym` bin, also through a symlink), not an import. */
 function isEntryPoint(): boolean {
