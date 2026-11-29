@@ -81,6 +81,12 @@
       "path": "../kits/model/model-router"
     },
     {
+      "path": "../contracts/model-registry"
+    },
+    {
+      "path": "../kits/model/model-registry"
+    },
+    {
       "path": "../engines/store/memory"
     },
     {
