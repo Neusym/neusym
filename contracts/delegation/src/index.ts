@@ -61,6 +61,12 @@ export const CODE_DELEGATION_NOT_OWNED = 'DELEGATION_NOT_OWNED' as const;
  */
 export const HALT_DELEGATION_WAIT_TIMED_OUT = 'DELEGATION_WAIT_TIMED_OUT' as const;
 /**
+ * Halt code of a delegated child task still running when its parent task was halted, failed or
+ * blocked: nobody is left to use its result, so it stops spending the shared budget scope. It
+ * applies down the tree (the child's own children are halted the same way).
+ */
+export const HALT_DELEGATION_PARENT_ENDED = 'DELEGATION_PARENT_ENDED' as const;
+/**
  * Refusal when a deadline (a wait `timeoutMs`, a dispute `expiresAtMs`) is asked for but cannot be
  * kept: `scheduler@1` is not bound or would not schedule the timer. Nothing is recorded.
  */
