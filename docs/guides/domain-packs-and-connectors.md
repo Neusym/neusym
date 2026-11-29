@@ -73,6 +73,8 @@ domain:
       - ./domain/seeds/budgets.yaml
     standingSealFiles:
       - ./domain/seeds/seals.yaml
+    trialSuiteFiles:
+      - ./domain/trials/basics.yaml
 ```
 
 ### Step 2 — Define `workspace.yaml`
@@ -125,6 +127,58 @@ observe:
 - `agentDefs`, `defectDefinitions`, `policyRules`
 - `versionedSkills`, `versionedRuleTables`, `versionedModelRoutes`, `versionedConstraintSets`
 - `reversibilityPolicies`, `budgetScopes`, `standingSeals` (never `commit`), `grants`, `actorScopes`
+- `trialSuites` (trial suites and their created cases, below)
+
+### An Environment as Files (`domain.seeds.trialSuites`)
+
+An environment is a world to work in, tasks to do there, and a check that says whether a task was done. A pack declares the tasks and checks as trial suites, so the whole environment is a folder that can be shared, versioned and locked:
+
+| Part | What it is | Where it is declared |
+|---|---|---|
+| World | A folder holding the starting state. Every attempt gets a fresh copy in an offline session. | A named `workspaces` entry on the `runner@1` engine binding |
+| Tools | How the worker reads and changes the world | Connectors, `mcp-bridge` tools, `sandbox.exec` |
+| Task | A prompt, context and an output shape | A case's `input` |
+| Check | What a finished attempt must satisfy | A case's `check`: `expect`, `evidence`, or a `verify` task |
+| Knowledge | Terms, rules and playbooks | `ontologyFiles`, `ruleFiles`, `skillFiles` |
+
+```yaml
+# packs/ops-pack/domain/trials/basics.yaml
+suite: basics
+description: Starting cases
+cases:
+  - name: totals-match              # the case's key in its suite
+    input:
+      prompt: Reconcile the open items and report the closing total.
+      procedureInput:
+        session:
+          workspace: ledger-small   # the world, as `cli-executor` reads it
+    check:
+      # A verifier task applies the attempt's changes to a fresh copy of the world and
+      # runs one operator-allowlisted command there. Its result is trusted evidence.
+      verify:
+        procedureInput:
+          workspace: ledger-small
+          command: check-totals
+          expectBaseFail: true      # the check must fail on the untouched world
+          archiveArtifactId:
+            $fromTrial: artifactId
+            contentType: application/vnd.nsym.tree-delta+json
+      evidence:
+        - path: passed
+          equals: true
+```
+
+The `verify` task goes to the evals kit's `verifyRole` (default `verifier`). Map that role to `sandbox.verify_archive` in `procedure-executor`'s `tools`, and list the command in the sandbox kit's `allowedVerifyCommands`. A case that needs no world can use `expect` alone (`status`, `outputIncludes`, `outputExcludes`, a scorer).
+
+Seeding is idempotent per tenant, like the other seeds:
+
+- A suite is configured only when it does not exist. `heldOut` is set then, since a suite can only become held-out while it is empty.
+- A case is created once per `name`. A stored case is never rewritten, so results across runs compare the same case. To change a case, give it a new name.
+- A locked suite takes no new case. Declared cases it lacks are counted in `trialCasesSkippedLocked` and left out.
+- One source declares a suite. The same suite in two packs is refused, because the order of its cases would depend on pack order.
+- A suite that already exists as a `replay` suite is refused (`EVAL_SUITE_NOT_TRIAL`).
+
+Cases keep prompts and expected text, so seeding them needs capture `content`. `evidence` checks need an `artifacts@1` provider. Start a run with `nsym eval trial-start <dir> basics --max-cost <usd>`.
 
 ---
 
