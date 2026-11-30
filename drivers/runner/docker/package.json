@@ -21,6 +21,15 @@
     "@neusym/contract-runner": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "drivers/runner/docker"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/drivers/runner/docker#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/driver.json",

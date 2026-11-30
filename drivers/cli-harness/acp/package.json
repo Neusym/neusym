@@ -31,6 +31,15 @@
     "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "drivers/cli-harness/acp"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/drivers/cli-harness/acp#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/driver.json",

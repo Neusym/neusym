@@ -21,6 +21,15 @@
     "@neusym/driver-runner-process": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "drivers/cli-harness/scripted"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/drivers/cli-harness/scripted#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/driver.json",
