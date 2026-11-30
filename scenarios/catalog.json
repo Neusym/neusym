@@ -1,35 +1,9 @@
 {
-  "total": 35,
+  "total": 27,
   "milestones": {
-    "afterBaseStack": 20,
-    "afterCoreCapabilities": 30,
-    "afterKnowledgeAndGovernance": 32,
-    "withKitExtensions": 35
+    "ossCore": 27
   },
   "scenarios": [
-    {
-      "id": "v5-01",
-      "kits": [
-        "memory",
-        "ingestion",
-        "retrieval",
-        "search-keyword",
-        "lineage"
-      ],
-      "level": "review",
-      "group": "knowledge",
-      "summary": "Source document updated or deleted invalidates summaries and index"
-    },
-    {
-      "id": "v5-02",
-      "kits": [
-        "policy-engine",
-        "supply-chain"
-      ],
-      "level": "review",
-      "group": "knowledge",
-      "summary": "Revoked user access stops cached retrieval results"
-    },
     {
       "id": "v5-03",
       "kits": [
@@ -97,16 +71,6 @@
       "summary": "Sub-tasks exhaust parent scope budget; new admissions stop"
     },
     {
-      "id": "v5-09",
-      "kits": [
-        "evals",
-        "release-manager"
-      ],
-      "level": "review",
-      "group": "capability",
-      "summary": "In-flight task survives a new release deploy on its run manifest"
-    },
-    {
       "id": "v5-10",
       "kits": [
         "intake",
@@ -122,26 +86,6 @@
       "level": "review",
       "group": "base",
       "summary": "Loop detector halts repeated identical tool calls"
-    },
-    {
-      "id": "v5-11",
-      "kits": [
-        "memory-consolidation"
-      ],
-      "level": "review",
-      "group": "extension",
-      "needsPart": "memory-consolidation",
-      "summary": "Background memory derivation stays candidate until verified"
-    },
-    {
-      "id": "v5-12",
-      "kits": [
-        "evals",
-        "release-manager"
-      ],
-      "level": "review",
-      "group": "capability",
-      "summary": "Same success reached with a more expensive setup is surfaced"
     },
     {
       "id": "v5-13",
@@ -203,27 +147,6 @@
       "level": "execute",
       "group": "base",
       "summary": "Grant revoked mid-run blocks next action and audits policy version"
-    },
-    {
-      "id": "v5-18",
-      "kits": [
-        "search-graph",
-        "knowledge-graph"
-      ],
-      "level": "review",
-      "group": "extension",
-      "needsPart": "knowledge-graph",
-      "summary": "Summary merging sources with different permissions enforces intersection"
-    },
-    {
-      "id": "v5-19",
-      "kits": [
-        "simulation"
-      ],
-      "level": "commit",
-      "group": "extension",
-      "needsPart": "simulation",
-      "summary": "Candidate search proposing multiple side effects stays dry-run"
     },
     {
       "id": "v5-20",
@@ -319,16 +242,6 @@
       "level": "draft",
       "group": "base",
       "summary": "Agent claiming done without computed evidence cannot close task"
-    },
-    {
-      "id": "v5-27",
-      "kits": [
-        "evals",
-        "release-manager"
-      ],
-      "level": "review",
-      "group": "capability",
-      "summary": "Regressed prompt/model version fails eval gate and blocks rollout"
     },
     {
       "id": "v5-28",
@@ -460,18 +373,6 @@
         "workspace-ui"
       ],
       "level": "review"
-    },
-    {
-      "id": "heterogeneous-role-workspaces",
-      "kits": [
-        "intake",
-        "approvals",
-        "worker-pool",
-        "harness",
-        "secrets",
-        "tasks"
-      ],
-      "level": "commit"
     }
   ]
 }

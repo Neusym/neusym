@@ -11,7 +11,7 @@ Everything you need to build, check and run a governed environment on one machin
 - the CLI, the HTTP/SSE server and the terminal UI;
 - the `test` and `local` profiles, the drivers they bind, and others such as the MCP transports and `model-ai-sdk`.
 
-Enterprise packages ([`LICENSE-EE`](../../LICENSE-EE)) add two kinds of things:
+Enterprise packages (`LICENSE-EE`) add two kinds of things:
 
 - backends for teams that run many processes on shared infrastructure: the `self-host` profile with its Postgres, S3, OpenBao, OIDC, OpenTelemetry and webhook drivers, plus a Firecracker microVM runner and an HTTPS agent-to-agent transport;
 - kits for work that spans an organization or several systems: improvement proposals and gated releases, organization-wide policy and package vetting, rollback across systems, agent federation, model routing, and graph knowledge and formal reasoning.

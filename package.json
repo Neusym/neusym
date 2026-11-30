@@ -2,6 +2,7 @@
   "name": "neusym",
   "version": "0.1.0",
   "private": true,
+  "license": "Apache-2.0",
   "type": "module",
   "engines": {
     "node": ">=22.14.0"
@@ -20,7 +21,6 @@
     "drivers/*/*",
     "kits/*/*",
     "profiles",
-    "profiles-ee",
     "scenarios",
     "apps/*",
     "examples/demo-product/connectors/*",
@@ -36,8 +36,6 @@
     "sync:docs": "node scripts/ci/sync-docs.mjs --write",
     "pack:release": "npm run build && node scripts/release/pack-workspace.mjs",
     "pack:oss": "npm run build && node scripts/release/pack-workspace.mjs --edition=oss",
-    "pack:ee": "npm run build && node scripts/release/pack-workspace.mjs --edition=ee",
-    "export:oss": "node scripts/release/export-oss.mjs",
     "test": "npm run build && node scripts/ci/run-tests.mjs",
     "verify": "npm run check && npm test"
   },

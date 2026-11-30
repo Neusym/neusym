@@ -92,17 +92,17 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 <!-- BEGIN:AUTO:KITS -->
 | Section (`kits/<section>/`) | Kits | Built | Designed, not built | Optional or shelved |
 |---|---:|---|---|---|
-| `runtime` (Runtime) | 11 | `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `saga`, `sandbox`, `scheduler`, `worker-pool`, `working-state` | — | — |
-| `tasks` (Tasks) | 5 | `event-router`, `goals`, `intake`, `planner`, `tasks` | — | — |
-| `knowledge` (Knowledge) | 12 | `digital-twin`, `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-graph`, `search-keyword`, `search-vector`, `skills` | — | — |
-| `model` (Model) | 2 | `model-registry`, `model-router` | — | — |
-| `reasoning` (Reasoning) | 5 | `constraints`, `reasoner`, `rules`, `simulation`, `solver` | — | — |
-| `safety` (Safety) | 11 | `action-gate`, `approvals`, `budget`, `completion-gate`, `injection-guard`, `policy-engine`, `reversibility-gate`, `secrets`, `supply-chain`, `tenancy`, `validators` | — | — |
-| `tools` (Tools) | 3 | `browser-agent`, `mcp-bridge`, `tool-gateway` | — | — |
-| `collaboration` (Collaboration) | 5 | `a2a-bridge`, `artifacts`, `blackboard`, `delegation`, `workspace-ui` | — | — |
-| `assurance` (Assurance) | 7 | `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`, `proposals`, `release-manager` | — | — |
+| `runtime` (Runtime) | 10 | `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state` | — | — |
+| `tasks` (Tasks) | 4 | `goals`, `intake`, `planner`, `tasks` | — | — |
+| `knowledge` (Knowledge) | 7 | `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills` | — | — |
+| `model` (Model) | 0 | — | — | — |
+| `reasoning` (Reasoning) | 2 | `constraints`, `rules` | — | — |
+| `safety` (Safety) | 9 | `action-gate`, `approvals`, `budget`, `completion-gate`, `injection-guard`, `reversibility-gate`, `secrets`, `tenancy`, `validators` | — | — |
+| `tools` (Tools) | 2 | `mcp-bridge`, `tool-gateway` | — | — |
+| `collaboration` (Collaboration) | 4 | `artifacts`, `blackboard`, `delegation`, `workspace-ui` | — | — |
+| `assurance` (Assurance) | 5 | `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability` | — | — |
 
-**Catalog accounting (auto-checked):** **61** kits built + **0** designed + **0** optional or shelved = **61** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **64** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **43** kits built + **0** designed + **0** optional or shelved = **43** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **46** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---
@@ -114,12 +114,12 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 <!-- BEGIN:AUTO:LEVELS -->
 | Level | Required sockets (cumulative, kernel-checked) | Kits available from this level (`"needs.minLevel"`) | Target scenarios (catalog) | Proven by an acceptance test |
 |---|---|---|---|---|
-| `review` | ports: `store@1`, `bus@1`, `tasks@1`, `tools@1`, `scopes@1`, `budget@1`, `secrets@1` · phases: `action.authorize[guard]:{budget,taint,tenant}`, when run: `context.build[filter]:{redact,isolate,taint}`, `output.release[guard]:{secret-leak,tenant-dlp}`, `harness.step[guard]:budget`, `trigger.admit[guard]:identity` | `convergence`, `harness`, `procedure-executor`, `resilience`, `scheduler`, `worker-pool`, `working-state`, `event-router`, `intake`, `tasks`, `digital-twin`, `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-graph`, `search-keyword`, `search-vector`, `skills`, `model-registry`, `model-router`, `constraints`, `reasoner`, `rules`, `solver`, `budget`, `injection-guard`, `policy-engine`, `secrets`, `supply-chain`, `tenancy`, `tool-gateway`, `a2a-bridge`, `blackboard`, `delegation`, `workspace-ui`, `diagnostics`, `evals`, `observability`, `proposals`, `release-manager` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-11`, `v5-12`, `v5-13`, `v5-18`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` | `v5-01`, `v5-02`, `v5-06`, `v5-07`, `v5-08`, `v5-09`, `v5-10`, `v5-11`, `v5-12`, `v5-13`, `v5-18`, `v5-23`, `v5-24`, `v5-25`, `v5-27`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` |
-| `draft` | ports: `goals@1`, `artifacts@1` · authority: `task.complete` · phases: `task.complete[guard]:{authority,validate}`, `action.authorize[guard]:validate` | `cli-executor`, `sandbox`, `goals`, `planner`, `simulation`, `completion-gate`, `validators`, `browser-agent`, `mcp-bridge`, `artifacts`, `independent-review` | `v5-20`, `v5-22`, `v5-26`, `v5-31` | `v5-20`, `v5-22`, `v5-26`, `v5-31` |
-| `execute` | ports: `grants@1`, `operations@1`, `audit@1` · authority: `action.authorize` · phases: `action.authorize[guard]:{precheck,authority}`, `action.execute[intercept]:journal`, `task.complete[guard]:precheck` | `operation-journal`, `saga`, `action-gate`, `reversibility-gate`, `audit-ledger` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` |
-| `commit` | ports: `approvals@1`, `notifier@1` | `approvals` | `v5-03`, `v5-05`, `v5-19` | `v5-03`, `v5-05`, `v5-19` |
+| `review` | ports: `store@1`, `bus@1`, `tasks@1`, `tools@1`, `scopes@1`, `budget@1`, `secrets@1` · phases: `action.authorize[guard]:{budget,taint,tenant}`, when run: `context.build[filter]:{redact,isolate,taint}`, `output.release[guard]:{secret-leak,tenant-dlp}`, `harness.step[guard]:budget`, `trigger.admit[guard]:identity` | `convergence`, `harness`, `procedure-executor`, `resilience`, `scheduler`, `worker-pool`, `working-state`, `intake`, `tasks`, `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills`, `constraints`, `rules`, `budget`, `injection-guard`, `secrets`, `tenancy`, `tool-gateway`, `blackboard`, `delegation`, `workspace-ui`, `diagnostics`, `evals`, `observability` | `v5-06`, `v5-07`, `v5-08`, `v5-10`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` | `v5-06`, `v5-07`, `v5-08`, `v5-10`, `v5-13`, `v5-23`, `v5-24`, `v5-25`, `v5-29`, `v5-30`, `v5-32`, `v5-33`, `v5-34`, `v5-35` |
+| `draft` | ports: `goals@1`, `artifacts@1` · authority: `task.complete` · phases: `task.complete[guard]:{authority,validate}`, `action.authorize[guard]:validate` | `cli-executor`, `sandbox`, `goals`, `planner`, `completion-gate`, `validators`, `mcp-bridge`, `artifacts`, `independent-review` | `v5-20`, `v5-22`, `v5-26`, `v5-31` | `v5-20`, `v5-22`, `v5-26`, `v5-31` |
+| `execute` | ports: `grants@1`, `operations@1`, `audit@1` · authority: `action.authorize` · phases: `action.authorize[guard]:{precheck,authority}`, `action.execute[intercept]:journal`, `task.complete[guard]:precheck` | `operation-journal`, `action-gate`, `reversibility-gate`, `audit-ledger` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` | `v5-04`, `v5-14`, `v5-15`, `v5-16`, `v5-17`, `v5-21`, `v5-28` |
+| `commit` | ports: `approvals@1`, `notifier@1` | `approvals` | `v5-03`, `v5-05` | `v5-03`, `v5-05` |
 
-**Scenario milestones (from `scenarios/catalog.json`):** core level scenarios = **20** · plug-in kits = **+10** (30) · knowledge & governance kits = **+2** (32) · optional kits = **+3** (**35** total). **Proven by an acceptance test so far: 35 / 35** (a scenario counts once a test in `scenarios/test/` is titled with its id).
+**Scenario milestones (from `scenarios/catalog.json`):** core level scenarios = **20** · plug-in kits = **+7** (27) · knowledge & governance kits = **+0** (27) · optional kits = **+0** (**27** total). **Proven by an acceptance test so far: 27 / 27** (a scenario counts once a test in `scenarios/test/` is titled with its id).
 <!-- END:AUTO:LEVELS -->
 
 ---
@@ -129,21 +129,21 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 <!-- BEGIN:AUTO:DRIVERS -->
 | Port | Drivers | Network | Driver port & capability deps | Contract rules |
 |---|---|---|---|---|
-| `a2a-transport@1` | `a2a-transport-http` (by-need)<br>`a2a-transport-scripted` (test) | `a2a-transport-http` | — | — |
-| `blobs@1` | `blobs-fs` (local)<br>`blobs-memory` (test)<br>`blobs-s3` (self-host) | `blobs-s3` | — | — |
-| `bus@1` | `bus-inproc` (local)<br>`bus-postgres` (self-host) | `bus-postgres` | `bus-inproc` → `store@1`<br>`bus-postgres` → `store@1` [dialect:postgres] | — |
+| `a2a-transport@1` | `a2a-transport-scripted` (test) | none | — | — |
+| `blobs@1` | `blobs-fs` (local)<br>`blobs-memory` (test) | none | — | — |
+| `bus@1` | `bus-inproc` (local) | none | `bus-inproc` → `store@1` | — |
 | `cli-harness@1` | `cli-harness-acp` (by-need)<br>`cli-harness-scripted` (test) | none | `cli-harness-acp` → `runner@1` [sessions, interactive-sessions]<br>`cli-harness-scripted` → `runner@1` [sessions] | — |
 | `embedding@1` | `embedding-openai-compat` (by-need) | `embedding-openai-compat` | — | — |
-| `identity@1` | `identity-local-token` (local)<br>`identity-oidc` (self-host) | `identity-oidc` | — | — |
+| `identity@1` | `identity-local-token` (local) | none | — | — |
 | `mcp-transport@1` | `mcp-transport-http` (by-need)<br>`mcp-transport-scripted` (test)<br>`mcp-transport-stdio` (by-need) | `mcp-transport-http` | — | — |
 | `model@1` | `model-ai-sdk` (by-need)<br>`model-claude-cli` (by-need)<br>`model-openai-compat` (local)<br>`model-scripted` (test) | `model-ai-sdk`, `model-claude-cli`, `model-openai-compat` | — | — |
-| `notifier@1` | `notifier-cli` (local)<br>`notifier-webhook` (self-host) | `notifier-webhook` | — | — |
-| `queue@1` | `queue-memory` (test)<br>`queue-postgres` (self-host)<br>`queue-sqlite` (local) | `queue-postgres` | `queue-postgres` → `store@1` [dialect:postgres]<br>`queue-sqlite` → `store@1` [dialect:sqlite] | — |
-| `runner@1` | `runner-docker` (local)<br>`runner-firecracker` (self-host)<br>`runner-process` (test-only) | none | — | — |
-| `search-index@1` | `search-index-local-fts` (local)<br>`search-index-memory` (test)<br>`search-index-postgres` (self-host) | `search-index-postgres` | `search-index-postgres` → `store@1` [dialect:postgres] | — |
-| `store@1` | `store-memory` (test)<br>`store-postgres` (self-host)<br>`store-sqlite` (local) | `store-postgres` | — | Z9 |
-| `telemetry@1` | `telemetry-jsonl` (local)<br>`telemetry-memory` (test)<br>`telemetry-otel-genai` (self-host) | `telemetry-otel-genai` | — | — |
-| `vault@1` | `vault-env` (local)<br>`vault-openbao` (self-host) | `vault-openbao` | — | — |
+| `notifier@1` | `notifier-cli` (local) | none | — | — |
+| `queue@1` | `queue-memory` (test)<br>`queue-sqlite` (local) | none | `queue-sqlite` → `store@1` [dialect:sqlite] | — |
+| `runner@1` | `runner-docker` (local)<br>`runner-process` (test-only) | none | — | — |
+| `search-index@1` | `search-index-local-fts` (local)<br>`search-index-memory` (test) | none | — | — |
+| `store@1` | `store-memory` (test)<br>`store-sqlite` (local) | none | — | Z9 |
+| `telemetry@1` | `telemetry-jsonl` (local)<br>`telemetry-memory` (test) | none | — | — |
+| `vault@1` | `vault-env` (local) | none | — | — |
 <!-- END:AUTO:DRIVERS -->
 
 ### Store Durability & SQL Invariants (`drivers/store/{sqlite,postgres}`)

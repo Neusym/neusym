@@ -66,9 +66,6 @@
       "path": "../drivers/bus/inproc"
     },
     {
-      "path": "../drivers/bus/postgres"
-    },
-    {
       "path": "../drivers/model/scripted"
     },
     {
@@ -78,13 +75,7 @@
       "path": "../drivers/model/ai-sdk"
     },
     {
-      "path": "../kits/model/model-router"
-    },
-    {
       "path": "../contracts/model-registry"
-    },
-    {
-      "path": "../kits/model/model-registry"
     },
     {
       "path": "../drivers/store/memory"
@@ -93,19 +84,10 @@
       "path": "../drivers/store/sqlite"
     },
     {
-      "path": "../drivers/store/postgres"
-    },
-    {
       "path": "../drivers/telemetry/memory"
     },
     {
-      "path": "../drivers/telemetry/otel-genai"
-    },
-    {
       "path": "../drivers/vault/env"
-    },
-    {
-      "path": "../drivers/vault/openbao"
     },
     {
       "path": "../kits/safety/budget"
@@ -261,18 +243,6 @@
       "path": "../drivers/queue/sqlite"
     },
     {
-      "path": "../drivers/queue/postgres"
-    },
-    {
-      "path": "../drivers/blobs/s3"
-    },
-    {
-      "path": "../drivers/identity/oidc"
-    },
-    {
-      "path": "../drivers/notifier/webhook"
-    },
-    {
       "path": "../kits/collaboration/delegation"
     },
     {
@@ -291,13 +261,7 @@
       "path": "../contracts/skills"
     },
     {
-      "path": "../kits/assurance/release-manager"
-    },
-    {
       "path": "../contracts/proposals"
-    },
-    {
-      "path": "../kits/assurance/proposals"
     },
     {
       "path": "../contracts/search-index"
@@ -330,13 +294,7 @@
       "path": "../drivers/search-index/local-fts"
     },
     {
-      "path": "../drivers/search-index/postgres"
-    },
-    {
       "path": "../kits/knowledge/ingestion"
-    },
-    {
-      "path": "../kits/knowledge/lineage"
     },
     {
       "path": "../kits/knowledge/memory"
@@ -348,25 +306,7 @@
       "path": "../kits/knowledge/search-keyword"
     },
     {
-      "path": "../kits/safety/policy-engine"
-    },
-    {
-      "path": "../kits/safety/supply-chain"
-    },
-    {
       "path": "../kits/collaboration/workspace-ui"
-    },
-    {
-      "path": "../kits/knowledge/memory-consolidation"
-    },
-    {
-      "path": "../kits/knowledge/knowledge-graph"
-    },
-    {
-      "path": "../kits/knowledge/search-graph"
-    },
-    {
-      "path": "../kits/reasoning/simulation"
     },
     {
       "path": "../contracts/cli-harness"
@@ -441,16 +381,7 @@
       "path": "../drivers/cli-harness/acp"
     },
     {
-      "path": "../kits/collaboration/a2a-bridge"
-    },
-    {
-      "path": "../kits/runtime/saga"
-    },
-    {
       "path": "../contracts/event-router"
-    },
-    {
-      "path": "../kits/tasks/event-router"
     },
     {
       "path": "../apps/server"
@@ -462,25 +393,13 @@
       "path": "../contracts/solver"
     },
     {
-      "path": "../kits/reasoning/solver"
-    },
-    {
       "path": "../contracts/reasoner"
-    },
-    {
-      "path": "../kits/reasoning/reasoner"
     },
     {
       "path": "../contracts/digital-twin"
     },
     {
-      "path": "../kits/knowledge/digital-twin"
-    },
-    {
       "path": "../contracts/browser-agent"
-    },
-    {
-      "path": "../kits/tools/browser-agent"
     }
   ],
   "include": [

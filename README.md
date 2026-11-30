@@ -92,15 +92,14 @@ Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority
 neusym/
 ├── core/        sdk · kernel · loader · operator · testkit   thin runtime; names no kit or product
 ├── contracts/   <port>/ · levels/ · points/ · events/        65 open contract packages (Apache-2.0)
-├── drivers/     <port>/<driver>/                             38 drivers across 15 driver ports
-├── kits/        <section>/<kit-id>/                          61 kits in 9 sections:
+├── drivers/     <port>/<driver>/                             27 drivers across 15 driver ports
+├── kits/        <section>/<kit-id>/                          43 kits in 8 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance
 ├── apps/        cli · server · tui                           operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
-├── profiles-ee/ @neusym/profiles-ee                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
 ├── schemas/     *.schema.json                                JSON Schemas for kit, driver, contract, profile, pack, workspace, connector
-├── scenarios/   catalog.json · test/                         35 catalog scenarios + 4 platform proofs + acceptance & swap tests
+├── scenarios/   catalog.json · test/                         27 catalog scenarios + 3 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   documentation and design records
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates
@@ -123,9 +122,7 @@ npm run verify          # check + build + the full test suite
 npm run sync:docs       # Regenerate the generated tables, catalogs and counts
 npm run check:licensing # Verify the Apache-2.0 / Enterprise package split
 npm run pack:oss        # Pack the Apache-2.0 packages into release/oss/
-npm run pack:ee         # Pack the Enterprise packages into release/ee/
 npm run pack:release    # Pack all publishable packages with git provenance and SHA-256 digests
-npm run export:oss      # Export a standalone Apache-2.0 repository
 ```
 
 Plan, lock and run the demo environment, and run the coding benchmark offline:

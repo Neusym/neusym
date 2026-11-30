@@ -8,5 +8,3 @@ coverage/
 .env.*
 !.env.example
 /release/
-/internal/
-*.internal.md
