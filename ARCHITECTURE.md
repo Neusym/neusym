@@ -96,7 +96,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 | `knowledge` (Knowledge) | 12 | `constraints`, `digital-twin`, `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-graph`, `search-keyword`, `search-vector` | — | — |
 | `model` (Model) | 3 | `model-registry`, `model-router`, `skills` | — | — |
 | `reasoning` (Reasoning) | 4 | `reasoner`, `rules`, `solver`, `validators` | — | — |
-| `permissions` (Permissions) | 8 | `action-gate`, `approvals`, `budget`, `injection-guard`, `policy-engine`, `reversibility-gate`, `supply-chain`, `tenancy` | — | — |
+| `safety` (Safety) | 8 | `action-gate`, `approvals`, `budget`, `injection-guard`, `policy-engine`, `reversibility-gate`, `supply-chain`, `tenancy` | — | — |
 | `tools` (Tools) | 5 | `browser-agent`, `mcp-bridge`, `secrets`, `simulation`, `tool-gateway` | — | — |
 | `collaboration` (Collaboration) | 5 | `a2a-bridge`, `artifacts`, `blackboard`, `delegation`, `workspace-ui` | — | — |
 | `assurance` (Assurance) | 7 | `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`, `proposals`, `release-manager` | — | — |

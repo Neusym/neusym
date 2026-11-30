@@ -57,10 +57,10 @@
       "path": "../../../drivers/notifier/cli"
     },
     {
-      "path": "../../../kits/permissions/action-gate"
+      "path": "../../../kits/safety/action-gate"
     },
     {
-      "path": "../../../kits/permissions/approvals"
+      "path": "../../../kits/safety/approvals"
     },
     {
       "path": "../../../kits/collaboration/artifacts"
@@ -69,7 +69,7 @@
       "path": "../../../kits/assurance/audit-ledger"
     },
     {
-      "path": "../../../kits/permissions/budget"
+      "path": "../../../kits/safety/budget"
     },
     {
       "path": "../../../kits/tasks/completion-gate"
@@ -78,7 +78,7 @@
       "path": "../../../kits/tasks/goals"
     },
     {
-      "path": "../../../kits/permissions/injection-guard"
+      "path": "../../../kits/safety/injection-guard"
     },
     {
       "path": "../../../kits/runtime/operation-journal"
@@ -90,7 +90,7 @@
       "path": "../../../kits/tasks/tasks"
     },
     {
-      "path": "../../../kits/permissions/tenancy"
+      "path": "../../../kits/safety/tenancy"
     },
     {
       "path": "../../../kits/tools/tool-gateway"

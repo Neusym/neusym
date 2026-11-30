@@ -200,7 +200,7 @@ const KIT_SECTIONS = [
   'knowledge',
   'model',
   'reasoning',
-  'permissions',
+  'safety',
   'tools',
   'collaboration',
   'assurance',

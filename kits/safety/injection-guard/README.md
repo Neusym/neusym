@@ -8,7 +8,7 @@ Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger 
 |---|---|
 | **Kit ID** | `injection-guard` |
 | **Package** | `@neusym/kit-injection-guard@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

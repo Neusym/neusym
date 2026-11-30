@@ -26,7 +26,7 @@ import {
 } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
-const hasPolicyEngine = existsSync(join(repoRoot, 'kits/permissions/policy-engine/src'));
+const hasPolicyEngine = existsSync(join(repoRoot, 'kits/safety/policy-engine/src'));
 
 describe('@neusym/server declarative YAML domain packs', () => {
   it('boots a pure-YAML domain workspace with multi-tenant idempotent seeding', async () => {

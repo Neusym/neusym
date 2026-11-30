@@ -73,7 +73,7 @@ You do **not** need to learn all 62 kits at once. A basic read-only workspace us
 
 1. **Running the Agent (`runtime`)** — The AI loop (`harness`), external CLI runner (`cli-executor`), zero-AI runner (`procedure-executor`), crash-safe journal (`operation-journal`), offline `sandbox`, timers (`scheduler`), background `worker-pool`, `working-state`, `convergence`, and rollback `saga`.
 2. **Managing Work (`tasks`)** — Front-door webhooks (`intake`), `tasks` status tracker, `goals`, `completion-gate`, multi-step `planner`, and hybrid `event-router`.
-3. **Safety & Permissions (`permissions`)** — Tenant isolation (`tenancy`), `budget` & kill switch, `injection-guard`, `action-gate`, human `approvals`, `reversibility-gate`, `policy-engine`, and `supply-chain`.
+3. **Safety (`safety`)** — Tenant isolation (`tenancy`), `budget` & kill switch, `injection-guard`, `action-gate`, human `approvals`, `reversibility-gate`, `policy-engine`, and `supply-chain`.
 4. **Tools & External Systems (`tools`)** — Checked `tool-gateway`, vault `secrets` redaction, `mcp-bridge`, and dry-run `simulation`.
 5. **Knowledge & Memory (`knowledge`)** — Glossary (`ontology`), document `ingestion`, unified `retrieval` (`search-keyword`, `search-vector`, `search-graph`), `memory`, short `constraints`, `knowledge-graph`, `lineage`, and `memory-consolidation`.
 6. **Models & Skills (`model`)** — Reusable playbooks (`skills`) and multi-provider `model-router`.

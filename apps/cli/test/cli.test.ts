@@ -15,7 +15,7 @@ import { renderEvalReport, renderSuites } from '../src/render.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
-const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
+const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/safety/supply-chain/src'));
 
 describe('@neusym/cli plan command (package-name loading & kernel socket rules)', () => {
   it('plans examples/demo-product cleanly by package name and demand-driven driver selection', async () => {

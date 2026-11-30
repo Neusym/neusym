@@ -69,8 +69,8 @@ flowchart TB
 | **Self-Learning Kits (3)** | `kits/assurance/proposals` | `@neusym/kit-proposals` | Built | Automated multi-target proposal drafting (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`) |
 | | `kits/assurance/release-manager` | `@neusym/kit-release-manager` | Built | Held-out replay & async trial-gated release promotion, compatibility & instant rollback |
 | | `kits/knowledge/memory-consolidation` | `@neusym/kit-memory-consolidation` | Built | Automated episode capture & multi-episode memory distillation (`Z14`) |
-| **Governance & Multi-System Kits (10)** | `kits/permissions/policy-engine` | `@neusym/kit-policy-engine` | Built | Organization-wide declarative policy rules (`Z13–Z14`) |
-| | `kits/permissions/supply-chain` | `@neusym/kit-supply-chain` | Built | Package & connector install vetting (`package.install`) |
+| **Governance & Multi-System Kits (10)** | `kits/safety/policy-engine` | `@neusym/kit-policy-engine` | Built | Organization-wide declarative policy rules (`Z13–Z14`) |
+| | `kits/safety/supply-chain` | `@neusym/kit-supply-chain` | Built | Package & connector install vetting (`package.install`) |
 | | `kits/runtime/saga` | `@neusym/kit-saga` | Built | Durable reverse-order compensating transaction coordinator |
 | | `kits/collaboration/a2a-bridge` | `@neusym/kit-a2a-bridge` | Built | Governed A2A v1.0 inbound (tainted) & outbound (pinned) peer federation |
 | | `kits/tasks/event-router` | `@neusym/kit-event-router` | Built | Hybrid symbolic + taint-isolated LLM semantic event router |

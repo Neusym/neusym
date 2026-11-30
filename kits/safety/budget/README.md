@@ -8,7 +8,7 @@ Spend, token, step, and action governor (`budget@1`) with tenant kill switch, pe
 |---|---|
 | **Kit ID** | `budget` |
 | **Package** | `@neusym/kit-budget@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

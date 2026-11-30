@@ -8,7 +8,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 |---|---|
 | **Kit ID** | `approvals` |
 | **Package** | `@neusym/kit-approvals@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `commit` |

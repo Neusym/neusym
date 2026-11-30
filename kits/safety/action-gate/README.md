@@ -10,7 +10,7 @@ A grant leaves the `active` set once it can authorize nothing more: the call tha
 |---|---|
 | **Kit ID** | `action-gate` |
 | **Package** | `@neusym/kit-action-gate@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `execute` |

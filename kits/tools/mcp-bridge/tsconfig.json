@@ -39,13 +39,13 @@
       "path": "../../../drivers/store/memory"
     },
     {
-      "path": "../../permissions/action-gate"
+      "path": "../../safety/action-gate"
     },
     {
-      "path": "../../permissions/approvals"
+      "path": "../../safety/approvals"
     },
     {
-      "path": "../../permissions/injection-guard"
+      "path": "../../safety/injection-guard"
     },
     {
       "path": "../../runtime/operation-journal"

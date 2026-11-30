@@ -8,7 +8,7 @@ Provides `reversibility@1`, deterministically classifying actions into `one_clic
 |---|---|
 | **Kit ID** | `reversibility-gate` |
 | **Package** | `@neusym/kit-reversibility-gate@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `execute` |

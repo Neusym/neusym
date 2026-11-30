@@ -20,7 +20,7 @@
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
     { "path": "../../../contracts/timers" },
-    { "path": "../../permissions/budget" },
+    { "path": "../../safety/budget" },
     { "path": "../goals" },
     { "path": "../../collaboration/artifacts" },
     { "path": "../../../drivers/blobs/memory" },

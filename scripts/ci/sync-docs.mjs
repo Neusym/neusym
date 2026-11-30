@@ -17,7 +17,7 @@ function listDirs(rel) {
 }
 
 // The section folders under kits/, in catalog order.
-const KIT_SECTIONS = ['runtime', 'tasks', 'knowledge', 'model', 'reasoning', 'permissions', 'tools', 'collaboration', 'assurance'];
+const KIT_SECTIONS = ['runtime', 'tasks', 'knowledge', 'model', 'reasoning', 'safety', 'tools', 'collaboration', 'assurance'];
 const LEVELS = ['review', 'draft', 'execute', 'commit'];
 
 // Generated from the platform level policy, contracts/levels/contract.json (never names kit ids)

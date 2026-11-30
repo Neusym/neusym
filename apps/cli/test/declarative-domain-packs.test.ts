@@ -12,7 +12,7 @@ import { computeWorkspaceDigestLock } from '@neusym/loader';
 import { openWorkspace, planWorkspaceDir, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
-const hasPolicyEngine = existsSync(join(repoRoot, 'kits/permissions/policy-engine/src'));
+const hasPolicyEngine = existsSync(join(repoRoot, 'kits/safety/policy-engine/src'));
 
 function createLegalYamlWorkspace(rootDir: string): string {
   const wsDir = join(rootDir, 'legal-workspace');

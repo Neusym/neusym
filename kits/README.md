@@ -43,14 +43,14 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 | `reasoning` | [`rules`](./reasoning/rules/README.md) | Built | Apache-2.0 | `review` | `rules@1` |
 | `reasoning` | [`solver`](./reasoning/solver/README.md) | Built | Enterprise | `review` | `solver@1` |
 | `reasoning` | [`validators`](./reasoning/validators/README.md) | Built | Apache-2.0 | `draft` | — |
-| `permissions` | [`action-gate`](./permissions/action-gate/README.md) | Built | Apache-2.0 | `execute` | `grants@1` |
-| `permissions` | [`approvals`](./permissions/approvals/README.md) | Built | Apache-2.0 | `commit` | `approvals@1` |
-| `permissions` | [`budget`](./permissions/budget/README.md) | Built | Apache-2.0 | `review` | `budget@1` |
-| `permissions` | [`injection-guard`](./permissions/injection-guard/README.md) | Built | Apache-2.0 | `review` | — |
-| `permissions` | [`policy-engine`](./permissions/policy-engine/README.md) | Built | Enterprise | `review` | `policy@1` |
-| `permissions` | [`reversibility-gate`](./permissions/reversibility-gate/README.md) | Built | Apache-2.0 | `execute` | `reversibility@1` |
-| `permissions` | [`supply-chain`](./permissions/supply-chain/README.md) | Built | Enterprise | `review` | `supply-chain@1` |
-| `permissions` | [`tenancy`](./permissions/tenancy/README.md) | Built | Apache-2.0 | `review` | `scopes@1`, `dlp@1` |
+| `safety` | [`action-gate`](./safety/action-gate/README.md) | Built | Apache-2.0 | `execute` | `grants@1` |
+| `safety` | [`approvals`](./safety/approvals/README.md) | Built | Apache-2.0 | `commit` | `approvals@1` |
+| `safety` | [`budget`](./safety/budget/README.md) | Built | Apache-2.0 | `review` | `budget@1` |
+| `safety` | [`injection-guard`](./safety/injection-guard/README.md) | Built | Apache-2.0 | `review` | — |
+| `safety` | [`policy-engine`](./safety/policy-engine/README.md) | Built | Enterprise | `review` | `policy@1` |
+| `safety` | [`reversibility-gate`](./safety/reversibility-gate/README.md) | Built | Apache-2.0 | `execute` | `reversibility@1` |
+| `safety` | [`supply-chain`](./safety/supply-chain/README.md) | Built | Enterprise | `review` | `supply-chain@1` |
+| `safety` | [`tenancy`](./safety/tenancy/README.md) | Built | Apache-2.0 | `review` | `scopes@1`, `dlp@1` |
 | `tools` | [`browser-agent`](./tools/browser-agent/README.md) | Built | Enterprise | `draft` | `browser-agent@1` |
 | `tools` | [`mcp-bridge`](./tools/mcp-bridge/README.md) | Built | Apache-2.0 | `draft` | — |
 | `tools` | [`secrets`](./tools/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1` |

@@ -24,7 +24,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
-const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
+const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/safety/supply-chain/src'));
 
 function createTempCommitWorkspace(): string {
   const dir = mkdtempSync(join(tmpdir(), 'neusym-server-ws-'));

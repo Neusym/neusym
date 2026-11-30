@@ -20,7 +20,7 @@
     { "path": "../../../drivers/queue/memory" },
     { "path": "../../tasks/tasks" },
     { "path": "../../tasks/goals" },
-    { "path": "../../permissions/budget" },
+    { "path": "../../safety/budget" },
     { "path": "../scheduler" },
     { "path": "../../tasks/planner" },
     { "path": "../../tools/tool-gateway" },

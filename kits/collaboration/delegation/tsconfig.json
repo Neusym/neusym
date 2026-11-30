@@ -13,7 +13,7 @@
     { "path": "../../../contracts/tasks" },
     { "path": "../../../contracts/tools" },
     { "path": "../../tasks/tasks" },
-    { "path": "../../permissions/budget" },
+    { "path": "../../safety/budget" },
     { "path": "../../tools/tool-gateway" },
     { "path": "../../../drivers/store/memory" },
     { "path": "../../../drivers/bus/inproc" }

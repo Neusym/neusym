@@ -8,7 +8,7 @@ Tenant scope authorization (`scopes@1`, host-only `grantScope`/`revokeScope`), p
 |---|---|
 | **Kit ID** | `tenancy` |
 | **Package** | `@neusym/kit-tenancy@0.1.0` |
-| **Section** | `permissions` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

@@ -128,16 +128,16 @@
       "path": "./drivers/vault/openbao"
     },
     {
-      "path": "./kits/permissions/tenancy"
+      "path": "./kits/safety/tenancy"
     },
     {
       "path": "./kits/tools/secrets"
     },
     {
-      "path": "./kits/permissions/injection-guard"
+      "path": "./kits/safety/injection-guard"
     },
     {
-      "path": "./kits/permissions/budget"
+      "path": "./kits/safety/budget"
     },
     {
       "path": "./kits/tools/tool-gateway"
@@ -239,7 +239,7 @@
       "path": "./contracts/audit"
     },
     {
-      "path": "./kits/permissions/action-gate"
+      "path": "./kits/safety/action-gate"
     },
     {
       "path": "./kits/runtime/operation-journal"
@@ -260,7 +260,7 @@
       "path": "./drivers/notifier/webhook"
     },
     {
-      "path": "./kits/permissions/approvals"
+      "path": "./kits/safety/approvals"
     },
     {
       "path": "./apps/server"
@@ -383,10 +383,10 @@
       "path": "./kits/knowledge/retrieval"
     },
     {
-      "path": "./kits/permissions/policy-engine"
+      "path": "./kits/safety/policy-engine"
     },
     {
-      "path": "./kits/permissions/supply-chain"
+      "path": "./kits/safety/supply-chain"
     },
     {
       "path": "./kits/collaboration/workspace-ui"
@@ -461,7 +461,7 @@
       "path": "./contracts/reversibility"
     },
     {
-      "path": "./kits/permissions/reversibility-gate"
+      "path": "./kits/safety/reversibility-gate"
     },
     {
       "path": "./contracts/constraints"
