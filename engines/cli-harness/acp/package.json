@@ -35,5 +35,8 @@
     "dist/src",
     "dist/engine.json",
     "engine.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
