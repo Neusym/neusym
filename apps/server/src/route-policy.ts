@@ -5,8 +5,6 @@ export type RouteRole = 'operator' | 'approver' | 'client';
 export interface ServerRoutePolicy {
   readonly id:
     | 'health'
-    | 'console'
-    | 'console.app_js'
     | 'admin.reload'
     | 'webhooks.receive'
     | 'tasks.list'
@@ -182,8 +180,6 @@ export function principalHasPermission(
 
 export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   { id: 'health', method: 'GET', segments: ['health'], auth: 'public', access: 'read' },
-  { id: 'console', method: 'GET', segments: ['console'], auth: 'public', access: 'read' },
-  { id: 'console.app_js', method: 'GET', segments: ['console', 'app.js'], auth: 'public', access: 'read' },
   {
     id: 'webhooks.receive',
     method: 'POST',

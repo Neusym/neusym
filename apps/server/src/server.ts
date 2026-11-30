@@ -179,11 +179,6 @@ import {
   principalHasPermission,
 } from './route-policy.js';
 import {
-  OPERATOR_CONSOLE_CSP,
-  renderOperatorConsoleHtml,
-  renderOperatorConsoleJs,
-} from '@neusym/console';
-import {
   collectWaitingSnapshot,
   isRetentionTarget,
   pruneRetention,
@@ -328,10 +323,6 @@ export interface OperatorServerOptions {
    * `?role=` (the workspace's worker-pool `allowedRoles` and tasks `allowedCreateRoles`).
    */
   readonly queueRoles?: readonly string[];
-  /** Whether `GET /console` and `GET /console/app.js` serve the interactive operator UI (default `true`). */
-  readonly enableConsole?: boolean;
-  /** Optional custom title displayed in `GET /console`. */
-  readonly consoleTitle?: string;
 }
 
 /** Runs one server worker pass: drains pending cross-process events, fires due timers, sweeps unknown ops & stalled sagas, then runs queued worker jobs. */
@@ -1356,32 +1347,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
     const { policy, params } = matched;
 
     if (policy.auth === 'public') {
-      if (policy.id === 'console' || policy.id === 'console.app_js') {
-        if (options.enableConsole === false) {
-          throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
-        }
-        if (policy.id === 'console') {
-          const html = renderOperatorConsoleHtml(
-            options.consoleTitle ? { title: options.consoleTitle } : {}
-          );
-          res.writeHead(200, {
-            ...SECURITY_HEADERS,
-            'content-security-policy': OPERATOR_CONSOLE_CSP,
-            'content-type': 'text/html; charset=utf-8',
-            'content-length': Buffer.byteLength(html, 'utf8'),
-          });
-          res.end(html);
-          return;
-        }
-        const js = renderOperatorConsoleJs();
-        res.writeHead(200, {
-          ...SECURITY_HEADERS,
-          'content-type': 'application/javascript; charset=utf-8',
-          'content-length': Buffer.byteLength(js, 'utf8'),
-        });
-        res.end(js);
-        return;
-      }
       sendJson(res, 200, { status: 'ok' });
       return;
     }
@@ -4795,8 +4760,6 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
 
       case 'health':
-      case 'console':
-      case 'console.app_js':
       case 'webhooks.receive':
         throw new HttpError(404, 'NOT_FOUND', `Route ${method} ${parsedUrl.pathname} not found.`);
 

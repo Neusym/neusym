@@ -2,13 +2,13 @@
 
 Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`neusym-server`) for Neusym workspaces.
 
-> **Status: Complete (`131` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, built-in operator console (`@neusym/console`), HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
+> **Status: Complete (`129` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
 
 ## Endpoints (`131` Closed-Policy Routes)
 
-### Health, Console & Webhooks
+### Health & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
-- `GET /console` · `GET /console/app.js` — public static operator console page and script from `@neusym/console`. The page carries no data: it asks for a Bearer token and calls the routes below with it. The HTML is served under `OPERATOR_CONSOLE_CSP` (`script-src 'self'`, `connect-src 'self'`); `createOperatorServer`'s `consoleTitle` sets its title and `enableConsole: false` turns both routes into `404 NOT_FOUND`
+- There is no web page: the operator UI is the terminal UI, `@neusym/tui` (`neusym-tui`), a client of the routes below. It holds the Bearer token in memory only and sends it as `Authorization: Bearer`; it sees what that token's roles allow.
 - `POST /webhooks/:source` — HMAC-SHA256 (`X-Neusym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Neusym-Timestamp`), replay-checked (`X-Neusym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
 
 ### Tasks, Workers & Workspace Views
@@ -106,7 +106,7 @@ With `cli-executor` `billingMode: 'external-proxy'`, the relay reserves and sett
 
 ## Security Headers, Error Codes & Closed Policy
 
-Every response sets strict security headers (`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`); only `GET /console` and `GET /workspace?format=html` replace the CSP with a page-specific one. Error bodies are `{ "error": "<CODE>", "message": "…" }` strictly validated against the closed `SERVER_ERROR_CODES` set (`src/route-policy.ts`, enforced by `test/route-policy.test.ts`).
+Every response sets strict security headers (`Content-Security-Policy: default-src 'none'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `Cache-Control: no-store`); only `GET /workspace?format=html` replaces the CSP with a page-specific one. Error bodies are `{ "error": "<CODE>", "message": "…" }` strictly validated against the closed `SERVER_ERROR_CODES` set (`src/route-policy.ts`, enforced by `test/route-policy.test.ts`).
 
 **Fine-grained permissions.** A principal may carry `permissions` (a static `tokens` entry, or an `identity@1` principal). Without them, the route's roles alone decide. With them, the caller must pass the role check and also hold the route's permission: `requiredPermissions` from the policy entry (`admin:reload`), else `deriveRoutePermission` (`<domain>:read` for ids ending in `list`/`get`/`content`/`active`/`status`, otherwise `<domain>:<rest of the id>`, e.g. `approvals:decide`, `budget:kill_switch_set`). `*` and `<domain>:*` match too; a miss is `403 INSUFFICIENT_PERMISSIONS`. Permissions never widen roles: a `client` token with `["*"]` still cannot reach operator routes.
 
@@ -132,7 +132,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 
 - **Frames:** `id: <seq>`, `event: <type>`, `data: <json>` carrying the envelope plus only scalar fields listed in `EVENT_STREAM_FIELDS`. Starts at tail when no cursor is supplied; resumes via `Last-Event-ID` or `?afterSeq=`. Streams cap at `maxEventStreamSeconds` (900) so clients reconnect and re-authenticate.
 - **Global `seq`:** One monotonic counter numbers events across the store while queries filter strictly to the caller's tenant. Treat `seq` as an opaque increasing resume cursor—do not infer loss from gaps.
-- **Browser Clients & BFF Pattern:** The server reads tokens exclusively from `Authorization: Bearer` (never cookies or query strings), sends **no CORS headers**, and exposes **no `OPTIONS` route**. Browser applications should read streams via `fetch()` from the same origin or through a Backend-for-Frontend (BFF) / reverse proxy that manages OIDC session cookies and relays `Authorization` + `Last-Event-ID`. The built-in `GET /console` page works this way: same origin, token kept in `sessionStorage` and sent as `Authorization: Bearer`.
+- **Browser Clients & BFF Pattern:** The server reads tokens exclusively from `Authorization: Bearer` (never cookies or query strings), sends **no CORS headers**, and exposes **no `OPTIONS` route**. Browser applications should read streams via `fetch()` from the same origin or through a Backend-for-Frontend (BFF) / reverse proxy that manages OIDC session cookies and relays `Authorization` + `Last-Event-ID`. The terminal UI (`@neusym/tui`) needs none of this: it is not a browser and sends the token only as `Authorization: Bearer`.
 
 ## Environment Variables
 
@@ -153,4 +153,4 @@ Programmatic options on `openServerWorkspace(dir, options)` take precedence over
 ## Boundaries
 
 - License: `Apache-2.0`
-- Per `scripts/boundaries/rules.json`, `@neusym/server` imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`), `@neusym/console`, declared `@neusym/contract-*` packages, and allowed Node built-ins—never kit or driver implementation packages.
+- Per `scripts/boundaries/rules.json`, `@neusym/server` imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`), declared `@neusym/contract-*` packages, and allowed Node built-ins—never kit or driver implementation packages.

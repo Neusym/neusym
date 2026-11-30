@@ -497,9 +497,6 @@
       "path": "./kits/tasks/event-router"
     },
     {
-      "path": "./apps/console"
-    },
-    {
       "path": "./apps/tui"
     },
     {

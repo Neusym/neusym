@@ -8,7 +8,7 @@ import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
 function createTempWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'neusym-rbac-console-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-rbac-'));
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify(
@@ -44,13 +44,12 @@ function createTempWorkspace(): string {
   return dir;
 }
 
-describe('Fine-Grained RBAC Permissions & CSP-Hardened Operator Console', () => {
-  it('enforces least-privilege permissions on scoped tokens, preserves legacy role tokens, and serves CSP-hardened /console UI', async () => {
+describe('Fine-Grained RBAC Permissions', () => {
+  it('enforces least-privilege permissions on scoped tokens, and preserves legacy role tokens', async () => {
     const wsDir = createTempWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
     const srv = createOperatorServer({
       kernel: ws.kernel,
-      consoleTitle: 'Acme Ops Control Plane',
       tokens: {
         'full-op-token': {
           tenantId: 't-1',
@@ -115,19 +114,12 @@ describe('Fine-Grained RBAC Permissions & CSP-Hardened Operator Console', () => 
       });
       assert.equal(fullOpKs.status, 200);
 
-      // 5. Interactive Operator Console (`GET /console` & `GET /console/app.js`) served with strict CSP
-      const htmlResp = await fetch(`${bound.url}/console`);
-      assert.equal(htmlResp.status, 200);
-      assert.ok(htmlResp.headers.get('content-security-policy')?.includes("script-src 'self'"));
-      const htmlText = await htmlResp.text();
-      assert.ok(htmlText.includes('Acme Ops Control Plane'));
-      assert.ok(htmlText.includes('/console/app.js'));
-
-      const jsResp = await fetch(`${bound.url}/console/app.js`);
-      assert.equal(jsResp.status, 200);
-      assert.ok(jsResp.headers.get('content-type')?.includes('application/javascript'));
-      const jsText = await jsResp.text();
-      assert.ok(jsText.includes('/approvals/'));
+      // 5. The server serves no web page: the operator UI is the terminal UI (`@neusym/tui`), a client of this API.
+      for (const path of ['/console', '/console/app.js']) {
+        const gone = await fetch(`${bound.url}${path}`);
+        assert.equal(gone.status, 404, `${path} is not a route`);
+        assert.equal(((await gone.json()) as { error?: string }).error, 'NOT_FOUND');
+      }
     } finally {
       await srv.close();
       await ws.close();

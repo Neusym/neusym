@@ -18,9 +18,6 @@
       "path": "../../core/operator"
     },
     {
-      "path": "../console"
-    },
-    {
       "path": "../../contracts/levels"
     },
     {
