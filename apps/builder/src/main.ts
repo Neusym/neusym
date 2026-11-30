@@ -100,7 +100,16 @@ function die(text: string): never {
 /** Sends what the process would print into the conversation log, so it cannot tear the screen. */
 function captureConsole(sink: (text: string) => void): () => void {
   const saved = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
-  const to = (...parts: unknown[]) => sink(parts.map((p) => (typeof p === 'string' ? p : p instanceof Error ? p.message : JSON.stringify(p))).join(' '));
+  const text = (p: unknown): string => {
+    if (typeof p === 'string') return p;
+    if (p instanceof Error) return p.message;
+    try {
+      return JSON.stringify(p) ?? String(p);
+    } catch {
+      return String(p); // a cycle or a BigInt: never throw inside the code that logged it
+    }
+  };
+  const to = (...parts: unknown[]) => sink(parts.map(text).join(' '));
   Object.assign(console, { log: to, info: to, warn: to, error: to, debug: to });
   return () => Object.assign(console, saved);
 }

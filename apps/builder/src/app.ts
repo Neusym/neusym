@@ -137,6 +137,7 @@ export class BuilderApp {
     tick.unref?.();
     this.cleanups.push(() => clearInterval(tick));
     this.render();
+    for (const problem of session.loadProblems) this.dispatch({ t: 'error', message: problem });
     void session.replan().catch((err: unknown) => this.dispatch({ t: 'error', message: message(err) }));
     if (this.opts.openAgent) {
       this.opts

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -55,7 +55,7 @@ describe('draft file', () => {
     d = withKits(d, catalog, ids(levelBaseline(catalog, 'review', ['harness']).kits));
     writeDraft(d, catalog, false);
     const text = readFileSync(d.file, 'utf8');
-    assert.match(text, /^level: review +# read, search and answer/m);
+    assert.match(text, /^level: review +# the agent may read, search and answer/m);
     assert.match(text, /# runtime\n {2}- "@neusym\/kit-harness@0\.1\.0"/);
     assert.match(text, /systemStore: \[tenancy\]/);
     const plan = await planDraft(readDraft(dir), ROOT);
@@ -192,5 +192,62 @@ describe('environment repository', () => {
     writeFileSync(join(dir, 'README.md'), '# Mine\n');
     await again.update((p) => ({ ...p, notes: { ...p.notes, title: 'Other' } }), 'builder');
     assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), '# Mine\n');
+  });
+});
+
+describe('environment repository edges', () => {
+  it('starts git in the new folder even when GIT_DIR points at another repository', async () => {
+    const { writeRepoFiles } = await import('../src/repo.js');
+    const other = mkdtempSync(join(tmpdir(), 'neusym-build-other-git-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-build-git-'));
+    const saved = process.env.GIT_DIR;
+    process.env.GIT_DIR = join(other, '.git');
+    try {
+      const res = writeRepoFiles(readDraft(dir), catalog, {}, undefined, undefined);
+      assert.equal(res.gitInit, true);
+      assert.ok(existsSync(join(dir, '.git', 'HEAD')), 'the new folder got its repository');
+      assert.ok(!existsSync(join(other, '.git')), 'the repository GIT_DIR names was not touched');
+    } finally {
+      if (saved === undefined) delete process.env.GIT_DIR;
+      else process.env.GIT_DIR = saved;
+      rmSync(other, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('opens a folder whose pack is broken, so the pack can be written again', async () => {
+    const { DraftSession } = await import('../src/session.js');
+    const dir = join(scratch, 'broken-pack');
+    mkdirSync(join(dir, 'packs', 'p'), { recursive: true });
+    writeFileSync(join(dir, 'workspace.yaml'), 'level: review\nprofile: test\npacks: ["./packs/p/pack.yaml"]\nkits: []\n');
+    writeFileSync(join(dir, 'packs', 'p', 'pack.yaml'), '# The p domain pack, written by neusym-build.\nid: p\nversion: "0.1.0"\ndomain:\n  skillFiles: ["./domain/skills/gone.md"]\n');
+    const session = new DraftSession(dir, catalog, ROOT, { gitInit: false });
+    assert.equal(session.project.pack, undefined);
+    assert.match(session.loadProblems[0] ?? '', /Could not read the pack in packs\/p/);
+  });
+
+  it('says so when readme_write cannot change a README the person wrote', async () => {
+    const { DraftSession } = await import('../src/session.js');
+    const { builderTools } = await import('../src/tools.js');
+    const dir = join(scratch, 'own-readme');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'README.md'), '# Mine\n');
+    const session = new DraftSession(dir, catalog, ROOT, { gitInit: false });
+    const tool = builderTools(session).find((t) => t.name === 'readme_write')!;
+    const res = (await tool.execute({ title: 'T' }, { ctx: {} } as never)) as { data: Record<string, unknown> };
+    assert.equal(res.data.written, false);
+    assert.match(String(res.data.why), /person's own/);
+    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), '# Mine\n');
+  });
+
+  it('binds the scripted model by name, so the local profile does not fall back to its real model', async () => {
+    const { modelBinding, describeModel } = await import('../src/models.js');
+    const { withBinding } = await import('../src/draft.js');
+    const dir = join(scratch, 'scripted-local');
+    const d = withBinding(withKits({ ...readDraft(dir), profile: 'local' }, catalog, ids(levelBaseline(catalog, 'review', ['harness']).kits)), 'model', modelBinding({ source: 'scripted' }));
+    writeDraft(d, catalog, false);
+    const plan = await planDraft(readDraft(dir), ROOT);
+    assert.ok(plan.ok && plan.drivers.model === 'model-scripted', JSON.stringify(plan));
+    assert.equal(describeModel(d).real, false);
   });
 });

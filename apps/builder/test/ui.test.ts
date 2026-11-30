@@ -84,6 +84,36 @@ describe('builder keys', () => {
     assert.deepEqual(stop.effects, [{ t: 'stop' }]);
   });
 
+  it('runs /try without the agent, only once the plan passes, and does not take /tryit for it', () => {
+    const off = model({ agent: { t: 'off', why: 'x' }, plan: { ok: true, level: 'review', profile: 'test', kits: [], drivers: {} } });
+    const tried = run(off, type('/try what can you do?'), key('enter'));
+    assert.deepEqual(tried.effects, [{ t: 'try', prompt: 'what can you do?' }]);
+    assert.equal(tried.model.trying?.prompt, 'what can you do?');
+    assert.equal(tried.model.agent.t, 'off', '/try leaves the agent state alone');
+    const notTry = run(off, type('/tryit'), key('enter'));
+    assert.deepEqual(notTry.effects, []);
+    assert.match(notTry.model.log.at(-1)!.text, /builder agent is off/);
+    const failing = run(model({ plan: { ok: false, errors: ['x'] } }), type('/try hi'), key('enter'));
+    assert.deepEqual(failing.effects, []);
+    assert.match(failing.model.log.at(-1)!.text, /does not plan yet/);
+  });
+
+  it('switches tabs, moves through files and asks for their preview', () => {
+    const files = [{ path: 'README.md', changed: true }, { path: 'workspace.yaml', changed: false }];
+    const m = model({ focus: 'kits', files });
+    const toFiles = run(m, type('2'));
+    assert.equal(toFiles.model.tab, 'files');
+    assert.deepEqual(toFiles.effects, [{ t: 'preview', path: 'README.md' }]);
+    const next = run(toFiles.model, { t: 'preview', path: 'README.md', text: '# Hi\nline' }, key('down'));
+    assert.deepEqual(next.effects, [{ t: 'preview', path: 'workspace.yaml' }]);
+    const shown = text(update(next.model, { t: 'preview', path: 'workspace.yaml', text: 'level: review\nkits: []' }).model);
+    assert.match(shown, /workspace\.yaml/);
+    assert.match(shown, /level: review/);
+    assert.equal(run(m, type('3')).model.tab, 'settings');
+    const settings = text({ ...run(m, type('3')).model, sel: m.kits.findIndex((k) => k.id === 'budget') });
+    assert.match(settings, /defaultLimits/);
+  });
+
   it('moves, toggles, changes level and fills on the board, and locks it while the builder works', () => {
     const m = model({ focus: 'kits' });
     const harness = m.kits.findIndex((k) => k.id === 'harness');
@@ -172,7 +202,7 @@ describe('builder app', () => {
     delete ws.bindingOverrides;
     mkdirSync(envDir, { recursive: true });
     writeFileSync(join(envDir, 'workspace.json'), JSON.stringify(ws));
-    const session = new DraftSession(target, catalog, ROOT);
+    const session = new DraftSession(target, catalog, ROOT, { gitInit: false });
     const term = new FakeTerminal();
     const turns = [
       { toolCalls: [{ id: 'a', toolName: 'draft_plan', args: {} }], finishReason: 'tool_calls' },

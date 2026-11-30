@@ -1,6 +1,6 @@
 import type { ToolDefinition } from '@neusym/contract-tools';
 import type { AuthorityLevel } from '@neusym/sdk';
-import { LEVELS, SECTIONS, levelBaseline, readKitOverview, type KitInfo } from './catalog.js';
+import { LEVELS, SECTIONS, firstSentence, levelBaseline, readKitOverview, type KitInfo } from './catalog.js';
 import { draftKitIds, withBinding, withKits, withKitSettings, withPack } from './draft.js';
 import { MODEL_SOURCES, describeModel, modelBinding, type ModelSource } from './models.js';
 import { PACK_ID, kitsForPack, packEntry, packFiles, type PackContent, type PackSkill, type PackTerm, type PackTrial } from './pack.js';
@@ -24,13 +24,6 @@ export interface ToolNote {
 
 class PlanFailedError extends Error {
   readonly code = 'PLAN_FAILED';
-}
-
-/** The first sentence of a description, at most `max` characters. */
-export function firstSentence(text: string, max = 140): string {
-  const m = /^(.+?[.!?])(\s|$)/.exec(text);
-  const s = (m?.[1] ?? text).trim();
-  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
 }
 
 function brief(kit: KitInfo): Record<string, unknown> {
@@ -394,8 +387,15 @@ export function builderTools(session: DraftSession, onNote: (n: ToolNote) => voi
           'builder'
         );
         const missingReasons = session.kitIds.filter((id) => !(session.project.notes.kitReasons ?? {})[id]);
-        note('readme_write', `README · ${session.project.notes.todo?.length ?? 0} to-dos · ${planNote(plan)}`, plan.ok);
-        return result({ written: 'README.md', ...(missingReasons.length > 0 ? { kitsWithoutReason: missingReasons } : {}), ...afterWrite(plan) });
+        const written = session.lastWritten.includes('README.md');
+        note('readme_write', `${written ? 'README' : "README is the person's own; not changed"} · ${session.project.notes.todo?.length ?? 0} to-dos · ${planNote(plan)}`, plan.ok);
+        return result({
+          ...(written
+            ? { written: 'README.md' }
+            : { written: false, why: "README.md is the person's own (it lacks the builder's first line), so it was not changed; the notes last only for this session. Tell the person what to add to it." }),
+          ...(missingReasons.length > 0 ? { kitsWithoutReason: missingReasons } : {}),
+          ...afterWrite(plan),
+        });
       },
     },
     {

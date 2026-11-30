@@ -2,7 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from
 import { basename, join, resolve } from 'node:path';
 import { locateWorkspaceConfigFile, parseYaml } from '@neusym/loader';
 import type { AuthorityLevel } from '@neusym/sdk';
-import { LEVELS, SECTIONS, type GrantName, type KitCatalog } from './catalog.js';
+import { LEVEL_MEANING, LEVELS, SECTIONS, type GrantName, type KitCatalog } from './catalog.js';
 import { yamlLines, yamlString } from './yaml-out.js';
 
 export type KitSettings = Readonly<Record<string, unknown>>;
@@ -146,13 +146,6 @@ function workspaceObject(draft: Draft): Record<string, unknown> {
   return obj;
 }
 
-const LEVEL_NOTE: Readonly<Record<AuthorityLevel, string>> = {
-  review: 'read, search and answer; every write is blocked',
-  draft: 'may save drafts; a task closes only with evidence',
-  execute: 'routine live writes, each with a grant, a journal entry and an audit record',
-  commit: 'high-stakes writes after a different person approves the exact details',
-};
-
 /**
  * The draft as file text. YAML lists kits under one comment per section and writes every other
  * field as block YAML; JSON stays JSON.
@@ -162,7 +155,7 @@ export function renderDraft(draft: Draft, catalog: KitCatalog): string {
   if (draft.format === 'json') return `${JSON.stringify(obj, null, 2)}\n`;
   const out: string[] = [
     `# ${basename(draft.file)}, written by neusym-build. Check it with: neusym plan <this folder>`,
-    `level: ${draft.level}            # ${LEVEL_NOTE[draft.level]}`,
+    `level: ${draft.level}            # the agent may ${LEVEL_MEANING[draft.level]}`,
     `profile: ${yamlString(draft.profile)}`,
   ];
   if (draft.packs.length > 0) out.push('', 'packs:', ...draft.packs.map((p) => `  - ${yamlString(p)}`));

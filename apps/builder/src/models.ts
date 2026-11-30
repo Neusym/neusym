@@ -37,7 +37,9 @@ export function modelBinding(c: ModelChoice): Record<string, unknown> | undefine
         ...(c.apiKeyEnv ? { secrets: { apiKey: `vault:${c.apiKeyEnv}` } } : {}),
       };
     case 'scripted':
-      return undefined;
+      // Bound by name: dropping the binding would leave the profile's own model, which on the
+      // local profile is a real (OpenAI-compatible) one.
+      return { driver: '@neusym/driver-model-scripted' };
   }
 }
 

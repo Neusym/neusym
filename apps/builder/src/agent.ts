@@ -3,15 +3,13 @@ import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import { TASKS_PORT, type TaskAcceptanceCriterion, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { LEVEL_MEANING, LEVELS } from './catalog.js';
 import { draftKitIds } from './draft.js';
 import type { DraftSession } from './session.js';
 import { BUILDER_TOOLS, PLAN_TOOL, READ_TOOLS, WRITE_TOOLS, builderTools, type ToolNote } from './tools.js';
 
 const LEVELS_TEXT = `Levels, lowest first (each keeps everything below it):
-- review: read, search and answer; every write is blocked.
-- draft: save drafts; a task closes only with evidence.
-- execute: routine live writes, each with a grant, a journal entry and an audit record.
-- commit: high-stakes writes after a different person approves the exact details.`;
+${LEVELS.map((l) => `- ${l}: the agent may ${LEVEL_MEANING[l]}.`).join('\n')}`;
 
 const COMMON = `You work on one Neusym environment: a folder that becomes its own repository. It holds workspace.yaml (an authority level, a profile, the kits it loads, grants, kit settings and the model binding), a domain pack under packs/<id>/ (terms, playbooks, the environment agent's instructions, trial cases), a README and a package.json. Kits are parts; each adds one rule or capability. \`neusym plan\` checks the whole folder and names what is wrong, and its verdict is final.
 

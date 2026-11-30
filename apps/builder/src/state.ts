@@ -252,11 +252,12 @@ function promptKey(m: Model, key: Key): [Model, Effect[]] {
     case 'enter': {
       const text = m.input.trim();
       if (text.length === 0) return [m, []];
-      if (m.agent.t === 'off' && !text.startsWith('/try')) return [pushLog(m, { who: 'error', text: `The builder agent is off: ${m.agent.why}` }), []];
-      if (m.agent.t === 'opening' && !text.startsWith('/try')) return [pushLog(m, { who: 'note', text: 'The builder is still starting; try again in a moment.' }), []];
+      const isTry = text === '/try' || text.startsWith('/try ');
+      if (m.agent.t === 'off' && !isTry) return [pushLog(m, { who: 'error', text: `The builder agent is off: ${m.agent.why}` }), []];
+      if (m.agent.t === 'opening' && !isTry) return [pushLog(m, { who: 'note', text: 'The builder is still starting; try again in a moment.' }), []];
       if (m.agent.t === 'busy') return [pushLog(m, { who: 'note', text: 'The builder is still working on your last message (esc stops it).' }), []];
       if (m.trying !== undefined) return [pushLog(m, { who: 'note', text: 'The environment is still answering the last /try.' }), []];
-      if (text === '/try' || text.startsWith('/try ')) {
+      if (isTry) {
         const prompt = text.slice(4).trim() || m.draft.pack?.trials[0] || '';
         const cleared = { ...m, input: '', cursor: 0 };
         if (prompt.length === 0) return [pushLog(cleared, { who: 'note', text: 'Write a question after /try, for example: /try what can you do?' }), []];

@@ -15,7 +15,7 @@ import {
   type Style,
 } from '@neusym/tui';
 import { RIGHT_TABS, selectedFile, type Model, type RightTab } from './state.js';
-import { firstSentence } from './tools.js';
+import { firstSentence } from './catalog.js';
 
 export const MIN_COLS = 60;
 export const MIN_ROWS = 16;

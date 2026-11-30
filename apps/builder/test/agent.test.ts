@@ -33,7 +33,7 @@ const call = (id: string, toolName: string, args: Record<string, unknown> = {}):
 const say = (text: string): Turn => ({ text, finishReason: 'stop' });
 
 async function open(target: string, turns: Turn[]) {
-  const session = new DraftSession(target, catalog, ROOT);
+  const session = new DraftSession(target, catalog, ROOT, { gitInit: false });
   const notes: ToolNote[] = [];
   const agent = await BuilderAgent.open({
     envDir: offlineEnv(),

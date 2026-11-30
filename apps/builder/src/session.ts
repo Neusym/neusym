@@ -52,6 +52,9 @@ export class DraftSession {
   private backedUp = false;
   private readonly options: SessionOptions;
   private readonly touched = new Set<string>();
+  private written: readonly string[] = [];
+  /** What could not be read when the session opened (a broken pack file, say); the rest still loads. */
+  readonly loadProblems: readonly string[];
   private queue: Promise<unknown> = Promise.resolve();
   private readonly listeners = new Set<(e: DraftEvent) => void>();
 
@@ -60,8 +63,19 @@ export class DraftSession {
     this.fallbackRoot = fallbackRoot;
     this.options = options;
     const draft = readDraft(dir);
+    const problems: string[] = [];
+    let pack: PackContent | undefined;
     const packId = managedPackId(draft);
-    this.current = { draft, pack: packId !== undefined ? readPack(draft.dir, packId) : undefined, notes: readNotes(draft.dir) };
+    if (packId !== undefined) {
+      try {
+        pack = readPack(draft.dir, packId);
+      } catch (err) {
+        // The builder must still open, so the pack can be repaired from it (pack_write writes it whole).
+        problems.push(`Could not read the pack in packs/${packId}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    this.loadProblems = problems;
+    this.current = { draft, pack, notes: readNotes(draft.dir) };
   }
 
   get draft(): Draft {
@@ -78,6 +92,11 @@ export class DraftSession {
 
   get kitIds(): string[] {
     return draftKitIds(this.current.draft, this.catalog);
+  }
+
+  /** Files the last change wrote, relative to the environment folder. */
+  get lastWritten(): readonly string[] {
+    return this.written;
   }
 
   /** Files written in this session, relative to the environment folder. */
@@ -131,6 +150,7 @@ export class DraftSession {
       files.push(...repo.written);
       if (repo.gitInit) this.emit({ t: 'git-init', dir: project.draft.dir });
       for (const f of files) this.touched.add(f);
+      this.written = files;
       this.emit({ t: 'changed', by, draft: project.draft, plan: this.latest, files });
       return this.latest;
     });

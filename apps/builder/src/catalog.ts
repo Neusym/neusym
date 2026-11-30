@@ -277,6 +277,21 @@ export function grantsFor(kits: readonly KitInfo[]): Partial<Record<GrantName, r
   return out;
 }
 
+/** What each level lets the agent do, in the words the workspace file, README and prompts use. */
+export const LEVEL_MEANING: Readonly<Record<AuthorityLevel, string>> = {
+  review: 'read, search and answer; every write is blocked',
+  draft: 'save drafts; a task closes only with evidence',
+  execute: 'make routine live writes, each with a grant, a journal entry and an audit record',
+  commit: 'make high-stakes writes after a different person approves the exact details',
+};
+
+/** The first sentence of a description, at most `max` characters. */
+export function firstSentence(text: string, max = 140): string {
+  const m = /^(.+?[.!?])(\s|$)/.exec(text);
+  const s = (m?.[1] ?? text).trim();
+  return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
+}
+
 /** A short label for a folder, for titles: its name, or the path when the name is empty. */
 export function folderLabel(dir: string): string {
   return basename(resolve(dir)) || resolve(dir);
