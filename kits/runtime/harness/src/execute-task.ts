@@ -439,8 +439,9 @@ export const executeTask = async (
 
   // A tool whose declared effect is above the workspace level is always refused (LEVEL_CEILING_DENIED),
   // so offering it would only invite calls that fail and answers that misread the refusal. The model
-  // is not shown it; a call by name still reaches the gateway and is refused there.
-  const allToolDescriptors = tools.listTools().filter((t) => t.effect === undefined || isEffectAllowedAtLevel(ctx.level, t.effect));
+  // is not shown it; a call by name still reaches the gateway and is refused there. The level comes
+  // from the kernel's own deployment record, not the context's informational copy.
+  const allToolDescriptors = tools.listTools().filter((t) => isEffectAllowedAtLevel(handles.deployment.level, t.effect));
   const toolDescriptors = allowedToolSet
     ? allToolDescriptors.filter((t) => allowedToolSet.has(t.name))
     : allToolDescriptors;
