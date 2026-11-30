@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Mediated tool registration and invocation (tools@1): schema validation, authorization guards, execution intercepts, and data contracts.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",

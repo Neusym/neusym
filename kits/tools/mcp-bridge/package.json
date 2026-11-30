@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Schema-pinned MCP tool bridge connecting operator-declared remote tools over mcp-transport@1 (stdio or HTTP).",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-mcp-transport": "^0.1.0",
