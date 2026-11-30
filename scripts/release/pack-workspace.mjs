@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -135,6 +135,31 @@ if (!dryRun) {
   mkdirSync(tarballsDir, { recursive: true });
 }
 
+// npm packs a LICENSE file only when the package folder has one, and the license text lives once at
+// the root. Each package gets the root license file for its edition while it is packed (Apache-2.0
+// section 4(a): give every recipient a copy), and the copies are removed afterwards.
+const LICENSE_FILE = { oss: 'LICENSE', ee: 'LICENSE-EE' };
+const placedLicenses = [];
+function removePlacedLicenses() {
+  for (const path of placedLicenses.splice(0)) rmSync(path, { force: true });
+}
+process.on('exit', removePlacedLicenses);
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    removePlacedLicenses();
+    process.exit(130);
+  });
+}
+for (const { dir, rel, edition } of publishable) {
+  const name = LICENSE_FILE[edition];
+  const source = join(ROOT, name);
+  if (!existsSync(source)) fail(`root ${name} is missing; ${rel} cannot ship its license.`);
+  const target = join(dir, name);
+  if (existsSync(target)) continue;
+  copyFileSync(source, target);
+  placedLicenses.push(target);
+}
+
 async function packOne(entry) {
   const { dir, rel, pkg } = entry;
   const packArgs = dryRun
@@ -155,6 +180,9 @@ async function packOne(entry) {
     if (p === 'src' || p.startsWith('src/') || p === 'dist/test' || p.startsWith('dist/test/')) {
       throw new Error(`${rel}: packed tarball includes forbidden path "${p}".`);
     }
+  }
+  if (!packedPaths.has(LICENSE_FILE[entry.edition])) {
+    throw new Error(`${rel}: packed tarball is missing its ${LICENSE_FILE[entry.edition]} file.`);
   }
   for (const target of collectDeclaredTargets(pkg)) {
     if (!packedPaths.has(target)) {
@@ -200,7 +228,11 @@ async function worker() {
   }
 }
 
-await Promise.all(Array.from({ length: Math.min(CONCURRENCY, publishable.length) }, () => worker()));
+try {
+  await Promise.all(Array.from({ length: Math.min(CONCURRENCY, publishable.length) }, () => worker()));
+} finally {
+  removePlacedLicenses();
+}
 
 results.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 
