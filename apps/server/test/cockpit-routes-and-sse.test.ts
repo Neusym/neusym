@@ -460,8 +460,11 @@ describe('@neusym/server M4 cockpit routes (task tree, artifacts, goals, budget 
     const dir = createCockpitWorkspaceDir();
     const ws = await openServerWorkspace(dir, { fallbackRoot: repoRoot });
     // Large events from a stand-in event log fill the socket buffers of a client that never reads.
+    // One event is larger than the kernel send buffer can grow to (Linux autotunes it up to 4 MiB by
+    // default), so the stream stalls on its first write on every OS. With smaller events, Linux kept
+    // absorbing one event per poll and the stream had not stalled before its 1s lifetime ran out.
     let flood = true;
-    const bigText = 'x'.repeat(64 * 1024);
+    const bigText = 'x'.repeat(8 * 1024 * 1024);
     const kernelProxy = new Proxy(ws.kernel, {
       get(target, prop, receiver) {
         if (prop === 'readEvents') {
