@@ -8,7 +8,7 @@ import {
   type StructuredLanguageDriver,
 } from '../src/structured-merge.js';
 
-describe('WP 4.1: Polyglot AST 3-Way Merge & Symbol Locking (Python, Go, Rust, YAML, SQL)', () => {
+describe('Polyglot AST 3-Way Merge & Symbol Locking (Python, Go, Rust, YAML, SQL)', () => {
   it('merges disjoint Python functions + unions imports, rejects same-function conflict, and enforces symbol locks', () => {
     const base = [
       'from decimal import Decimal',
