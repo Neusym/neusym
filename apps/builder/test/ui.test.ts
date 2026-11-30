@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, describe, it } from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { parseYaml } from '@neusym/loader';
+import { LEAVE_TERMINAL, type TerminalIo } from '@neusym/tui';
+import { BuilderAgent } from '../src/agent.js';
+import { BuilderApp } from '../src/app.js';
+import { loadKitCatalog } from '../src/catalog.js';
+import { readDraft } from '../src/draft.js';
+import { parseBuildArgs } from '../src/main.js';
+import { DraftSession } from '../src/session.js';
+import { draftView, initialModel, requiredKits, update, type Model, type Msg } from '../src/state.js';
+import { MIN_COLS, MIN_ROWS, view } from '../src/view.js';
+
+const ROOT = fileURLToPath(new URL('../../../..', import.meta.url));
+const ENV = fileURLToPath(new URL('../../env', import.meta.url));
+const catalog = loadKitCatalog(ROOT, [ROOT]);
+const scratch = mkdtempSync(join(tmpdir(), 'neusym-build-ui-'));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+function model(over: Partial<Model> = {}): Model {
+  const dir = join(scratch, 'm');
+  return { ...initialModel({ cols: 120, rows: 36, folder: 'm', catalog, draft: readDraft(dir), agent: { t: 'ready' }, nowMs: 0 }), ...over };
+}
+const text = (m: Model) => view(m).screen.lines().join('\n');
+const key = (name: string, extra: Record<string, unknown> = {}): Msg => ({ t: 'key', key: { name, ...extra } });
+const type = (s: string): Msg => key('text', { text: s });
+function run(m: Model, ...msgs: Msg[]): { model: Model; effects: unknown[] } {
+  let cur = m;
+  const effects: unknown[] = [];
+  for (const msg of msgs) {
+    const r = update(cur, msg);
+    cur = r.model;
+    effects.push(...r.effects);
+  }
+  return { model: cur, effects };
+}
+
+describe('builder view', () => {
+  it('draws the chat, the kit board grouped by section, and the plan at every size', () => {
+    for (const [cols, rows] of [[MIN_COLS, MIN_ROWS], [80, 24], [100, 30], [160, 48]] as const) {
+      for (const focus of ['prompt', 'kits'] as const) {
+        const screen = view(model({ cols, rows, focus })).screen;
+        assert.equal(screen.lines().length, rows);
+        assert.ok(screen.lines().every((l) => l.length === cols));
+      }
+    }
+    const wide = text(model({ focus: 'kits' }));
+    for (const want of ['◆ neusym build', 'm · review · test', 'Builder', 'Kits', 'RUNTIME', 'SAFETY', 'harness', '◇', 'Plan', 'REVIEW NEEDS 6 · 6 MISSING']) {
+      assert.ok(wide.includes(want), `missing "${want}"\n${wide}`);
+    }
+    assert.match(text(model({ cols: 40, rows: 10 })), /needs at least 60×16/);
+  });
+
+  it('shows plan errors, grants and kept fields, and never draws control characters', () => {
+    const m = model({
+      plan: { ok: false, errors: ['[Z5] Level "review" requires socket port "budget@1"\x1b[31m'] },
+      planning: false,
+      draft: { ...model().draft, grants: { systemStore: ['tenancy'] }, otherFields: ['packs'] },
+      log: [{ who: 'builder', text: 'evil\x1b]0;title\x07 text' }],
+    });
+    const t = text(m);
+    assert.match(t, /✕ plan: 1 error/);
+    assert.match(t, /\[Z5\] Level "review" requires socket port/);
+    assert.match(t, /grants: systemStore → tenancy/);
+    assert.match(t, /kept as they were: packs/);
+    assert.ok(!/[\x00-\x08\x0b-\x1f\x7f]/.test(t), 'no control characters on screen');
+  });
+});
+
+describe('builder keys', () => {
+  it('sends a message, refuses a second while busy, and stops with esc', () => {
+    const typed = run(model(), type('a docs bot'), key('enter'));
+    assert.deepEqual(typed.effects, [{ t: 'send', text: 'a docs bot' }]);
+    assert.equal(typed.model.agent.t, 'busy');
+    assert.equal(typed.model.input, '');
+    const again = run(typed.model, type('more'), key('enter'));
+    assert.deepEqual(again.effects, []);
+    assert.match(again.model.log.at(-1)!.text, /still working/);
+    const stop = run(again.model, key('escape'));
+    assert.deepEqual(stop.effects, [{ t: 'stop' }]);
+  });
+
+  it('moves, toggles, changes level and fills on the board, and locks it while the builder works', () => {
+    const m = model({ focus: 'kits' });
+    const harness = m.kits.findIndex((k) => k.id === 'harness');
+    const r = run({ ...m, sel: harness }, type(' '), type('l'), type('f'), type('p'));
+    assert.deepEqual(r.effects, [{ t: 'toggle', id: 'harness' }, { t: 'level', level: 'draft' }, { t: 'fill' }, { t: 'replan' }]);
+    const down = run(m, key('down'), type('j'), key('right'));
+    assert.ok(down.model.sel > 2);
+    assert.notEqual(m.kits[down.model.sel]!.section, m.kits[0]!.section);
+    const locked = run({ ...m, agent: { t: 'busy', sinceMs: 0 } }, type(' '));
+    assert.deepEqual(locked.effects, []);
+    assert.match(locked.model.log.at(-1)!.text, /editing the draft/);
+    assert.deepEqual(run(m, type('q')).effects, [{ t: 'quit' }]);
+    assert.deepEqual(run(model(), key('c', { ctrl: true })).effects, [{ t: 'quit' }]);
+  });
+
+  it('parses its command line', () => {
+    assert.deepEqual(parseBuildArgs([]), { kind: 'run', dir: '.', agent: true });
+    assert.deepEqual(parseBuildArgs(['x', '--no-agent', '--env', 'e']), { kind: 'run', dir: 'x', envDir: 'e', agent: false });
+    assert.equal(parseBuildArgs(['--env']).kind, 'error');
+    assert.equal(parseBuildArgs(['a', 'b']).kind, 'error');
+  });
+});
+
+class FakeTerminal implements TerminalIo {
+  readonly out: string[] = [];
+  private dataCb: ((chunk: string) => void) | undefined;
+  write(bytes: string): void {
+    this.out.push(bytes);
+  }
+  size() {
+    return { cols: 130, rows: 40 };
+  }
+  onData(cb: (chunk: string) => void) {
+    this.dataCb = cb;
+    return () => {
+      this.dataCb = undefined;
+    };
+  }
+  onResize() {
+    return () => undefined;
+  }
+  setRaw(): void {}
+  feed(s: string): void {
+    this.dataCb?.(s);
+  }
+}
+
+async function waitFor(what: string, cond: () => boolean, timeoutMs = 15_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (!cond()) {
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 15));
+  }
+}
+
+describe('builder app', () => {
+  it('runs the board and the agent against a real draft through a fake terminal', async () => {
+    const target = join(scratch, 'e2e');
+    const envDir = join(scratch, 'env');
+    const ws = parseYaml(readFileSync(join(ENV, 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
+    delete ws.bindingOverrides;
+    mkdirSync(envDir, { recursive: true });
+    writeFileSync(join(envDir, 'workspace.json'), JSON.stringify(ws));
+    const session = new DraftSession(target, catalog, ROOT);
+    const term = new FakeTerminal();
+    const turns = [
+      { toolCalls: [{ id: 'a', toolName: 'draft_plan', args: {} }], finishReason: 'tool_calls' },
+      { text: 'The draft passes: review level, nothing to add.', finishReason: 'stop' },
+    ];
+    const app = new BuilderApp({
+      io: term,
+      depth: 0,
+      session,
+      folder: 'e2e',
+      openAgent: (hooks) =>
+        BuilderAgent.open({
+          envDir,
+          session,
+          fallbackRoot: ROOT,
+          env: {},
+          runtimeOverrides: { model: { turns, prices: { inputUsdPerToken: 4e-6, outputUsdPerToken: 20e-6 } } },
+          ...hooks,
+        }),
+    });
+    const done = app.start();
+    await waitFor('the agent', () => app.state.agent.t === 'ready');
+    // On the board: fill the review level (adds harness as the executor), which writes and plans the file.
+    term.feed('\t');
+    term.feed('f');
+    await waitFor('a passing plan', () => app.state.plan?.ok === true);
+    assert.equal(readDraft(target).kits.length, 7);
+    assert.deepEqual(app.state.draft.kitIds.includes('harness'), true);
+    // In the chat: ask the builder to check it.
+    term.feed('\t');
+    term.feed('check it');
+    term.feed('\r');
+    await waitFor('the answer', () => app.state.log.some((l) => l.who === 'builder'));
+    assert.ok(app.state.log.some((l) => l.who === 'tool' && l.text.startsWith('draft_plan') && l.ok === true));
+    assert.equal(app.state.agent.t, 'ready');
+    assert.deepEqual(app.state.draft, draftView(session.draft, catalog));
+    assert.deepEqual(app.state.required, requiredKits(catalog, 'review'));
+    term.feed('\x03');
+    await done;
+    assert.ok(term.out.at(-1)!.includes(LEAVE_TERMINAL));
+  });
+});

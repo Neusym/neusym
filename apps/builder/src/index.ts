@@ -4,3 +4,7 @@ export * from './plan.js';
 export * from './session.js';
 export * from './tools.js';
 export * from './agent.js';
+export * from './state.js';
+export * from './view.js';
+export { BuilderApp, type AgentHooks, type BuilderAppOptions } from './app.js';
+export { USAGE, parseBuildArgs, type BuildArgs } from './main.js';

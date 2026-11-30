@@ -10,7 +10,10 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Environment builder: a builder agent, itself a governed draft-level environment, picks kits for a job and writes workspace.yaml until neusym plan passes; plus the kit catalog, level baselines and the draft file it works on.",
+  "bin": {
+    "neusym-build": "./dist/src/main.js"
+  },
+  "description": "Terminal environment builder (neusym-build): a builder agent, itself a governed draft-level environment, picks kits for a job and writes workspace.yaml until neusym plan passes; you can toggle kits on the same board.",
   "dependencies": {
     "@neusym/cli": "^0.1.0",
     "@neusym/contract-executor": "^0.1.0",
@@ -18,7 +21,8 @@
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0",
     "@neusym/loader": "^0.1.0",
-    "@neusym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/tui": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [
