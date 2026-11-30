@@ -1,328 +1,319 @@
-# Domain Packs, MCP Servers & Custom Connectors
+# Domain Packs and Connectors
 
-Neusym is strictly **domain-free** (`scripts/ci/domain-free.mjs`). Vertical workflows — finance operations, incident remediation, compliance auditing, software delivery, or customer ops — live in **external repositories** that consume `@neusym/*` packages via npm, declare YAML 1.2 Domain Packs, connect MCP servers or custom TypeScript connectors, and lock every asset with `neusym.lock.json`.
+A domain pack gives the agent a world to work in: the terms of one domain, its rules and playbooks, the tools that reach its systems, and trial suites that check the work. This page shows how to write a pack, connect tools (your own TypeScript connector or an MCP server) and lock the result. It starts where [Build an Environment](./build-an-environment.md) ends.
 
----
+> In a checkout of this repository, `neusym` is `node apps/cli/dist/src/index.js` (run `npm run build` first). In your own project it is `npx neusym`, once `@neusym/cli` is installed; the packages are not on npm yet, and `npm run pack:oss` writes installable tarballs.
 
-## 1. Architecture of an External Domain Product
+## Why Packs Live Outside This Repository
 
-```mermaid
-flowchart LR
-    subgraph APP["Your External Product Repository"]
-        WS["workspace.yaml<br/>level · profile · kits · grants · observe"]
-        PACK["packs/billing-ops/pack.yaml<br/>needsPorts · connectors · domain assets"]
-        ASSETS["Declarative YAML / Markdown<br/>ontology · rules · skills · constraints<br/>triggers · eventRoutes · seeds"]
-        MCP["MCP Servers (stdio / Streamable HTTP)<br/>schemaSha256 pinned per tool"]
-        CONN["Optional Custom TS Connectors<br/>ConnectorDefinition (@neusym/contract-tools)"]
-        LOCK["neusym.lock.json<br/>SHA-256 of every pkg & domain file"]
-    end
+The runtime and the kits name no domain; a CI check, `scripts/ci/domain-free.mjs`, fails the build when product or domain words appear in their source. So each domain lives in its own repository: a `workspace.yaml`, one or more packs, and the `@neusym/*` packages it uses. No change to Neusym itself is needed.
 
-    subgraph NEUSYM["Installed @neusym/* Packages (Zero Core Edits)"]
-        LOADER["@neusym/loader (YAML 1.2 + Digest Verifier)"]
-        KERNEL["@neusym/kernel + Selected Kits + Drivers"]
-        HOSTS["@neusym/cli · @neusym/server"]
-    end
+An environment is a world, the rules for working in it, and checks that say whether the work was done ([What an Environment Is](../../README.md#what-an-environment-is)). `workspace.yaml` holds the rules. A pack holds the rest, and each part is read by one kit:
 
-    WS & PACK & ASSETS --> LOADER
-    LOCK -->|"NEUSYM_PACKAGE_LOCK"| LOADER
-    LOADER --> KERNEL
-    MCP & CONN --> KERNEL
-    HOSTS --> KERNEL
-```
+| What the pack adds | Pack key | Read by |
+|---|---|---|
+| Terms and their synonyms, added to the agent's context as a glossary | `ontologyFiles` | `ontology` |
+| Business rules that deny an action or ask a person first | `ruleFiles` | `rules` |
+| Playbooks, added to the context when a task mentions their trigger words (always, if they list none) | `skillFiles` | `skills` |
+| Events that start tasks | `triggerFiles` | `intake` |
+| Event routes | `eventRouteFiles` | `event-router` (Enterprise) |
+| Tools that reach your systems | `connectors` | `tool-gateway` |
+| Starting records: agent definitions, spending caps, grants, trial suites | `seeds` | the kit that owns each record |
 
-Zero custom TypeScript is required to author domain ontologies, deterministic rules, reusable skills, constraint sets, reversibility ladders, triggers, or tenant bootstrap seeds.
+A pack never names a kit. It lists the ports it needs (`needsPorts`); a port is a named interface such as `tools@1`, and any kit that provides it will do. When the workspace lacks the kit that reads a pack file, plan says so: `Declarative domain.ontology is configured, but this workspace does not load kit "ontology".`
 
----
+## Write a Pack
 
-## 2. Authoring a Declarative YAML Workspace & Domain Pack
-
-### Step 1 — Define `pack.yaml`
-Packs declare `needsPorts` and optional `minLevel` — **never kit IDs** (Plug-in Rule 4), so any conforming kit implementation satisfies them:
+A small bookkeeping pack lives in `packs/ledger/` next to `workspace.yaml`. Its manifest:
 
 ```yaml
-# packs/ops-pack/pack.yaml
-id: ops-pack
-version: "1.0.0"
-minLevel: execute
-needsPorts:
-  - tools@1
-  - executor@1
-  - operations@1
+# packs/ledger/pack.yaml
+id: ledger
+version: 0.1.0
+minLevel: review                  # plan refuses a workspace below this level
+needsPorts: [tools@1, executor@1] # ports, never kit names
 connectors:
-  connector-ops: "./connectors/connector-ops"
-line:
-  - triage
-  - reconcile
+  ledger: ./connectors/connector-ledger/dist/src/index.js
+line: [read, report]
+
 domain:
-  ontologyFiles:
-    - ./domain/ontology.yaml
-  ruleFiles:
-    - ./domain/rules.yaml
-  skillFiles:
-    - ./domain/skills/triage.md
-  triggerFiles:
-    - ./domain/triggers.yaml
+  ontologyFiles: [./domain/ontology.yaml]
+  ruleFiles: [./domain/rules.yaml]
+  skillFiles: [./domain/skills/month-end.md]
   seeds:
-    agentDefFiles:
-      - ./domain/seeds/agents.yaml
-    versionedConstraintSetFiles:
-      - ./domain/seeds/constraints.yaml
-    reversibilityPolicyFiles:
-      - ./domain/seeds/reversibility.yaml
-    budgetScopeFiles:
-      - ./domain/seeds/budgets.yaml
-    standingSealFiles:
-      - ./domain/seeds/seals.yaml
-    trialSuiteFiles:
-      - ./domain/trials/basics.yaml
+    agentDefFiles: [./domain/agents/default.md]
+    budgetScopeFiles: [./domain/budgets.yaml]
+    trialSuiteFiles: [./domain/trials/basics.yaml]
 ```
 
-### Step 2 — Define `workspace.yaml`
+`line` is a label for people; the runtime does not read it. `pack.json` works the same way. Domain file paths are relative to the pack folder and must stay inside it. Domain files are YAML or JSON; playbooks and agent definitions can be Markdown with a YAML header. Each `...Files` key has an inline twin (`rules`, `agentDefs`), and `workspace.yaml` may hold a `domain` section of its own. [schemas/pack.schema.json](../../schemas/pack.schema.json) lists every key.
+
+`ontology.yaml` lists terms (`canonical: Account`, `aliases: [GL account]`). The rule and the playbook:
+
+```yaml
+# domain/rules.yaml
+id: ledger-controls
+domain: bookkeeping
+rules:
+  - id: no-payroll-reads
+    point: action.authorize       # checked before every tool call
+    decision: deny                # or require_approval
+    code: PAYROLL_OFF_LIMITS
+    reason: Payroll accounts are not part of this job.
+    when:
+      toolName: ledger.get_balance
+      argIn:
+        accountId: [payroll]
+```
+
+```markdown
+---
+id: month-end
+workKind: bookkeeping
+title: Month-end balance check
+triggers: [month-end, balance]
+---
+1. Read each account with `ledger.get_balance`. Never guess a number.
+2. Report balances in dollars, not cents.
+```
+
+The workspace loads the pack and the kits that read it:
 
 ```yaml
 # workspace.yaml
-level: execute
-profile: local
+level: review
+profile: test
 
 packs:
-  - ./packs/ops-pack/pack.yaml
+  - ./packs/ledger/pack.yaml      # or an npm package: "@acme/ledger-pack@0.1.0"
 
 kits:
-  - "@neusym/kit-intake@0.1.0"
-  - "@neusym/kit-tasks@0.1.0"
-  - "@neusym/kit-harness@0.1.0"
-  - "@neusym/kit-tool-gateway@0.1.0"
-  - "@neusym/kit-secrets@0.1.0"
-  - "@neusym/kit-budget@0.1.0"
-  - "@neusym/kit-tenancy@0.1.0"
-  - "@neusym/kit-injection-guard@0.1.0"
-  - "@neusym/kit-goals@0.1.0"
-  - "@neusym/kit-artifacts@0.1.0"
-  - "@neusym/kit-validators@0.1.0"
-  - "@neusym/kit-completion-gate@0.1.0"
-  - "@neusym/kit-action-gate@0.1.0"
-  - "@neusym/kit-operation-journal@0.1.0"
-  - "@neusym/kit-audit-ledger@0.1.0"
-  - "@neusym/kit-rules@0.1.0"
-  - "@neusym/kit-ontology@0.1.0"
-  - "@neusym/kit-skills@0.1.0"
-  - "@neusym/kit-constraints@0.1.0"
-  - "@neusym/kit-reversibility-gate@0.1.0"
-  - "@neusym/kit-diagnostics@0.1.0"
-  - "@neusym/kit-observability@0.1.0"
-  - "@neusym/kit-worker-pool@0.1.0"
+  # ...the seven starter kits from Build an Environment, then:
+  - "@neusym/kit-ontology@0.1.0"   # reads the pack's terms
+  - "@neusym/kit-rules@0.1.0"      # reads the pack's rules
+  - "@neusym/kit-skills@0.1.0"     # reads the pack's playbooks
+  - "@neusym/kit-evals@0.1.0"      # keeps the pack's trial suites
 
 grants:
   systemStore: [tenancy]
-  contextIssuer: [worker-pool]
-
-observe:
-  capture: content          # content | metadata | none (one-way narrowing)
-  spans: stages             # stages | points | off
-  sessions: true
 ```
 
-### Declarative Bootstrap Seeds (`domain.seeds`)
-`@neusym/operator`'s `applyDomainSeeds` applies all seed classes **idempotently** at startup — never overwriting promoted active versions, never resetting spent budget usage, and never un-revoking revoked seals or actor scopes:
-- `agentDefs`, `defectDefinitions`, `policyRules`
-- `versionedSkills`, `versionedRuleTables`, `versionedModelRoutes`, `versionedConstraintSets`
-- `reversibilityPolicies`, `budgetScopes`, `standingSeals` (never `commit`), `grants`, `actorScopes`
-- `trialSuites` (trial suites and their created cases, below)
+Plan it, then run a scripted turn that asks for the payroll balance:
 
-### An Environment as Files (`domain.seeds.trialSuites`)
+```bash
+echo '[{"toolCalls":[{"id":"c1","toolName":"ledger.get_balance","args":{"accountId":"payroll"}}]},
+ {"text":"I could not read the payroll account."}]' > turns.json
+neusym plan ./my-env
+neusym run ./my-env "What is the balance of the payroll account?" --model-turns turns.json
+```
 
-An environment is a world to work in, the rules for working there, and checks that say whether a task was done ([What an Environment Is](../../README.md#what-an-environment-is)). A pack declares the tasks and checks as trial suites, so the whole environment is a folder that can be shared, versioned and locked:
+```text
+task.run task_…  completed  29ms
+├─ context context.build  1→3 items  4ms
+├─ step 0  tool_calls  13ms
+│  ├─ guard harness.step  allow  1ms
+│  ├─ model.call  scripted-v1  140 tok  $0.0005  tool_calls  3ms
+│  ├─ ✗ tool.call ledger.get_balance  denied  PAYROLL_OFF_LIMITS  by rules:action-rules  4ms
+```
 
-| Part | What it is | Where it is declared |
-|---|---|---|
-| World | A folder holding the starting state. Every attempt gets a fresh copy in an offline session. | A named `workspaces` entry on the `runner@1` driver binding |
-| Rules | The authority level and the kits that enforce it | `workspace.yaml`: `level`, `kits`, `grants` |
-| Tools | How the worker reads and changes the world | Connectors, `mcp-bridge` tools, `sandbox.exec` |
-| Task | A prompt, context and an output shape | A case's `input` |
-| Check | What a finished attempt must satisfy | A case's `check`: `expect`, `evidence`, or a `verify` task |
-| Knowledge | Terms, rules and playbooks | `ontologyFiles`, `ruleFiles`, `skillFiles` |
+The context grew from one item to three: the glossary and the playbook (the prompt says "balance"). The rule stopped the call before the connector ran. Plan also checks the pack's needs: `Pack "ledger" requires port "grants@1", which has no provider in this workspace.` To share a pack, publish it as an npm package that exports `./pack.yaml` (or `.json`, `.yml`) and list it in `packs` by name and version.
+
+## Seeds: Records a Pack Starts With
+
+Seeds are records the pack writes into the environment's store at boot, for each tenant (the CLI's `--tenant`; the server's seed tenants). A seed never overwrites what is there: an agent definition someone promoted stays active, a spending cap keeps what was spent, a revoked grant stays revoked. Four kinds cover most packs:
+
+| Seed | File key | What it is | Needs the kit |
+|---|---|---|---|
+| Agent definition | `agentDefFiles` | In Markdown, a header with `name` and optionally `model`, `maxSteps`, `temperature` and `toolAllowlist` (the only tools it may call); the body is the instructions. The one named `default` runs every task that asks for no other. | `harness` |
+| Budget scope | `budgetScopeFiles` | A spending cap: `scopeId` plus limits such as `maxCostUsd: 5` or `maxSteps: 200`. Use a goal's id, and every task for that goal draws from it. | `budget` |
+| Grant | `grantFiles` | An `id`, `tools` and `effects` (`read`, `draft` or `execute`), optionally `maxUses`. Never `commit`: that comes only from a person's approval. | `action-gate` (level `execute`) |
+| Trial suite | `trialSuiteFiles` | Tasks with a check each (next section). | `evals` |
+
+If the needed kit is missing, plan refuses: `Declarative domain.seeds.trialSuites requires port "evals@1", which has no provider.` Names and ids must be unique across all packs. The schema lists the other seed kinds, such as versioned skills, rule tables and model routes for the learning loop. What grants and approvals allow is in [Authority and Safety](../concepts/authority-and-safety.md).
+
+## Trial Suites as Files
+
+A trial suite is a list of tasks, each with a check. It is how a pack says what "done right" means:
 
 ```yaml
-# packs/ops-pack/domain/trials/basics.yaml
+# domain/trials/basics.yaml
 suite: basics
-description: Starting cases
+description: Starting cases for the ledger pack
 cases:
-  - name: totals-match              # the case's key in its suite
+  - name: cash-balance                 # the case's key in its suite
     input:
-      prompt: Reconcile the open items and report the closing total.
-      procedureInput:
-        session:
-          workspace: ledger-small   # the world, as `cli-executor` reads it
+      prompt: What is the balance of the cash account?
     check:
-      # A verifier task applies the attempt's changes to a fresh copy of the world and
-      # runs one operator-allowlisted command there. Its result is trusted evidence.
+      expect:
+        outputIncludes: ["$1,250.00"]
+```
+
+`input` needs a `prompt`, and may add `contextItems`, `procedureInput`, `outputSchema` or a `workerRole`. `check` needs at least one of:
+
+- `expect`: tests the result: `status` (default `completed`), `outputIncludes`, `outputExcludes`, `maxSteps`, or an answer scorer.
+- `evidence`: `path` and `equals` pairs read from trusted JSON evidence the task saved. Needs the `artifacts` kit (level `draft`).
+- `verify`: a second task that checks the attempt on its own. The common case applies the attempt's changes to a fresh copy of the world and runs one allowlisted command there:
+
+```yaml
+    check:
       verify:
         procedureInput:
-          workspace: ledger-small
-          command: check-totals
-          expectBaseFail: true      # the check must fail on the untouched world
-          archiveArtifactId:
-            $fromTrial: artifactId
-            contentType: application/vnd.neusym.tree-delta+json
+          workspace: ledger-small       # a named world on the runner driver
+          command: check-totals         # listed in the sandbox kit's allowedVerifyCommands
+          expectBaseFail: true          # the check must fail on the untouched world
+          archiveArtifactId: { $fromTrial: artifactId, contentType: application/vnd.neusym.tree-delta+json }
       evidence:
         - path: passed
           equals: true
 ```
 
-The `verify` task goes to the evals kit's `verifyRole` (default `verifier`). Map that role to `sandbox.verify_archive` in `procedure-executor`'s `tools`, and list the command in the sandbox kit's `allowedVerifyCommands`. A case that needs no world can use `expect` alone (`status`, `outputIncludes`, `outputExcludes`, a scorer).
+The verify task runs under the `evals` kit's `verifyRole` (default `verifier`); map that role to `sandbox.verify_archive` in `procedure-executor`'s `tools`, and turn on `enableArchiveVerify` in the `sandbox` kit.
 
-Seeding is idempotent per tenant, like the other seeds:
+Seeding keeps stored cases stable, so results stay comparable:
 
-- A suite is configured only when it does not exist. `heldOut` is set then, since a suite can only become held-out while it is empty.
-- A case is created once per `name`. A stored case is never rewritten, so results across runs compare the same case. To change a case, give it a new name.
-- A locked suite takes no new case. Declared cases it lacks are counted in `trialCasesSkippedLocked` and left out.
-- One source declares a suite. The same suite in two packs is refused, because the order of its cases would depend on pack order.
-- A suite that already exists as a `replay` suite is refused (`EVAL_SUITE_NOT_TRIAL`).
+- A case is created once per `name` and never rewritten; to change one, give it a new name. A locked suite takes no new cases, and `heldOut: true` counts only when the suite is first created.
+- One pack owns a suite. The same suite in two packs is refused, and so is a name already used by a replay suite (`EVAL_SUITE_NOT_TRIAL`).
+- Cases hold prompts and expected text, so they are refused when `observe.capture` is narrower than `content` (the default).
 
-Cases keep prompts and expected text, so seeding them needs capture `content`. `evidence` checks need an `artifacts@1` provider. Start a run with `neusym eval trial-start <dir> basics --max-cost <usd>`.
+`neusym eval list ./my-env` shows the seeded suite; `neusym eval trial-start ./my-env basics --max-cost 1` starts a run. Each attempt is a task with the worker role `eval`, so the `tasks` kit must allow that role (`allowedCreateRoles`) and a worker must serve it. [Knowledge and Learning](../concepts/knowledge-and-learning.md) covers trial runs and scoring.
 
----
+## Write a Connector
 
-## 3. Connecting External MCP Servers (`@neusym/kit-mcp-bridge`)
-
-Neusym connects to local (`@neusym/driver-mcp-transport-stdio`) and remote Streamable HTTP/SSE (`@neusym/driver-mcp-transport-http`) MCP servers with production hardening:
-
-- **Canonical schema pinning (`schemaSha256`):** Before executing a remote write tool, `mcp-bridge` checks the remote server's tool JSON Schema digest against your pinned `schemaSha256` and fails closed on drift (`MCP_SCHEMA_DRIFT`).
-- **Fail-closed `isError: true` handling:** Remote MCP error frames fail with `CODE_MCP_TOOL_ERROR` and transition `operation-journal` writes to `UNKNOWN` (or `REJECTED` when `isErrorOutcome: "rejected"`), never `CONFIRMED`.
-- **Full governance annotations:** Declare `effect` (`read` | `draft` | `execute` | `commit`), `parallelSafe` (for concurrent read batching), `idempotentByOpKey` + `opKeyArgName`, `declassifies` (structured taint declassification), and `targetStateReader` (live state-hash binding on `commit` approvals).
-
-```yaml
-# Example mcp-bridge + http transport wiring in workspace.yaml
-kits:
-  - "@neusym/kit-mcp-bridge@0.1.0"
-  # ...other workspace kits
-
-bindingOverrides:
-  mcp-transport:
-    driver: "@neusym/driver-mcp-transport-http"
-    config:
-      servers:
-        erp:
-          url: "https://mcp.erp.internal/v1"
-          requestTimeoutMs: 15000
-    secrets:
-      authToken: "vault:ERP_MCP_TOKEN"
-
-kitConfigs:
-  mcp-bridge:
-    tools:
-      - server: erp
-        remoteName: get_invoice
-        toolName: erp.get_invoice
-        effect: read
-        parallelSafe: true
-        schemaSha256: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-      - server: erp
-        remoteName: post_credit_memo
-        toolName: erp.post_credit_memo
-        effect: commit
-        idempotentByOpKey: true
-        opKeyArgName: idempotencyKey
-        targetStateReader: erp.get_invoice
-        schemaSha256: "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
-```
-
----
-
-## 4. Writing a Custom TypeScript Connector
-
-When you need custom transport logic, freshness contracts (`dataContract`), or structured evidence extraction, author a standard ESM package implementing `ConnectorDefinition<ToolDefinition>` against `@neusym/sdk` and `@neusym/contract-tools`:
+A connector turns your system's API into tools. It is not a kit: the loader imports it and hands its tools to `tool-gateway`, so every call passes the same checks as any other tool (the payroll denial above was one). It is a `manifest.json` and an ES module; all six manifest keys are required ([schemas/connector.schema.json](../../schemas/connector.schema.json)):
 
 ```json
-// connectors/connector-ledger/manifest.json
 {
-  "id": "connector-ledger",
-  "version": "1.0.0",
-  "network": false,
+  "id": "connector-ledger", "version": "0.1.0",
+  "requires": ["tools@1"], "optional": [], "network": false,
   "configSchema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "maxAgeMs": { "type": "integer", "minimum": 1000, "default": 60000 }
-    }
+    "type": "object", "additionalProperties": false,
+    "properties": { "maxAgeMs": { "type": "integer", "minimum": 1000, "default": 60000 } }
   }
 }
 ```
 
+`network` tells reviewers whether the connector calls out; nothing enforces it today. The module default-exports a `ConnectorDefinition` from `@neusym/sdk`, whose `manifest` must match the file:
+
 ```ts
 // connectors/connector-ledger/src/index.ts
 import type { ToolDefinition } from '@neusym/contract-tools';
-import {
-  validateConfig,
-  type ConnectorDefinition,
-  type ConnectorManifest,
-} from '@neusym/sdk';
+import { validateConfig, type ConnectorDefinition, type ConnectorManifest } from '@neusym/sdk';
 import manifestJson from '../manifest.json' with { type: 'json' };
 
 const MANIFEST = manifestJson as ConnectorManifest;
+const BALANCES: Record<string, number> = { cash: 125_000, payroll: 980_000 };
 
-export const ledgerConnector: ConnectorDefinition<ToolDefinition> = {
+const ledgerConnector: ConnectorDefinition<ToolDefinition> = {
   manifest: MANIFEST,
   create(config) {
-    const validated = validateConfig(MANIFEST.configSchema, config, MANIFEST.id);
-    if (!validated.ok) {
-      throw new Error(`Invalid connector config: ${validated.errors.join('; ')}`);
-    }
-    const maxAgeMs = validated.value.maxAgeMs as number;
-
-    return [
-      {
-        name: 'ledger.inspect_account',
-        description: 'Reads an account balance snapshot with freshness guarantee.',
-        effect: 'read',
-        parallelSafe: true,
-        inputSchema: {
-          type: 'object',
-          required: ['accountId'],
-          additionalProperties: false,
-          properties: { accountId: { type: 'string', minLength: 1 } },
-        },
-        dataContract: {
-          maxAgeMs,
-          requiredFields: ['accountId', 'status', 'balanceCents'],
-          evidenceFields: ['accountId', 'status', 'balanceCents'],
-        },
-        async execute(args, { ctx }) {
-          const accountId = String(args.accountId);
-          return {
-            untrusted: false,
-            fetchedAtMs: ctx.nowMs(),
-            data: { accountId, status: 'active', balanceCents: 125_000 },
-          };
-        },
+    const checked = validateConfig(MANIFEST.configSchema, config, MANIFEST.id);
+    if (!checked.ok) throw new Error(`Invalid connector config: ${checked.errors.join('; ')}`);
+    const getBalance: ToolDefinition = {
+      name: 'ledger.get_balance',
+      description: 'Reads the balance of one ledger account, in cents.',
+      effect: 'read',
+      inputSchema: {
+        type: 'object', required: ['accountId'], properties: { accountId: { type: 'string', minLength: 1 } },
       },
-    ];
+      dataContract: { maxAgeMs: checked.value.maxAgeMs as number, requiredFields: ['accountId', 'balanceCents'] },
+      execute(args, { ctx }) {
+        const accountId = String(args.accountId);
+        const data = { accountId, balanceCents: BALANCES[accountId] ?? 0 };
+        return { data, fetchedAtMs: ctx.nowMs(), untrusted: false };
+      },
+    };
+    return [getBalance];
   },
 };
 
 export default ledgerConnector;
 ```
 
----
+`create` gets the settings after the loader checked them against `configSchema` and filled in defaults, and returns the tools:
 
-## 5. Supply-Chain Integrity (`neusym.lock.json`)
+- `effect` (`read`, `draft`, `execute`, `commit`) decides which levels may run the tool and which checks apply.
+- The gateway checks the agent's arguments against `inputSchema` before `execute` runs.
+- `dataContract`: a result older than `maxAgeMs` is held back (`STALE_CONNECTOR_PAYLOAD`), and so is one missing a `requiredFields` entry. `evidenceFields` names fields a later check may use as evidence.
+- `untrusted: false` says the data comes from a system you trust. Leave it out and the result counts as untrusted text, which `injection-guard` keeps away from writes.
 
-Before shipping a workspace to staging or production, pin the exact SHA-256 digests of every package **and** every declarative domain file:
+In `pack.yaml`, point `connectors` at the built module, not the folder; the loader finds `manifest.json` in that file's folder or a parent inside the pack. A published connector is named by package name instead and exports `.` and `./manifest.json`, like `examples/demo-product/connectors/connector-demo`. The key on the left (`ledger`) is only a label; the id comes from the manifest.
 
-```bash
-# 1. Validate manifests, level sockets, schemas, and seeds
-npx neusym plan ./my-workspace
+To change a connector's settings for one environment, use `connectorConfigs` in `workspace.yaml`, keyed by connector id. Plan checks the values: `Invalid config for connector "connector-ledger": connectorConfigs.connector-ledger.maxAgeMs: value 500 is less than minimum 1000.`
 
-# 2. Compute and write full-tree SHA-256 digests (refuses symlinks)
-npx neusym lock ./my-workspace --write
+## Connect an MCP Server
 
-# 3. Enforce pre-import verification at runtime in CLI or Server
-export NEUSYM_PACKAGE_LOCK=./my-workspace/neusym.lock.json
-npx neusym-server ./my-workspace --port 8787 --watch
+The `mcp-bridge` kit turns tools of an MCP server into Neusym tools, one by one, each with a pinned schema. It needs the `draft` level or higher and an `mcp-transport@1` driver: `driver-mcp-transport-stdio` starts the server as a local process, `driver-mcp-transport-http` talks Streamable HTTP. No profile binds a real transport, so you add the binding. This goes in `workspace.yaml`, not the pack, since it binds a driver and configures a kit. Add `"@neusym/kit-mcp-bridge@0.1.0"` to the kits of a `draft` environment, then:
+
+```yaml
+bindingOverrides:
+  mcp-transport:
+    driver: "@neusym/driver-mcp-transport-stdio"
+    config:
+      servers:
+        rates:
+          command: node
+          args: [./mcp/rates-server.mjs]
+
+kitConfigs:
+  mcp-bridge:
+    tools:
+      - server: rates                 # a key under servers
+        remoteName: get_rate          # the tool's name on the MCP server
+        name: rates.get_rate          # the name the agent sees
+        effect: read
+        inputSchema:                  # what the gateway checks the agent's arguments against
+          type: object
+          required: [from, to]
+          properties: { from: { type: string }, to: { type: string } }
+        schemaSha256: fa76ea16e7b446f5118d5c3fc61a39fb3cd365bab5da1b3407ccaafa88e5bef2
 ```
 
-At boot, `@neusym/loader` verifies:
-1. Every regular file in every resolved package (skipping only `node_modules` and `.git`), failing closed on symlinks (`PACKAGE_SYMLINK_FORBIDDEN`).
-2. Full `dist` vs. root manifest parity (`PACKAGE_MANIFEST_MISMATCH`).
-3. Every declarative domain asset (`ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, `eventRouteFiles`, and all `seeds.*Files`) against `neusym.lock.json` (`DOMAIN_FILE_DIGEST_MISMATCH`).
-4. Optional Enterprise vetting checks via `@neusym/kit-supply-chain` (`NEUSYM_SUPPLY_CHAIN_REGISTRY`).
+The stdio driver starts the server in the folder you run Neusym from (or in `cwd`, read from that folder), not in the workspace folder, so relative paths in `args` resolve there; run from the workspace folder or use absolute paths. The server process gets only a few safe variables (`PATH`, `HOME`, `LANG` and the like), plus the names in `envAllowlist`, the values in `staticEnv`, and secrets through `secretEnv`.
+
+For a remote server, use `"@neusym/driver-mcp-transport-http"` and give each server an `https://` `url` (`allowInsecureHttp: true` is for local testing). For a bearer token, set `authSecret: ratesToken` on the server and `secrets: { ratesToken: "env:RATES_MCP_TOKEN" }` (or `vault:KEY`) on the binding. Each driver's `driver.json` under `drivers/mcp-transport/` lists its options.
+
+### Pin Each Tool's Schema
+
+`schemaSha256` is the SHA-256 of the input schema the server advertises for that tool, with keys sorted. Before every call, `mcp-bridge` lists the server's tools and hashes the schema again. If the tool is gone or its schema changed, the call is refused before it is sent (`MCP_SCHEMA_DRIFT`) and an `mcp.schema_drift` event is published, so a changed tool stops working until someone reviews it and updates the pin. `schemaPinCacheMs` reuses a check for a while; the default `0` checks every call. Review the server's schema, then hash it with the helper from `@neusym/contract-mcp-transport`:
+
+```bash
+node --input-type=module -e "import { computeMcpSchemaSha256 as hash } from '@neusym/contract-mcp-transport';
+console.log(hash({ type: 'object', required: ['from', 'to'], properties: { from: { type: 'string' }, to: { type: 'string' } } }));"
+# fa76ea16e7b446f5118d5c3fc61a39fb3cd365bab5da1b3407ccaafa88e5bef2
+```
+
+When the test server added a `date` parameter, the next call stopped with `✗ tool.call rates.get_rate  error  MCP_SCHEMA_DRIFT`. A result with `isError: true` never counts as success either (`MCP_TOOL_ERROR`), and MCP output is untrusted text by default. More per-tool keys, each allowed only with some effects ([mcp-bridge README](../../kits/tools/mcp-bridge/README.md)):
+
+| Key | Effect | What it does |
+|---|---|---|
+| `parallelSafe` | `read` | The tool may run at the same time as other parallel-safe reads. |
+| `idempotentByOpKey` + `opKeyArgName` | `execute`, `commit` | The server drops a repeated write; Neusym sends the operation key in the named argument. |
+| `isErrorOutcome` | any | How a remote error is recorded for a write: `unknown` (default, a person reconciles it) or `rejected`. |
+| `targetStateReader` | `commit` | A pinned read tool; a person's approval is tied to what it returned. |
+| `declassifies` | `read` | Lets a schema-checked structured result count as trusted, when `tool-gateway`'s `declassificationAllowlist` names the tool ([Authority and Safety](../concepts/authority-and-safety.md)). |
+| `timeoutMs` | any | Per-tool timeout; `defaultTimeoutMs` (30 seconds) otherwise. |
+
+## Lock the Environment
+
+When the environment does what you want, pin every package and pack file:
+
+```bash
+neusym lock ./my-env --write          # without --write it only prints
+export NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json
+```
+
+`neusym.lock.json` has two parts. `packages` holds every kit, driver, contract, connector and npm-installed pack by `name@version`, with a SHA-256 over every file in its folder (`node_modules` and `.git` skipped, symlinks refused). `domainFiles` holds each local pack manifest that has a `domain` section and every file it names.
+
+With `NEUSYM_PACKAGE_LOCK` set, a package that changed (`PACKAGE_DIGEST_MISMATCH`) or is missing from the lock (`PACKAGE_NOT_IN_LOCK`) is refused before its code is imported. Packages are checked as they load at boot (`run`, `work`, the server); `plan` checks the pack files. After one word changed in `rules.yaml`:
+
+```text
+Digest mismatch for domain asset "packs/ledger/domain/rules.yaml": expected "sha256:76167c2c…", got "sha256:85bae0e2…".
+```
+
+`workspace.yaml` is in the lock only when it has its own `domain` section, so review changes to it as you review code. `--sign-key` adds an Ed25519 signature; with `NEUSYM_TRUSTED_PUBKEYS` set, boot refuses an unsigned lock or one signed by an unknown key.
+
+## Next Steps
+
+- **See a complete example:** [examples/demo-product](../../examples/demo-product/README.md) has a pack, a connector package and a workspace.
+- **Read about one kit:** the [Kit Catalog](../../kits/README.md) links every kit's README.
+- **Start tasks from events:** triggers and intake are in [Coordination and Events](../concepts/coordination-and-events.md).
