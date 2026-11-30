@@ -91,7 +91,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 <!-- BEGIN:AUTO:KITS -->
 | Section (`kits/<section>/`) | Kits | Built | Designed, not built | Optional or shelved |
 |---|---:|---|---|---|
-| `runtime` (Runtime) | 12 | `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `saga`, `sandbox`, `scheduler`, `worker-pool`, `working-state` | — | `outbox` *(shelved)* |
+| `runtime` (Runtime) | 11 | `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `saga`, `sandbox`, `scheduler`, `worker-pool`, `working-state` | — | — |
 | `tasks` (Tasks) | 5 | `event-router`, `goals`, `intake`, `planner`, `tasks` | — | — |
 | `knowledge` (Knowledge) | 12 | `digital-twin`, `ingestion`, `knowledge-graph`, `lineage`, `memory`, `memory-consolidation`, `ontology`, `retrieval`, `search-graph`, `search-keyword`, `search-vector`, `skills` | — | — |
 | `model` (Model) | 2 | `model-registry`, `model-router` | — | — |
@@ -101,7 +101,7 @@ One row per section folder under `kits/`, with one kit package per folder (`@neu
 | `collaboration` (Collaboration) | 5 | `a2a-bridge`, `artifacts`, `blackboard`, `delegation`, `workspace-ui` | — | — |
 | `assurance` (Assurance) | 7 | `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`, `proposals`, `release-manager` | — | — |
 
-**Catalog accounting (auto-checked):** **61** kits built + **0** designed + **1** optional or shelved = **62** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **65** total v5 catalog entries.
+**Catalog accounting (auto-checked):** **61** kits built + **0** designed + **0** optional or shelved = **61** kits in `kits/`, + **3** boundary families that are not kits (`store-*`, `model-*`, `connector-*`) = **64** total v5 catalog entries.
 <!-- END:AUTO:KITS -->
 
 ---

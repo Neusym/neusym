@@ -5,7 +5,7 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
 
 <!-- BEGIN:AUTO:KITS_CATALOG -->
-> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise).
+> **Inventory:** **61** built kits = **61** kits across **9** sections (**43** `Apache-2.0` · **18** Enterprise).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|
@@ -13,7 +13,6 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `runtime` | [`convergence`](./runtime/convergence/README.md) | Built | Apache-2.0 | `review` | `convergence@1` |
 | `runtime` | [`harness`](./runtime/harness/README.md) | Built | Apache-2.0 | `review` | `executor@1` |
 | `runtime` | [`operation-journal`](./runtime/operation-journal/README.md) | Built | Apache-2.0 | `execute` | `operations@1` |
-| `runtime` | [`outbox`](./runtime/outbox/README.md) | Shelved | Apache-2.0 | `review` | — |
 | `runtime` | [`procedure-executor`](./runtime/procedure-executor/README.md) | Built | Apache-2.0 | `review` | `executor@1` |
 | `runtime` | [`resilience`](./runtime/resilience/README.md) | Built | Apache-2.0 | `review` | — |
 | `runtime` | [`saga`](./runtime/saga/README.md) | Built | Enterprise | `execute` | `saga@1` |

@@ -43,9 +43,9 @@ flowchart TB
 | **Apps (`apps/*`)** | **3** | **3** (`@neusym/cli`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym-ee/profiles`) | 0 |
 | **Drivers (`drivers/*/*`)** | **37** | **26** | **11** | 0 |
-| **Kits (`kits/*/*`)** | **62** | **44** | **18** | 0 |
+| **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
 | **Examples & Scenarios** | **3** | **1** (`@neusym/example-connector-demo`) | 0 | **2** (`@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **177** | **145** | **30** | **2** |
+| **Total** | **176** | **144** | **30** | **2** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ---
@@ -96,7 +96,7 @@ flowchart TB
 - **Profiles:** `profiles` (`@neusym/profiles`)
 - **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Kits:**
-  - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `outbox` *(shelved)*, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state`
+  - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state`
   - *Tasks:* `goals`, `intake`, `planner`, `tasks`
   - *Knowledge:* `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills`
   - *Reasoning:* `constraints`, `rules`
