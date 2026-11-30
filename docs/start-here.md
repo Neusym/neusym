@@ -21,6 +21,8 @@ Think of Neusym like a well-run office:
 | **Kits (`62` plug-ins)** | Lego bricks — **1 job each** | Each kit does one clear job (track budget, hide API keys, pause for human approval, lock files, run tests). You only plug in the kits you need. |
 | **Engines (`37` backends)** | Swappable utilities | The database, file storage, sandbox, and vault underneath. Run SQLite on your laptop today, swap to PostgreSQL + S3 in production tomorrow with **zero code changes**. |
 
+Put those together for one job (the kits you picked, the backends under them, and your domain's terms, tools and tests) and you have an **environment**: the governed place where your AI agents work. It is one folder you can lock, share and version.
+
 ```mermaid
 flowchart LR
     REQ["1. Request or Event<br/>(User, Webhook, or Schedule)"] --> MODEL["2. AI Model Proposes<br/>(Suggests a tool call or answer)"]

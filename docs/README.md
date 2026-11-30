@@ -1,6 +1,6 @@
 # Neusym Documentation Hub
 
-**Neusym (`neusym`)** is a modular runtime for building **safe, reliable autonomous AI agents**.
+**Neusym (`neusym`)** is an open runtime and kit library for building **governed environments**: places where autonomous AI agents do real work under rules you can check. An environment is one workspace folder holding the kits it runs, its domain packs and its trial suites, locked by digest ([What an Environment Is](../README.md#what-an-environment-is)).
 
 In one sentence: **AI models suggest what to do; simple plug-in kits written in deterministic code check permissions, guard secrets, log receipts, pause for humans, and verify results before anything happens.**
 
