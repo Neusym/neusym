@@ -26,6 +26,18 @@ function walk(dir, { skipTests = false } = {}) {
   return out;
 }
 
+// A package.json's repository, homepage and bugs fields say where the code is hosted (a GitHub URL),
+// not what it does, so the scan leaves those three fields out and reads the rest of the manifest.
+const HOSTING_FIELDS = ['repository', 'homepage', 'bugs'];
+
+function scanText(file) {
+  const text = readFileSync(file, 'utf8');
+  if (!file.endsWith('package.json')) return text;
+  const pkg = JSON.parse(text);
+  for (const field of HOSTING_FIELDS) delete pkg[field];
+  return JSON.stringify(pkg, null, 2);
+}
+
 const hits = [];
 for (const sub of SCAN_ROOTS) {
   const dir = join(ROOT, sub);
@@ -34,7 +46,7 @@ for (const sub of SCAN_ROOTS) {
     process.exit(1);
   }
   for (const file of walk(dir)) {
-    const text = readFileSync(file, 'utf8');
+    const text = scanText(file);
     const m = text.match(FORBIDDEN);
     if (m) hits.push({ file: relative(ROOT, file), match: m[0], rule: 'product-vocab' });
   }
@@ -43,7 +55,7 @@ for (const sub of SCAN_ROOTS) {
 for (const sub of VERTICAL_FREE_ROOTS) {
   const dir = join(ROOT, sub);
   for (const file of walk(dir, { skipTests: true })) {
-    const text = readFileSync(file, 'utf8');
+    const text = scanText(file);
     const m = text.match(VERTICAL_CODING_FORBIDDEN);
     if (m) hits.push({ file: relative(ROOT, file), match: m[0], rule: 'coding-vertical' });
   }
