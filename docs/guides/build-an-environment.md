@@ -188,6 +188,7 @@ The lock does not cover the workspace file's own settings (`level`, `kitConfigs`
 
 ## Next Steps
 
+- **Build one in the terminal:** `neusym-build ./my-env` shows these kits on a board, writes and plans `workspace.yaml` on every change, and has a builder agent that picks kits for a job you describe. It can finish only when `neusym plan` passes. See [apps/builder](../../apps/builder/README.md).
 - **Give the agent a world:** domain terms, rules, tools and trial suites go in a domain pack. See [Domain Packs and Connectors](./domain-packs-and-connectors.md).
 - **See a fuller environment:** `examples/demo-product` is a `review` environment with 13 kits, a domain pack, a worker pool and a scheduler. The [Quickstart](../getting-started/quickstart.md) runs it.
 - **Read about one kit:** the [Kit Catalog](../../kits/README.md) links every kit's README.
