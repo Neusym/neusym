@@ -13,7 +13,7 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
-describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
+describe('CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
   it('scaffolds and verifies a kit, verifies Ed25519-signed registry search/add with --isolate, and runs neusym migrate --dry-run / --apply', async () => {
     const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-kit-dx-'));
     try {

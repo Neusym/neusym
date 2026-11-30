@@ -44,7 +44,7 @@ function createTempWorkspace(): string {
   return dir;
 }
 
-describe('WP 3.4: Fine-Grained RBAC Permissions & CSP-Hardened Operator Console', () => {
+describe('Fine-Grained RBAC Permissions & CSP-Hardened Operator Console', () => {
   it('enforces least-privilege permissions on scoped tokens, preserves legacy role tokens, and serves CSP-hardened /console UI', async () => {
     const wsDir = createTempWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });

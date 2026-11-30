@@ -987,7 +987,7 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
     }
   });
 
-  it('Wave 5C: supports reviews, constraints, convergence, reversibility, budget --max-duration-ms, defects --owner-layer, and report --by capability_gap', async () => {
+  it('supports reviews, constraints, convergence, reversibility, budget --max-duration-ms, defects --owner-layer, and report --by capability_gap', async () => {
     const dir = createWorkspace({
       level: 'execute',
       profile: 'test',

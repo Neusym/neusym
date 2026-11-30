@@ -45,7 +45,7 @@ function writeWorkspace(dir: string, extraKits: readonly string[] = [], profile 
   );
 }
 
-describe('WP 5.2: Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
+describe('Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
   it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces RBAC admin:reload', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-hot-reload-'));
     writeWorkspace(wsDir);
