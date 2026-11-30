@@ -23,7 +23,7 @@ flowchart LR
 | **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **65** | 0 |
 | **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (61 built + 1 shelved) | **44** | **18** |
 | **Swappable Drivers (`drivers/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
-| **Apps & Profiles** | `@neusym/cli`, `@neusym/server` (131 routes), `@neusym/console`, `test`/`local` vs `self-host` | **4** | **1** |
+| **Apps & Profiles** | `@neusym/cli`, `@neusym/server` (129 routes), `@neusym/tui`, `test`/`local` vs `self-host` | **4** | **1** |
 | **Total Publishable Packages** | *(includes 1 example connector, `@neusym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
 
 ---
@@ -46,5 +46,5 @@ flowchart LR
 - **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@neusym/server`.
 
 ### 4. Interactive Reference & Specs
-- **Catalogs:** [Kits Catalog](../kits/README.md) · [Drivers Catalog](../drivers/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)
+- **Catalogs:** [Kits Catalog](../kits/README.md) · [Drivers Catalog](../drivers/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Terminal UI](../apps/tui/README.md)
 - **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [Driver Tenant Facades](./design/driver-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
