@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -18,11 +18,14 @@ const FAKE = join(scratch, 'fake-claude.mjs');
 writeFileSync(
   FAKE,
   `#!${process.execPath}
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 let input = '';
 process.stdin.on('data', (d) => (input += d));
 process.stdin.on('end', () => {
-  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv: process.argv.slice(2), input, cwd: process.cwd(), env: process.env }));
+  const argv = process.argv.slice(2);
+  const at = argv.indexOf('--system-prompt-file');
+  const system = at >= 0 ? readFileSync(argv[at + 1], 'utf8') : '';
+  writeFileSync(process.env.FAKE_RECORD, JSON.stringify({ argv, input, cwd: process.cwd(), env: process.env, system }));
   const usage = { input_tokens: 10, cache_creation_input_tokens: 100, cache_read_input_tokens: 1000, output_tokens: 50 };
   const base = { type: 'result', subtype: 'success', is_error: false, total_cost_usd: 0.0123, usage, modelUsage: { 'claude-opus-5-5': {} } };
   const mode = process.env.FAKE_MODE;
@@ -57,7 +60,7 @@ function model(mode: string, extra: Record<string, string> = {}, timeoutMs?: num
     ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     baseEnv: { PATH: process.env.PATH, HOME: process.env.HOME, FAKE_MODE: mode, FAKE_RECORD: record, ...extra },
   });
-  const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string> };
+  const seen = () => JSON.parse(readFileSync(record, 'utf8')) as { argv: string[]; input: string; cwd: string; env: Record<string, string>; system: string };
   return { m, seen };
 }
 
@@ -70,7 +73,7 @@ describe('@neusym/driver-model-claude-cli (contract suite with a stand-in CLI)',
 
 describe('@neusym/driver-model-claude-cli', () => {
   it('runs claude -p with its own tools, settings, MCP servers and sessions off, and maps tool calls', async () => {
-    const { m, seen } = model('tools', { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', ANTHROPIC_API_KEY: 'sk-x', ANTHROPIC_AUTH_TOKEN: 't' });
+    const { m, seen } = model('tools', { CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'cli', CLAUDE_CONFIG_DIR: '/cfg', CLAUDE_CODE_OAUTH_TOKEN: 'o', ANTHROPIC_API_KEY: 'sk-x', ANTHROPIC_AUTH_TOKEN: 't' });
     const request: ModelRequest = {
       messages: [
         { role: 'system', content: 'You build environments.' },
@@ -81,18 +84,26 @@ describe('@neusym/driver-model-claude-cli', () => {
       tools,
     };
     const res = await m.propose(request, ctx());
-    assert.deepEqual(res.toolCalls, [{ id: 'call_1', toolName: 'read_item', args: { id: '42' } }], 'a tool that was not offered is dropped');
+    // A tool that was not offered is passed on, for the gateway to answer with UNKNOWN_TOOL.
+    assert.deepEqual(res.toolCalls, [
+      { id: 'call_1', toolName: 'read_item', args: { id: '42' } },
+      { id: 'call_2', toolName: 'not_offered', args: {} },
+    ]);
     assert.equal(res.finishReason, 'tool_calls');
     assert.equal(res.text, 'Reading it.');
     assert.deepEqual(res.usage, { inputTokens: 1110, outputTokens: 50, costUsd: 0.0123, cachedInputTokens: 1000 });
     assert.equal(res.modelId, 'claude-opus-5-5');
     const { argv, input, cwd, env } = seen();
+    const seenSystem = () => seen().system;
     for (const flag of ['-p', '--no-session-persistence', '--strict-mcp-config']) assert.ok(argv.includes(flag), flag);
     assert.equal(argv[argv.indexOf('--tools') + 1], '');
     assert.equal(argv[argv.indexOf('--setting-sources') + 1], '');
     assert.equal(argv[argv.indexOf('--output-format') + 1], 'json');
     assert.equal(argv[argv.indexOf('--model') + 1], 'claude-opus-5-5');
-    const system = argv[argv.indexOf('--system-prompt') + 1]!;
+    const promptFile = argv[argv.indexOf('--system-prompt-file') + 1]!;
+    assert.ok(!argv.includes('--system-prompt'), 'the system prompt is not on the command line');
+    assert.ok(!existsSync(promptFile), 'the prompt file is removed after the call');
+    const system = seenSystem();
     assert.match(system, /^You build environments\./);
     assert.match(system, /## read_item\nReads an item\./);
     assert.deepEqual(JSON.parse(argv[argv.indexOf('--json-schema') + 1]!), replySchema(tools));
@@ -101,6 +112,8 @@ describe('@neusym/driver-model-claude-cli', () => {
     assert.match(input, /### Result of read_item \(call c0\)\n\{"status":"ok"\}/);
     assert.ok(cwd.includes('neusym-claude-cli-'), 'runs in an empty folder of its own');
     assert.equal(env.CLAUDECODE, undefined);
+    assert.equal(env.CLAUDE_CONFIG_DIR, '/cfg', 'where the login lives passes through');
+    assert.equal(env.CLAUDE_CODE_OAUTH_TOKEN, 'o');
     assert.equal(env.CLAUDE_CODE_ENTRYPOINT, undefined);
     assert.equal(env.ANTHROPIC_API_KEY, undefined);
     assert.equal(env.ANTHROPIC_AUTH_TOKEN, undefined);

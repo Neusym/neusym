@@ -43,9 +43,9 @@ Install the CLI and log in once (`claude`, then follow its login) before the fir
 
 Each `propose` is one stateless `claude -p --output-format json` run:
 
-- The CLI's own tools, settings files, MCP servers and session saving are off (`--tools ""`, `--setting-sources ""`, `--strict-mcp-config`, `--no-session-persistence`). It runs in an empty temporary folder, with no `CLAUDE*` variables and auto-memory off, so nothing from a project or an earlier call leaks in.
-- The request's system messages become `--system-prompt`, followed by how to reply and the tools on offer, each with its JSON Schema. The conversation goes in on stdin, one heading per turn, with tool calls and results by call id.
-- The reply is held to a JSON schema (`--json-schema`): either `{"kind":"tool_calls","toolCalls":[...]}`, limited to the offered tool names, or `{"kind":"answer","text":"..."}`. Tool calls come back to the executor, which runs them through its own tool gateway and guards. The CLI never runs a tool itself.
+- The CLI's own tools, settings files, MCP servers and session saving are off (`--tools ""`, `--setting-sources ""`, `--strict-mcp-config`, `--no-session-persistence`). It runs in an empty temporary folder with auto-memory off and without the `CLAUDE*` variables of a running session (a CLI started from inside another takes itself for a nested one), so nothing from a project or an earlier call leaks in. Variables that configure the CLI itself pass through: `CLAUDE_CONFIG_DIR`, `CLAUDE_CODE_OAUTH_TOKEN` and the Bedrock, Vertex and Foundry switches.
+- The request's system messages, then how to reply and the tools on offer (each with its JSON Schema), go to `--system-prompt-file`: a file in that folder, removed after the call, since the command line has a length limit and this prompt grows with trusted context. The conversation goes in on stdin, one heading per turn, with tool calls and results by call id.
+- The reply is held to a JSON schema (`--json-schema`): either `{"kind":"tool_calls","toolCalls":[...]}` naming offered tools, or `{"kind":"answer","text":"..."}`. Tool calls come back to the executor, which runs them through its own tool gateway and guards. The CLI never runs a tool itself.
 - Usage is the CLI's token count, with cache reads and writes counted as input. Cost is the CLI's `total_cost_usd`, the API list price of the call. Under a Claude plan nothing is billed per call, so a budget's `maxCostUsd` works as a usage cap there.
 
 There is no streaming: the answer arrives when the call ends, a few seconds per step.

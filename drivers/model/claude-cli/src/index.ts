@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -68,14 +68,29 @@ const DEFAULT_TIMEOUT_MS = 600_000;
 const EFFORT_OF_REASONING: Readonly<Record<string, Effort>> = { low: 'low', medium: 'medium', high: 'high' };
 
 /**
- * The environment the CLI runs with: no `CLAUDE*` variables (a CLI started from inside another
- * session would take itself for a nested one), no auto-memory (it would carry state from call to
- * call), and, unless `useApiKey`, no API credentials, so it answers under its logged-in account.
+ * `CLAUDE*` variables that configure the CLI itself (where its login lives, the provider it uses,
+ * a long-lived login token) and pass through. Every other `CLAUDE*` variable describes a running
+ * session (a CLI started from inside another would take itself for a nested one) and is dropped.
+ */
+const CLI_CONFIG_VARS: ReadonlySet<string> = new Set([
+  'CLAUDE_CONFIG_DIR',
+  'CLAUDE_CODE_OAUTH_TOKEN',
+  'CLAUDE_CODE_USE_BEDROCK',
+  'CLAUDE_CODE_USE_VERTEX',
+  'CLAUDE_CODE_USE_FOUNDRY',
+  'CLAUDE_CODE_SKIP_BEDROCK_AUTH',
+  'CLAUDE_CODE_SKIP_VERTEX_AUTH',
+]);
+
+/**
+ * The environment the CLI runs with: no session `CLAUDE*` variables, no auto-memory (it would carry
+ * state from call to call), and, unless `useApiKey`, no API credentials, so it answers under its
+ * logged-in account.
  */
 export function cliEnv(base: Readonly<Record<string, string | undefined>>, useApiKey: boolean): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) {
-    if (v === undefined || k.startsWith('CLAUDE')) continue;
+    if (v === undefined || (k.startsWith('CLAUDE') && !CLI_CONFIG_VARS.has(k))) continue;
     if (!useApiKey && (k === 'ANTHROPIC_API_KEY' || k === 'ANTHROPIC_AUTH_TOKEN')) continue;
     out[k] = v;
   }
@@ -159,6 +174,7 @@ export class ClaudeCliModel implements ModelDriver {
   readonly id = CLAUDE_CLI_MODEL_MANIFEST.id;
   private readonly o: ClaudeCliModelOptions;
   private workDir: string | undefined;
+  private calls = 0;
 
   constructor(options: ClaudeCliModelOptions = {}) {
     this.o = options;
@@ -174,7 +190,11 @@ export class ClaudeCliModel implements ModelDriver {
     return this.workDir;
   }
 
-  args(request: ModelRequest): string[] {
+  /**
+   * The arguments for one call. The system prompt (which grows with trusted context and tool
+   * schemas) goes in `systemPromptFile`, not on the command line, whose length the OS limits.
+   */
+  args(request: ModelRequest, systemPromptFile: string): string[] {
     const tools = request.tools ?? [];
     const effort = this.o.effort ?? (request.reasoningEffort ? EFFORT_OF_REASONING[request.reasoningEffort] : undefined);
     return [
@@ -185,7 +205,7 @@ export class ClaudeCliModel implements ModelDriver {
       '--setting-sources', '',
       '--strict-mcp-config',
       '--no-session-persistence',
-      '--system-prompt', systemPrompt(request),
+      '--system-prompt-file', systemPromptFile,
       '--json-schema', JSON.stringify(replySchema(tools, request.responseSchema)),
       ...(effort !== undefined ? ['--effort', effort] : []),
       ...(this.o.maxBudgetUsdPerCall !== undefined ? ['--max-budget-usd', String(this.o.maxBudgetUsdPerCall)] : []),
@@ -241,7 +261,14 @@ export class ClaudeCliModel implements ModelDriver {
   }
 
   async propose(request: ModelRequest, ctx: RuntimeContext): Promise<ModelResponse> {
-    const stdout = await this.run(this.args(request), transcript(request), request.signal);
+    const promptFile = join(this.dir(), `system-${process.pid}-${++this.calls}.txt`);
+    writeFileSync(promptFile, systemPrompt(request));
+    let stdout: string;
+    try {
+      stdout = await this.run(this.args(request, promptFile), transcript(request), request.signal);
+    } finally {
+      rmSync(promptFile, { force: true });
+    }
     let result: CliResult;
     try {
       result = JSON.parse(stdout.trim().split('\n').filter(Boolean).at(-1) ?? '') as CliResult;
@@ -260,11 +287,12 @@ export class ClaudeCliModel implements ModelDriver {
         reply = { kind: 'answer', text: result.result };
       }
     }
-    const names = new Set((request.tools ?? []).map((t) => t.name));
+    // A call to a tool that was not offered is passed on: the gateway answers it with UNKNOWN_TOOL,
+    // which the model sees and can correct, where dropping it would read as an empty final answer.
     const toolCalls: ModelToolCallProposal[] =
       reply?.kind === 'tool_calls'
         ? (reply.toolCalls ?? [])
-            .filter((c) => typeof c.toolName === 'string' && names.has(c.toolName))
+            .filter((c) => typeof c.toolName === 'string' && c.toolName.length > 0)
             .map((c) => {
               const ok = c.args !== null && typeof c.args === 'object' && !Array.isArray(c.args);
               return {
