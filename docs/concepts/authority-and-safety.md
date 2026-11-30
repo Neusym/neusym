@@ -1,196 +1,166 @@
-# Graduated Authority, Safety & Trust
+# Authority and Safety
 
-> **In Plain English:** Instead of trusting an AI with everything at once, Neusym lets you start in read-only mode (`review`) and unlock power step-by-step (`draft` → `execute` → `commit`). Every write is journaled against crashes, every outside document is treated as untrusted data, and irreversible actions automatically pause until a second human approves the exact details.
+This page explains how Neusym limits what an agent may do, and what happens when something goes wrong: a write times out, a document carries hidden instructions, an answer contains a secret. Read it before you move an environment above `review`. The kits each level needs are listed in [Build an Environment](../guides/build-an-environment.md#5-step-up-a-level).
 
-Production organizations reject "all-or-nothing" autonomous agents because a single hallucinated API call, prompt injection, or retried timeout can cause irreversible financial or security damage. Neusym solves this at the **kernel boundary** through graduated authority levels, transactional journaling, cryptographic approvals, taint isolation, and tamper-evident auditing.
+The model only proposes tool calls; the kernel and your kits decide. Every tool declares an effect: `read`, `draft`, `execute` or `commit`. Each call goes through `tool-gateway`: its arguments are checked against the tool's schema, the kernel checks the level, then the guards that kits add to `action.authorize` vote. One deny refuses the call; a vote for approval sends it to a person. ([Architecture](./architecture.md) explains guards.) The examples use a small connector with one tool, `refund_payment`; every output comes from a real run.
 
----
+## Levels
 
-## 1. The 5-Level Authority Ladder (`Z5–Z8`)
+The `level` line in `workspace.yaml` sets the most an agent may do. Each level keeps everything below it.
 
-Every workspace explicitly declares its `level` in `workspace.yaml`. The kernel enforces the level ceiling unconditionally on every tool call (`LEVEL_CEILING_DENIED`) and verifies cumulative required **sockets** (ports, authorities, and extension-point phases from [contracts/levels/contract.json](../../contracts/levels/contract.json)):
+| `level` | Tool effects allowed | What must be in place (checked by `neusym plan`) |
+|---|---|---|
+| `empty` | none | No kits load. Used to test the kernel and drivers. |
+| `review` | `read` | Spend caps on model steps and tool calls; a block on writes after untrusted text; tenant walls on context, calls and answers; secret redaction in context and a secret check on answers; an identity check on incoming triggers |
+| `draft` | up to `draft` | Goals and saved artifacts; a kit that must explicitly allow each task completion; validators on completions and calls |
+| `execute` | up to `execute` | Grants, the operation journal and the audit ledger; a kit that must explicitly allow each tool call |
+| `commit` | up to `commit` | Human approvals, and a notifier to reach the approver |
 
-```mermaid
-flowchart LR
-    L0["empty<br/>Zero kits permitted<br/>Baseplate only"] --> L1["review<br/>Read-only safe loop<br/>budget · taint · tenant · DLP · secret-leak"]
-    L1 --> L2["draft<br/>Verified deliverables<br/>goals · artifacts · validators · completion-gate"]
-    L2 --> L3["execute<br/>Granted, journaled writes<br/>action-gate · operation-journal · audit-ledger"]
-    L3 --> L4["commit<br/>High-stakes human-bound writes<br/>approvals · notifier · target-state hash"]
+The level names ports and guard phases, never kits ([contracts/levels/contract.json](../../contracts/levels/contract.json), rules Z5 to Z8), and plan fails when no loaded kit fills one. At run time the kernel adds two checks of its own. A call above the level is refused before any kit sees it, as here in a `review` environment:
+
+```text
+├─ ✗ tool.call refund_payment  denied  LEVEL_CEILING_DENIED  by kernel  3ms
 ```
 
-| Level | Permitted Tool Effects | Kernel-Required Sockets (Cumulative) | Typical Production Rollout |
-|---|---|---|---|
-| `empty` | None (kits refused) | Baseplate only | Kernel / driver smoke tests |
-| `review` | `read` | Ports: `store`, `bus`, `tasks`, `tools`, `scopes`, `budget`, `secrets`. Phases: `action.authorize:{budget,taint,tenant}`, `context.build:{redact,isolate,taint}`, `output.release:{secret-leak,tenant-dlp}`, `harness.step:budget`, `trigger.admit:identity` | **Week 1 (Shadow & Triage):** Live ingestion, diagnosis, zero external mutations |
-| `draft` | `read`, `draft` | + Ports: `goals`, `artifacts`. Authority: `task.complete`. Phases: `task.complete:{authority,validate}`, `action.authorize:validate` | **Week 2 (Verified Drafts):** Immutable SHA-256 artifacts, offline sandbox runs, dry-run simulations |
-| `execute` | `read`, `draft`, `execute` | + Ports: `grants`, `operations`, `audit`. Authority: `action.authorize`. Phases: `action.authorize:{precheck,authority}`, `action.execute:journal`, `task.complete:precheck` | **Week 3 (Bounded Automation):** Revocable grants, standing seals, idempotent journaled writes, hash-chained audit |
-| `commit` | `read`, `draft`, `execute`, `commit` | + Ports: `approvals`, `notifier` | **Week 4+ (High-Stakes Autonomy):** Parameter/goal/target-state-bound human approvals with separation of duties |
+And where a kit is the authority for a point (`completion-gate` for `task.complete`, `action-gate` for `action.authorize`), staying silent is not enough: the kernel refuses unless that kit votes allow (`AUTHORITY_DID_NOT_ALLOW`).
 
-> **Multi-level isolation:** To combine untrusted drafting workers with privileged release/commit execution, run dedicated workspaces at different levels (e.g., `draft` builder workspace + `commit` zero-LLM release workspace) sharing one database via role-scoped queues (`workerRole`).
+## Grants and standing seals
 
----
+From `execute` up, `action-gate` decides each tool call. `read` and `draft` calls pass. An `execute` call needs an active grant that matches its tool and effect, plus anything else the grant names: the actor, the goal and its revision, the task, the operation key, the exact arguments, a use limit, an expiry. Without one:
 
-## 2. Eliminating the Human Bottleneck: Authority × Urgency
-
-Neusym separates **authority** (*whether* an action may proceed autonomously) from **urgency** (*when* to interrupt a human):
-
-| | **Low Urgency** | **High Urgency** |
-|---|---|---|
-| **Autonomous Authority** (`review`, `draft`, bounded `execute`) | Background parallel AI execution (queued, budget-capped, zero human touch) | Immediate parallel AI triage & safe automated containment (zero human wait) |
-| **Operator Authority Required** (irreversible, high blast-radius, `commit`) | Async approval queue (waits safely for batch operator review with zero interruption) | Synchronous operator alert via `notifier@1` carrying pre-computed diagnosis, live `readTargetState` diff, and `scheduler` expiry timer |
-
-Confidence scores may steer retries or model-tier escalation within an existing grant, **never** bypass `commit` authority.
-
----
-
-## 3. Write-Ahead Operation Journal & `UNKNOWN` Reconciliation
-
-Network timeouts during external side effects are the #1 cause of duplicate payments and corrupted external state. At level `execute` and above, `@neusym/kit-operation-journal` wraps `action.execute` with a strict write-ahead state machine:
-
-```mermaid
-stateDiagram-v2
-    [*] --> PREPARED: Save intent + args hash before call
-    PREPARED --> CONFIRMED: External tool succeeded (cached)
-    PREPARED --> REJECTED: Clean pre-call refusal
-    PREPARED --> UNKNOWN: Timeout / crash / MCP error (locks retries)
-    UNKNOWN --> CONFIRMED: Operator reconciles confirmed
-    UNKNOWN --> REJECTED: Operator reconciles rejected
+```text
+├─ ✗ tool.call refund_payment  denied  GRANT_REQUIRED  by action-gate:level-and-grant  7ms
 ```
 
-Key invariants (proven by catalog scenarios `v5-05`, `v5-14`, `v5-15`, `v5-16`, `v5-21`):
-- **Cross-run idempotency:** Re-invoking a confirmed `opKey` with identical parameters returns the cached confirmation without re-calling the external API.
-- **Parameter tampering protection:** Reusing an `opKey` with different arguments fails closed with `ACTION_ARGS_CHANGED`.
-- **Fail-closed `UNKNOWN` lock:** If an external call times out or an MCP server returns `isError: true`, the operation transitions to `UNKNOWN` and the task cannot claim completion (`task.complete` precheck blocks it) until an operator inspects the external system and settles it via `neusym reconcile <dir> <opKey> confirmed|rejected --as ops-1` (or `POST /operations/:opKey/reconcile`).
-- **Restore-mode write lock:** After a database backup restore, enabling restore mode blocks all new writes until in-flight operations are reconciled.
-- **Deterministic business `opKey`:** For cross-agent at-most-once guarantees across parallel workers, supply a deterministic business key (e.g., `refund:<invoiceId>:<reason>`) rather than relying on the per-run fallback key, and set `idempotentByOpKey: true` only when the connector forwards `opKey` to a remotely idempotent endpoint.
-
----
-
-## 4. Grants, Standing Seals & Bound Human Approvals
-
-### Execution Grants & Standing Seals (`@neusym/kit-action-gate`)
-- Every `execute` or `commit` call requires an active grant from `grants@1` (versioned, revocable mid-run, optionally bound to `goalId` and `goalRevision`, with `maxUses` and `expiresAt`).
-- **Standing seals** authorize recurring `execute` work kinds without per-action grants — and **are forbidden on `commit` tools** (`STANDING_SEAL_COMMIT_FORBIDDEN`).
-- When a goal changes (`goal.revised`), stale grants and pending approvals tied to the previous revision are invalidated automatically (`v5-03`).
-
-### Bound Approvals (`@neusym/kit-approvals`)
-When a `commit` action runs in live mode without a single-use approval grant:
-1. `tool-gateway` computes the canonical parameter hash (and invokes `readTargetState` if declared on the tool to hash live external state) and opens a pending request via `approvals@1`.
-2. The task parks cleanly in `waiting` state (zero compute burned while waiting) and `notifier@1` dispatches an operator notice.
-3. A **different actor** (`allowSelfApprove: false` enforces separation of duties) inspects the live target state (`GET /approvals/:id/target-state` or `neusym approve`) and approves or rejects.
-4. On approval, `approvals` issues a **single-use (`maxUses: 1`) bound grant** matching the exact tool, parameters, goal revision, and `targetStateHash`, and emits `signal.resolved` to wake the task.
-5. Before executing, `tool-gateway` re-reads `readTargetState`: if the external object changed while waiting, the approval is invalidated and a fresh approval is requested. If the `scheduler` expiry timer fires first, the request expires (`APPROVAL_EXPIRED`).
-
----
-
-## 5. Three-Tier Reversibility Ladder & Independent Review Quorum
-
-Two Apache-2.0 kits layer deterministic risk classification and isolated peer verification directly onto the authority pipeline:
-
-### Reversibility Gate (`@neusym/kit-reversibility-gate`)
-Classifies actions deterministically into three undo-price tiers (with monotonic label escalation — an agent can never downgrade a higher tier by spoofing metadata):
-
-| Undo Tier | Meaning | Enforced Ladder |
-|---|---|---|
-| `one_click` | Cheaply reversible (e.g., draft/edit in isolated overlay) | Standard authority & optional evidence |
-| `cleanup` | Reversing requires cleanup or affects public interfaces | Requires trusted evidence artifacts, required trace tools (e.g., test execution), and/or `@neusym/kit-independent-review` quorum (`UNDO_TIER_REVIEW_REQUIRED`) |
-| `no_undo` | Irreversible mutation (e.g., destructive migration, external funds transfer) | Escalates directly to wakeable human approval via `approvals@1` (`UNDO_TIER_NO_UNDO`) |
-
-### Independent Review (`@neusym/kit-independent-review`)
-Runs **1–5 context-isolated reviewer tasks** with zero producer conversation history, cryptographically bound to immutable artifact digests and action arguments:
-- **Unanimous approve:** Unlocks the gated action automatically.
-- **Unanimous reject:** Returns structured findings to the producer (and records a convergence attempt when `convergence@1` is bound).
-- **Disagreement:** Escalates to a human arbiter for resolution.
+Give grants in `workspace.yaml`, or at run time with `neusym grants issue ./my-env --tool refund_payment --effect execute --max-uses 10 --as ops-1` (and `neusym grants revoke`):
 
 ```yaml
-# Declarative reversibility policy seed in workspace.yaml
+domain:
+  seeds:
+    grants:
+      - id: refunds
+        tools: [refund_payment]
+        effects: [execute]
+```
+
+Revoking a grant stops the next call that relied on it, even mid-run (`GRANT_REVOKED`). When a goal is revised, grants bound to an older revision are revoked. Other refusals: `GRANT_EXPIRED` (used up or past its time), `GRANT_GOAL_STALE`, `GRANT_GOAL_INACTIVE`.
+
+A standing seal (`neusym grants seal ./my-env --work-kind nightly-sync --tool sync_rows`) covers a recurring kind of work without a grant per call. Seals count only when `action-gate` runs with `standingSealMode: enforce`; the default, `off`, ignores them. In `enforce` mode, starting a sub-agent also needs an active seal. A seal can never cover `commit` (`STANDING_SEAL_COMMIT_FORBIDDEN`), nor can a grant in `workspace.yaml`: a commit always needs a person's approval.
+
+## Human approval
+
+At `commit` level, `approvals` puts every `commit` call in front of a person. The call does not fail; the task waits:
+
+```text
+└─ tool.call refund_payment  require_approval  APPROVAL_REQUIRED  by approvals:commit-approval  16ms
+```
+
+`neusym waiting ./my-env` lists open requests. `neusym approve ./my-env apr_… --as ops-1` (or `neusym reject`) decides one and prints `grant grant_… (single use, for exactly the approved call)`. The task is queued again; `neusym work` (with `worker-pool`) or `neusym run ./my-env --resume <taskId>` continues it. The grant works once, so the same call again needs a new approval. The approval is bound to:
+
+- the tool, its effect and a digest of the exact arguments (the stored copy is redacted);
+- the goal and its revision: if the goal is revised or closed, the approval goes stale (`APPROVAL_STALE`);
+- the current state of the target, when the tool can read it (`readTargetState`). The approver passes the hash of the state they checked (`--target-state`); if the target changes before the call runs, a new request opens;
+- the operation key, the task and the person who asked.
+
+| `approvals` setting | Default | Effect |
+|---|---|---|
+| `allowSelfApprove` | `false` | The approver must be named (`--as`) and must not be the one who asked (`SELF_APPROVAL_FORBIDDEN`). |
+| `defaultRequiredApprovers` | `1` | 1 to 5 different people must approve (`DUPLICATE_APPROVER`). One rejection rejects. |
+| `defaultAllowedApproverRoles`, `approverRolesByActor` | none | Only people with one of these roles may approve (`APPROVER_ROLE_FORBIDDEN`). Roles also come from `role:<name>` scopes. |
+| `expireAfterMs` | 72 hours | An undecided request expires (`APPROVAL_EXPIRED`); `0` means never. With `scheduler` loaded, a timer expires it on time and wakes the task. |
+| `escalationSteps` | none | After `afterMs`, the step's `escalateToRoles` join the approver roles and the notifier is told. Needs `scheduler`. |
+
+## When the outcome of a write is unknown
+
+A timeout is the dangerous case: the refund may or may not have happened, and a blind retry could refund twice. From `execute` up, `operation-journal` saves each `execute` or `commit` call as `PREPARED` before it runs, then records how it ended:
+
+| State | When | What it blocks |
+|---|---|---|
+| `PREPARED` | The call is running. | A retry with the same key (`OPERATION_IN_FLIGHT`). If the process dies, a sweep marks it `UNKNOWN` after `preparedStaleMs` (15 minutes). |
+| `CONFIRMED` | The call returned. | Nothing. The same call again returns the saved result without calling the tool. |
+| `REJECTED` | The tool said no for certain (error code `OPERATION_REJECTED`). | The same call again gets the same error. |
+| `UNKNOWN` | The call threw any other error, such as a timeout or an MCP `isError`. | A retry with the same key (`OPERATION_OUTCOME_UNKNOWN`), and the task's completion: the task moves to `reconciling`. |
+
+The key comes from the task, run, tool and arguments, unless the caller passes its own (`opKey`, for example `refund:pay_42`, which also holds across runs). The same key with other arguments is refused (`OPERATION_PARAMS_MISMATCH`). Here the payment API times out:
+
+```text
+task task_… · run run_… · reconciling (OPERATION_OUTCOME_UNKNOWN)
+reason: Task "task_…" has operation "auto:0596ed0cc3f60e" in status "UNKNOWN" and must reconcile before completing.
+```
+
+`neusym waiting` lists the operation. Someone checks the payment system and records what happened:
+
+```bash
+neusym reconcile ./my-env auto:0596ed0cc3f60e rejected --as ops-1 --note "No refund in the payment dashboard"
+```
+
+```text
+operation auto:0596ed0cc3f60e: REJECTED by ops-1 · tool=refund_payment · task=task_…
+note: No refund in the payment dashboard
+```
+
+The task goes back to `queued`. Use `confirmed` if the refund did happen; a result a person records is stored as untrusted, so it never counts as trusted evidence.
+
+A tool can also check its own outcome (`probeOperation`). A sweep of `UNKNOWN` operations then probes it with backoff, settles it, and tells a person after `maxProbeAttempts` (default 5) tries. The HTTP server runs this sweep in its work loop ([Deployment](../operations/deployment-and-api.md)). After a backup restore, host code can put the store in restore mode; while it is on, every non-read call is refused (`RESTORE_MODE_BLOCKED`).
+
+## Undo tiers
+
+`reversibility-gate` (from `execute` up) sorts each non-read call by how hard it is to undo, using policies you write. With no active policy it does nothing.
+
+- `one_click`: cheap to undo; the call goes on. The default for `read`, `draft` and `execute`.
+- `cleanup`: undoing takes work. The policy can require successful runs of named check tools in this task (`requiredTraceToolsForCleanup`, `UNDO_TIER_TRACE_REQUIRED`). When `independent-review` is loaded, the call also needs an approved review of this exact call (`UNDO_TIER_REVIEW_REQUIRED`).
+- `no_undo`: the call waits for a person to approve it (`UNDO_TIER_NO_UNDO`), even an `execute` call. Without the `approvals` kit nobody can, so the call does not run. The default for `commit`.
+
+At any tier a policy can also require a trusted evidence artifact with `"passed": true` (`requireTrustedEvidenceTiers`). Rules match on tool name, effect, an argument value (`argEquals`), a minimum number (`argNumericMin`) or a changed path (`mutatedPathPrefixes`), and only ever raise the tier. Policies live in `workspace.yaml`, a pack, the kit's `staticPolicies` setting, or `neusym reversibility upsert ./my-env --file policy.yaml`. With this one, a refund of 250,000 cents waits for a person (`UNDO_TIER_NO_UNDO`), while a refund of 1,500 cents still goes through on its grant:
+
+```yaml
 domain:
   seeds:
     reversibilityPolicies:
-      - name: production-undo-ladder
-        active: true
+      - name: payments
         rules:
-          - id: public-api-edits
-            tier: cleanup
-            toolNames: [repo.apply_patch]
-            mutatedPathPrefixes: [src/api/]
-          - id: destructive-migrations
+          - id: large-refunds
             tier: no_undo
-            toolNames: [db.apply_migration]
-        requireTrustedEvidenceTiers: [cleanup, no_undo]
-        requiredTraceToolsForCleanup: [sandbox.verify_archive]
+            toolNames: [refund_payment]
+            argNumericMin: { amountCents: 100000 }
 ```
 
----
+## Independent review
 
-## 6. Prompt Injection Defense & Structured Taint Declassification
+`independent-review` (from `draft` up) has other agents check work before it counts. A review starts 1 to 5 reviewer tasks (default 2) that see only the subject: artifact digests, trusted evidence, a digest of the call's arguments and the instructions, never the conversation that produced it. Verdicts settle by `quorumMode`: `unanimous` (default), `majority` or `threshold`. If reviewers disagree or time out, a person decides with `neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId>`; when the review names an arbiter, only that person may.
 
-Neusym defends against indirect prompt injection using **sticky run-level taint** plus an explicit **Reader / Actor Split** (never heuristic prompt filters):
+`requireReviewForTools` holds the listed tools until an approved review is bound to the exact call (`INDEPENDENT_REVIEW_REQUIRED`); `enforceOnTaskComplete` holds a task's completion until its artifacts are reviewed. Agents ask for reviews with the `review.request` tool.
 
-```mermaid
-sequenceDiagram
-    participant Agent as Clean Acting Run
-    participant GW as Tool Gateway
-    participant Guard as Injection Guard
-    participant Ext as Allowlisted Reader Tool
-    participant Raw as Untrusted Document
+## Untrusted text
 
-    Agent->>GW: Call invoice.extract (docId = inv-42)
-    GW->>Ext: Run isolated tainted reader (zero write tools)
-    Ext->>Raw: Read raw external PDF / email
-    Raw-->>Ext: Contains hidden prompt injection text
-    Ext-->>GW: Return typed JSON fields only
-    GW->>GW: Strictly validate bounded outputSchema
-    GW->>Guard: Independent allowlist and schema check
-    Guard-->>GW: Validated -> mark declassified and audit
-    GW-->>Agent: Safe typed fields (Agent stays untrusted = false)
-    Agent->>GW: Call ledger.post_credit with validated fields
-    Note over GW,Guard: Allowed to proceed through execute or commit guards
+Text from outside, such as a web page, an email or a tool result, may carry instructions written for the model. Neusym does not try to spot them; it tracks where text came from. A tool result is untrusted unless the connector sets `untrusted: false`. External documents, and context from any source other than `system`, `user` and `policy`, are marked tainted. Once a run has seen tainted content it stays tainted, and `injection-guard` refuses its `draft`, `execute` and `commit` calls. A run that read an email, then tried a refund it holds a grant for:
+
+```text
+│  ├─ ✗ tool.call refund_payment  denied  TAINTED_WRITE_BLOCKED  by injection-guard:taint-write-guard  3ms
 ```
 
-- **Default fail-closed:** Every external tool result defaults to `untrusted: true`. Once a run observes any untrusted payload, its checkpoint becomes `tainted: true` permanently, and `injection-guard` blocks all `draft`, `execute`, and `commit` actions for that run (`v5-23`).
-- **Structured declassification does NOT wash an already-tainted run:** Only a clean acting run invoking an operator-allowlisted `read` extractor tool (`declassificationAllowlist` + strict closed `declassifies.outputSchema`) receives typed fields without tainting the actor.
+The guard reads the run's saved state, so leaving the flag off a call does not get around it. `taintedDraftAllowlist` lets named `draft` tools run in a tainted run, never `execute` or `commit` ones; `blockTaintedWrites: false` turns the guard off.
 
-```ts
-// Tool declaration with structured taint declassification
-const extractInvoiceTool: ToolDefinition = {
-  name: 'invoice.extract',
-  description: 'Extracts typed invoice fields from an untrusted document.',
-  effect: 'read',
-  inputSchema: {
-    type: 'object',
-    required: ['documentId'],
-    additionalProperties: false,
-    properties: { documentId: { type: 'string', minLength: 1 } },
-  },
-  declassifies: {
-    outputSchema: {
-      type: 'object',
-      required: ['invoiceId', 'amountCents', 'currency'],
-      additionalProperties: false,
-      properties: {
-        invoiceId: { type: 'string', pattern: '^INV-[0-9]+$' },
-        amountCents: { type: 'integer', minimum: 1, maximum: 10_000_000 },
-        currency: { type: 'string', enum: ['USD', 'EUR', 'GBP'] },
-      },
-    },
-  },
-  async execute(args) {
-    // Runs isolated extraction; any schema violation or freeform text fails closed
-    return { untrusted: true, data: await parseUntrustedInvoice(String(args.documentId)) };
-  },
-};
+To use facts from untrusted documents, declassify them. A `read` tool declares `declassifies.outputSchema`, and `tool-gateway`'s `declassificationAllowlist` names the tool. Its output stays trusted only if it fits: a closed object, every string limited by `enum`, `const` or a `maxLength` of at most 256, arrays with `maxItems`, no newlines or control characters, 8 KB in total by default. Anything else is quarantined (`DECLASSIFICATION_SCHEMA_FAILED`). This keeps a clean run clean; it never cleans a run that is already tainted.
+
+## Secrets, tenants and the kill switch
+
+`secrets` leases a credential from the vault for the one call that needs it; only the tool sees the value. Leased values, common key formats (private keys, cloud and API tokens) and your own `redactPatterns` are replaced in model context, scrubbed from tool results, errors, journal and approval records, and blocked in answers (`SECRET_LEAK_BLOCKED`). When tenants share a vault, set `allowedVaultKeys` so each tenant can name only its own keys.
+
+`tenancy` drops other tenants' context before the model sees it and refuses a call whose `tenantId` argument names another tenant (`CROSS_TENANT_ACTION`). For data that must never cross, host code registers markers per tenant through `dlp@1`: context holding another tenant's marker is dropped, and an answer holding one is blocked (`CROSS_TENANT_DLP_BLOCKED`) without saying whose marker it was.
+
+`budget` caps cost, tokens, steps, actions and time per scope (`neusym budget set`). Its kill switch stops a tenant at once: after `neusym kill-switch on ./my-env --as ops-1 --reason "incident 12"`, every model step and every non-read call is refused (`KILL_SWITCH_ACTIVE`) and pending tasks are halted, until `neusym kill-switch off`.
+
+## The audit ledger
+
+From `execute` up, `audit-ledger` appends every event (refusals, grants, approvals, journal changes and the rest) to a hash chain per tenant. Entries keep ids, codes, tool names, hashes and costs, not prompts or tool data. With `chainKeyTarget` set, the chain is keyed (HMAC-SHA256) with a secret, so someone who can write the store cannot recompute it. Keep an anchor (`neusym audit anchor ./my-env`) outside the store, and check the chain against it later with `neusym audit verify ./my-env --anchor <seq>:<hash>`:
+
+```text
+audit chain ok: 17 entries, holds 1 anchor(s)
 ```
 
----
+`neusym audit witness --out <file>` writes the anchor with a timestamp to a file; `witnessEveryNEntries` stores one in blob storage every N entries.
 
-## 7. Secret Redaction, Tenant DLP, Audit Anchoring & Capture Ceilings
+How much observation data is kept is a separate setting, `observe.capture` (`content`, `metadata` or `none`), which a tenant (`observe.tenantCapture`) or a command (`--capture`) can lower but never raise. Guards, the event log and the audit ledger work the same at every setting.
 
-- **Secrets & Redaction (`@neusym/kit-secrets` + `vault@1`):** Secret values are leased into process memory only (never persisted to the database), scrubbed from every model context, tool output, span, artifact download, and feedback string (including object keys and numeric values, longest match first), and dynamically revoked on lease expiry (`vault-openbao`).
-- **Cross-Tenant DLP (`@neusym/kit-tenancy` + `dlp@1`):** Host-only `dlp@1` registers per-tenant canary/confidential markers under `__platform__`. `tenancy` blocks any `context.build` or `output.release` containing another tenant's marker without revealing the marker or owning tenant (`v5-24`).
-- **Hash-Chained Audit Ledger & Pullable Anchors (`@neusym/kit-audit-ledger`):** Appends every authorized action, policy version, approval, and declassification into a FIPS 180-4 SHA-256 (or opt-in HMAC) hash chain. Operators pull `<seq>:<hash>` anchors (`neusym audit anchor` / `GET /audit/anchor`) into an external witness store and verify end-to-end integrity anytime (`neusym audit verify --anchor <seq>:<hash>`).
-- **One-Way Privacy Capture Ceilings (`workspace.yaml` `observe`):**
-  - `content` — Full redacted prompts, tool results, answers, feedback, and spans.
-  - `metadata` — IDs, statuses, codes, counts, timings, and costs only; zero prompts or payloads stored.
-  - `none` — Zero telemetry spans, summaries, recordings, or session IDs.
-  - Workspaces set a ceiling, tenants may narrow it (`observe.tenantCapture`), and individual requests may narrow it further (`--capture metadata`), **never widen** (`CONTEXT_CAPTURE_WIDENED`). Safety guards, fencing, event logs, refusals, and audit chains operate identically at every capture setting.
+The [scenario catalog](../../scenarios/catalog.json) has runnable cases for these rules, for example `v5-05` (timeout reconciled before retry), `v5-15` (same key, changed arguments), `v5-23` (untrusted document cannot trigger writes) and `v5-24` (cross-tenant data blocked).
