@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Durable one-shot and repeating timers (scheduler@1, timers@1) that drive waits, approval expiry, and scheduled work.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-queue": "^0.1.0",

@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Durable queued-task runner (workers@1) with per-role queues, priorities, tenant-fair leasing, and graceful drain.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-queue": "^0.1.0",

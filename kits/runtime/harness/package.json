@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Native multi-step LLM agent executor (executor@1) with versioned agent definitions, tool loops, loop detection, and budget-aware steps.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-blobs": "^0.1.0",

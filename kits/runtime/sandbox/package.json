@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Isolated offline command execution (sandbox.exec) with zero-secret environments, output redaction, and archive verification and merging.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-artifacts": "^0.1.0",

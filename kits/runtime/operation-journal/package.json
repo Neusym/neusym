@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Write-ahead execution journal (operations@1) recording each external write as prepared, confirmed, rejected or unknown, so retries never duplicate it.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-notifier": "^0.1.0",

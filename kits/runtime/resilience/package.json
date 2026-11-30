@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Retries with exponential backoff for reads and idempotent writes, per-tool circuit breakers, and run leases.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-events": "^0.1.0",
