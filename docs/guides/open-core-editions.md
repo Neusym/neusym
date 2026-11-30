@@ -44,8 +44,8 @@ flowchart TB
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **37** | **26** | **11** | 0 |
 | **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
-| **Examples & Scenarios** | **3** | **1** (`@neusym/example-connector-demo`) | 0 | **2** (`@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **176** | **144** | **30** | **2** |
+| **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
+| **Total** | **176** | **143** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ---
