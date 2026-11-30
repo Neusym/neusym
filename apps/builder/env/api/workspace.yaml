@@ -1,4 +1,7 @@
-# The builder agent's own environment. neusym-build opens it and gives the agent six tools
+# The builder agent's own environment, answering with an Anthropic API key (ANTHROPIC_API_KEY).
+# env/subscription is the same environment answering through your logged-in claude CLI; keep the
+# two the same apart from bindingOverrides (a test checks it).
+# neusym-build opens it and gives the agent six tools
 # (kits_list, kit_describe, level_baseline, draft_read, draft_plan, and draft_write, the only one
 # that writes). The rules below apply to the builder like to any other agent.
 level: draft           # it may write a draft file, and a task closes only with evidence

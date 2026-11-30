@@ -10,7 +10,7 @@ import { BuilderAgent } from '../src/agent.js';
 import { BuilderApp } from '../src/app.js';
 import { loadKitCatalog } from '../src/catalog.js';
 import { readDraft } from '../src/draft.js';
-import { parseBuildArgs } from '../src/main.js';
+import { chooseAgent, parseBuildArgs } from '../src/main.js';
 import { DraftSession } from '../src/session.js';
 import { draftView, initialModel, requiredKits, update, type Model, type Msg } from '../src/state.js';
 import { MIN_COLS, MIN_ROWS, view } from '../src/view.js';
@@ -104,6 +104,31 @@ describe('builder keys', () => {
     assert.deepEqual(parseBuildArgs(['x', '--no-agent', '--env', 'e']), { kind: 'run', dir: 'x', envDir: 'e', agent: false });
     assert.equal(parseBuildArgs(['--env']).kind, 'error');
     assert.equal(parseBuildArgs(['a', 'b']).kind, 'error');
+    assert.deepEqual(parseBuildArgs(['--subscription']), { kind: 'run', dir: '.', source: 'subscription', agent: true });
+    assert.deepEqual(parseBuildArgs(['--api', 'x']), { kind: 'run', dir: 'x', source: 'api', agent: true });
+    assert.equal(parseBuildArgs(['--api', '--subscription']).kind, 'error');
+    assert.equal(parseBuildArgs(['--env', 'e', '--api']).kind, 'error');
+  });
+
+  it('answers through the claude CLI when it is installed, else an API key, else not at all', () => {
+    const bin = join(scratch, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'claude'), '');
+    const run = (argv: string[], env: Record<string, string>) => {
+      const args = parseBuildArgs(argv);
+      assert.equal(args.kind, 'run');
+      return chooseAgent(args as Extract<typeof args, { kind: 'run' }>, '/envs', env);
+    };
+    const cli = { PATH: bin };
+    const key = { PATH: '/nowhere', ANTHROPIC_API_KEY: 'k' };
+    assert.deepEqual(run([], cli), { on: true, envDir: '/envs/subscription', label: 'claude CLI, your Claude plan' });
+    assert.deepEqual(run([], { ...cli, ANTHROPIC_API_KEY: 'k' }), { on: true, envDir: '/envs/subscription', label: 'claude CLI, your Claude plan' });
+    assert.deepEqual(run(['--api'], { ...cli, ANTHROPIC_API_KEY: 'k' }), { on: true, envDir: '/envs/api', label: 'Anthropic API key' });
+    assert.deepEqual(run([], key), { on: true, envDir: '/envs/api', label: 'Anthropic API key' });
+    assert.match((run(['--subscription'], key) as { why: string }).why, /claude CLI is not on PATH/);
+    assert.match((run(['--api'], cli) as { why: string }).why, /ANTHROPIC_API_KEY is not set/);
+    assert.match((run([], { PATH: '/nowhere' }) as { why: string }).why, /no model/);
+    assert.deepEqual(run(['--no-agent'], cli), { on: false, why: 'started with --no-agent.' });
   });
 });
 
@@ -143,7 +168,7 @@ describe('builder app', () => {
   it('runs the board and the agent against a real draft through a fake terminal', async () => {
     const target = join(scratch, 'e2e');
     const envDir = join(scratch, 'env');
-    const ws = parseYaml(readFileSync(join(ENV, 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
+    const ws = parseYaml(readFileSync(join(ENV, 'api', 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
     delete ws.bindingOverrides;
     mkdirSync(envDir, { recursive: true });
     writeFileSync(join(envDir, 'workspace.json'), JSON.stringify(ws));

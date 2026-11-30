@@ -15,7 +15,7 @@ export interface LogLine {
 
 export type AgentState =
   | { readonly t: 'opening' }
-  | { readonly t: 'ready' }
+  | { readonly t: 'ready'; readonly label?: string }
   | { readonly t: 'busy'; readonly sinceMs: number; readonly stopping?: boolean }
   | { readonly t: 'off'; readonly why: string };
 
@@ -324,7 +324,10 @@ export function update(m: Model, msg: Msg): { readonly model: Model; readonly ef
     case 'agent': {
       const next = { ...m, agent: msg.state };
       if (msg.state.t === 'off' && m.agent.t !== 'off') return done(pushLog(next, { who: 'note', text: `Builder agent off: ${msg.state.why} The kit board works without it.` }));
-      if (msg.state.t === 'ready' && m.agent.t === 'opening') return done(pushLog(next, { who: 'note', text: 'Builder ready. Describe the job; start with ? to ask without changing anything.' }));
+      if (msg.state.t === 'ready' && m.agent.t === 'opening') {
+        const via = msg.state.label !== undefined ? ` (${msg.state.label})` : '';
+        return done(pushLog(next, { who: 'note', text: `Builder ready${via}. Describe the job; start with ? to ask without changing anything.` }));
+      }
       return done(next);
     }
     case 'error':

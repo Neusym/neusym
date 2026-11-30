@@ -7,15 +7,23 @@
 After compiling the monorepo (`npm run build`):
 
 ```bash
-export ANTHROPIC_API_KEY=...                         # for the builder agent; the board works without it
 node apps/builder/dist/src/main.js ./my-env          # build ./my-env/workspace.yaml
 node apps/builder/dist/src/main.js ./my-env --no-agent
 ```
 
+The builder agent needs a model. It answers in one of two ways:
+
+- **Your Claude plan.** If the `claude` CLI is installed and logged in, the builder uses it by default (`--subscription`). No API key is needed; calls count against your plan's usage limits.
+- **An API key.** With `ANTHROPIC_API_KEY` set and no `claude` on `PATH`, or with `--api`, it calls the Anthropic API.
+
+The kit board works with neither.
+
 | Argument | Meaning |
 |---|---|
 | `<workspace-dir>` | The folder whose workspace file you build (default: the current folder). It is created on the first change. If it already has a `workspace.yaml` or `workspace.json`, that file is edited, and the first write copies it to `<file>.bak`. |
-| `--env <dir>` | The builder agent's own environment. Default: [`env/`](./env/workspace.yaml) in this package, which calls `claude-opus-5-5` through the `model-ai-sdk` driver and reads `ANTHROPIC_API_KEY`. Point it at a copy to use another model. |
+| `--subscription` | Answer through the logged-in `claude` CLI ([`env/subscription`](./env/subscription/workspace.yaml), driver `model-claude-cli`). |
+| `--api` | Answer with `ANTHROPIC_API_KEY` ([`env/api`](./env/api/workspace.yaml), driver `model-ai-sdk`). |
+| `--env <dir>` | Another builder environment, for example a copy of one of the two with a different model. |
 | `--no-agent` | Only the kit board. |
 
 It needs an interactive terminal of at least 60×16. From 100 columns the chat and the board sit side by side; below that, `tab` switches between them.
@@ -54,7 +62,7 @@ Board changes wait while the builder is working, so the two never write over eac
 
 ## The Builder Agent
 
-The builder runs in its own environment, [`env/workspace.yaml`](./env/workspace.yaml): the `draft` level with its eleven kits, in-memory state, and a spending cap of $3 per session (`budget` `defaultLimits`). It has six tools, all registered by this host on the environment's tool gateway:
+The builder runs in its own environment, [`env/subscription`](./env/subscription/workspace.yaml) or [`env/api`](./env/api/workspace.yaml). The two are the same apart from the model binding, and a test keeps them so. Both use the `draft` level with its eleven kits, in-memory state, `claude-opus-5-5`, and a cap of $3 per session (`budget` `defaultLimits`). Through the CLI that figure is the API list price the CLI reports, so it caps usage rather than spending. It has six tools, all registered by this host on the environment's tool gateway:
 
 | Tool | Effect | What it does |
 |---|---|---|

@@ -29,6 +29,8 @@ export interface BuilderAppOptions {
   readonly folder: string;
   /** Opens the builder agent; leave it out (with `agentOff`) to run the board alone. */
   readonly openAgent?: (hooks: AgentHooks) => Promise<BuilderAgent>;
+  /** Where the agent's model answers from, shown when it is ready. */
+  readonly agentLabel?: string;
   /** Why the agent is off, when `openAgent` is not given. */
   readonly agentOff?: string;
   readonly now?: () => number;
@@ -118,7 +120,7 @@ export class BuilderApp {
               return;
             }
             this.agent = agent;
-            this.dispatch({ t: 'agent', state: { t: 'ready' } });
+            this.dispatch({ t: 'agent', state: { t: 'ready', ...(this.opts.agentLabel !== undefined ? { label: this.opts.agentLabel } : {}) } });
           },
           (err: unknown) => this.dispatch({ t: 'agent', state: { t: 'off', why: message(err) } })
         );

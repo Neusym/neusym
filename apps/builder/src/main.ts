@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync, realpathSync, statSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { delimiter, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { detectColorDepth, processTerminal } from '@neusym/tui';
 import { BuilderAgent } from './agent.js';
@@ -11,29 +11,39 @@ import { DraftSession } from './session.js';
 export const USAGE = `neusym-build: build a Neusym environment with a builder agent and a kit board.
 
 Usage:
-  neusym-build [<workspace-dir>] [--env <builder-env-dir>] [--no-agent]
+  neusym-build [<workspace-dir>] [--subscription | --api | --env <builder-env-dir>] [--no-agent]
 
   <workspace-dir>   The folder whose workspace file you build (default: the current folder).
                     It is created on the first change; an existing file is copied to <file>.bak
                     before the first write.
-  --env <dir>       The builder agent's own environment (default: the one shipped with this
-                    package, which calls claude-opus-5-5 and needs ANTHROPIC_API_KEY).
+  --subscription    The builder answers through your installed, logged-in claude CLI, under
+                    your Claude plan (no API key). The default when claude is on PATH.
+  --api             The builder answers with ANTHROPIC_API_KEY. The default otherwise.
+  --env <dir>       Another builder environment (a copy of one of the shipped ones under env/).
   --no-agent        Only the kit board: toggle kits and levels, watch neusym plan.`;
 
+/** Where the builder agent's model answers from. */
+export type ModelSource = 'subscription' | 'api';
+
 export type BuildArgs =
-  | { readonly kind: 'run'; readonly dir: string; readonly envDir?: string; readonly agent: boolean }
+  | { readonly kind: 'run'; readonly dir: string; readonly envDir?: string; readonly source?: ModelSource; readonly agent: boolean }
   | { readonly kind: 'help' }
   | { readonly kind: 'error'; readonly message: string };
 
 export function parseBuildArgs(argv: readonly string[]): BuildArgs {
   let dir: string | undefined;
   let envDir: string | undefined;
+  let source: ModelSource | undefined;
   let agent = true;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (a === '-h' || a === '--help') return { kind: 'help' };
     if (a === '--no-agent') agent = false;
-    else if (a === '--env') {
+    else if (a === '--subscription' || a === '--api') {
+      const next: ModelSource = a === '--api' ? 'api' : 'subscription';
+      if (source !== undefined && source !== next) return { kind: 'error', message: 'Choose one of --subscription and --api.' };
+      source = next;
+    } else if (a === '--env') {
       const v = argv[++i];
       if (v === undefined || v.startsWith('--')) return { kind: 'error', message: '--env needs a folder.' };
       envDir = v;
@@ -41,7 +51,44 @@ export function parseBuildArgs(argv: readonly string[]): BuildArgs {
     else if (dir === undefined) dir = a;
     else return { kind: 'error', message: `Only one workspace folder, got "${dir}" and "${a}".` };
   }
-  return { kind: 'run', dir: dir ?? '.', ...(envDir !== undefined ? { envDir } : {}), agent };
+  if (envDir !== undefined && source !== undefined) return { kind: 'error', message: '--env names its own model; leave out --subscription and --api.' };
+  return { kind: 'run', dir: dir ?? '.', ...(envDir !== undefined ? { envDir } : {}), ...(source !== undefined ? { source } : {}), agent };
+}
+
+/** Whether `command` is an existing file in one of the PATH folders. */
+export function onPath(command: string, path: string | undefined): boolean {
+  return (path ?? '').split(delimiter).some((dir) => dir.length > 0 && existsSync(join(dir, command)));
+}
+
+export type AgentChoice =
+  | { readonly on: true; readonly envDir: string; readonly label: string }
+  | { readonly on: false; readonly why: string };
+
+/**
+ * Which builder environment to open: the one named by --env, else the subscription one when the
+ * claude CLI is installed (or asked for), else the API one when a key is set (or asked for).
+ */
+export function chooseAgent(
+  args: Extract<BuildArgs, { kind: 'run' }>,
+  envRoot: string,
+  env: Readonly<Record<string, string | undefined>>
+): AgentChoice {
+  if (!args.agent) return { on: false, why: 'started with --no-agent.' };
+  if (args.envDir !== undefined) return { on: true, envDir: resolve(args.envDir), label: `environment ${args.envDir}` };
+  const hasCli = onPath('claude', env.PATH);
+  const hasKey = (env.ANTHROPIC_API_KEY ?? '').length > 0;
+  const source = args.source ?? (hasCli ? 'subscription' : hasKey ? 'api' : undefined);
+  if (source === 'subscription') {
+    return hasCli
+      ? { on: true, envDir: join(envRoot, 'subscription'), label: 'claude CLI, your Claude plan' }
+      : { on: false, why: 'the claude CLI is not on PATH: install it and log in, or use --api.' };
+  }
+  if (source === 'api') {
+    return hasKey
+      ? { on: true, envDir: join(envRoot, 'api'), label: 'Anthropic API key' }
+      : { on: false, why: 'ANTHROPIC_API_KEY is not set.' };
+  }
+  return { on: false, why: 'no model: install and log in to the claude CLI (your Claude plan), or set ANTHROPIC_API_KEY.' };
 }
 
 function die(text: string): never {
@@ -70,18 +117,11 @@ export async function main(argv: readonly string[]): Promise<void> {
   if (existsSync(dir) && !statSync(dir).isDirectory()) die(`${dir} is not a folder.`);
   // In a checkout the repository root resolves the kits; installed, the workspace's own node_modules do.
   const fallbackRoot = fileURLToPath(new URL('../../../..', import.meta.url));
-  const defaultEnv = fileURLToPath(new URL('../../env', import.meta.url));
-  const envDir = args.envDir !== undefined ? resolve(args.envDir) : defaultEnv;
+  const envRoot = fileURLToPath(new URL('../../env', import.meta.url));
   const catalog = loadKitCatalog(dir, [fallbackRoot]);
   if (catalog.kits.length === 0) die(`No Neusym kits are installed where ${dir} resolves packages (node_modules/@neusym/kit-*).`);
   const session = new DraftSession(dir, catalog, fallbackRoot);
-
-  const keyMissing = args.envDir === undefined && !process.env.ANTHROPIC_API_KEY;
-  const agentOff = !args.agent
-    ? 'started with --no-agent.'
-    : keyMissing
-      ? 'ANTHROPIC_API_KEY is not set (the shipped builder environment calls claude-opus-5-5).'
-      : undefined;
+  const choice = chooseAgent(args, envRoot, process.env);
 
   let app: BuilderApp | undefined;
   const restoreConsole = captureConsole((text) => app?.dispatch({ t: 'log', text }));
@@ -90,9 +130,9 @@ export async function main(argv: readonly string[]): Promise<void> {
     depth: detectColorDepth(process.env),
     session,
     folder: folderLabel(dir),
-    ...(agentOff === undefined
-      ? { openAgent: (hooks) => BuilderAgent.open({ envDir, session, fallbackRoot, ...hooks }) }
-      : { agentOff }),
+    ...(choice.on
+      ? { openAgent: (hooks) => BuilderAgent.open({ envDir: choice.envDir, session, fallbackRoot, ...hooks }), agentLabel: choice.label }
+      : { agentOff: choice.why }),
   });
   const quit = () => app?.stop();
   process.once('SIGTERM', quit);

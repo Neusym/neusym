@@ -20,7 +20,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 /** The shipped builder environment with the scripted model the `test` profile binds, so no key is needed. */
 function offlineEnv(): string {
-  const ws = parseYaml(readFileSync(join(ENV, 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
+  const ws = parseYaml(readFileSync(join(ENV, 'api', 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
   delete ws.bindingOverrides;
   const dir = join(scratch, 'env');
   mkdirSync(dir, { recursive: true });
@@ -48,6 +48,24 @@ async function open(target: string, turns: Turn[]) {
 }
 
 const review = levelBaseline(catalog, 'review', ['harness']).kits.map((k) => k.id);
+
+describe('builder environments', () => {
+  it('ship the same environment twice, apart from where the model answers from', async () => {
+    const read = (name: string) => parseYaml(readFileSync(join(ENV, name, 'workspace.yaml'), 'utf8')) as Record<string, unknown>;
+    const api = read('api');
+    const sub = read('subscription');
+    const model = (ws: Record<string, unknown>) => (ws.bindingOverrides as { model: { driver: string } }).model.driver;
+    assert.equal(model(api), '@neusym/driver-model-ai-sdk');
+    assert.equal(model(sub), '@neusym/driver-model-claude-cli');
+    delete api.bindingOverrides;
+    delete sub.bindingOverrides;
+    assert.deepEqual(sub, api);
+    for (const name of ['api', 'subscription']) {
+      const plan = await planDraft(readDraft(join(ENV, name)), ROOT);
+      assert.ok(plan.ok, `${name}: ${JSON.stringify(plan)}`);
+    }
+  });
+});
 
 describe('builder agent', () => {
   it('writes a draft, fixes what plan refuses, and closes only after draft_plan passes', async () => {
