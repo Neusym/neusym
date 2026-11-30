@@ -21,5 +21,8 @@
     "dist/src",
     "dist/manifest.json",
     "manifest.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
