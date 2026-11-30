@@ -142,7 +142,7 @@ node examples/coding-benchmark/run-benchmark.mjs --mode scripted --repeats 3
 An environment for a real domain lives in its own repository and uses Neusym as ordinary npm packages. They are not on the npm registry yet; until they are, install the tarballs that `npm run pack:oss` writes to `release/oss/`.
 
 1. **Install** `@neusym/cli` (and `@neusym/server` if you want the HTTP API), plus the `@neusym/kit-*` and `@neusym/driver-*` packages your workspace lists.
-2. **Write** `workspace.yaml` ([Build an Environment](./docs/guides/build-an-environment.md)) and a domain pack with your terms, rules, tools and trial suites ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)). No change to Neusym itself is needed.
+2. **Write** `workspace.yaml` ([Build an Environment](./docs/guides/build-an-environment.md)), by hand or with the environment builder (`neusym-build`, [apps/builder](./apps/builder/README.md)), and a domain pack with your terms, rules, tools and trial suites ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)). No change to Neusym itself is needed.
 3. **Check and lock** it: `npx neusym plan ./my-env`, then `npx neusym lock ./my-env --write`, and run with `NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json` so nothing changed after review can load.
 4. **Run** it from the CLI (`npx neusym run ./my-env "<task>"`) or serve it over HTTP/SSE (`npx neusym-server ./my-env`), and operate it from the terminal UI (`neusym-tui`) ([Deployment and Operations](./docs/operations/deployment-and-api.md)).
 
@@ -152,7 +152,7 @@ An environment for a real domain lives in its own repository and uses Neusym as 
 
 Every package is either open source or Enterprise, and CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
 
-- **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the schemas, the CLI, the server, the terminal UI, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
+- **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the schemas, the CLI, the server, the terminal UI, the environment builder, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
 - **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, Firecracker, A2A over HTTP), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent`.
 
 ---
@@ -162,5 +162,5 @@ Every package is either open source or Enterprise, and CI keeps the line clean: 
 - **Docs and specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
 - **Catalogs:** [kits/README.md](./kits/README.md) · [drivers/README.md](./drivers/README.md) · [contracts/README.md](./contracts/README.md) · [profiles/README.md](./profiles/README.md)
 - **Core packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
-- **Apps and examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
+- **Apps and examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [apps/builder](./apps/builder/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
 - **Design records:** [Tenant-Bound Driver Facades](./docs/design/driver-tenant-facades.md) · [Trial Runs for Evals](./docs/design/sandbox-evaluation.md)
