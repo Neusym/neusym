@@ -72,6 +72,10 @@ Section folders organize the repository only—kits are always loaded by npm pac
 | `assurance` | [`release-manager`](./assurance/release-manager/README.md) | Built | Enterprise | `review` | `releases@1` |
 <!-- END:AUTO:KITS_CATALOG -->
 
+## Kit Names and Port Names
+
+A kit is named for what it does; the port it provides is named for the capability other kits call through it. Most of them match (`memory` provides `memory@1`). Where they differ, the **Provides** column above shows the port, for example `action-gate` → `grants@1`, `operation-journal` → `operations@1`, `worker-pool` → `workers@1`, `tool-gateway` → `tools@1`, and `tenancy` → `scopes@1` + `dlp@1`. Several kits may provide the same port so a workspace can swap one for another: `harness`, `cli-executor` and `procedure-executor` all provide `executor@1`. Kits always depend on the port, never on a kit name.
+
 ## Source Layout Inside a Kit
 
 A kit keeps a single `src/index.ts` while it is small. Split it into role modules when `src/index.ts` passes **500 lines**, or **350 lines with three or more roles**. A role is each provided port, its extension handlers as a group, its event listeners as a group, and its registered tools as a group.
