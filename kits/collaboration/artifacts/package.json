@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Immutable, versioned deliverables (artifacts@1) stored as SHA-256 content-addressed blobs, with explicit trust flags.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-artifacts": "^0.1.0",

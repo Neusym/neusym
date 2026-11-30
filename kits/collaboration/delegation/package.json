@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Multi-agent delegation (delegation@1): fan-out batches, all/any barriers, shared parent budgets, and arbitrated disputes.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-budget": "^0.1.0",

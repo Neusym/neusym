@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Path and symbol lease coordinator (blackboard@1) that keeps parallel workers from editing the same files at the same time.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-blackboard": "^0.1.0",

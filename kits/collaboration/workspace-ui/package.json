@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Zero-network operator views (workspace-ui@1): tenant snapshots, run views, waiting queues, and delegation trees.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",
