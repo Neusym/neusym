@@ -1,39 +1,44 @@
-# Open-Core Editions: Open Source (`Apache-2.0`) vs. Enterprise Edition
+# Open-Core Editions
 
-Neusym uses a **strictly enforced, buyer-based Open-Core model** across every workspace package: each one is either an **Apache-2.0 open-source** package, a **commercial Enterprise Edition** package, or a **private** test/example package. The [breakdown below](#2-complete-edition-breakdown) is generated from the package manifests.
+Neusym is open core: most packages are open source under Apache-2.0, and some are Enterprise packages under a commercial license. This page lists which is which, explains where the line sits and how CI keeps it there, and covers moving an environment from `local` to `self-host`.
 
----
+## Where the line is
 
-## 1. Guiding Architecture Principle
+Everything you need to build, check and run a governed environment on one machine is open source ([`LICENSE`](../../LICENSE)):
 
-```mermaid
-flowchart TB
-    subgraph OSS["Open Source Core — Apache-2.0"]
-        C1["Thin Core: sdk · kernel · loader · operator · testkit"]
-        C2["All Open Contracts (@neusym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
-        C3["Operator Apps: @neusym/cli · @neusym/server (closed-policy routes) · @neusym/tui"]
-        C4["Local & Test Profiles (@neusym/profiles) + Local Drivers<br/>sqlite · memory · fs · local-fts · docker · openai-compat<br/>ai-sdk · mcp-transport (stdio/http) · cli-harness-acp"]
-        C5["Core, Safety, Reliability & Knowledge Kits<br/>All 5 Authority Levels (empty -> commit) · taint declassification<br/>working-state · convergence · constraints · reversibility-gate<br/>independent-review · blackboard · planner · delegation · evals"]
-    end
+- the core packages (kernel, loader, SDK, operator helpers, testkit) and every contract: ports, extension points and events;
+- every level from `empty` to `commit`, with every kit a level requires, such as `budget`, `approvals`, `operation-journal` and `audit-ledger`;
+- the CLI, the HTTP/SSE server and the terminal UI;
+- the `test` and `local` profiles, the drivers they bind, and others such as the MCP transports and `model-ai-sdk`.
 
-    subgraph EE["Enterprise Edition — Commercial License"]
-        E1["HA Self-Host Profile (@neusym/profiles-ee) + HA Drivers<br/>Postgres (store/bus/queue/search-index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
-        E2["Automated Closed-Loop Self-Learning<br/>proposals · release-manager · memory-consolidation"]
-        E3["Enterprise Governance, Multi-System & Graph<br/>policy-engine · supply-chain · model-router · simulation<br/>saga · a2a-bridge · event-router<br/>knowledge-graph · search-graph · lineage"]
-        E4["Reasoning, Twin, Registry & Browser<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
-    end
+Enterprise packages ([`LICENSE-EE`](../../LICENSE-EE)) add two kinds of things:
 
-    EE -->|"Plugs strictly into open Apache-2.0 contracts<br/>Zero OSS -> EE dependencies (CI-enforced)"| C2
-```
+- backends for teams that run many processes on shared infrastructure: the `self-host` profile with its Postgres, S3, OpenBao, OIDC, OpenTelemetry and webhook drivers, plus a Firecracker microVM runner and an HTTPS agent-to-agent transport;
+- kits for work that spans an organization or several systems: improvement proposals and gated releases, organization-wide policy and package vetting, rollback across systems, agent federation, model routing, and graph knowledge and formal reasoning.
 
-### Why This Split Works for Both Developers and Enterprises
-1. **100% Open Contract Layer:** Every single port, extension point, event, JSON Schema, and rule (`Z1–Z14`) is `Apache-2.0`. Neither vendor lock-in nor hidden internal hooks exist: Enterprise packages plug into the exact same `@neusym/contract-*` interfaces available to community kits and drivers.
-2. **Complete Single-Node Governed Runtime in OSS:** Individual developers, researchers, and teams can run all **5 authority levels (`empty` → `commit`)**, write-ahead `operation-journal`, bound `approvals`, `reversibility-gate`, `independent-review`, structured taint declassification, `working-state`, `convergence`, `constraints`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP (`stdio`/`http`), ACP interactive sessions (`cli-harness-acp`), vector + FTS retrieval, locked held-out replay/trial `evals`, `@neusym/cli`, `@neusym/server`, `examples/demo-product`, and the full `examples/coding-benchmark` completely under **Apache-2.0**.
-3. **Enterprise Edition (`LICENSE-EE`) Focuses on Organizational Scale & Automation:** Multi-process HA VPC infrastructure (`postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`), cross-system compensating `saga` rollbacks, federated HTTPS `a2a-bridge`, hybrid LLM `event-router`, automated multi-target `proposals` + `release-manager` rollouts, enterprise `policy-engine` + `supply-chain` vetting, multi-provider `model-router`, `knowledge-graph` + `lineage` + `memory-consolidation`, and counterfactual `simulation`.
+The line follows one rule: the safety model is open. Every level, and every kit a level requires, is open source, so keeping agents inside the rules never needs a license. Enterprise adds what it takes to run many processes on shared infrastructure, and automation across an organization, on top of the same checks.
 
----
+Enterprise packages plug into the same open contracts as every other package. No open-source package depends on an Enterprise package, and no open-source kit requires a port that only an Enterprise package provides. An environment built from open kits and an open profile therefore never needs an Enterprise package, and the open-source repository is built without them.
 
-## 2. Complete Edition Breakdown
+## Enterprise packages
+
+Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits, and `@neusym/profiles-ee` for the profile.
+
+| Group | Packages | What they add |
+|---|---|---|
+| Profile | `profiles-ee` | the `self-host` profile |
+| Shared infrastructure | `store-postgres`, `bus-postgres`, `queue-postgres`, `search-index-postgres`, `blobs-s3`, `vault-openbao`, `identity-oidc`, `telemetry-otel-genai`, `notifier-webhook` | state, events, queue and search in Postgres; files in S3-compatible storage; secrets from OpenBao or Vault; OIDC sign-in; OpenTelemetry traces; signed outgoing webhooks |
+| Isolation and federation | `runner-firecracker`, `a2a-transport-http` | commands in Firecracker microVMs; agent-to-agent calls over HTTPS to listed peers |
+| Learning loop | `proposals`, `release-manager`, `memory-consolidation` | drafts of better agent definitions, skills, rules and routes from corrections and defects; releases gated by held-out evals, with rollback; related memory claims merged into candidate summaries |
+| Governance | `policy-engine`, `supply-chain` | allow and deny rules on who may use which tool on which resource; digest and registry checks before a package is installed |
+| Several systems | `saga`, `a2a-bridge`, `event-router` | undoing finished steps across systems in reverse order; tasks to and from other agents over A2A; routing incoming events by rules or by a checked model |
+| Models | `model-router`, `model-registry` | versioned routing between models with fallbacks and cost caps; a catalog of models with prices and capabilities |
+| Knowledge and reasoning | `knowledge-graph`, `search-graph`, `lineage`, `digital-twin`, `reasoner`, `solver`, `simulation` | entities and relations across sources; graph search; invalidating what was derived from changed data; a mirror of a live system; Datalog rules; constraint solving; dry runs of candidate plans |
+| Tools | `browser-agent` | a headless browser limited to listed domains, inside the sandbox runner |
+
+## Package counts by layer
+
+`npm run sync:docs` generates this table from the package manifests; do not edit it by hand. The private packages are examples and test scenarios, which are not published.
 
 <!-- BEGIN:AUTO:EDITIONS_BREAKDOWN -->
 | Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |
@@ -48,46 +53,9 @@ flowchart TB
 | **Total** | **176** | **143** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
----
+## What the open-source edition contains
 
-## 3. Exact Package Classification Matrix
-
-### A. Enterprise Edition Packages
-
-| Category | Package Path | Package Name | Status | Purpose |
-|---|---|---|---|---|
-| **Profile** | `profiles-ee` | `@neusym/profiles-ee` | Built | Production multi-process `self-host` profile wiring |
-| **Drivers** | `drivers/store/postgres` | `@neusym/driver-store-postgres` | Built | Multi-process PostgreSQL document, CAS, fence & event store |
-| | `drivers/bus/postgres` | `@neusym/driver-bus-postgres` | Built | Multi-process event bus (`LISTEN/NOTIFY`, tenant leases) |
-| | `drivers/queue/postgres` | `@neusym/driver-queue-postgres` | Built | Durable multi-worker queue (`FOR UPDATE SKIP LOCKED`) |
-| | `drivers/search-index/postgres` | `@neusym/driver-search-index-postgres` | Built | PostgreSQL `tsvector` scope-filtered search index |
-| | `drivers/blobs/s3` | `@neusym/driver-blobs-s3` | Built | S3 / MinIO / R2 content-addressed tenant blob storage |
-| | `drivers/vault/openbao` | `@neusym/driver-vault-openbao` | Built | OpenBao / Vault dynamic secret leases & revocation |
-| | `drivers/identity/oidc` | `@neusym/driver-identity-oidc` | Built | Enterprise OIDC / JWKS SSO & role mapping |
-| | `drivers/telemetry/otel-genai` | `@neusym/driver-telemetry-otel-genai` | Built | OpenTelemetry GenAI OTLP trace & cost exporter |
-| | `drivers/notifier/webhook` | `@neusym/driver-notifier-webhook` | Built | HMAC-signed outbound webhook operator notifications |
-| | `drivers/runner/firecracker` | `@neusym/driver-runner-firecracker` | Built | Hardened offline Firecracker microVM runner (jailer, seccomp L2, warm CoW pool) |
-| | `drivers/a2a-transport/http` | `@neusym/driver-a2a-transport-http` | Built | Production HTTPS A2A v1.0 transport with peer allowlist, card pinning & vault auth |
-| **Self-Learning Kits** | `kits/assurance/proposals` | `@neusym/kit-proposals` | Built | Automated multi-target proposal drafting (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`) |
-| | `kits/assurance/release-manager` | `@neusym/kit-release-manager` | Built | Held-out replay & async trial-gated release promotion, compatibility & instant rollback |
-| | `kits/knowledge/memory-consolidation` | `@neusym/kit-memory-consolidation` | Built | Automated episode capture & multi-episode memory distillation (`Z14`) |
-| **Governance & Multi-System Kits** | `kits/safety/policy-engine` | `@neusym/kit-policy-engine` | Built | Organization-wide declarative policy rules (`Z13–Z14`) |
-| | `kits/safety/supply-chain` | `@neusym/kit-supply-chain` | Built | Package & connector install vetting (`package.install`) |
-| | `kits/runtime/saga` | `@neusym/kit-saga` | Built | Durable reverse-order compensating transaction coordinator |
-| | `kits/collaboration/a2a-bridge` | `@neusym/kit-a2a-bridge` | Built | Governed A2A v1.0 inbound (tainted) & outbound (pinned) peer federation |
-| | `kits/tasks/event-router` | `@neusym/kit-event-router` | Built | Hybrid symbolic + taint-isolated LLM semantic event router |
-| | `kits/model/model-router` | `@neusym/kit-model-router` | Built | Versioned multi-model routing, tier escalation & cooldown fallbacks |
-| | `kits/knowledge/knowledge-graph` | `@neusym/kit-knowledge-graph` | Built | Cross-system entity/relation graph & permission-intersected summaries |
-| | `kits/knowledge/search-graph` | `@neusym/kit-search-graph` | Built | Graph traversal search contributor to `retrieval@1` |
-| | `kits/knowledge/lineage` | `@neusym/kit-lineage` | Built | Cycle-safe transitive invalidation (`derived.invalidated`) |
-| | `kits/reasoning/simulation` | `@neusym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
-| **Reasoning, Twin, Registry & Browser Kits** | `kits/knowledge/digital-twin` | `@neusym/kit-digital-twin` | Built | Live mirrored system digital twin with staleness measurement, invariant checks & blast-radius simulation |
-| | `kits/model/model-registry` | `@neusym/kit-model-registry` | Built | Tenant-scoped model catalog with pricing, capabilities, provenance & lifecycle status |
-| | `kits/reasoning/reasoner` | `@neusym/kit-reasoner` | Built | Deterministic stratified Datalog rule chaining & proof traces |
-| | `kits/reasoning/solver` | `@neusym/kit-solver` | Built | Deterministic finite-domain CSP, resource allocation & linear objective solver |
-| | `kits/tools/browser-agent` | `@neusym/kit-browser-agent` | Built | Domain-allowlisted headless browser automation inside `runner@1`, untrusted DOM snapshots in `blobs@1` |
-
-### B. Open Source Core Summary
+This list is generated too.
 
 <!-- BEGIN:AUTO:OSS_SUMMARY -->
 - **Core:** `core/kernel`, `core/loader`, `core/operator`, `core/sdk`, `core/testkit`
@@ -105,28 +73,42 @@ flowchart TB
   - *Collaboration:* `artifacts`, `blackboard`, `delegation`, `workspace-ui`
   - *Assurance:* `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`
 <!-- END:AUTO:OSS_SUMMARY -->
-- **OSS Examples:** `examples/demo-product` (incl. `@neusym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (both use only Apache-2.0 kits and drivers).
 
----
+The examples, `examples/demo-product` and `examples/coding-benchmark`, use only open-source kits and drivers.
 
-## 4. Automated Boundary Enforcement & Release Tooling
+## How CI keeps the line
 
-Neusym does not rely on manual checklists to protect Open-Core boundaries — every invariant is enforced automatically in CI:
+`npm run check`, which CI runs, includes [`scripts/ci/check-licensing.mjs`](../../scripts/ci/check-licensing.mjs) (alone: `npm run check:licensing`). It fails when:
 
-| Command | What It Enforces |
-|---|---|
-| `npm run check:licensing` | Validates exact license metadata across every package, **zero OSS → EE npm dependencies**, **zero OSS kits requiring EE-only ports**, and **zero OSS profiles binding EE drivers**. |
-| `npm run pack:oss` | Builds and packs strictly the Apache-2.0 packages into `release/oss/` with `digests.json` and `manifest.json`. |
-| `npm run pack:ee` | *Maintainers only — runs in the private monorepo, not in the open-source repository.* Builds and packs strictly the Enterprise Edition packages into `release/ee/`. |
-| `npm run pack:release` | Packs all publishable packages together with git commit provenance and full-file SHA-256 digests. |
-| `npm run export:oss` | *Maintainers only — runs in the private monorepo; the open-source repository is its output.* Generates a clean standalone Apache-2.0 repository tree in `release/oss-repo/` from committed files only (it refuses uncommitted changes unless given `--allow-dirty`), stripping all EE packages, EE scenario tests, `profiles-ee` (with its compose file), `internal/`, and commercial license files. It prunes `package-lock.json` to the OSS workspaces, unlinks references to stripped EE packages, fails on any other broken relative link, then runs a strict IP & license leak audit (`--init-git` optional for single-commit squashed export). |
+- a package's `license` field does not match its edition. Enterprise packages are the ones listed in `scripts/release/editions.json`; every other package that is not private must declare `Apache-2.0`.
+- an open-source package depends on an Enterprise package;
+- an open-source kit requires a port that only Enterprise packages provide;
+- a profile in `profiles/` binds an Enterprise driver.
 
----
+The open-source repository is generated by `npm run export:oss`. It copies the committed files without the Enterprise packages, `profiles-ee/`, the Enterprise scenario tests and `LICENSE-EE`, then fails if any Enterprise license reference or broken link is left. `editions.json` and the export script stay in the main repository.
 
-## 5. Upgrading From Open Source (`local`) to Enterprise (`self-host`)
+## Moving from `local` to `self-host`
 
-Because your Domain Packs, connectors, and `workspace.yaml` target open `@neusym/contract-*` ports, upgrading from single-node OSS to multi-process Enterprise HA requires **zero application or connector code changes**:
+Kits, packs and connectors name ports, not drivers, so the kit list stays the same. What changes:
 
-1. Install `@neusym/profiles-ee` and the required Enterprise driver/kit packages.
-2. Change `profile: local` → `profile: self-host` in `workspace.yaml` (and configure `DATABASE_URL`, `OPENBAO_TOKEN`, `S3_*`, `OIDC_*`, `NOTIFIER_SECRET`).
-3. Optionally append Enterprise kits (`@neusym/kit-proposals`, `@neusym/kit-release-manager`, `@neusym/kit-policy-engine`, `@neusym/kit-saga`, `@neusym/kit-event-router`, `@neusym/kit-a2a-bridge`, etc.) to `kits:` and re-run `neusym plan` + `neusym lock --write`.
+1. Install `@neusym/profiles-ee` and the Enterprise drivers it binds. The profile package declares no dependencies, so install the drivers yourself (the shared-infrastructure row above).
+2. Set `profile: self-host` and run `neusym plan`. A `commit` environment that used `store-sqlite`, `bus-inproc`, `queue-sqlite`, `blobs-fs`, `vault-env` and `notifier-cli` on `local` now plans to:
+
+   ```text
+     "drivers": {
+       "store": "store-postgres",
+       "bus": "bus-postgres",
+       "notifier": "notifier-webhook",
+       "model": "model-openai-compat",
+       "blobs": "blobs-s3",
+       "vault": "vault-openbao",
+       "queue": "queue-postgres"
+     },
+   ```
+
+3. Store the secrets in OpenBao, set `OPENBAO_TOKEN`, and point the profile's placeholder addresses at your services ([Deployment and Operations](../operations/deployment-and-api.md#self-hosting)).
+4. Run `neusym lock --write` again. The lock file holds a digest of every loaded package, and the drivers changed.
+
+Data does not move with the profile. No tool copies a `local` SQLite store into Postgres; a `self-host` environment starts with an empty database.
+
+Enterprise kits go in like any other kit: add the line and run `neusym plan`. The [Kit Catalog](../../kits/README.md) marks which kits are Enterprise.
