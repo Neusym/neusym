@@ -2,7 +2,10 @@
 
 Kits are the parts an environment is built from. Each kit adds one rule or capability (approvals, budgets, a journal, memory, evals, and so on), and a workspace lists only the kits its environment needs. See [What an Environment Is](../README.md#what-an-environment-is).
 
-> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
+Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
+
+<!-- BEGIN:AUTO:KITS_CATALOG -->
+> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|
@@ -18,13 +21,11 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 | `runtime` | [`scheduler`](./runtime/scheduler/README.md) | Built | Apache-2.0 | `review` | `scheduler@1`, `timers@1` |
 | `runtime` | [`worker-pool`](./runtime/worker-pool/README.md) | Built | Apache-2.0 | `review` | `workers@1` |
 | `runtime` | [`working-state`](./runtime/working-state/README.md) | Built | Apache-2.0 | `review` | `working-state@1` |
-| `safety` | [`completion-gate`](./safety/completion-gate/README.md) | Built | Apache-2.0 | `draft` | — |
 | `tasks` | [`event-router`](./tasks/event-router/README.md) | Built | Enterprise | `review` | `event-router@1` |
 | `tasks` | [`goals`](./tasks/goals/README.md) | Built | Apache-2.0 | `draft` | `goals@1` |
 | `tasks` | [`intake`](./tasks/intake/README.md) | Built | Apache-2.0 | `review` | `intake@1` |
 | `tasks` | [`planner`](./tasks/planner/README.md) | Built | Apache-2.0 | `draft` | `planner@1` |
 | `tasks` | [`tasks`](./tasks/tasks/README.md) | Built | Apache-2.0 | `review` | `tasks@1` |
-| `reasoning` | [`constraints`](./reasoning/constraints/README.md) | Built | Apache-2.0 | `review` | `constraints@1` |
 | `knowledge` | [`digital-twin`](./knowledge/digital-twin/README.md) | Built | Enterprise | `review` | `digital-twin@1` |
 | `knowledge` | [`ingestion`](./knowledge/ingestion/README.md) | Built | Apache-2.0 | `review` | `ingestion@1` |
 | `knowledge` | [`knowledge-graph`](./knowledge/knowledge-graph/README.md) | Built | Enterprise | `review` | — |
@@ -36,25 +37,27 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 | `knowledge` | [`search-graph`](./knowledge/search-graph/README.md) | Built | Enterprise | `review` | — |
 | `knowledge` | [`search-keyword`](./knowledge/search-keyword/README.md) | Built | Apache-2.0 | `review` | — |
 | `knowledge` | [`search-vector`](./knowledge/search-vector/README.md) | Built | Apache-2.0 | `review` | — |
+| `knowledge` | [`skills`](./knowledge/skills/README.md) | Built | Apache-2.0 | `review` | `skills@1` |
 | `model` | [`model-registry`](./model/model-registry/README.md) | Built | Enterprise | `review` | `model-registry@1` |
 | `model` | [`model-router`](./model/model-router/README.md) | Built | Enterprise | `review` | `model-router@1` |
-| `knowledge` | [`skills`](./knowledge/skills/README.md) | Built | Apache-2.0 | `review` | `skills@1` |
+| `reasoning` | [`constraints`](./reasoning/constraints/README.md) | Built | Apache-2.0 | `review` | `constraints@1` |
 | `reasoning` | [`reasoner`](./reasoning/reasoner/README.md) | Built | Enterprise | `review` | `reasoner@1` |
 | `reasoning` | [`rules`](./reasoning/rules/README.md) | Built | Apache-2.0 | `review` | `rules@1` |
+| `reasoning` | [`simulation`](./reasoning/simulation/README.md) | Built | Enterprise | `draft` | — |
 | `reasoning` | [`solver`](./reasoning/solver/README.md) | Built | Enterprise | `review` | `solver@1` |
-| `safety` | [`validators`](./safety/validators/README.md) | Built | Apache-2.0 | `draft` | — |
 | `safety` | [`action-gate`](./safety/action-gate/README.md) | Built | Apache-2.0 | `execute` | `grants@1` |
 | `safety` | [`approvals`](./safety/approvals/README.md) | Built | Apache-2.0 | `commit` | `approvals@1` |
 | `safety` | [`budget`](./safety/budget/README.md) | Built | Apache-2.0 | `review` | `budget@1` |
+| `safety` | [`completion-gate`](./safety/completion-gate/README.md) | Built | Apache-2.0 | `draft` | — |
 | `safety` | [`injection-guard`](./safety/injection-guard/README.md) | Built | Apache-2.0 | `review` | — |
 | `safety` | [`policy-engine`](./safety/policy-engine/README.md) | Built | Enterprise | `review` | `policy@1` |
 | `safety` | [`reversibility-gate`](./safety/reversibility-gate/README.md) | Built | Apache-2.0 | `execute` | `reversibility@1` |
+| `safety` | [`secrets`](./safety/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1` |
 | `safety` | [`supply-chain`](./safety/supply-chain/README.md) | Built | Enterprise | `review` | `supply-chain@1` |
 | `safety` | [`tenancy`](./safety/tenancy/README.md) | Built | Apache-2.0 | `review` | `scopes@1`, `dlp@1` |
+| `safety` | [`validators`](./safety/validators/README.md) | Built | Apache-2.0 | `draft` | — |
 | `tools` | [`browser-agent`](./tools/browser-agent/README.md) | Built | Enterprise | `draft` | `browser-agent@1` |
 | `tools` | [`mcp-bridge`](./tools/mcp-bridge/README.md) | Built | Apache-2.0 | `draft` | — |
-| `safety` | [`secrets`](./safety/secrets/README.md) | Built | Apache-2.0 | `review` | `secrets@1` |
-| `reasoning` | [`simulation`](./reasoning/simulation/README.md) | Built | Enterprise | `draft` | — |
 | `tools` | [`tool-gateway`](./tools/tool-gateway/README.md) | Built | Apache-2.0 | `review` | `tools@1` |
 | `collaboration` | [`a2a-bridge`](./collaboration/a2a-bridge/README.md) | Built | Enterprise | `review` | `a2a@1` |
 | `collaboration` | [`artifacts`](./collaboration/artifacts/README.md) | Built | Apache-2.0 | `draft` | `artifacts@1` |
@@ -68,6 +71,7 @@ Kits are the parts an environment is built from. Each kit adds one rule or capab
 | `assurance` | [`observability`](./assurance/observability/README.md) | Built | Apache-2.0 | `review` | — |
 | `assurance` | [`proposals`](./assurance/proposals/README.md) | Built | Enterprise | `review` | `proposals@1` |
 | `assurance` | [`release-manager`](./assurance/release-manager/README.md) | Built | Enterprise | `review` | `releases@1` |
+<!-- END:AUTO:KITS_CATALOG -->
 
 ## Source Layout Inside a Kit
 
