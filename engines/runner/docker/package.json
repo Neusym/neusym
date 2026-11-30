@@ -26,5 +26,8 @@
     "dist/engine.json",
     "engine.json",
     "container-policy.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
