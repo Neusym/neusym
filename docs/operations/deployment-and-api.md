@@ -1,157 +1,154 @@
-# Self-Host Deployment, HTTP/SSE Control Plane & CLI Operations
+# Deployment and Operations
 
-This guide covers running Neusym in production — from single-node `local` SQLite deployments (Apache-2.0) to multi-process, high-availability VPC deployments (`self-host`, Enterprise Edition), operating `@neusym/server`'s **closed-policy routes**, embedding a Host Commercial API Relay Proxy, and maintaining forensic auditability.
+This page covers running Neusym beyond a first try: the backends each profile uses, self-hosting on shared infrastructure, serving an environment over HTTP, and the commands an operator uses every day. If you have not built an environment yet, start with [Build an Environment](../guides/build-an-environment.md).
 
----
+> In a checkout of this repository, `neusym` is `node apps/cli/dist/src/index.js` and `neusym-server` is `node apps/server/dist/src/index.js` (run `npm run build` first). In your own project they are `npx neusym` and `npx neusym-server`, once `@neusym/cli` and `@neusym/server` are installed; the packages are not on npm yet, and `npm run pack:oss` writes installable tarballs.
 
-## 1. Deployment Profiles: `test` → `local` → `self-host`
+## Profiles and drivers
 
-| Port | `test` (`@neusym/profiles`, OSS) | `local` (`@neusym/profiles`, OSS) | `self-host` (`@neusym/profiles-ee`, Enterprise) |
+Kits ask for named interfaces called ports: `store@1` keeps state and events, `queue@1` holds work, `model@1` answers. A profile picks the driver behind each port, so the same kits run on other backends when you change `profile:` in `workspace.yaml`.
+
+| Port | `test` | `local` | `self-host` (Enterprise) |
 |---|---|---|---|
-| `store@1` | `store-memory` | `store-sqlite` (WAL + `FULL`) | `store-postgres` (visibility-safe `seq`, advisory locks) |
-| `bus@1` | `bus-inproc` | `bus-inproc` | `bus-postgres` (`LISTEN/NOTIFY`, tenant leases) |
-| `queue@1` | `queue-memory` | `queue-sqlite` | `queue-postgres` (`FOR UPDATE SKIP LOCKED`) |
-| `search-index@1` | `search-index-memory` | `search-index-local-fts` (BM25 SQLite) | `search-index-postgres` (`tsvector` + scope filter) |
-| `blobs@1` | `blobs-memory` | `blobs-fs` | `blobs-s3` (S3 / MinIO / R2) |
-| `vault@1` | `vault-env` | `vault-env` | `vault-openbao` (OpenBao / Vault dynamic leases) |
-| `identity@1` | `identity-local-token` | `identity-local-token` | `identity-oidc` (OIDC / JWKS SSO) |
-| `telemetry@1` | `telemetry-memory` | `telemetry-jsonl` | `telemetry-otel-genai` (OTLP GenAI exporter) |
-| `notifier@1` | `notifier-cli` | `notifier-cli` | `notifier-webhook` (HMAC-signed webhooks) |
-| `runner@1` | `runner-process` | `runner-docker` (`--network none`) | `runner-docker` or `runner-firecracker` (microVM, EE) |
-| `model@1` | `model-scripted` | `model-openai-compat` | `model-openai-compat` / `model-ai-sdk` |
+| `store@1`: state and event log | `store-memory` | `store-sqlite` | `store-postgres` |
+| `bus@1`: event delivery | `bus-inproc` | `bus-inproc` | `bus-postgres` |
+| `queue@1`: work for workers | `queue-memory` | `queue-sqlite` | `queue-postgres` |
+| `search-index@1` | `search-index-memory` | `search-index-local-fts` | `search-index-postgres` |
+| `blobs@1`: files | `blobs-memory` | `blobs-fs` | `blobs-s3` |
+| `vault@1`: secrets | `vault-env` | `vault-env` | `vault-openbao` |
+| `identity@1`: server sign-in | `identity-local-token` | `identity-local-token` | `identity-oidc` |
+| `telemetry@1`: traces | `telemetry-memory` | `telemetry-jsonl` | `telemetry-otel-genai` |
+| `notifier@1`: tells people something waits | `notifier-cli` | `notifier-cli` | `notifier-webhook` |
+| `runner@1`: runs commands | `runner-process` (tests only) | `runner-docker`, no network | `runner-docker`, no network |
+| `model@1` | `model-scripted` | `model-openai-compat` | `model-openai-compat` |
 
-On-demand ports (`embedding@1`, `cli-harness@1`, `mcp-transport@1`, `a2a-transport@1`) bind only when required by loaded kits or `bindingOverrides`.
+`test` keeps everything in memory and adds scripted `cli-harness@1`, `mcp-transport@1` and `a2a-transport@1` drivers, so tests need no network. `local` is for one machine: state, files, the search index and traces go under `.neusym/` in the environment folder, the model is any OpenAI-compatible endpoint (default `http://127.0.0.1:11434/v1`), and the optional secrets `MODEL_API_KEY`, `LOCAL_API_TOKEN` and `WEBHOOK_SECRET` are environment variables. In `self-host`, every driver but `runner-docker` and `model-openai-compat` is Enterprise. A driver loads only when the level, a kit or another driver needs its port; `neusym plan` lists them.
 
----
+To change one port, add `bindingOverrides`. If you keep the profile's driver, your `config` and `secrets` are merged into the profile's, key by key; if you name another driver, the profile's binding for that port is dropped. You can also bind a port the profile leaves out, or set `profile:` to your own file (`./my.profile.json`).
 
-## 2. Production Multi-Workspace VPC & BFF Architecture
-
-```mermaid
-flowchart TB
-    BROWSER["Operator Browser / Web UI"] -->|"Same-origin OIDC PKCE Session Cookie"| BFF["Reverse Proxy / BFF<br/>Injects Authorization: Bearer<br/>Relays GET /events/stream via fetch() + Last-Event-ID"]
-    WEBHOOKS["External Systems<br/>(ERP · CRM · Ticketing)"] -->|"POST /webhooks/:source<br/>HMAC-SHA256 + Timestamp + Replay ID"| SRV["@neusym/server (CORS-Free)<br/>Closed-Policy HTTP/SSE Routes<br/>identity-oidc RBAC (client · approver · operator)"]
-
-    BFF -->|"HTTPS + Bearer JWT"| SRV
-
-    subgraph WORKSPACES["Isolated Authority Workspaces Sharing One PostgreSQL DB"]
-        W_DRAFT["Builder / Eval Workers (level: draft)<br/>workerRole: builder, eval<br/>runner-docker / runner-firecracker (offline)"]
-        W_COMMIT["Release / Commit Workers (level: commit)<br/>workerRole: committer · procedure-executor (0-LLM)<br/>operation-journal · bound approvals · audit-ledger"]
-    end
-
-    RELAY["Host Commercial API Relay Proxy<br/>Per-session Unix Socket (relaySocketProvider)<br/>Injects API Keys on Host · /budget/attempts/*"]
-
-    subgraph INFRA["Self-Host VPC Infrastructure (@neusym/profiles-ee)"]
-        PG[("PostgreSQL 16+<br/>store · bus · queue · index")]
-        S3[("S3 / MinIO<br/>blobs-s3")]
-        VAULT["OpenBao / Vault<br/>vault-openbao"]
-        OTEL["OTel Collector<br/>telemetry-otel-genai"]
-        OIDC["OIDC Provider<br/>identity-oidc"]
-    end
-
-    SRV --> PG & S3 & VAULT & OTEL & OIDC
-    W_DRAFT <-->|"Unix Socket / vsock"| RELAY
-    RELAY -->|"Metered reservations"| SRV
-    W_DRAFT & W_COMMIT --> PG & S3 & VAULT & OTEL
+```yaml
+profile: local
+bindingOverrides:
+  model:
+    config: { baseUrl: "https://api.openai.com/v1", defaultModel: "gpt-4o-mini" }
 ```
 
-### Reference Local Self-Host Stack
-When using the Enterprise `self-host` profile locally, start the companion stack (`PostgreSQL`, `MinIO`, `OpenBao`, `Dex OIDC`, `OTel Collector`) with the compose file that ships with the Enterprise Edition:
+`neusym plan` checks each binding against its driver's config schema, so a typo fails before anything runs: `Invalid config for driver "model-openai-compat" (model): profile.bindings.model.config.baseURL: unknown config key.`
+
+## Self-hosting
+
+`self-host` comes from `@neusym/profiles-ee` (Enterprise, in [`profiles-ee/`](../../profiles-ee/README.md)). It keeps state, events, the queue and search in one Postgres database, files in S3-compatible storage and secrets in OpenBao or Vault. People sign in through your OIDC provider, traces go to an OpenTelemetry collector, and notices go out as signed webhooks.
+
+Only `OPENBAO_TOKEN` comes from the process environment; the vault driver signs in with it. The other secrets are read from OpenBao: `DATABASE_URL`, `S3_ACCESS_KEY`, `S3_SECRET_KEY`, `MODEL_API_KEY`, `NOTIFIER_SECRET` and, optionally, `OIDC_CLIENT_SECRET`. By default each is the `value` field at a path with its own name in the KV v2 mount `secret` (see the [OpenBao driver](../../drivers/vault/openbao/README.md) for other layouts). A missing required secret stops the boot, for example `Driver "vault-openbao" requires bootstrap secret "OPENBAO_TOKEN" (vault:OPENBAO_TOKEN), which is not set.` The profile's addresses (`https://vault.internal`, `https://sso.internal` and the like) are placeholders; point them at your services with `bindingOverrides`.
+
+### Try it on one machine
+
+[`profiles-ee/docker-compose.self-host.yml`](../../profiles-ee/docker-compose.self-host.yml) starts Postgres 16 (port 5432: stop a local Postgres first), MinIO (9000), OpenBao in dev mode (8200), Dex for OIDC (5556) and an OpenTelemetry collector (4318). Its development passwords and OpenBao root token are in the file. It does not start Neusym, create the `neusym-blobs` bucket or store the secrets in OpenBao. Point `vault.config.addr`, `blobs.config.endpoint`, `telemetry.config.endpoint` and `identity.config.issuer` at it (the server always loads `identity@1`), and `model.config.baseUrl` and `notifier.config.url` at your own model endpoint and webhook receiver.
 
 ```bash
 docker compose -f profiles-ee/docker-compose.self-host.yml up -d
 ```
 
----
+### More than one process
 
-## 3. `@neusym/server` Control Plane (Closed-Policy Routes)
+`local` is built for one machine; `self-host` for processes on several hosts that share one database. Run one environment in several processes (`neusym-server --watch` or `neusym work --watch` in each): the Postgres queue gives each job to one worker, and the Postgres bus delivers events across processes. Several environments can share the database too, each in its own process: for example `draft` workers that build and a `commit` environment that applies the result, with work split by worker role (`allowedRoles` in `worker-pool`, `workerRole` on a task; see [Coordination and Events](../concepts/coordination-and-events.md)).
 
-Every HTTP request matches an entry in [apps/server/src/route-policy.ts](../../apps/server/src/route-policy.ts) before any handler runs. Responses always attach strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`), map errors strictly through `SERVER_ERROR_CODES`, and **never** serve CORS headers or `OPTIONS` routes (browser apps connect through a same-origin BFF injecting `Authorization: Bearer`).
+## The HTTP server
 
-### Route Groups & RBAC Summary
+`neusym-server` (`@neusym/server`) serves one environment over HTTP and Server-Sent Events:
 
-| Domain | Endpoints | Allowed Roles |
+```bash
+export NEUSYM_OPERATOR_TOKEN=dev-operator-token
+neusym-server ./my-env --watch --webhooks webhooks.json
+```
+
+```text
+neusym-server listening on http://127.0.0.1:3000 (level: review)
+```
+
+`--host` and `--port` default to `127.0.0.1` and `3000`. `--watch` runs a work loop: it fires due timers, runs queued tasks (with `worker-pool`) and sweeps `UNKNOWN` writes whose tool can check its own outcome. `--worker-interval-ms` is the loop's longest idle pause (default 2000), and `--seed-tenant <id>` (repeatable) names the tenants that get the packs' seed data (default: `NEUSYM_TENANT_ID`). The [server README](../../apps/server/README.md) lists every route and environment variable.
+
+### Sign-in and roles
+
+Every route except `GET /health` and `POST /webhooks/:source` needs `Authorization: Bearer <token>`. `NEUSYM_OPERATOR_TOKEN` is a static token for actor `operator` in tenant `NEUSYM_TENANT_ID` (default `default`), with all three roles. Other tokens go to the `identity@1` driver. `identity-local-token` (`test`, `local`) accepts `LOCAL_API_TOKEN`, with all three roles by default; with it, the server will not start unless `LOCAL_API_TOKEN` or `NEUSYM_OPERATOR_TOKEN` is set. `identity-oidc` (Enterprise) checks a JWT against your provider's published keys and reads the tenant from `tenant_id`, the person from `sub` and the roles from `roles`, which `roleMap` can rename ([OIDC driver](../../drivers/identity/oidc/README.md)).
+
+A `client` starts work and sees its own tasks, an `approver` decides approvals and reads most records, and an `operator` can do everything. [`route-policy.ts`](../../apps/server/src/route-policy.ts) gives each route its roles. A request that matches no route gets `404`, and a route whose kit is not loaded answers `503 PORT_UNAVAILABLE`. A token may also carry `permissions` such as `approvals:decide`, which only narrow its roles.
+
+| Routes | For | Roles |
 |---|---|---|
-| **Health & Webhooks** | `GET /health` · `POST /webhooks/:source` (HMAC-SHA256 + replay check) | Public / Webhook HMAC |
-| **Tasks & Workers** | `GET/POST /tasks`, `GET /tasks/:id`, `POST /tasks/:id/{run,cancel}` · `POST /workers/run-pending`, `GET /workers/queues` | Client (own tasks) / Operator |
-| **Workspace, Waiting & Live SSE** | `GET /waiting`, `GET /workspace`, `GET /workspace/runs/:id`, `GET /workspace/tasks/:id/tree`, `GET /events/stream` | Approver / Operator *(own tree: Client)* |
-| **Intake & Event Routing** | `POST /events/ingest` · `GET/POST /event-routes`, `POST /event-routes/:id/remove`, `GET /event-routes/decisions` | Approver (read) / Operator |
-| **Approvals, Operations & Audit** | `GET /approvals[/:id][/target-state]`, `POST /approvals/:id/decide` · `GET /operations`, `POST /operations/:opKey/reconcile` · `GET /audit[/verify\|/anchor]` | Approver / Operator |
-| **Grants, Seals & Actor Scopes** | `GET/POST /grants`, `POST /grants/:id/revoke`, `POST /grants/standing-seals[/:id/revoke]` · `GET/POST /scopes`, `POST /scopes/:id/revoke` | Operator *(grants read: Approver)* |
-| **Budget & External Relay** | `GET/POST /budget/kill-switch`, `GET/POST /budget/scopes/:scopeId`, `POST /budget/attempts/{reserve,:attemptId/settle,:attemptId/uncertain,:attemptId/release}` | Operator *(read: Approver)* |
-| **Goals, Plans, Delegations & Artifacts** | `GET/POST /goals[/:id]` · `GET/POST /plans[/:id][/{revise,status}]` · `GET /delegations`, `POST /delegations/batches`, `GET/POST /delegations/disputes[/:id/resolve]` · `GET /artifacts[/:id][/content]` | Approver / Operator |
-| **Blackboard & Reliability** | `GET /blackboard/{leases,contracts,notes}` · `GET/POST /working-states/:scopeId` · `GET /convergence/:scopeId`, `POST /convergence/:scopeId/reset` · `GET/POST /constraints`, `POST /constraints/:name/activate` | Approver / Operator |
-| **Reviews & Reversibility** | `GET/POST /reviews`, `GET /reviews/:id`, `POST /reviews/:id/resolve` · `GET/POST /reversibility/policies` | Approver / Operator |
-| **Diagnostics & Defects** | `GET /diagnostics/{runs,runs/:id,reports,sessions,sessions/:id,defect-definitions,defects}`, `POST /diagnostics/{feedback,defect-definitions,defects}` | Approver / Operator *(own feedback: Client)* |
-| **Evals & Live Trials** | `GET /evals/suites`, `POST /evals/suites/:suite/configure`, `GET /evals/suites/:suite/{cases,trial-cases}`, `POST /evals/{capture,suites/:suite/run,suites/:suite/trial-cases,suites/:suite/trial-runs,runs/:id/cancel}`, `GET /evals/runs/:id` | Operator only *(protects held-out suites)* |
-| **Versioned Targets, Proposals & Releases** | `GET/POST /{agent-defs,skills,rules,model-routes}` · `GET /proposals[/:id]`, `POST /proposals/{draft,:id/reject}` · `GET /releases[/active\|/:id]`, `POST /releases`, `POST /releases/{rollback,:id/evaluate,:id/promote,:id/rollback,:id/revoke}` | Approver / Operator |
-| **Memory, Sagas, A2A & Retention** | `GET /memory/claims[/:id]`, `POST /memory/claims/:id/{verify,invalidate}` · `GET /sagas[/:id]`, `POST /sagas/:id/compensate` · `GET /.well-known/agent-card.json`, `POST /a2a/v1/rpc` · `POST /retention/prune` | Approver / Operator |
+| `/health`, `/webhooks/:source` | readiness; signed events from other systems | anyone; HMAC signature |
+| `/tasks` | create, run, cancel and list tasks | any role; a client sees only its own |
+| `/waiting`, `/approvals`, `/audit`, `/events/stream` | what waits on a person, decisions, audit chain, live events | approver, operator |
+| `/budget`, `/grants` | kill switch, spending caps, grants and seals | approver reads, operator changes |
+| `/operations`, `/workers`, `/scopes`, `/evals`, `/retention/prune` | settling writes, workers and queues, actor scopes, evals, pruning | operator |
+| `/goals`, `/plans`, `/proposals`, `/releases`, `/memory`, `/sagas` and other kit groups | that kit's records | mostly approver reads, operator changes |
 
-### Consuming Live Events Over SSE (`GET /events/stream`)
-Events stream as standard SSE frames (`id: <seq>`, `event: <type>`, `data: <json>`) filtered strictly through `EVENT_STREAM_FIELDS`. Because `seq` is monotonic store-wide while filtered to the caller's tenant, treat `seq` as an opaque resume cursor (`Last-Event-ID` or `?afterSeq=`):
+The server sends no CORS headers and reads the token only from the `Authorization` header. A browser page must call it from the same origin, or through a proxy that adds the header.
+
+### Live events and webhooks
+
+`GET /events/stream` sends each event as an SSE frame, starting at the newest. This one came from a webhook (shortened):
+
+```text
+id: 1
+event: intake.accepted
+data: {"seq":1,"id":"evt_…","type":"intake.accepted","source":"intake",…,"payload":{"taskId":"task_…","source":"erp","eventId":"evt-1001"}}
+```
+
+To resume, send the last `id` as `Last-Event-ID` or `?afterSeq=`. Ids count the events of all tenants, so gaps are normal. Each event type carries a fixed list of fields (`EVENT_STREAM_FIELDS`), and a stream closes after 15 minutes, so the client reconnects with its token.
+
+Webhook sources go in the `--webhooks` file (JSON or YAML); the environment needs the `intake` kit.
+
+```json
+{ "erp": { "producerToken": "erp-producer-1", "secret": "erp-webhook-secret",
+           "promptTemplate": "Check the ERP change and summarize it." } }
+```
+
+The sender signs `<source>.<timestamp>.<eventId>.<body>` with HMAC-SHA256 and sends `X-Neusym-Timestamp` (milliseconds), `X-Neusym-Event-Id` and `X-Neusym-Signature: sha256=<hex>`. The server answers `{"accepted":true,"taskId":"task_…","eventId":"evt-1001","source":"erp"}`. The same event id again gets `409 WEBHOOK_REPLAY`, and a timestamp more than 5 minutes off is refused. The body becomes untrusted context; the task's instruction is your `promptTemplate`. With `"mode": "event"`, a delivery becomes an event for trigger rules instead of a task. Outgoing notices, such as a new approval request, use the same signature: `notifier-webhook` (Enterprise) posts each one to its `url`, signed with `NOTIFIER_SECRET`.
+
+## Coding agents without network or keys
+
+`cli-executor` runs an external coding-agent CLI in a `runner-docker` session (or `runner-firecracker`, Enterprise), which has no network. If that agent calls a paid model API, a proxy on the host can add the key, so the key never enters the sandbox. Neusym does not ship that proxy; it provides three hooks for one you run:
+
+- The runner attaches one host Unix socket to the session; `runner-docker` mounts it at `/run/neusym-relay/proxy.sock`. Its folder must be in the runner's `allowedRelaySocketDirs`, which is empty (relay off) by default.
+- Host code that embeds the server (`openServerWorkspace`) can pass `relaySocketProvider` in `runtimeOverrides.runner` to open one socket per session. Neusym calls it with the session's tenant, run, task and budget scope, so the proxy does not have to trust the container.
+- With `billingMode: "external-proxy"`, `cli-executor` stops charging the budget itself. The proxy reserves and settles each call with `budget@1`, in process or through `/budget/attempts/*` with an operator token.
+
+With Docker, this works on Linux, not through Docker Desktop on macOS or Windows ([Docker runner](../../drivers/runner/docker/README.md)).
+
+## Day-to-day operations
+
+Each command takes the environment folder and works for one tenant (`--tenant`, default `default`). A command that decides something needs `--as <person>`: the CLI records that name, and an approval checks it against the person who asked. Start with what waits on a person:
 
 ```bash
-curl -N \
-  -H "Authorization: Bearer $NEUSYM_OPERATOR_TOKEN" \
-  -H "Last-Event-ID: 142" \
-  "http://127.0.0.1:8787/events/stream"
+neusym waiting ./my-env
 ```
 
----
-
-## 4. Embedding a Zero-Secret Host Relay Proxy (`cli-executor`)
-
-When running external CLI harnesses inside offline Docker or Firecracker sessions (`cli-executor` with `billingMode: "external-proxy"`), **never mount commercial LLM API keys inside the container**. Instead, embed `@neusym/server` with a per-session Unix socket relay:
-
-```ts
-import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@neusym/server';
-
-const ws = await openServerWorkspace('./builder-workspace', {
-  packageLockPath: './builder-workspace/neusym.lock.json',
-  runtimeOverrides: {
-    runner: {
-      // Allocate one host-side Unix socket per sandbox session.
-      // Bind (tenantId, runId, taskId, claimEpoch, budgetScopeId, traceId) strictly
-      // from `ctx` — strip and overwrite any container-supplied x-neusym-* headers!
-      relaySocketProvider: async (ctx) => startPerSessionRelaySocket(ctx),
-      onSessionClosed: async ({ sessionId }) => stopPerSessionRelaySocket(sessionId),
-    },
-  },
-});
-
-const server = createOperatorServer({
-  kernel: ws.kernel,
-  onInternalError: (err, req) => console.error(`[server] ${req.method} ${req.path}`, err),
-});
-await server.listen({ host: '127.0.0.1', port: 8787 });
-
-// Periodic worker tick (or pass --watch to neusym-server)
-await runServerWorkerTick(ws.kernel);
+```text
+waiting (default) · 2 item(s): 1 approval(s) · 1 operation(s) · 0 delivery failure(s)
+  [approval]  apr_…  tool=ledger_post  task=task_…
+  [operation] auto:01c39ad3a75c6c  status=UNKNOWN  tool=ledger_post  task=task_…
+decide:     neusym approve|reject <dir> <approvalId> --as <you>
+settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>
 ```
 
-Before forwarding an upstream LLM request, the Host Relay Proxy reserves spend via `POST /budget/attempts/reserve`, injects the commercial API key on the host, and settles via `POST /budget/attempts/:attemptId/settle` (or `uncertain` / `release` on failure). Crashed proxies expire `active` holds automatically into `uncertain` without leaking budget.
+| To | Run |
+|---|---|
+| decide an approval | `neusym approve <dir> <approvalId> --as <you> --reason "…"` (or `reject`) |
+| record what happened to an `UNKNOWN` write, after checking the other system | `neusym reconcile <dir> <opKey> confirmed --as <you> --note "…"` (or `rejected`) |
+| run queued and woken tasks | `neusym work <dir>`; `--watch` keeps it running |
+| see queue depth per worker role | `neusym status <dir>` |
+| see and retry failed event deliveries | `neusym events <dir> --failures`, then `--redeliver` |
+| stop new model steps, sub-tasks and non-read calls for a tenant | `neusym kill-switch on <dir> --as <you> --reason "…"`; later `off` |
+| keep proof that the audit chain was not rewritten | `neusym audit anchor <dir>`, stored elsewhere; later `neusym audit verify <dir> --anchor <seq>:<hash>` |
+| delete old records | `neusym retention prune <dir> --days <n>` |
 
----
+[Authority and Safety](../concepts/authority-and-safety.md) explains approvals, unknown writes, the kill switch and the audit chain, with output from each command.
 
-## 5. Day-2 Operator Playbook (`neusym` CLI)
+`retention prune` takes `--days <n>` or `--before <iso-date>` and, optionally, `--target` `tasks`, `feedback`, `evals` or `events` (repeatable; default: every target the environment supports). For one tenant, it deletes what is older than the cutoff: finished tasks with their runs, feedback, eval recordings and events. Unfinished tasks, events a consumer has not handled yet, and the audit chain stay. If a named target cannot be pruned, nothing is:
 
-```bash
-# 1. Inspect everything currently waiting on a human (approvals, UNKNOWN ops, dead letters)
-neusym waiting ./ws
-
-# 2. Approve a bound commit action after verifying live target state
-neusym approve ./ws <approvalId> --as approver-2 --reason "Verified invoice match"
-
-# 3. Reconcile an ambiguous external timeout after checking the target system
-neusym reconcile ./ws <opKey> confirmed --as ops-1 --note "Confirmed receipt #88412"
-
-# 4. Pull a tamper-evident SHA-256 audit anchor to an external witness and verify anytime
-neusym audit anchor ./ws
-neusym audit verify ./ws --anchor 420:8f3c...
-
-# 5. Emergency tenant kill switch (immediately blocks new model calls & writes; reads continue)
-neusym kill-switch on ./ws --as ops-1 --reason "Upstream ERP incident"
-neusym kill-switch off ./ws --as ops-1 --reason "Incident resolved"
-
-# 6. Prune old operational records per tenant (preserves run summaries & audit-ledger)
-neusym retention prune ./ws --days 30 --target tasks --target feedback --target evals --target events
+```text
+This workspace cannot prune feedback: Port "diagnostics@1" is not loaded or does not support pruneFeedback. Nothing was pruned.
 ```
+
+The terminal UI (`neusym-tui`) shows what waits on you, live events and the kill switch on one screen, over the server's API ([Terminal UI](../../apps/tui/README.md)).
