@@ -9,6 +9,15 @@
   "description": "Built-in Neusym Open Source driver binding profiles (test, local).",
   "dependencies": {},
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "profiles"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/profiles#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "*.profile.json"
   ],
