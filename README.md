@@ -56,7 +56,7 @@ neusym/
 ├── apps/        cli · server · tui                           operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
 ├── profiles-ee/ @neusym-ee/profiles                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
-├── schemas/     *.schema.json                                JSON Schemas for kit, driver, profile, pack, workspace, connector
+├── schemas/     *.schema.json                                JSON Schemas for kit, driver, contract, profile, pack, workspace, connector
 ├── scenarios/   catalog.json · test/                         35 catalog scenarios + 4 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
