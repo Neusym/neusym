@@ -1,6 +1,9 @@
 # Neusym Drivers Catalog
 
-> **Inventory:** **37** built drivers across **15** unified driver ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
+Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
+
+<!-- BEGIN:AUTO:DRIVERS_CATALOG -->
+> **Inventory:** **37** built drivers across **15** driver ports (**26** `Apache-2.0` · **11** Enterprise).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|
@@ -41,3 +44,4 @@
 | `telemetry@1` | [`telemetry-otel-genai`](./telemetry/otel-genai/README.md) | Built | Enterprise | `self-host` | Yes | `traces`, `cost`, `otlp` |
 | `vault@1` | [`vault-env`](./vault/env/README.md) | Built | Apache-2.0 | `local` | No | `redact` |
 | `vault@1` | [`vault-openbao`](./vault/openbao/README.md) | Built | Enterprise | `self-host` | Yes | `redact`, `dynamic-lease` |
+<!-- END:AUTO:DRIVERS_CATALOG -->
