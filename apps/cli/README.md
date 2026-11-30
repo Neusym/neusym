@@ -16,7 +16,7 @@ When `<workspace-dir>` is omitted, `neusym plan` defaults to `.`. Workspaces may
 
 ## What `neusym plan` Checks
 
-1. Loads `workspace.yaml` / `workspace.json`, validates `observe` settings, and resolves `profile` (`test`, `local` from `@neusym/profiles`, `self-host` from `@neusym-ee/profiles` when installed, package spec, or relative path).
+1. Loads `workspace.yaml` / `workspace.json`, validates `observe` settings, and resolves `profile` (`test`, `local` from `@neusym/profiles`, `self-host` from `@neusym/profiles-ee` when installed, package spec, or relative path).
 2. Resolves every listed kit package by package name (zero folder scanning), verifies `@version` ranges against `kit.json`, and refuses manifest-only scaffolds lacking a runnable `"."` entry point.
 3. Runs demand-driven driver selection (`selectNeededDriverPorts`), verifies runnable driver entry points, and validates every selected driver's merged config against its `configSchema`.
 4. Loads declared contract dependencies (`@neusym/loader` `loadWorkspaceContracts`, including `CONTRACT_RULES` such as `Z9–Z14`) and runs `@neusym/kernel`'s `planWorkspace` with `@neusym/contract-levels` (`Z5–Z8`).

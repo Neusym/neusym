@@ -2,7 +2,7 @@
 
 Built-in **Apache-2.0 Open Source** driver binding profiles (`test` and `local`) for Neusym workspaces.
 
-> For the multi-process production self-host stack (Postgres, S3, OpenBao, OIDC, OTel GenAI, Webhook), see `@neusym-ee/profiles` (`profiles-ee/`).
+> For the multi-process production self-host stack (Postgres, S3, OpenBao, OIDC, OTel GenAI, Webhook), see `@neusym/profiles-ee` (`profiles-ee/`).
 
 ## Exported Profiles
 

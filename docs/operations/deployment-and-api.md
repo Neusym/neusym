@@ -6,7 +6,7 @@ This guide covers running Neusym in production — from single-node `local` SQLi
 
 ## 1. Deployment Profiles: `test` → `local` → `self-host`
 
-| Port | `test` (`@neusym/profiles`, OSS) | `local` (`@neusym/profiles`, OSS) | `self-host` (`@neusym-ee/profiles`, Enterprise) |
+| Port | `test` (`@neusym/profiles`, OSS) | `local` (`@neusym/profiles`, OSS) | `self-host` (`@neusym/profiles-ee`, Enterprise) |
 |---|---|---|---|
 | `store@1` | `store-memory` | `store-sqlite` (WAL + `FULL`) | `store-postgres` (visibility-safe `seq`, advisory locks) |
 | `bus@1` | `bus-inproc` | `bus-inproc` | `bus-postgres` (`LISTEN/NOTIFY`, tenant leases) |
@@ -40,7 +40,7 @@ flowchart TB
 
     RELAY["Host Commercial API Relay Proxy<br/>Per-session Unix Socket (relaySocketProvider)<br/>Injects API Keys on Host · /budget/attempts/*"]
 
-    subgraph INFRA["Self-Host VPC Infrastructure (@neusym-ee/profiles)"]
+    subgraph INFRA["Self-Host VPC Infrastructure (@neusym/profiles-ee)"]
         PG[("PostgreSQL 16+<br/>store · bus · queue · index")]
         S3[("S3 / MinIO<br/>blobs-s3")]
         VAULT["OpenBao / Vault<br/>vault-openbao"]

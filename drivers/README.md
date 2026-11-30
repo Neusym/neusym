@@ -1,6 +1,6 @@
 # Neusym Drivers Catalog
 
-Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
+Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym/profiles-ee` for `self-host`).
 
 <!-- BEGIN:AUTO:DRIVERS_CATALOG -->
 > **Inventory:** **37** built drivers across **15** driver ports (**26** `Apache-2.0` · **11** Enterprise).

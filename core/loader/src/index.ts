@@ -460,7 +460,7 @@ export function loadProfileBySpec(
   } catch (ossErr) {
     try {
       return readJsonFile<ProfileManifest>(
-        resolvePackagePath('@neusym-ee/profiles', profileSpec, fromDir, fallbackDirs)
+        resolvePackagePath('@neusym/profiles-ee', profileSpec, fromDir, fallbackDirs)
       );
     } catch {
       throw ossErr;

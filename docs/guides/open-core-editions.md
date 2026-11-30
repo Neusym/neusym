@@ -17,7 +17,7 @@ flowchart TB
     end
 
     subgraph EE["Enterprise Edition — Commercial License"]
-        E1["HA Self-Host Profile (@neusym-ee/profiles) + HA Drivers<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
+        E1["HA Self-Host Profile (@neusym/profiles-ee) + HA Drivers<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
         E2["Automated Closed-Loop Self-Learning<br/>proposals · release-manager · memory-consolidation"]
         E3["Enterprise Governance, Multi-System & Graph<br/>policy-engine · supply-chain · model-router · simulation<br/>saga · a2a-bridge · event-router<br/>knowledge-graph · search-graph · lineage"]
         E4["Reasoning, Twin, Registry & Browser<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
@@ -41,7 +41,7 @@ flowchart TB
 | **Core (`core/*`)** | **5** | **5** (`@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/sdk`, `@neusym/testkit`) | 0 | 0 |
 | **Contracts (`contracts/*`)** | **65** | **65** | 0 | 0 |
 | **Apps (`apps/*`)** | **3** | **3** (`@neusym/cli`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
-| **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym-ee/profiles`) | 0 |
+| **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **37** | **26** | **11** | 0 |
 | **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
 | **Examples & Scenarios** | **3** | **1** (`@neusym/example-connector-demo`) | 0 | **2** (`@neusym/example-status-report`, `@neusym/scenarios`) |
@@ -56,7 +56,7 @@ flowchart TB
 
 | Category | Package Path | Package Name | Status | Purpose |
 |---|---|---|---|---|
-| **Profile** | `profiles-ee` | `@neusym-ee/profiles` | Built | Production multi-process `self-host` profile wiring |
+| **Profile** | `profiles-ee` | `@neusym/profiles-ee` | Built | Production multi-process `self-host` profile wiring |
 | **Drivers** | `drivers/store/postgres` | `@neusym/driver-store-postgres` | Built | Multi-process PostgreSQL document, CAS, fence & event store |
 | | `drivers/bus/postgres` | `@neusym/driver-bus-postgres` | Built | Multi-process event bus (`LISTEN/NOTIFY`, tenant leases) |
 | | `drivers/queue/postgres` | `@neusym/driver-queue-postgres` | Built | Durable multi-worker queue (`FOR UPDATE SKIP LOCKED`) |
@@ -127,6 +127,6 @@ Neusym does not rely on manual checklists to protect Open-Core boundaries — ev
 
 Because your Domain Packs, connectors, and `workspace.yaml` target open `@neusym/contract-*` ports, upgrading from single-node OSS to multi-process Enterprise HA requires **zero application or connector code changes**:
 
-1. Install `@neusym-ee/profiles` and the required Enterprise driver/kit packages.
+1. Install `@neusym/profiles-ee` and the required Enterprise driver/kit packages.
 2. Change `profile: local` → `profile: self-host` in `workspace.yaml` (and configure `DATABASE_URL`, `OPENBAO_TOKEN`, `S3_*`, `OIDC_*`, `NOTIFIER_SECRET`).
 3. Optionally append Enterprise kits (`@neusym/kit-proposals`, `@neusym/kit-release-manager`, `@neusym/kit-policy-engine`, `@neusym/kit-saga`, `@neusym/kit-event-router`, `@neusym/kit-a2a-bridge`, etc.) to `kits:` and re-run `neusym plan` + `neusym lock --write`.
