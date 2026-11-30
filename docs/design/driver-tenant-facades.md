@@ -1,6 +1,6 @@
-# Tenant-bound driver facades for kits (review #2)
+# Design Record: Tenant-Bound Driver Facades
 
-Status: done. Every driver kits use declares a `tenantBinding`, and the kernel refuses to hand kits a driver port without one.
+**Status:** implemented. Every driver kits use declares a `tenantBinding`, and the kernel refuses to hand kits a driver port without one.
 
 ## Problem
 
@@ -21,7 +21,7 @@ A kit that forwards an unchecked tenant id, by mistake or by intent, crosses ten
 **Kits get context-first driver facades.** Every tenant-scoped method of a driver port is called by kits as `method(ctx, ...args)`, with the arguments unchanged. The kernel's facade then:
 
 1. Checks `ctx` the way `storeFor` does (`checkedContext`: issued by this kernel, same tenant and actor as issued, capture and mode never widened).
-2. Applies the guard-phase rule (`readMembers`, review #5).
+2. Applies the guard-phase rule (`readMembers`).
 3. Binds the tenant. Every place the call names a tenant must equal `ctx.tenantId`, otherwise the call fails with `CONTEXT_TENANT_MISMATCH`. A filter that names no tenant gets `ctx.tenantId` filled in, so a kit can never list across tenants.
 4. Calls the driver.
 
