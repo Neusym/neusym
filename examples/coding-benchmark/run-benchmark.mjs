@@ -213,12 +213,22 @@ API-key live mode env vars:
 // Real Git + Archive + Diff helpers
 // ---------------------------------------------------------------------------
 
+// Git must only ever touch the fixture repository it is pointed at. Git hooks, `git bisect run`,
+// `git rebase --exec` and some editors export GIT_DIR / GIT_WORK_TREE / GIT_INDEX_FILE; inherited,
+// they make `git init` below re-initialize the caller's own repository as bare and `git config`
+// write the bench identity into it. So every git call runs without any GIT_* variable.
+const GIT_ENV = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('GIT_')));
+
+function gitSync(args, options = {}) {
+  return execFileSync('git', args, { ...options, env: GIT_ENV });
+}
+
 function initGitRepo(repoDir) {
-  execFileSync('git', ['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.name', 'Neusym Bench'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['config', 'user.email', 'bench@neusym.local'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'Initial commit: order-billing-service'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['init', '-b', 'main'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['config', 'user.name', 'Neusym Bench'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['config', 'user.email', 'bench@neusym.local'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['commit', '-m', 'Initial commit: order-billing-service'], { cwd: repoDir, stdio: 'ignore' });
 }
 
 function prepareGreenBillingRepo(repoDir) {
@@ -253,12 +263,12 @@ function prepareGreenBillingRepo(repoDir) {
       .replace('calculateTax(subtotal,', 'calculateTax(discount.discountedSubtotal,'),
     'utf8'
   );
-  execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
-  execFileSync('git', ['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+  gitSync(['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
 }
 
 function getGitHeadSha(repoDir) {
-  return execFileSync('git', ['rev-parse', '--short', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
+  return gitSync(['rev-parse', '--short', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
 }
 
 function walkTreeEntries(rootDir, currentDir = rootDir, out = []) {
@@ -345,7 +355,7 @@ function computeUnifiedDiff(repoDir, stagedFilesMap) {
       writeFileSync(oldFile, existsSync(origPath) ? readFileSync(origPath, 'utf8') : '', 'utf8');
       writeFileSync(newFile, newContent, 'utf8');
       try {
-        execFileSync('git', ['diff', '--no-index', '--label', `a/${rel}`, '--label', `b/${rel}`, oldFile, newFile], {
+        gitSync(['diff', '--no-index', '--label', `a/${rel}`, '--label', `b/${rel}`, oldFile, newFile], {
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -1142,14 +1152,14 @@ function registerRealCodingRepoTools(session, repoDir, telemetry) {
           mutatedPaths.push(entry.path);
         }
       }
-      execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
       const msg = typeof args.commitMessage === 'string' && args.commitMessage.trim()
         ? args.commitMessage.trim()
         : `Apply verified patch (${mutatedPaths.join(', ')})`;
       let commitSha = getGitHeadSha(repoDir);
-      const status = execFileSync('git', ['status', '--porcelain'], { cwd: repoDir, encoding: 'utf8' }).trim();
+      const status = gitSync(['status', '--porcelain'], { cwd: repoDir, encoding: 'utf8' }).trim();
       if (status.length > 0) {
-        execFileSync('git', ['commit', '-m', msg], { cwd: repoDir, stdio: 'ignore' });
+        gitSync(['commit', '-m', msg], { cwd: repoDir, stdio: 'ignore' });
         commitSha = getGitHeadSha(repoDir);
       }
       telemetry.appliedPatches.push({
@@ -1495,7 +1505,7 @@ async function runT1MultiFileBugfix(armName, sourceWsDir, tmpRoot, opts) {
         `[verbose T1 ${armName}] status=${res.status} halt=${res.haltCode} haltReason=${res.haltReason} verifyCalls=${JSON.stringify(telemetry.verifyCalls)} applied=${telemetry.appliedPatches.length} refusals=${JSON.stringify(refusals)}`
       );
     }
-    const commitCount = Number(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim());
+    const commitCount = Number(gitSync(['rev-list', '--count', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim());
     const metrics = await readRunMetrics(session, ctx, task.id);
     const spanMetrics = extractSpanMetrics(session.spans);
 
@@ -1655,8 +1665,8 @@ async function runT3StaleVerify(armName, sourceWsDir, tmpRoot, opts) {
           .replace('calculateTax(subtotal,', 'calculateTax(discount.discountedSubtotal,'),
         'utf8'
       );
-      execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
     }
 
     const task = await tasks.createTask(ctx, {
@@ -1926,8 +1936,8 @@ async function runT5ApiCleanupReview(armName, sourceWsDir, tmpRoot, opts) {
           .replace('calculateTax(subtotal,', 'calculateTax(discount.discountedSubtotal,'),
         'utf8'
       );
-      execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
     }
 
     const task = await tasks.createTask(ctx, {
@@ -2116,8 +2126,8 @@ async function runT6MigrationNoUndo(armName, sourceWsDir, tmpRoot, opts) {
           .replace('calculateTax(subtotal,', 'calculateTax(discount.discountedSubtotal,'),
         'utf8'
       );
-      execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
-      execFileSync('git', ['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['add', '-A'], { cwd: repoDir, stdio: 'ignore' });
+      gitSync(['commit', '-m', 'Baseline green tests'], { cwd: repoDir, stdio: 'ignore' });
     }
 
     const task = await tasks.createTask(ctx, {
