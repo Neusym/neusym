@@ -1,132 +1,121 @@
-# Event Backbone, Multi-Agent Coordination & Reliability
+# Coordination and Events
 
-> **In Plain English:** Real work is messy: webhooks arrive out of order, big goals split into parallel tasks, agents get stuck repeating failed ideas, and multi-system actions sometimes fail halfway through. This page explains the kits that coordinate background workers, lock shared files so parallel agents never overwrite each other, stop dead-end loops, and roll back partial failures.
-
-Neusym is built for **continuous, parallel autonomous work** driven by both incoming events and persistent goals — without collapsing into race conditions, context drift, infinite retries, or cascading agent storms.
-
----
-
-## 1. The Event Backbone
-
-Every state mutation in Neusym commits its events **atomically** in the same store transaction as document writes (`events` table, strict append-only). The `bus@1` driver (`bus-inproc` OSS; `bus-postgres` Enterprise) delivers events to each listening kit via independent per-subscriber `event_cursors`:
-
-- **At-least-once, strictly in `seq` order** per tenant.
-- **One active delivery per tenant** (across processes via `bus:delivery` store fencing and `LISTEN/NOTIFY` on Postgres).
-- **Per-kit delivery policy** declared in `kit.json`:
-  - `startAt: "beginning" | "latest"` — Projections replay history; reactions start at tail.
-  - `onFailure: "block" | "dead-letter"` — Projections (`diagnostics`, `lineage`) hold the cursor until resolved; reactions (`evals`, `observability`, `intake`, `event-router`) retry `maxAttempts` times, then dead-letter (`neusym events --failures` / `neusym events --redeliver`).
-- **Cascade protection:** The kernel stamps `actorId`, `causationId`, and `depth` on every event. Any chain exceeding `maxEventDepth` (default `8`) fails closed with `EVENT_DEPTH_EXCEEDED`, halting runaway event-agent loops deterministically.
-
----
-
-## 2. Dual-Trigger Control Plane: Reactive Events + Proactive Goals
+This page explains how work starts, runs and stays coordinated when one prompt and one answer are not enough. Each part below is a kit: plug in only what your job needs ([Build an Environment](../guides/build-an-environment.md)). The [Kit Catalog](../../kits/README.md) links each kit's full settings.
 
 ```mermaid
-flowchart TB
-    subgraph REACTIVE["Reactive Loop (System & External Events)"]
-        WH["HMAC Webhook / POST /events/ingest<br/>intake@1 (permanent dedupe + stale-event rejection)"]
-        TRIG["Deterministic Intake Triggers (OSS)<br/>envelope-only prompt · tainted payload"]
-        ER["Hybrid Semantic Event Router (Enterprise)<br/>event-router@1: <1ms rule fast-path +<br/>taint-isolated LLM closed-enum check"]
-    end
-
-    subgraph PROACTIVE["Proactive / Homeostatic Loop (Persistent Goals)"]
-        GOAL["goals@1<br/>Finite Objectives & Continuous Monitoring Goals"]
-        PLAN["planner@1<br/>Bounded Parallel DAG (maxParallelSteps, $fromStep, when)"]
-        SCHED["scheduler@1 + timers@1<br/>Cron / Wait / Approval Expiry Timers"]
-    end
-
-    subgraph EXEC["Role-Routed Parallel Execution"]
-        Q["queue@1 (tasks:<role>) + worker-pool"]
-        S1["procedure-executor (0-LLM deterministic)"]
-        S2["harness (API LLM loop)"]
-        S3["cli-executor (ACP / external CLI harness in sandbox)"]
-    end
-
-    WH --> TRIG & ER
-    TRIG & ER --> Q
-    GOAL --> PLAN
-    SCHED --> PLAN & Q
-    PLAN --> Q
-    Q --> S1 & S2 & S3
+flowchart LR
+  OUT["webhook or API"] --> IN[intake]
+  LOG[(event log)] -- "trigger rule" --> IN
+  LOG -- "route (EE)" --> ER[event-router]
+  TM[scheduler timers] --> PL["goals + planner"]
+  IN --> T[tasks]
+  ER --> T
+  PL --> T
+  T --> Q["queue tasks:role"]
+  Q --> WP[worker-pool]
+  WP --> X[executor]
+  X -- "state and events, one commit" --> LOG
 ```
 
-### Reactive Event Admission & Routing
-- **`@neusym/kit-intake` (OSS):** Enforces registered producer authentication (`requireTrustedProducer`), permanent `(source, eventId)` deduplication, stale out-of-order rejection (`intentKey` + `eventTimestampMs`), and declarative `triggers` where prompts interpolate only safe envelope fields (`{{type}}`, `{{id}}`, `{{source}}`) while raw event payloads arrive strictly as `tainted: true` context.
-- **`@neusym/kit-event-router` (Enterprise):** Adds hybrid symbolic + governed LLM routing (`rule`, `semantic_llm`, `hybrid`). Rule matches dispatch in `<1ms` on the bus; unmatched ambiguous events never block the bus — instead, `event-router` queues a read-only check task constrained to a closed-enum `outputSchema` over operator-registered routes, validates confidence/urgency, and emits `route.decided`, `route.ignored`, or `route.escalated` (notifying operators via `notifier@1`).
+## Events
 
-### Proactive Goals, DAG Plans & Delegation
-- **Finite & Continuous Goals (`@neusym/kit-goals`):** Continuous monitoring goals stay open across periodic checks (`v5-20`), emitting `no_action` when healthy or spawning corrective subtasks on drift.
-- **DAG Planner (`@neusym/kit-planner`):** Executes dependency graphs with `maxParallelSteps`, `$fromStep` artifact handoffs, conditional `when` branches (e.g., spawning a conflict resolver only when an integration gate fails), step-level `acceptanceCriteria`, and bounded step retries. Operator-supplied `procedureInput` passes through while model-originated `procedureInput` is blocked by default (`CODE_PLAN_PROCEDURE_INPUT_FORBIDDEN`).
-- **Delegation (`@neusym/kit-delegation`):** Spawns child tasks and fan-out/barrier batches inheriting the parent's `budget@1` scope (preventing sub-task spend escape, `v5-08`) and resolves cross-agent disagreements through a named arbiter with `scheduler` timeouts (`v5-07`).
+A kit saves each change together with the events that describe it, in one store transaction: both are saved or neither is. The event log is append-only, and each event gets a sequence number (`seq`).
 
----
+The bus (port `bus@1`) delivers the log to every kit that listens: `bus-inproc` inside one process, `bus-postgres` (Enterprise) across processes. Each kit has its own cursor and gets each event it listens to at least once, in `seq` order. A kit chooses in `kit.json` (`events.delivery`) where it starts and what a failed handler does:
 
-## 3. Three Interchangeable Execution Substrates
-
-Neusym owns the outer governance, coordination, and verification loops while letting you pick the optimal `executor@1` per workspace (and mix them across role workspaces sharing one database):
-
-| Substrate | Kit | Best For | Key Mechanics |
-|---|---|---|---|
-| **Zero-LLM Deterministic** | `@neusym/kit-procedure-executor` | Preflight checks, schema validations, archive verification, deterministic commits | Runs registered tools directly from `procedureInput` at ~\$0 LLM cost; mints `trusted: true` evidence artifacts. |
-| **API-Model Operational Loop** | `@neusym/kit-harness` | High-volume parallel triage, investigation, drafting, tool workflows | Multimodal `ModelMessage`, streaming, token-budget compaction (`trim.ts`), `parallelSafe` read batching, loop detection (`v5-10`), run-manifest pinning (`v5-09`). |
-| **External CLI Agent Harnesses** | `@neusym/kit-cli-executor` + `cli-harness@1` (`@neusym/driver-cli-harness-acp`) | Deep multi-step inner loops inside isolated containers/microVMs | Bidirectional ACP v2/v1 JSON-RPC 2.0 over `runner.spawnInSession`, `blackboard@1` lease enforcement, zero-secret Host Relay Proxy, forensic archive capture. |
-
----
-
-## 4. Parallel Multi-Agent Coordination & Conflict-Free Merging
-
-When multiple workers operate concurrently on shared entities or repositories, Neusym coordinates them deterministically:
-
-1. **Role-Isolated Queues (`worker-pool` + `tasks`):** Tasks declare `workerRole`, routed to `tasks:<role>`. Worker pools lease only `allowedRoles`, and `tasks` denies creating unlisted roles (`allowedCreateRoles`).
-2. **Blackboard Leases, Frozen Contracts & Notes (`@neusym/kit-blackboard`):**
-   - Workers acquire **path leases** and **symbol-write leases** with lock modes and TTL heartbeats (`cli-executor` enforces lease boundaries before export, failing out-of-scope edits with `CLI_LEASE_SCOPE_VIOLATION`).
-   - Preflight tasks publish **frozen interface contracts** (`plan.contract`) injected into every parallel worker's context so concurrent agents build against identical signatures.
-   - Workers share structured **discovery notes** (`symbol_map`, `constraint`, `interface_spec`, `discovery`).
-3. **Speculative AST Integration & Drift Detection (`@neusym/kit-sandbox` + `runner@1`):**
-   - `sandbox.verify_archive` applies a worker's tree-delta archive inside an isolated offline container (`--network none`, `--cap-drop=ALL`, `--read-only`), runs allowlisted verification commands, spills redacted logs to `blobs@1`, and returns strictly scalar `untrusted: false` metadata so `procedure-executor` mints trusted completion evidence.
-   - `sandbox.integrate_archives` speculatively merges parallel worker overlays using Neusym's zero-dependency **`ast-merge-3way`** structured merger (eliminating false adjacency conflicts on JSON configs and exported symbols), checks for **cross-file exported symbol drift**, and verifies the integrated tree before any commit.
-4. **Fenced Run Leases (`@neusym/kit-resilience`):** Checks run status, `claimEpoch`, and queue lease expiry before each step (`HALT_LEASE_LOST`), preventing split-brain workers after pauses or restarts (`v5-04`).
-
----
-
-## 5. Long-Horizon Agent Reliability (`working-state`, `convergence`, `constraints`)
-
-Three Apache-2.0 kits prevent common multi-step LLM failure modes (proven in `examples/coding-benchmark`):
-
-| Kit | Problem Solved | How It Works |
+| Setting | Values | Default |
 |---|---|---|
-| **`@neusym/kit-working-state`** | Agents forget prior progress or overwrite operator goals after context compaction | Persists a structured external ledger (`known`, `tried`, `next`, `never`) separate from operator-pinned `operatorGoalSummary` and `fence`; injects fresh state at `context.build` phase `plan` with strict taint separation. |
-| **`@neusym/kit-convergence`** | Agents repeat identical failing approaches and burn tokens in dead-end loops | Fingerprints stage outcomes (`computeSawHash`), injects `EXPECTED / SAW / FENCE / DEAD ENDS` feedback, and halts deterministically on repeated identical failures (`HALT_SAME_SAW_REPEATED`). |
-| **`@neusym/kit-constraints`** | Long prose prompts bury critical invariants or let stale checks count after late edits | Stores versioned, scope-matched single-line rules (`never`, `always`, `required_check`, `split_rule`, max 240 chars), injects matching rules into `context.build`, and enforces `afterLastMutatingTool` checks on `task.complete`. |
+| `startAt` | `beginning` replays the whole log the first time; `latest` starts at the end (kits that start work, like `intake`). | `beginning` |
+| `onFailure` | `block` retries the event and holds everything after it (kits that keep a view of history, like `diagnostics`). `dead-letter` retries up to `maxAttempts` (default 5), then sets it aside (kits that react). | `block` |
 
----
+`neusym events <dir> --failures` lists failed deliveries, and `--redeliver` tries the set-aside events again.
 
-## 6. Enterprise Multi-System Coordination (`saga` & `a2a-bridge`)
+The kernel stamps each event with its actor, its cause, and its depth: the number of event hops from the work that started the chain. Kits cannot set these. A commit deeper than the kernel's `maxEventDepth` (default 8) fails with `EVENT_DEPTH_EXCEEDED`, so events that keep causing each other stop.
 
-For enterprise workflows spanning multiple external systems or federated agent runtimes, Enterprise Edition provides two kits built directly on open Apache-2.0 contracts (`@neusym/contract-saga`, `@neusym/contract-a2a`, `@neusym/contract-a2a-transport`):
+## How work starts
 
-### Durable Compensating Sagas (`@neusym/kit-saga` — Enterprise)
-When a multi-system workflow succeeds on Step 1 (e.g., reserve inventory / create preview) and Step 2 (update ticket), then fails on Step 3, `saga@1` automatically executes registered compensating tools in **strict reverse order** through `tool-gateway` and `operation-journal`, emitting `saga.changed` and `saga.compensation_failed` on definitive compensation errors.
+A person or program starts work directly: `neusym run`, the server's `POST /tasks`, or your own code. Everything else goes through a kit.
 
-```ts
-import { SAGA_PORT, type SagaPort } from '@neusym/contract-saga';
+Outside events come in through `intake`. By default it accepts only registered producers. It admits each `(source, eventId)` once, refuses an event older than one it already took for the same `intentKey`, and marks the payload untrusted (tainted). The server's signed `POST /webhooks/:source` route goes through it ([Deployment](../operations/deployment-and-api.md)).
 
-const saga = kernel.requirePort<SagaPort>(SAGA_PORT);
-const record = await saga.beginSaga(ctx, { sagaKey: 'order-fulfill-901' });
+Intake's trigger rules (`triggers`) turn events into tasks. A prompt may name only the fields the kernel stamped, like `{{taskId}}`; the payload reaches the task as tainted context. With `intake` and `worker-pool` loaded (and `contextIssuer: [worker-pool]` granted), this rule asks a reviewer to check every finished task:
 
-await saga.registerStep(ctx, record.id, {
-  stepKey: 'reserve-inventory',
-  order: 1,
-  forwardOpKey: 'inv-reserve-901',
-  forwardToolName: 'inventory.reserve',
-  compensateToolName: 'inventory.release',
-  compensateArgs: { reservationId: 'res-901' },
-});
-// If the task fails downstream (or an operator calls POST /sagas/:id/compensate),
-// kit-saga executes registered compensations in reverse order (N -> 1).
+```yaml
+kitConfigs:
+  tasks:
+    allowedCreateRoles: [reviewer]
+  worker-pool:
+    allowedRoles: [reviewer]           # this pool serves the reviewer queue
+  intake:
+    triggers:
+      - id: review-answers
+        on: task.changed
+        where:
+          payload.status: completed
+          payload.workerRole: { $exists: false }   # skip the reviewer's own tasks
+        prompt: "Check the answer of task {{taskId}}."
+        workerRole: reviewer
 ```
 
-### Governed A2A v1.0 Federation (`@neusym/kit-a2a-bridge` + `@neusym/driver-a2a-transport-http` — Enterprise)
-Exposes authenticated Agent Card discovery (`GET /.well-known/agent-card.json`) and JSON-RPC 2.0 endpoints (`POST /a2a/v1/rpc`: `message/send`, `tasks/get`, `tasks/cancel`) where:
-- **Inbound peer tasks** are admitted idempotently and marked `tainted: true` by construction.
-- **Outbound peer delegation** verifies pinned Agent Card SHA-256 hashes (`cardSha256`), enforces strict HTTPS peer allowlists and per-peer budget caps, leases auth headers from `vault@1`, and journals outbound calls idempotently.
+After `neusym run ./my-env "How many invoices are overdue?"`:
+
+```text
+$ neusym tasks ./my-env
+task_…01a  [queued]  role=reviewer  Check the answer of task task_…008.
+task_…008  [completed]  How many invoices are overdue?
+$ neusym events ./my-env
+seq  time                      type             source   depth  actor  caused by  run     task
+5    2026-11-30T13:29:59.190Z  task.changed     tasks    0      cli    -          run_…i  task_…008
+6    2026-11-30T13:29:59.197Z  intake.accepted  intake   1      cli    evt_…014   run_…i  task_…008
+7    2026-11-30T13:29:59.200Z  task.changed     tasks    1      cli    evt_…014   run_…i  task_…008
+```
+
+Event 5 is the first task finishing; events 6 and 7, one hop deeper, admit the reviewer task. `neusym work ./my-env` runs it. A rule that fires on its own tasks (`payload.status: queued` and nothing else) stops at the depth limit:
+
+```text
+✗ kit:intake on task.changed #21 · set aside after 5 attempt(s) · Event "intake.accepted" from "intake" would be 9 hops from the work that started its chain; the limit is 8. Events that keep causing each other are refused here.
+```
+
+When an event needs a judgment call, a router (`event-router`, Enterprise) picks where it goes. A `rule` route matches the event and creates its task at once. A `semantic_llm` route, or a `hybrid` one whose rule does not match, queues a check task instead: a model must pick one route id from a closed list and sees the payload only as tainted context. Below `minConfidence`, the event goes to a person by default. Each decision is published as `route.decided`, `route.ignored` or `route.escalated`.
+
+A goal (`goals`) records what the work is for, `finite` or `continuous`. The planner (`planner`) turns a goal into steps with dependencies, run up to `maxParallelSteps` at a time (default 1), with outputs passed between steps (`$fromStep`), fan-out (`forEach`), retries and up to two replans. A continuous goal gets a check task every `checkIntervalMs` (default one minute). Revising a goal stops plans made for the old version. CLI: `neusym goals create <dir> --title <text> --kind continuous`, then `neusym plans create <dir> --goal <goalId>`.
+
+Timers (`scheduler`) are durable, one-shot or repeating: plan checks, approval expiry, and, with `waitTool` on, an agent pausing its own run (`scheduler.wait`). Like `worker-pool`, `scheduler` acts for every tenant, so it needs the `contextIssuer` grant.
+
+## How work runs
+
+A task runs on the environment's one executor (port `executor@1`; [swapping it](../guides/build-an-environment.md#4-swap-a-part)):
+
+| Executor | What it runs |
+|---|---|
+| `harness` | A model loop: model, tools, model. Agent definitions are versioned, and each run is pinned to the setup it started with. |
+| `cli-executor` | An external agent CLI (through a `cli-harness@1` driver) inside a `runner@1` session, such as a Docker container. Changed files come back as a tree-delta archive, saved as untrusted evidence. |
+| `procedure-executor` | No model: one registered tool per task, chosen by worker role, with the task's `procedureInput` as arguments. |
+
+A task may name a `workerRole` (one that `tasks` lists in `allowedCreateRoles`) and then waits in the queue `tasks:<role>`. `worker-pool` serves the roles in its `allowedRoles`; `neusym work` runs queued tasks and due timers until none are left. A run that throws is retried from its checkpoint up to `maxAttempts` (default 3), then fails with `RETRIES_EXHAUSTED`. If a worker loses its job lease, another takes the job over and the old run stops with `LEASE_LOST` (`resilience` also checks this before every step). Environment folders that share one store can serve different roles, each with its own level and kits.
+
+## Several agents on one job
+
+Leases (`blackboard`) keep parallel workers out of each other's files. Before changing files, a worker leases paths: `exclusive`, `shared-read` or `symbol-write`. A clash is refused (`RESOURCE_LOCK_CONFLICT`); when waiting would close a cycle, the youngest run gets `DEADLOCK_YIELD` and gives way. Leases expire and end with their task. Runs can also freeze an interface contract (writes to it fail with `CONTRACT_FROZEN`) and leave notes for the other runs' context. `cli-executor` takes the lease in a task's `procedureInput.lease` first, and a changed file outside it fails the run (`CLI_LEASE_SCOPE_VIOLATION`).
+
+With `delegation`, a task hands work to other agents, alone or in batches, and waits for `all` or `any`. Children share the parent's budget scope and taint, nesting stops at `maxDepth` (default 2), and children still running are halted when the parent fails.
+
+Parallel `cli-executor` runs each return an archive of their changes. A later task can start from several (`applyArchiveArtifactIds`), or `sandbox.integrate_archives` can merge them, check that exported symbols still agree, and run one allowlisted command on the result. When two archives change one file, `archiveConflictStrategy` decides: `fail` (the default) refuses, `text-merge-3way` merges lines, and `ast-merge-3way` (the default of `integrate_archives`) merges part by part. Despite its name, `ast-merge-3way` builds no syntax tree. Plain code in `contracts/runner` (`mergeStructured3Way`) splits each file into top-level parts: JSON keys, JavaScript and TypeScript imports and named declarations, top-level units of Python, Go, Rust, YAML and SQL. Other files get the line merge. Two archives that change the same part fail with `SESSION_ARCHIVE_CONFLICT`.
+
+## Long-running work
+
+Three kits keep a long task on track. `examples/coding-benchmark` runs one task with and without them ([README](../../examples/coding-benchmark/README.md)).
+
+| Kit | Problem | What it does |
+|---|---|---|
+| `working-state` | The agent loses track after many steps | Keeps a ledger per goal or task (`known`, `tried`, `next`, `never`) plus an operator-set goal summary, and adds it to each new run's context (again after old turns are compacted). What the model writes stays marked untrusted. |
+| `convergence` | The agent repeats an approach that failed | Fingerprints each attempt and feeds back `EXPECTED / SAW / FENCE / DEAD ENDS`. When one fingerprint repeats `maxSameSawRepeats` times (default 2), the next step is refused with `HALT_SAME_SAW_REPEATED`. |
+| `constraints` (in `kits/reasoning`) | Key rules get lost in long prompts | Keeps versioned one-line rules (`never`, `always`, `required_check`, `split_rule`), matched by worker role or leased path, and adds them to the context. A `required_check` becomes a check `completion-gate` runs before the task closes. |
+
+## Across systems (Enterprise)
+
+A saga (`saga`, level `execute`) undoes a change that spans several systems. Each step is registered with the tool that undoes it. When the task fails, or an operator runs `neusym sagas compensate`, the undo calls run in reverse order through `tool-gateway` and `operation-journal`. A step whose call may still land waits in `needs_reconciliation`.
+
+`a2a-bridge` connects other agent runtimes over the Agent-to-Agent (A2A v1.0) protocol. Inbound tasks are admitted once per external id and marked tainted. Outbound, the `a2a.delegate` tool reaches only peers listed in `peers`, can pin a peer's Agent Card hash (`cardSha256`), caps spend per peer (`maxCostUsd`), and returns untrusted output.
+
+What tainted and untrusted content may not do is in [Authority and Safety](./authority-and-safety.md). How kits declare ports and events is in [Architecture](./architecture.md).
