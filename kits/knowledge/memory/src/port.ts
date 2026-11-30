@@ -1,4 +1,4 @@
-import { INDEX_PORT, type IndexKitPort } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexKitPort } from '@neusym/contract-search-index';
 import {
   EVENT_MEMORY_CHANGED,
   POINT_MEMORY_ADMIT,
@@ -51,7 +51,7 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
 
   /**
    * Runs `sweep` for the tenant at most once per `sweepIntervalMs` (per kit instance), on a live
-   * call, so expired and decayed candidates leave the store and `index@1` without a host calling
+   * call, so expired and decayed candidates leave the store and `search-index@1` without a host calling
    * `decaySweep`. Never from a shadow or simulation context, and a failed sweep never fails the call.
    */
   const sweepIfDue = async (ctx: RuntimeContext): Promise<void> => {
@@ -336,9 +336,9 @@ export function createMemoryPort(rt: MemoryRuntime): MemoryPort {
         isClaimVisible(c, ctx, scope);
 
       if (input?.query && input.query.trim().length > 0) {
-        // index@1 cannot filter by status or kind, so filtered-out hits are made up for by asking
+        // search-index@1 cannot filter by status or kind, so filtered-out hits are made up for by asking
         // again for more (four times as many each time) until `limit` match or the hits run out.
-        const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+        const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
         const loaded = new Map<string, MemoryClaimRecord | undefined>();
         for (let want = Math.min(Math.max(limit * 2, 20), MAX_QUERY_HITS); ; want = Math.min(want * 4, MAX_QUERY_HITS)) {
           const hits = await index.search(ctx, {

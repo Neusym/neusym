@@ -9,7 +9,7 @@
       "path": "../../../core/sdk"
     },
     {
-      "path": "../../../contracts/index"
+      "path": "../../../contracts/search-index"
     }
   ],
   "include": [

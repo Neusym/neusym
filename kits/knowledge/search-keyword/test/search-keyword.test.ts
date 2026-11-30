@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDriver } from '@neusym/contract-search-index';
 import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
 import { POINT_RETRIEVAL_SEARCH } from '@neusym/contract-retrieval';
 import { SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryIndexDriver from '@neusym/driver-index-memory';
+import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
@@ -15,7 +15,7 @@ const drivers = (): Map<string, DriverDefinition> =>
   new Map<string, DriverDefinition>([
     ['store', memoryStoreDriver],
     ['bus', inprocBusDriver],
-    ['index', memoryIndexDriver],
+    ['search-index', memorySearchIndexDriver],
   ]);
 
 function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
@@ -63,7 +63,7 @@ describe('@neusym/kit-search-keyword (standalone isolation)', () => {
       await scopes.grantScope(aliceCtx, { id: 'sc:finance', tenantId: 'tenant-a', actorId: 'alice' });
       await scopes.grantScope(bobCtx, { id: 'sc:eng', tenantId: 'tenant-a', actorId: 'bob' });
 
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       await index.upsert([
         {
           id: 'c-fin',

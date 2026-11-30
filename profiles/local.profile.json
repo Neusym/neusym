@@ -41,8 +41,8 @@
       },
       "secrets": {}
     },
-    "index": {
-      "driver": "@neusym/driver-index-local-fts",
+    "search-index": {
+      "driver": "@neusym/driver-search-index-local-fts",
       "config": {
         "path": ".neusym/index.db"
       },

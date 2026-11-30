@@ -32,7 +32,6 @@ Every built extension point and event is owned by its contract package.
 | [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |
 | [`identity`](./identity/README.md) | `identity@1` | `driver` | — | — | — | Yes |
-| [`index`](./index/README.md) | `index@1` | `driver` | — | — | — | Yes |
 | [`ingestion`](./ingestion/README.md) | `ingestion@1` | `kit` | — | — | `source.changed` | Yes |
 | [`intake`](./intake/README.md) | `intake@1` | `kit` | — | `trigger.admit` | `intake.accepted`, `intake.rejected`, `external.event.received` | Yes |
 | [`levels`](./levels/README.md) | — | `levels` | `Z5`, `Z6`, `Z7`, `Z8` | — | — | No |
@@ -59,6 +58,7 @@ Every built extension point and event is owned by its contract package.
 | [`saga`](./saga/README.md) | `saga@1` | `kit` | — | — | `saga.changed`, `saga.compensation_failed` | Yes |
 | [`scheduler`](./scheduler/README.md) | `scheduler@1` | `kit` | `Z10` | — | `schedule.tick` | Yes |
 | [`scopes`](./scopes/README.md) | `scopes@1` | `kit` | — | — | `scope.revoked` | Yes |
+| [`search-index`](./search-index/README.md) | `search-index@1` | `driver` | — | — | — | Yes |
 | [`secrets`](./secrets/README.md) | `secrets@1` | `kit` | — | — | — | Yes |
 | [`skills`](./skills/README.md) | `skills@1` | `kit` | — | — | — | Yes |
 | [`solver`](./solver/README.md) | `solver@1` | `kit` | — | — | — | Yes |

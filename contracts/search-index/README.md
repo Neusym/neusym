@@ -1,4 +1,4 @@
-# @neusym/contract-index
+# @neusym/contract-search-index
 
 Tenant- and scope-aware full-text (and optional vector) search index.
 
@@ -6,8 +6,8 @@ Tenant- and scope-aware full-text (and optional vector) search index.
 
 | Field | Value |
 |---|---|
-| **Package** | `@neusym/contract-index@0.1.0` |
-| **Port** | `index@1` |
+| **Package** | `@neusym/contract-search-index@0.1.0` |
+| **Port** | `search-index@1` |
 | **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |

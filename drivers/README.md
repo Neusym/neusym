@@ -19,9 +19,6 @@ Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@
 | `embedding@1` | [`embedding-openai-compat`](./embedding/openai-compat/README.md) | Built | Apache-2.0 | `by-need` | Yes | `vectors` |
 | `identity@1` | [`identity-local-token`](./identity/local-token/README.md) | Built | Apache-2.0 | `local` | No | `bearer`, `hmac-webhook` |
 | `identity@1` | [`identity-oidc`](./identity/oidc/README.md) | Built | Enterprise | `self-host` | Yes | `bearer`, `hmac-webhook`, `oidc`, `sso` |
-| `index@1` | [`index-local-fts`](./index/local-fts/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `fts`, `scope-filter` |
-| `index@1` | [`index-memory`](./index/memory/README.md) | Built | Apache-2.0 | `test` | No | `fts`, `scope-filter` |
-| `index@1` | [`index-postgres`](./index/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `fts`, `scope-filter` |
 | `mcp-transport@1` | [`mcp-transport-http`](./mcp-transport/http/README.md) | Built | Apache-2.0 | `by-need` | Yes | `http` |
 | `mcp-transport@1` | [`mcp-transport-scripted`](./mcp-transport/scripted/README.md) | Built | Apache-2.0 | `test` | No | `test-only` |
 | `mcp-transport@1` | [`mcp-transport-stdio`](./mcp-transport/stdio/README.md) | Built | Apache-2.0 | `by-need` | No | `stdio` |
@@ -36,6 +33,9 @@ Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@
 | `runner@1` | [`runner-docker`](./runner/docker/README.md) | Built | Apache-2.0 | `local` | No | `offline-container`, `sessions`, `interactive-sessions` |
 | `runner@1` | [`runner-firecracker`](./runner/firecracker/README.md) | Built | Enterprise | `self-host` | No | `microvm`, `sessions`, `interactive-sessions` |
 | `runner@1` | [`runner-process`](./runner/process/README.md) | Built | Apache-2.0 | `test-only` | No | `test-only`, `sessions`, `interactive-sessions` |
+| `search-index@1` | [`search-index-local-fts`](./search-index/local-fts/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `fts`, `scope-filter` |
+| `search-index@1` | [`search-index-memory`](./search-index/memory/README.md) | Built | Apache-2.0 | `test` | No | `fts`, `scope-filter` |
+| `search-index@1` | [`search-index-postgres`](./search-index/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `fts`, `scope-filter` |
 | `store@1` | [`store-memory`](./store/memory/README.md) | Built | Apache-2.0 | `test` | No | `fencing` |
 | `store@1` | [`store-postgres`](./store/postgres/README.md) | Built | Enterprise | `self-host` | Yes | `durable`, `fencing`, `dialect:postgres` |
 | `store@1` | [`store-sqlite`](./store/sqlite/README.md) | Built | Apache-2.0 | `local` | No | `durable`, `fencing`, `dialect:sqlite` |

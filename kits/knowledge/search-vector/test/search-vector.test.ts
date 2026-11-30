@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDriver } from '@neusym/contract-search-index';
 import { INGESTION_PORT, type IngestionPort } from '@neusym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
@@ -9,7 +9,7 @@ import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } f
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
 import openAiCompatEmbeddingDriver from '@neusym/driver-embedding-openai-compat';
-import memoryIndexDriver from '@neusym/driver-index-memory';
+import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import ingestionKit from '@neusym/kit-ingestion';
 import retrievalKit from '@neusym/kit-retrieval';
@@ -85,7 +85,7 @@ describe('@neusym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
     const drivers = new Map<string, DriverDefinition>([
       ['store', memoryStoreDriver],
       ['bus', inprocBusDriver],
-      ['index', memoryIndexDriver],
+      ['search-index', memorySearchIndexDriver],
       ['embedding', openAiCompatEmbeddingDriver],
     ]);
 
@@ -234,7 +234,7 @@ describe('@neusym/kit-search-vector query tool', () => {
       driverDefinitions: new Map<string, DriverDefinition>([
         ['store', memoryStoreDriver],
         ['bus', inprocBusDriver],
-        ['index', memoryIndexDriver],
+        ['search-index', memorySearchIndexDriver],
         ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],
@@ -275,7 +275,7 @@ describe('@neusym/kit-search-vector keeps embeddings current', () => {
       driverDefinitions: new Map<string, DriverDefinition>([
         ['store', memoryStoreDriver],
         ['bus', inprocBusDriver],
-        ['index', memoryIndexDriver],
+        ['search-index', memorySearchIndexDriver],
         ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],
@@ -327,7 +327,7 @@ describe('@neusym/kit-search-vector keeps embeddings current', () => {
   it('follows memory.changed: embeds an added claim, re-embeds an updated one, drops an invalidated one', async () => {
     const { h, ctx, query } = await boot();
     try {
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       const docId = memoryIndexDocId('claim-1');
       const memoryEvent = async (action: string) => {
         await h.store.commit({
@@ -365,7 +365,7 @@ describe('@neusym/kit-search-vector scan', () => {
       driverDefinitions: new Map<string, DriverDefinition>([
         ['store', memoryStoreDriver],
         ['bus', inprocBusDriver],
-        ['index', memoryIndexDriver],
+        ['search-index', memorySearchIndexDriver],
         ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],

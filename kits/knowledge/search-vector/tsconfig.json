@@ -12,7 +12,7 @@
       "path": "../../../contracts/embedding"
     },
     {
-      "path": "../../../contracts/index"
+      "path": "../../../contracts/search-index"
     },
     {
       "path": "../../../contracts/ingestion"
@@ -42,7 +42,7 @@
       "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../drivers/index/memory"
+      "path": "../../../drivers/search-index/memory"
     },
     {
       "path": "../../../drivers/embedding/openai-compat"

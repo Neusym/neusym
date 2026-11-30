@@ -13,7 +13,7 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |
 | **Provides Ports** | — |
-| **Requires Ports** | `scopes@1`, `index@1`, `embedding@1` |
+| **Requires Ports** | `scopes@1`, `search-index@1`, `embedding@1` |
 | **Optional Ports** | `tools@1` |
 
 ## Extension Points

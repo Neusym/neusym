@@ -266,7 +266,7 @@ export function levelContractRules(policy: LevelPolicy): readonly CompositionRul
 }
 
 /** Ports through which learned or candidate memory can be read (review #12). */
-export const CANDIDATE_MEMORY_PORTS = ['memory@1', 'retrieval@1', 'index@1'] as const;
+export const CANDIDATE_MEMORY_PORTS = ['memory@1', 'retrieval@1', 'search-index@1'] as const;
 
 /**
  * Which candidate-memory ports (`CANDIDATE_MEMORY_PORTS`) `kit` can read, and how: directly, through
@@ -313,7 +313,7 @@ function contributesControlStage(kit: KitManifest): boolean {
 /**
  * Z14, shared by every contract that declares it (memory@1, policy@1): no guard, intercept or
  * filter stage may be fed by learned or candidate memory. A kit contributing one may not provide
- * memory@1, enable candidate claims, or depend on memory@1, retrieval@1 or index@1, directly, through
+ * memory@1, enable candidate claims, or depend on memory@1, retrieval@1 or search-index@1, directly, through
  * the providers of the ports it depends on, or through a provider that also provides one of them
  * (review #12, contract review #16).
  */

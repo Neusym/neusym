@@ -14,10 +14,10 @@ function planWith(listens: readonly string[], boundPorts: readonly string[]): Co
     portProviders: new Map<string, string>([
       ['retrieval@1', 'kit:retrieval'],
       ['scopes@1', 'kit:tenancy'],
-      ['index@1', 'driver:index'],
+      ['search-index@1', 'driver:index'],
       ...boundPorts.map((p) => [p, `kit:${p}`] as [string, string]),
     ]),
-    portCapabilities: new Map([['index@1', new Set(['scope-filter'])]]),
+    portCapabilities: new Map([['search-index@1', new Set(['scope-filter'])]]),
   } as unknown as CompositionPlan;
 }
 

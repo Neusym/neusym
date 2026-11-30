@@ -1,30 +1,30 @@
 import {
-  INDEX_CONTRACT,
+  SEARCH_INDEX_CONTRACT,
   buildWeightedTermFrequencies,
   computeBm25Score,
   isDocumentVisibleToScope,
-  normalizeIndexDocument,
-  tokenizeIndexText,
-  type IndexCountFilter,
-  type IndexDocument,
-  type IndexDriver,
-  type IndexSearchHit,
-  type IndexSearchQuery,
-} from '@neusym/contract-index';
+  normalizeSearchIndexDocument,
+  tokenizeSearchIndexText,
+  type SearchIndexCountFilter,
+  type SearchIndexDocument,
+  type SearchIndexDriver,
+  type SearchIndexHit,
+  type SearchIndexQuery,
+} from '@neusym/contract-search-index';
 import type { DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 
-export const MEMORY_INDEX_MANIFEST: DriverManifest = driverJson as DriverManifest;
+export const MEMORY_SEARCH_INDEX_MANIFEST: DriverManifest = driverJson as DriverManifest;
 
 const DEFAULT_SEARCH_LIMIT = 20;
 
 interface IndexedEntry {
-  readonly doc: IndexDocument;
+  readonly doc: SearchIndexDocument;
   readonly termFreqs: ReadonlyMap<string, number>;
   readonly docLength: number;
 }
 
-export function createMemoryIndexDriver(): IndexDriver {
+export function createMemorySearchIndexDriver(): SearchIndexDriver {
   const byTenant = new Map<string, Map<string, IndexedEntry>>();
 
   const tenantMap = (tenantId: string): Map<string, IndexedEntry> => {
@@ -37,10 +37,10 @@ export function createMemoryIndexDriver(): IndexDriver {
   };
 
   return {
-    async upsert(docs: readonly IndexDocument[]): Promise<number> {
+    async upsert(docs: readonly SearchIndexDocument[]): Promise<number> {
       let count = 0;
       for (const raw of docs) {
-        const doc = normalizeIndexDocument(raw);
+        const doc = normalizeSearchIndexDocument(raw);
         const { termFreqs, docLength } = buildWeightedTermFrequencies(doc.title, doc.text);
         tenantMap(doc.tenantId).set(doc.id, { doc, termFreqs, docLength });
         count++;
@@ -71,16 +71,16 @@ export function createMemoryIndexDriver(): IndexDriver {
       return removed;
     },
 
-    async get(tenantId: string, id: string): Promise<IndexDocument | undefined> {
+    async get(tenantId: string, id: string): Promise<SearchIndexDocument | undefined> {
       const entry = byTenant.get(tenantId)?.get(id);
-      return entry ? normalizeIndexDocument(entry.doc) : undefined;
+      return entry ? normalizeSearchIndexDocument(entry.doc) : undefined;
     },
 
-    async search(query: IndexSearchQuery): Promise<readonly IndexSearchHit[]> {
+    async search(query: SearchIndexQuery): Promise<readonly SearchIndexHit[]> {
       if (query.scope?.revoked === true) return [];
       const limit = query.limit ?? DEFAULT_SEARCH_LIMIT;
       if (limit <= 0) return [];
-      const queryTerms = [...new Set(tokenizeIndexText(query.query))];
+      const queryTerms = [...new Set(tokenizeSearchIndexText(query.query))];
       if (queryTerms.length === 0) return [];
 
       const map = byTenant.get(query.tenantId);
@@ -107,7 +107,7 @@ export function createMemoryIndexDriver(): IndexDriver {
       const avgDocLength = totalLength / docCount;
       const kindsFilter = query.kinds ? new Set(query.kinds) : undefined;
       const sourcesFilter = query.sourceIds ? new Set(query.sourceIds) : undefined;
-      const hits: IndexSearchHit[] = [];
+      const hits: SearchIndexHit[] = [];
 
       for (const entry of visible) {
         const { doc } = entry;
@@ -123,7 +123,7 @@ export function createMemoryIndexDriver(): IndexDriver {
           termDocFreqs,
         });
         if (score > 0) {
-          hits.push({ ...normalizeIndexDocument(doc), score });
+          hits.push({ ...normalizeSearchIndexDocument(doc), score });
         }
       }
 
@@ -131,7 +131,7 @@ export function createMemoryIndexDriver(): IndexDriver {
       return hits.slice(0, limit);
     },
 
-    async count(tenantId: string, filter?: IndexCountFilter): Promise<number> {
+    async count(tenantId: string, filter?: SearchIndexCountFilter): Promise<number> {
       const map = byTenant.get(tenantId);
       if (!map) return 0;
       const kindsFilter = filter?.kinds ? new Set(filter.kinds) : undefined;
@@ -150,12 +150,12 @@ export function createMemoryIndexDriver(): IndexDriver {
   };
 }
 
-export const memoryIndexDriver: DriverDefinition<IndexDriver> = {
-  manifest: MEMORY_INDEX_MANIFEST,
-  contract: INDEX_CONTRACT,
+export const memorySearchIndexDriver: DriverDefinition<SearchIndexDriver> = {
+  manifest: MEMORY_SEARCH_INDEX_MANIFEST,
+  contract: SEARCH_INDEX_CONTRACT,
   create() {
-    return createMemoryIndexDriver();
+    return createMemorySearchIndexDriver();
   },
 };
 
-export default memoryIndexDriver;
+export default memorySearchIndexDriver;

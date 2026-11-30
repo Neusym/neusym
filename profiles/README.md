@@ -17,7 +17,7 @@ Zero-I/O, deterministic in-memory profile for offline unit, acceptance, and CI r
 | `blobs@1` | `@neusym/driver-blobs-memory` | In-memory SHA-256 blobs |
 | `runner@1` | `@neusym/driver-runner-process` | Clean-env test-only process runner with sessions |
 | `queue@1` | `@neusym/driver-queue-memory` | In-memory leased job queue |
-| `index@1` | `@neusym/driver-index-memory` | In-memory scope-filtered index |
+| `search-index@1` | `@neusym/driver-search-index-memory` | In-memory scope-filtered index |
 | `model@1` | `@neusym/driver-model-scripted` | Deterministic scripted turns |
 | `telemetry@1` | `@neusym/driver-telemetry-memory` | In-memory readable spans |
 | `identity@1` | `@neusym/driver-identity-local-token` | Constant-time Bearer & HMAC webhook auth |
@@ -37,7 +37,7 @@ Single-machine durable profile: `node:sqlite` WAL (`synchronous = FULL`), offlin
 | `blobs@1` | `@neusym/driver-blobs-fs` | `rootDir: ".neusym/blobs"` | — |
 | `runner@1` | `@neusym/driver-runner-docker` | `network: "none"` | — |
 | `queue@1` | `@neusym/driver-queue-sqlite` | `leaseMs: 60000` | — |
-| `index@1` | `@neusym/driver-index-local-fts` | `path: ".neusym/index.db"` | — |
+| `search-index@1` | `@neusym/driver-search-index-local-fts` | `path: ".neusym/index.db"` | — |
 | `model@1` | `@neusym/driver-model-openai-compat` | `baseUrl: "http://127.0.0.1:11434/v1"`, `defaultModel: "local-default"` | `apiKey: "vault?:MODEL_API_KEY"` |
 | `telemetry@1` | `@neusym/driver-telemetry-jsonl` | `file: ".neusym/traces.jsonl"` | — |
 | `identity@1` | `@neusym/driver-identity-local-token` | `{}` | `token: "vault?:LOCAL_API_TOKEN"`, `webhookSecret: "vault?:WEBHOOK_SECRET"` |

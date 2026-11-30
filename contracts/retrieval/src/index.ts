@@ -12,17 +12,17 @@ export const RETRIEVAL_PORT = 'retrieval@1' as const;
 export const POINT_RETRIEVAL_SEARCH = 'retrieval.search' as const;
 
 const SCOPES_PORT = 'scopes@1';
-const INDEX_PORT = 'index@1';
+const SEARCH_INDEX_PORT = 'search-index@1';
 const SCOPE_FILTER_CAP = 'scope-filter';
 const EVENT_SCOPE_REVOKED = 'scope.revoked';
 
 /**
- * Z11 — Retrieval requires scopes@1, a scope-filtering index@1 driver, and a scope.revoked listener.
+ * Z11 — Retrieval requires scopes@1, a scope-filtering search-index@1 driver, and a scope.revoked listener.
  */
 export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
   id: 'Z11',
   description:
-    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 driver with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated / memory.changed when ingestion@1 / lineage@1 / memory@1 are bound).',
+    'A workspace binding retrieval@1 must bind scopes@1 and an search-index@1 driver with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated / memory.changed when ingestion@1 / lineage@1 / memory@1 are bound).',
   check(plan) {
     const provider = plan.portProviders.get(RETRIEVAL_PORT);
     if (!provider) return [];
@@ -37,19 +37,19 @@ export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
       });
     }
 
-    if (!plan.portProviders.has(INDEX_PORT)) {
+    if (!plan.portProviders.has(SEARCH_INDEX_PORT)) {
       diags.push({
         rule: 'Z11',
         severity: 'error',
         subject: provider,
-        message: `${RETRIEVAL_PORT} provider "${provider}" requires "${INDEX_PORT}" with capability "${SCOPE_FILTER_CAP}" (Z11).`,
+        message: `${RETRIEVAL_PORT} provider "${provider}" requires "${SEARCH_INDEX_PORT}" with capability "${SCOPE_FILTER_CAP}" (Z11).`,
       });
-    } else if (!plan.portCapabilities.get(INDEX_PORT)?.has(SCOPE_FILTER_CAP)) {
+    } else if (!plan.portCapabilities.get(SEARCH_INDEX_PORT)?.has(SCOPE_FILTER_CAP)) {
       diags.push({
         rule: 'Z11',
         severity: 'error',
         subject: provider,
-        message: `${RETRIEVAL_PORT} requires bound "${INDEX_PORT}" driver to advertise "${SCOPE_FILTER_CAP}" (Z11).`,
+        message: `${RETRIEVAL_PORT} requires bound "${SEARCH_INDEX_PORT}" driver to advertise "${SCOPE_FILTER_CAP}" (Z11).`,
       });
     }
 
@@ -90,7 +90,7 @@ export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
 export const Z12_RETRIEVERS_REQUIRE_SCOPES: CompositionRule = {
   id: 'Z12',
   description:
-    'Every kit contributing a collector to retrieval.search must require scopes@1 (and a scope-filter index@1 if using index@1).',
+    'Every kit contributing a collector to retrieval.search must require scopes@1 (and a scope-filter search-index@1 if using search-index@1).',
   check(plan) {
     const diags: CompositionDiagnostic[] = [];
     for (const kit of plan.kits) {
@@ -107,15 +107,15 @@ export const Z12_RETRIEVERS_REQUIRE_SCOPES: CompositionRule = {
         });
       }
       if (
-        (kit.requires.includes(INDEX_PORT) || kit.optional.includes(INDEX_PORT)) &&
-        plan.portProviders.has(INDEX_PORT) &&
-        !plan.portCapabilities.get(INDEX_PORT)?.has(SCOPE_FILTER_CAP)
+        (kit.requires.includes(SEARCH_INDEX_PORT) || kit.optional.includes(SEARCH_INDEX_PORT)) &&
+        plan.portProviders.has(SEARCH_INDEX_PORT) &&
+        !plan.portCapabilities.get(SEARCH_INDEX_PORT)?.has(SCOPE_FILTER_CAP)
       ) {
         diags.push({
           rule: 'Z12',
           severity: 'error',
           subject: kit.id,
-          message: `Retriever kit "${kit.id}" uses "${INDEX_PORT}" which must advertise "${SCOPE_FILTER_CAP}" (Z12).`,
+          message: `Retriever kit "${kit.id}" uses "${SEARCH_INDEX_PORT}" which must advertise "${SCOPE_FILTER_CAP}" (Z12).`,
         });
       }
     }

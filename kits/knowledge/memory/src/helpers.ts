@@ -1,4 +1,4 @@
-import type { IndexScopeFilter } from '@neusym/contract-index';
+import type { SearchIndexScopeFilter } from '@neusym/contract-search-index';
 import { MEMORY_CLAIM_NOT_FOUND, memoryIndexDocId, type MemoryClaimRecord } from '@neusym/contract-memory';
 import { stableJson, type RuntimeContext } from '@neusym/sdk';
 
@@ -24,7 +24,7 @@ export function renderClaimText(claim: Pick<MemoryClaimRecord, 'title' | 'conten
 export function isClaimVisible(
   claim: MemoryClaimRecord,
   ctx: RuntimeContext,
-  scopeFilter: IndexScopeFilter | undefined
+  scopeFilter: SearchIndexScopeFilter | undefined
 ): boolean {
   if (scopeFilter?.revoked === true) return false;
   if (claim.scope === 'actor' && (!claim.actorId || claim.actorId !== ctx.actorId)) {
@@ -84,7 +84,7 @@ export function normalizeScopeSets(
 export function replacementRefusal(
   existing: MemoryClaimRecord,
   ctx: RuntimeContext,
-  scopeFilter: IndexScopeFilter | undefined
+  scopeFilter: SearchIndexScopeFilter | undefined
 ): { readonly code: string; readonly reason: string } | undefined {
   if (existing.actorId !== ctx.actorId || !isClaimVisible(existing, ctx, scopeFilter)) {
     return {

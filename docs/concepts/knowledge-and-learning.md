@@ -26,7 +26,7 @@ Four composition rules enforced at both `neusym plan` and kernel boot prevent me
 ```mermaid
 flowchart LR
     SRC["Source Docs & Entities<br/>(ingestion · knowledge-graph)"] -->|"source.changed"| LIN["lineage (EE)<br/>Transitive invalidation"]
-    SRC --> IDX["index@1 + embedding@1<br/>search-keyword · search-vector · search-graph"]
+    SRC --> IDX["search-index@1 + embedding@1<br/>search-keyword · search-vector · search-graph"]
     IDX -->|"Z11-Z12 Permission Intersection"| RET["retrieval@1<br/>Invalidates cache on scope.revoked"]
     FB["feedback.recorded"] -->|"Candidate episode only"| MEM["memory@1 + memory-consolidation (EE)<br/>Anti-echo + 2-stage retrieval/slot gate"]
     RET -->|"context.build (read-only)"| CTX["Model Context"]

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDriver } from '@neusym/contract-search-index';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import {
   EVENT_MEMORY_CHANGED,
@@ -15,7 +15,7 @@ import {
 } from '@neusym/contract-memory';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryIndexDriver from '@neusym/driver-index-memory';
+import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { EMPTY_CONFIG_SCHEMA } from '@neusym/sdk';
@@ -26,7 +26,7 @@ const drivers = (): Map<string, DriverDefinition> =>
   new Map<string, DriverDefinition>([
     ['store', memoryStoreDriver],
     ['bus', inprocBusDriver],
-    ['index', memoryIndexDriver],
+    ['search-index', memorySearchIndexDriver],
   ]);
 
 function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
@@ -184,7 +184,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
       const bobCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
       await scopes.grantScope(aliceCtx, { id: 'sc:alice', tenantId: 'tenant-a', actorId: 'alice' });
       const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
 
       // Guard blocks banned claim before persistence
       const refused = await memory.admitClaim(aliceCtx, {

@@ -1,7 +1,7 @@
 {
-  "id": "index-local-fts",
+  "id": "search-index-local-fts",
   "version": "0.1.0",
-  "port": "index@1",
+  "port": "search-index@1",
   "profile": "local",
   "network": false,
   "capabilities": [

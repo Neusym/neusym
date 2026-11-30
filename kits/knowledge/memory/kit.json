@@ -9,7 +9,7 @@
   ],
   "requires": [
     "scopes@1",
-    "index@1"
+    "search-index@1"
   ],
   "optional": [],
   "owns": [
@@ -106,7 +106,7 @@
         "default": 0.25
       },
       "sweepIntervalMs": {
-        "description": "How often a live admitClaim or queryClaims also sweeps its tenant's expired and decayed candidates (as decaySweep does), so they leave index@1 without a host sweep. 0 leaves sweeping to the host.",
+        "description": "How often a live admitClaim or queryClaims also sweeps its tenant's expired and decayed candidates (as decaySweep does), so they leave search-index@1 without a host sweep. 0 leaves sweeping to the host.",
         "type": "integer",
         "minimum": 0,
         "default": 3600000

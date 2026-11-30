@@ -15,14 +15,14 @@
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-executor": "^0.1.0",
-    "@neusym/contract-index": "^0.1.0",
+    "@neusym/contract-search-index": "^0.1.0",
     "@neusym/contract-lineage": "^0.1.0",
     "@neusym/contract-memory": "^0.1.0",
     "@neusym/contract-scopes": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/driver-bus-inproc": "^0.1.0",
-    "@neusym/driver-index-memory": "^0.1.0",
+    "@neusym/driver-search-index-memory": "^0.1.0",
     "@neusym/driver-store-memory": "^0.1.0",
     "@neusym/testkit": "^0.1.0"
   },

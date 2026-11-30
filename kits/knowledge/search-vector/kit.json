@@ -7,7 +7,7 @@
   "provides": [],
   "requires": [
     "scopes@1",
-    "index@1",
+    "search-index@1",
     "embedding@1"
   ],
   "optional": [

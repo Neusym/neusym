@@ -11,17 +11,17 @@
     },
     "./kit.json": "./kit.json"
   },
-  "description": "Full-text BM25 search for retrieval over index@1, with fail-closed scope intersection.",
+  "description": "Full-text BM25 search for retrieval over search-index@1, with fail-closed scope intersection.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
-    "@neusym/contract-index": "^0.1.0",
+    "@neusym/contract-search-index": "^0.1.0",
     "@neusym/contract-ingestion": "^0.1.0",
     "@neusym/contract-retrieval": "^0.1.0",
     "@neusym/contract-scopes": "^0.1.0"
   },
   "devDependencies": {
     "@neusym/driver-bus-inproc": "^0.1.0",
-    "@neusym/driver-index-memory": "^0.1.0",
+    "@neusym/driver-search-index-memory": "^0.1.0",
     "@neusym/driver-store-memory": "^0.1.0",
     "@neusym/testkit": "^0.1.0"
   },

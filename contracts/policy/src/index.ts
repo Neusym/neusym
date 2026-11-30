@@ -91,7 +91,7 @@ export const Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS: CompositionRule = {
 export const Z14_NO_MEMORY_IN_GUARDS: CompositionRule = {
   id: 'Z14',
   description:
-    'Learned/candidate memory (memory@1, or retrieval@1 / index@1 where candidate claims are indexed) must never reach or influence any guard stage, directly or through another kit.',
+    'Learned/candidate memory (memory@1, or retrieval@1 / search-index@1 where candidate claims are indexed) must never reach or influence any guard stage, directly or through another kit.',
   check: checkNoMemoryInGuards,
 };
 

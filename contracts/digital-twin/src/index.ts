@@ -89,7 +89,7 @@ export interface DigitalTwinPort {
   registerInvariant(ctx: RuntimeContext, invariant: TwinInvariant): Promise<TwinInvariant>;
   simulateTransition(ctx: RuntimeContext, input: SimulateTwinTransitionInput): Promise<TwinSimulationResult>;
   /**
-   * Removes a retired entity from the mirror (and its `index@1` document), so it no longer counts in
+   * Removes a retired entity from the mirror (and its `search-index@1` document), so it no longer counts in
    * simulations. `false` when there is no such entity the actor may see (`getEntity`'s scope rule).
    */
   deleteEntity?(ctx: RuntimeContext, entityId: string): Promise<boolean>;

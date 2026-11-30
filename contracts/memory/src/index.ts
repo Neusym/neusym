@@ -17,7 +17,7 @@ export const EVENT_MEMORY_CHANGED = 'memory.changed' as const;
 export const MEMORY_CLAIM_NOT_FOUND = 'MEMORY_CLAIM_NOT_FOUND' as const;
 
 /**
- * The `index@1` document id a memory@1 provider uses for a claim. Consumers that cache search hits
+ * The `search-index@1` document id a memory@1 provider uses for a claim. Consumers that cache search hits
  * map a `memory.changed` or `derived.invalidated` claim id to the hit they cached with it.
  */
 export function memoryIndexDocId(claimId: string): string {
@@ -34,7 +34,7 @@ export function memoryIndexDocId(claimId: string): string {
 export const Z14_NO_MEMORY_IN_GUARDS: CompositionRule = {
   id: 'Z14',
   description:
-    'Learned/candidate memory (memory@1, or retrieval@1 / index@1 where candidate claims are indexed) must never reach or influence any guard stage, directly or through another kit.',
+    'Learned/candidate memory (memory@1, or retrieval@1 / search-index@1 where candidate claims are indexed) must never reach or influence any guard stage, directly or through another kit.',
   check: checkNoMemoryInGuards,
 };
 
@@ -195,7 +195,7 @@ export interface MemoryPort {
   /**
    * Deterministically sweeps expired (`expiresAtMs <= ctx.nowMs()`) or confidence-decayed
    * `candidate` claims for this tenant, marking them `invalidated` (`reason: 'ttl_decayed'`)
-   * and removing them from `index@1`. Verified claims never decay automatically.
+   * and removing them from `search-index@1`. Verified claims never decay automatically.
    */
   decaySweep?(ctx: RuntimeContext): Promise<DecaySweepResult>;
   /**

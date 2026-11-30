@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { INDEX_CONTRACT } from '@neusym/contract-index';
+import { SEARCH_INDEX_CONTRACT } from '@neusym/contract-search-index';
 import { LINEAGE_EVENTS } from '@neusym/contract-lineage';
 import { MEMORY_CONTRACT, MEMORY_EVENTS, MEMORY_POINTS, MEMORY_PORT } from '@neusym/contract-memory';
 import { SCOPES_CONTRACT, SCOPES_EVENTS } from '@neusym/contract-scopes';
@@ -15,7 +15,7 @@ export { MEMORY_KIT } from './constants.js';
 export const memoryKit: KitDefinition = {
   manifest: MEMORY_KIT,
   contracts: {
-    ports: [MEMORY_CONTRACT, SCOPES_CONTRACT, INDEX_CONTRACT],
+    ports: [MEMORY_CONTRACT, SCOPES_CONTRACT, SEARCH_INDEX_CONTRACT],
     points: [...EXECUTOR_POINTS, ...MEMORY_POINTS],
     events: [...MEMORY_EVENTS, ...SCOPES_EVENTS, ...LINEAGE_EVENTS],
   },

@@ -1,7 +1,7 @@
 {
-  "id": "index-memory",
+  "id": "search-index-memory",
   "version": "0.1.0",
-  "port": "index@1",
+  "port": "search-index@1",
   "profile": "test",
   "network": false,
   "capabilities": [

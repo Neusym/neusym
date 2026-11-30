@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildIndexContractCases } from '@neusym/contract-index';
-import { createLocalFtsIndexDriver } from '../src/index.js';
+import { buildSearchIndexContractCases } from '@neusym/contract-search-index';
+import { createLocalFtsSearchIndexDriver } from '../src/index.js';
 
-describe('@neusym/driver-index-local-fts (index@1 contract & durability)', () => {
-  for (const tc of buildIndexContractCases(() => {
-    const index = createLocalFtsIndexDriver({ path: ':memory:' });
+describe('@neusym/driver-search-index-local-fts (search-index@1 contract & durability)', () => {
+  for (const tc of buildSearchIndexContractCases(() => {
+    const index = createLocalFtsSearchIndexDriver({ path: ':memory:' });
     return { index, cleanup: () => index.close() };
   })) {
     it(tc.name, async () => {
@@ -21,7 +21,7 @@ describe('@neusym/driver-index-local-fts (index@1 contract & durability)', () =>
     const dbPath = join(dir, 'nested', 'index.db');
 
     try {
-      const first = createLocalFtsIndexDriver({ path: dbPath });
+      const first = createLocalFtsSearchIndexDriver({ path: dbPath });
       await first.upsert([
         {
           id: 'doc-durable-1',
@@ -43,7 +43,7 @@ describe('@neusym/driver-index-local-fts (index@1 contract & durability)', () =>
       await first.flush();
       await first.close();
 
-      const reopened = createLocalFtsIndexDriver({ path: dbPath });
+      const reopened = createLocalFtsSearchIndexDriver({ path: dbPath });
       try {
         assert.equal(await reopened.count('tenant-a'), 2);
         const hits = await reopened.search({
@@ -61,7 +61,7 @@ describe('@neusym/driver-index-local-fts (index@1 contract & durability)', () =>
         await reopened.close();
       }
 
-      const third = createLocalFtsIndexDriver({ path: dbPath });
+      const third = createLocalFtsSearchIndexDriver({ path: dbPath });
       try {
         assert.equal(await third.count('tenant-a'), 1);
         const afterDelete = await third.search({

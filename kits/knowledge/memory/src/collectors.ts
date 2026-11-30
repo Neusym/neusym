@@ -1,5 +1,5 @@
 import type { ContextBuildInput } from '@neusym/contract-executor';
-import { INDEX_PORT, type IndexKitPort } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexKitPort } from '@neusym/contract-search-index';
 import type { MemoryClaimRecord } from '@neusym/contract-memory';
 import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM } from './constants.js';
@@ -22,7 +22,7 @@ export function createMemoryCollectors(rt: MemoryRuntime): NonNullable<KitInstan
       const ranked: { claim: MemoryClaimRecord; score: number }[] = [];
 
       if (input?.query && input.query.trim().length > 0) {
-        const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+        const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
         const hits = await index.search(ctx, {
           tenantId: ctx.tenantId,
           query: input.query,

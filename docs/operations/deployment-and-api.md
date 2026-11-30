@@ -11,7 +11,7 @@ This guide covers running Neusym in production — from single-node `local` SQLi
 | `store@1` | `store-memory` | `store-sqlite` (WAL + `FULL`) | `store-postgres` (visibility-safe `seq`, advisory locks) |
 | `bus@1` | `bus-inproc` | `bus-inproc` | `bus-postgres` (`LISTEN/NOTIFY`, tenant leases) |
 | `queue@1` | `queue-memory` | `queue-sqlite` | `queue-postgres` (`FOR UPDATE SKIP LOCKED`) |
-| `index@1` | `index-memory` | `index-local-fts` (BM25 SQLite) | `index-postgres` (`tsvector` + scope filter) |
+| `search-index@1` | `search-index-memory` | `search-index-local-fts` (BM25 SQLite) | `search-index-postgres` (`tsvector` + scope filter) |
 | `blobs@1` | `blobs-memory` | `blobs-fs` | `blobs-s3` (S3 / MinIO / R2) |
 | `vault@1` | `vault-env` | `vault-env` | `vault-openbao` (OpenBao / Vault dynamic leases) |
 | `identity@1` | `identity-local-token` | `identity-local-token` | `identity-oidc` (OIDC / JWKS SSO) |

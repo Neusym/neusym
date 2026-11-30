@@ -8,7 +8,7 @@ Kit ports are context-first (ARCHITECTURE Invariant 4), and `store@1` reaches ki
 
 | Port | Tenant in the call | What a kit can do today |
 |---|---|---|
-| `index@1` | `get(tenantId, id)`, `upsert(docs[].tenantId)`, `search({ tenantId })`, ... | read and write any tenant's documents |
+| `search-index@1` | `get(tenantId, id)`, `upsert(docs[].tenantId)`, `search({ tenantId })`, ... | read and write any tenant's documents |
 | `queue@1` | `enqueue({ tenantId })`, `getJob(tenantId, id)`; `lease` / `listJobs` cross tenants | enqueue into, or read, any tenant's jobs |
 | `telemetry@1` | `recordSpan(span.tenantId)`, ...; `readSpans(query)` | write or read any tenant's spans and costs |
 | `notifier@1` | `notify({ tenantId })`; `listNotices(filter?)` and `acknowledge(noticeId)` take none | list and acknowledge every tenant's notices |
@@ -68,8 +68,8 @@ Two drivers cannot be bound with their current methods. Both change in place (do
 ## Phases
 
 1. **Kernel and SDK (done).** Add the `tenantBinding` spec to `PortContract` and the loader. Build ctx-first facades for contracts that declare a binding. Add a confinement test: a mismatched tenant is refused, a filter is filled in, a platform member is reachable only with `contextIssuer`. Contracts without a binding keep today's facade, so the migration is incremental.
-2. **One driver per commit.** For each driver: annotate its contract, add a kit-facing interface to its contract package (for example `IndexKitPort`), and migrate its kits:
-   - `index@1`: ingestion, knowledge-graph, lineage, memory, memory-consolidation, search-graph, search-keyword;
+2. **One driver per commit.** For each driver: annotate its contract, add a kit-facing interface to its contract package (for example `SearchIndexKitPort`), and migrate its kits:
+   - `search-index@1`: ingestion, knowledge-graph, lineage, memory, memory-consolidation, search-graph, search-keyword;
    - `queue@1`: resilience, scheduler, worker-pool (the last two hold `contextIssuer` and get the platform members);
    - `telemetry@1`: observability, workspace-ui;
    - `notifier@1`: approvals (after its API change);

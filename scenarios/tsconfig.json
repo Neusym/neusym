@@ -300,7 +300,7 @@
       "path": "../kits/assurance/proposals"
     },
     {
-      "path": "../contracts/index"
+      "path": "../contracts/search-index"
     },
     {
       "path": "../contracts/ingestion"
@@ -324,13 +324,13 @@
       "path": "../contracts/workspace-ui"
     },
     {
-      "path": "../drivers/index/memory"
+      "path": "../drivers/search-index/memory"
     },
     {
-      "path": "../drivers/index/local-fts"
+      "path": "../drivers/search-index/local-fts"
     },
     {
-      "path": "../drivers/index/postgres"
+      "path": "../drivers/search-index/postgres"
     },
     {
       "path": "../kits/knowledge/ingestion"

@@ -1,9 +1,9 @@
 import {
-  INDEX_CONTRACT,
-  INDEX_PORT,
-  type IndexKitPort,
-  type IndexScopeFilter,
-} from '@neusym/contract-index';
+  SEARCH_INDEX_CONTRACT,
+  SEARCH_INDEX_PORT,
+  type SearchIndexKitPort,
+  type SearchIndexScopeFilter,
+} from '@neusym/contract-search-index';
 import {
   EVENT_SOURCE_CHANGED,
   INGESTION_EVENTS,
@@ -19,7 +19,7 @@ export const SEARCH_KEYWORD_KIT: KitManifest = kitJson as KitManifest;
 export const searchKeywordKit: KitDefinition = {
   manifest: SEARCH_KEYWORD_KIT,
   contracts: {
-    ports: [INDEX_CONTRACT, SCOPES_CONTRACT],
+    ports: [SEARCH_INDEX_CONTRACT, SCOPES_CONTRACT],
     points: [...RETRIEVAL_POINTS],
     events: [...INGESTION_EVENTS],
   },
@@ -34,9 +34,9 @@ export const searchKeywordKit: KitDefinition = {
           if (!query) return [];
 
           const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
-          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+          const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
 
-          let scopeFilter: IndexScopeFilter | undefined;
+          let scopeFilter: SearchIndexScopeFilter | undefined;
           if (ctx.actorId) {
             const actorScopes = await scopes.listActorScopes(ctx, ctx.actorId);
             const active = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
@@ -83,7 +83,7 @@ export const searchKeywordKit: KitDefinition = {
         [EVENT_SOURCE_CHANGED]: async (event, ctx) => {
           const payload = event.payload as SourceChangedPayload | undefined;
           if (!payload?.sourceId || payload.action !== 'deleted') return;
-          const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+          const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
           await index.deleteBySource(ctx, ctx.tenantId, payload.sourceId);
         },
       },

@@ -12,7 +12,7 @@
       "path": "../../../contracts/executor"
     },
     {
-      "path": "../../../contracts/index"
+      "path": "../../../contracts/search-index"
     },
     {
       "path": "../../../contracts/lineage"
@@ -33,7 +33,7 @@
       "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../drivers/index/memory"
+      "path": "../../../drivers/search-index/memory"
     }
   ],
   "include": [

@@ -17,7 +17,7 @@ flowchart TB
     end
 
     subgraph EE["Enterprise Edition — Commercial License"]
-        E1["HA Self-Host Profile (@neusym/profiles-ee) + HA Drivers<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
+        E1["HA Self-Host Profile (@neusym/profiles-ee) + HA Drivers<br/>Postgres (store/bus/queue/search-index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
         E2["Automated Closed-Loop Self-Learning<br/>proposals · release-manager · memory-consolidation"]
         E3["Enterprise Governance, Multi-System & Graph<br/>policy-engine · supply-chain · model-router · simulation<br/>saga · a2a-bridge · event-router<br/>knowledge-graph · search-graph · lineage"]
         E4["Reasoning, Twin, Registry & Browser<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
@@ -60,7 +60,7 @@ flowchart TB
 | **Drivers** | `drivers/store/postgres` | `@neusym/driver-store-postgres` | Built | Multi-process PostgreSQL document, CAS, fence & event store |
 | | `drivers/bus/postgres` | `@neusym/driver-bus-postgres` | Built | Multi-process event bus (`LISTEN/NOTIFY`, tenant leases) |
 | | `drivers/queue/postgres` | `@neusym/driver-queue-postgres` | Built | Durable multi-worker queue (`FOR UPDATE SKIP LOCKED`) |
-| | `drivers/index/postgres` | `@neusym/driver-index-postgres` | Built | PostgreSQL `tsvector` scope-filtered search index |
+| | `drivers/search-index/postgres` | `@neusym/driver-search-index-postgres` | Built | PostgreSQL `tsvector` scope-filtered search index |
 | | `drivers/blobs/s3` | `@neusym/driver-blobs-s3` | Built | S3 / MinIO / R2 content-addressed tenant blob storage |
 | | `drivers/vault/openbao` | `@neusym/driver-vault-openbao` | Built | OpenBao / Vault dynamic secret leases & revocation |
 | | `drivers/identity/oidc` | `@neusym/driver-identity-oidc` | Built | Enterprise OIDC / JWKS SSO & role mapping |
@@ -94,7 +94,7 @@ flowchart TB
 - **Contracts:** every package in `contracts/*`
 - **Apps:** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`), `apps/tui` (`@neusym/tui`)
 - **Profiles:** `profiles` (`@neusym/profiles`)
-- **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
+- **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `search-index/{local-fts,memory}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Kits:**
   - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state`
   - *Tasks:* `goals`, `intake`, `planner`, `tasks`

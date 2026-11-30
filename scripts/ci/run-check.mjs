@@ -642,7 +642,7 @@ for (const portSpec of demoPack.needsPorts) {
 
 // Verify test profile covers EVERY port needed by ANY kit (including knowledge -> index)
 const testProf = readJson('profiles/test.profile.json');
-for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'index', 'model', 'telemetry', 'identity', 'notifier']) {
+for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'search-index', 'model', 'telemetry', 'identity', 'notifier']) {
   if (!testProf.bindings[port]) fail(`profiles/test.profile.json missing required CI binding "${port}"`);
 }
 

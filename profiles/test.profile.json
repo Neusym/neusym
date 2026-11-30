@@ -1,7 +1,7 @@
 {
   "id": "test",
   "version": "0.1.0",
-  "description": "Deterministic in-memory CI profile covering every kit (including knowledge via index-memory).",
+  "description": "Deterministic in-memory CI profile covering every kit (including knowledge via search-index-memory).",
   "bindings": {
     "store": {
       "driver": "@neusym/driver-store-memory",
@@ -35,8 +35,8 @@
       "config": {},
       "secrets": {}
     },
-    "index": {
-      "driver": "@neusym/driver-index-memory",
+    "search-index": {
+      "driver": "@neusym/driver-search-index-memory",
       "config": {},
       "secrets": {}
     },

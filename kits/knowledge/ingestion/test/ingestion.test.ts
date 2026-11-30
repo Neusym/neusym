@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexDriver, type IndexKitPort } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDriver, type SearchIndexKitPort } from '@neusym/contract-search-index';
 import {
   CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
@@ -11,7 +11,7 @@ import {
 } from '@neusym/contract-ingestion';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryIndexDriver from '@neusym/driver-index-memory';
+import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
@@ -21,7 +21,7 @@ const drivers = (): Map<string, DriverDefinition> =>
   new Map<string, DriverDefinition>([
     ['store', memoryStoreDriver],
     ['bus', inprocBusDriver],
-    ['index', memoryIndexDriver],
+    ['search-index', memorySearchIndexDriver],
   ]);
 
 const permissiveScopesStub = (): ScopesPort => ({
@@ -57,8 +57,8 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     });
   }
 
-  it('review #2: a kit cannot reach another tenant through index@1', async () => {
-    // A kit beside ingestion, holding index@1 the way every kit does: through its own handles.
+  it('review #2: a kit cannot reach another tenant through search-index@1', async () => {
+    // A kit beside ingestion, holding search-index@1 the way every kit does: through its own handles.
     let kitHandles!: RuntimeHandles;
     const probeKit: KitDefinition = {
       manifest: {
@@ -67,7 +67,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
         needs: { minLevel: 'review' },
         provides: [],
         requires: [],
-        optional: [INDEX_PORT],
+        optional: [SEARCH_INDEX_PORT],
         owns: [],
         collections: [],
         runs: [],
@@ -90,10 +90,10 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
       const a = h.kernel.createContext({ tenantId: 'tenant-a' });
       const b = h.kernel.createContext({ tenantId: 'tenant-b' });
       // The host (trusted, raw driver) holds one of tenant A's chunks.
-      const raw = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const raw = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       await raw.upsert([{ id: 'deal:c0', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'deal', text: 'Tenant A merger plan.' }]);
 
-      const index = kitHandles.requirePort<IndexKitPort>(INDEX_PORT);
+      const index = kitHandles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
       const mismatch = (err: unknown): boolean => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
       // From tenant B, naming tenant A is refused, for reads and writes alike.
       await assert.rejects(async () => index.get(b, 'tenant-a', 'deal:c0'), mismatch);
@@ -177,7 +177,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     });
     try {
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       const host = h.kernel.createContext({ tenantId: 'tenant-a' });
       const alice = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
       const bob = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
@@ -218,9 +218,9 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
   it('review #80: ingesting the same content again indexes a source whose indexing failed', async () => {
     let failUpserts = 1;
     const flakyIndex: DriverDefinition = {
-      ...memoryIndexDriver,
+      ...memorySearchIndexDriver,
       async create(env, config) {
-        const inner = (await memoryIndexDriver.create(env, config)) as IndexDriver;
+        const inner = (await memorySearchIndexDriver.create(env, config)) as SearchIndexDriver;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -237,13 +237,13 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['index', flakyIndex]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['search-index', flakyIndex]]),
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       const input = { externalId: 'doc:runbook', content: 'Rollback runbook steps.' };
       await assert.rejects(ingestion.ingestSource(ctx, input), /index unavailable/);
       assert.equal((await index.search({ tenantId: 'tenant-a', query: 'rollback runbook', limit: 5 })).length, 0);
@@ -266,7 +266,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
 
       const results = await Promise.all([
         ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'First copy of the message.' }),
@@ -299,9 +299,9 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     // The first upsert is held back, so it lands after the second ingest has indexed its chunks.
     let holdFirst = true;
     const slowIndex: DriverDefinition = {
-      ...memoryIndexDriver,
+      ...memorySearchIndexDriver,
       async create(env, config) {
-        const inner = (await memoryIndexDriver.create(env, config)) as IndexDriver;
+        const inner = (await memorySearchIndexDriver.create(env, config)) as SearchIndexDriver;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -321,14 +321,14 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['index', slowIndex]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['search-index', slowIndex]]),
       kitConfig: { defaultChunkSize: 64, defaultChunkOverlap: 0 },
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       const long = 'Alpha runbook paragraph that is long enough to need several chunks of sixty-four characters each.';
       await Promise.all([
         ingestion.ingestSource(ctx, { externalId: 'doc:race', content: long }),
@@ -358,7 +358,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
 
       const first = await ingestion.ingestSource(ctx, {
         externalId: 'doc:runbook',

@@ -6,7 +6,7 @@
   },
   "provides": [],
   "requires": [
-    "index@1",
+    "search-index@1",
     "scopes@1"
   ],
   "optional": [],

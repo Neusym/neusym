@@ -1,5 +1,5 @@
 import { EMBEDDING_CONTRACT } from '@neusym/contract-embedding';
-import { INDEX_CONTRACT } from '@neusym/contract-index';
+import { SEARCH_INDEX_CONTRACT } from '@neusym/contract-search-index';
 import { INGESTION_EVENTS } from '@neusym/contract-ingestion';
 import { LINEAGE_EVENTS } from '@neusym/contract-lineage';
 import { MEMORY_EVENTS } from '@neusym/contract-memory';
@@ -18,7 +18,7 @@ export { SEARCH_VECTOR_KIT } from './constants.js';
 export const searchVectorKit: KitDefinition = {
   manifest: SEARCH_VECTOR_KIT,
   contracts: {
-    ports: [EMBEDDING_CONTRACT, INDEX_CONTRACT, SCOPES_CONTRACT, TOOLS_CONTRACT],
+    ports: [EMBEDDING_CONTRACT, SEARCH_INDEX_CONTRACT, SCOPES_CONTRACT, TOOLS_CONTRACT],
     points: [...RETRIEVAL_POINTS],
     events: [...INGESTION_EVENTS, ...LINEAGE_EVENTS, ...MEMORY_EVENTS],
   },

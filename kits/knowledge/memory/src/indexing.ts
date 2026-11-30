@@ -1,4 +1,4 @@
-import { INDEX_PORT, type IndexDocument, type IndexKitPort, type IndexScopeFilter } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDocument, type SearchIndexKitPort, type SearchIndexScopeFilter } from '@neusym/contract-search-index';
 import { EVENT_MEMORY_CHANGED, type MemoryChangedPayload, type MemoryClaimRecord } from '@neusym/contract-memory';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import type { RuntimeContext, StoredDoc, WriteOp } from '@neusym/sdk';
@@ -6,7 +6,7 @@ import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MEMORY_KIT } from './consta
 import { indexDocId, renderClaimText } from './helpers.js';
 import type { MemoryRuntime } from './types.js';
 
-export const resolveScope = async (rt: MemoryRuntime, ctx: RuntimeContext): Promise<IndexScopeFilter | undefined> => {
+export const resolveScope = async (rt: MemoryRuntime, ctx: RuntimeContext): Promise<SearchIndexScopeFilter | undefined> => {
   const { handles } = rt;
   if (!ctx.actorId) return undefined;
   const scopes = handles.requirePort<ScopesPort>(SCOPES_PORT);
@@ -20,12 +20,12 @@ export const resolveScope = async (rt: MemoryRuntime, ctx: RuntimeContext): Prom
 
 export const upsertInIndex = async (rt: MemoryRuntime, ctx: RuntimeContext, claim: MemoryClaimRecord): Promise<void> => {
   const { handles } = rt;
-  const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+  const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
   if (claim.status === 'invalidated') {
     await index.delete(ctx, claim.tenantId, [indexDocId(claim.id)]);
     return;
   }
-  const doc: IndexDocument = {
+  const doc: SearchIndexDocument = {
     id: indexDocId(claim.id),
     tenantId: claim.tenantId,
     kind: INDEX_KIND_MEMORY_CLAIM,
@@ -89,7 +89,7 @@ export const invalidateDocs = async (
   }));
 
   await handles.storeFor(ctx).commit({ writes, events });
-  const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+  const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
   await index.delete(
     ctx,
     ctx.tenantId,

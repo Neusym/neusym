@@ -1,6 +1,6 @@
 # @neusym/kit-search-keyword
 
-Full-text BM25 retrieval collector querying `index@1` with fail-closed scope intersection during `retrieval.search`.
+Full-text BM25 retrieval collector querying `search-index@1` with fail-closed scope intersection during `retrieval.search`.
 
 ## Manifest Overview
 
@@ -13,7 +13,7 @@ Full-text BM25 retrieval collector querying `index@1` with fail-closed scope int
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |
 | **Provides Ports** | — |
-| **Requires Ports** | `index@1`, `scopes@1` |
+| **Requires Ports** | `search-index@1`, `scopes@1` |
 | **Optional Ports** | — |
 
 ## Extension Points

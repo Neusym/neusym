@@ -1,4 +1,4 @@
-import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexKitPort } from '@neusym/contract-index';
+import { SEARCH_INDEX_CONTRACT, SEARCH_INDEX_PORT, type SearchIndexDocument, type SearchIndexKitPort } from '@neusym/contract-search-index';
 import {
   CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
@@ -45,7 +45,7 @@ function toIndexDocs(
   ctx: RuntimeContext,
   doc: SourceDocRecord,
   chunks: readonly SourceChunkRecord[]
-): IndexDocument[] {
+): SearchIndexDocument[] {
   return chunks.map((ch) => ({
     id: ch.id,
     tenantId: ctx.tenantId,
@@ -83,7 +83,7 @@ function chunkText(text: string, chunkSize: number, chunkOverlap: number): strin
 export const ingestionKit: KitDefinition = {
   manifest: INGESTION_KIT,
   contracts: {
-    ports: [INGESTION_CONTRACT, SCOPES_CONTRACT, INDEX_CONTRACT],
+    ports: [INGESTION_CONTRACT, SCOPES_CONTRACT, SEARCH_INDEX_CONTRACT],
     events: [...INGESTION_EVENTS],
   },
   create(handles, config) {
@@ -100,7 +100,7 @@ export const ingestionKit: KitDefinition = {
     };
 
     /**
-     * review #80: what the caller may read of a source or chunk, as `index@1` filters search: an
+     * review #80: what the caller may read of a source or chunk, as `search-index@1` filters search: an
      * `allowedActors` list must name the caller, and an `allowedScopes` list must name one of its
      * active scopes. A context with no actor (the host's) reads everything; a revoked actor nothing.
      */
@@ -118,7 +118,7 @@ export const ingestionKit: KitDefinition = {
     };
 
     /**
-     * Replaces a source's chunks in `index@1`, then records which content the index holds. When the
+     * Replaces a source's chunks in `search-index@1`, then records which content the index holds. When the
      * stored source changed meanwhile (a racing ingest or delete, whose own index writes may have
      * landed before these), it indexes what the store now holds instead, so the last writer to
      * finish leaves the index matching the store.
@@ -128,7 +128,7 @@ export const ingestionKit: KitDefinition = {
       doc: SourceDocRecord,
       chunks: readonly SourceChunkRecord[]
     ): Promise<SourceDocRecord> => {
-      const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+      const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
       const store = handles.storeFor(ctx);
       let target = doc;
       let targetChunks = chunks;
@@ -338,7 +338,7 @@ export const ingestionKit: KitDefinition = {
       async deleteSource(ctx: RuntimeContext, sourceId: string): Promise<DeleteSourceResult> {
         const canRead = await readerFor(ctx);
         const store = handles.storeFor(ctx);
-        const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
+        const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
         const existingStored = await store.get<SourceDocRecord>(DOCS_COLLECTION, sourceId);
         // A source the actor may not read is not there for them (getSource's rule): leave it, and its
         // index entries, alone.

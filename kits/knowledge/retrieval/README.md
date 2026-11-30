@@ -13,7 +13,7 @@ Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, gra
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |
 | **Provides Ports** | `retrieval@1` |
-| **Requires Ports** | `scopes@1`, `index@1` |
+| **Requires Ports** | `scopes@1`, `search-index@1` |
 | **Optional Ports** | — |
 
 ## Extension Points

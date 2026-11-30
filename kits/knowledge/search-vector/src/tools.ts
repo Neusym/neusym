@@ -46,7 +46,7 @@ export function registerSearchVectorTools(rt: SearchVectorRuntime): void {
   if (!tools.getTool('search_vector.sync')) {
     tools.registerTool({
       name: 'search_vector.sync',
-      description: 'Embed and synchronize visible index@1 document ids into vector_embeddings.',
+      description: 'Embed and synchronize visible search-index@1 document ids into vector_embeddings.',
       effect: 'draft',
       inputSchema: {
         type: 'object',

@@ -9,7 +9,7 @@
   ],
   "requires": [
     "scopes@1",
-    "index@1"
+    "search-index@1"
   ],
   "optional": [],
   "owns": [

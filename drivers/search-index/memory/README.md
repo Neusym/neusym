@@ -1,4 +1,4 @@
-# @neusym/driver-index-memory
+# @neusym/driver-search-index-memory
 
 In-memory keyword & scope-filtered index so every kit runs in CI.
 
@@ -6,9 +6,9 @@ In-memory keyword & scope-filtered index so every kit runs in CI.
 
 | Field | Value |
 |---|---|
-| **Driver ID** | `index-memory` |
-| **Package** | `@neusym/driver-index-memory@0.1.0` |
-| **Port** | `index@1` |
+| **Driver ID** | `search-index-memory` |
+| **Package** | `@neusym/driver-search-index-memory@0.1.0` |
+| **Port** | `search-index@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -24,8 +24,8 @@ No configuration options (`{}`).
 
 ```json
 {
-  "index": {
-    "driver": "@neusym/driver-index-memory",
+  "search-index": {
+    "driver": "@neusym/driver-search-index-memory",
     "config": {},
     "secrets": {}
   }

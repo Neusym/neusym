@@ -1,5 +1,5 @@
 {
-  "port": "index@1",
+  "port": "search-index@1",
   "kind": "driver",
   "rules": [],
   "hasContractSuite": true,

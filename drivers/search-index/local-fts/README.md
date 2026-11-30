@@ -1,4 +1,4 @@
-# @neusym/driver-index-local-fts
+# @neusym/driver-search-index-local-fts
 
 Durable local full-text index driver backed by node:sqlite WAL inverted index.
 
@@ -6,9 +6,9 @@ Durable local full-text index driver backed by node:sqlite WAL inverted index.
 
 | Field | Value |
 |---|---|
-| **Driver ID** | `index-local-fts` |
-| **Package** | `@neusym/driver-index-local-fts@0.1.0` |
-| **Port** | `index@1` |
+| **Driver ID** | `search-index-local-fts` |
+| **Package** | `@neusym/driver-search-index-local-fts@0.1.0` |
+| **Port** | `search-index@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -26,8 +26,8 @@ Durable local full-text index driver backed by node:sqlite WAL inverted index.
 
 ```json
 {
-  "index": {
-    "driver": "@neusym/driver-index-local-fts",
+  "search-index": {
+    "driver": "@neusym/driver-search-index-local-fts",
     "config": {},
     "secrets": {}
   }

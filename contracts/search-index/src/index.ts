@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import type { DriverInstance, KitDriverPort, PortContract, RuntimeContext, TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
-export const INDEX_PORT = 'index@1' as const;
+export const SEARCH_INDEX_PORT = 'search-index@1' as const;
 
-export const INDEX_CONTRACT: PortContract = {
-  port: INDEX_PORT,
+export const SEARCH_INDEX_CONTRACT: PortContract = {
+  port: SEARCH_INDEX_PORT,
   kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
@@ -14,7 +14,7 @@ export const INDEX_CONTRACT: PortContract = {
   description: contractJson.description,
 };
 
-export interface IndexDocument {
+export interface SearchIndexDocument {
   readonly id: string;
   readonly tenantId: string;
   readonly kind: string;
@@ -31,13 +31,13 @@ export interface IndexDocument {
   readonly updatedAt?: string;
 }
 
-export interface IndexScopeFilter {
+export interface SearchIndexScopeFilter {
   readonly actorId?: string;
   readonly activeScopeIds?: readonly string[];
   readonly revoked?: boolean;
 }
 
-/** What `resolveIndexScopeFilter` reads from `scopes@1` (structural, so this contract needs no dependency on it). */
+/** What `resolveSearchIndexScopeFilter` reads from `scopes@1` (structural, so this contract needs no dependency on it). */
 export interface ActorScopeSource {
   listActorScopes(
     ctx: RuntimeContext,
@@ -51,11 +51,11 @@ export interface ActorScopeSource {
  * never add one: an actor with no recorded scopes, or a context with no actor, cannot claim scopes
  * by naming them. With no actor the result is `undefined`, which reads only unrestricted documents.
  */
-export async function resolveIndexScopeFilter(
+export async function resolveSearchIndexScopeFilter(
   scopes: ActorScopeSource,
   ctx: RuntimeContext,
   narrowTo?: readonly string[]
-): Promise<IndexScopeFilter | undefined> {
+): Promise<SearchIndexScopeFilter | undefined> {
   if (!ctx.actorId) return undefined;
   const actorScopes = await scopes.listActorScopes(ctx, ctx.actorId);
   const active = actorScopes.filter((s) => !s.revoked).map((s) => s.id);
@@ -69,16 +69,16 @@ export async function resolveIndexScopeFilter(
   return { actorId: ctx.actorId, activeScopeIds, revoked: false };
 }
 
-export interface IndexSearchQuery {
+export interface SearchIndexQuery {
   readonly tenantId: string;
   readonly query: string;
   readonly limit?: number;
   readonly kinds?: readonly string[];
   readonly sourceIds?: readonly string[];
-  readonly scope?: IndexScopeFilter;
+  readonly scope?: SearchIndexScopeFilter;
 }
 
-export interface IndexSearchHit {
+export interface SearchIndexHit {
   readonly id: string;
   readonly tenantId: string;
   readonly kind: string;
@@ -93,26 +93,26 @@ export interface IndexSearchHit {
   readonly score: number;
 }
 
-export interface IndexCountFilter {
+export interface SearchIndexCountFilter {
   readonly kinds?: readonly string[];
   readonly sourceId?: string;
 }
 
-export interface IndexDriver extends DriverInstance {
-  upsert(docs: readonly IndexDocument[]): Promise<number> | number;
+export interface SearchIndexDriver extends DriverInstance {
+  upsert(docs: readonly SearchIndexDocument[]): Promise<number> | number;
   delete(tenantId: string, ids: readonly string[]): Promise<number> | number;
   deleteBySource(tenantId: string, sourceId: string): Promise<number> | number;
-  get(tenantId: string, id: string): Promise<IndexDocument | undefined> | IndexDocument | undefined;
-  search(query: IndexSearchQuery): Promise<readonly IndexSearchHit[]> | readonly IndexSearchHit[];
-  count(tenantId: string, filter?: IndexCountFilter): Promise<number> | number;
+  get(tenantId: string, id: string): Promise<SearchIndexDocument | undefined> | SearchIndexDocument | undefined;
+  search(query: SearchIndexQuery): Promise<readonly SearchIndexHit[]> | readonly SearchIndexHit[];
+  count(tenantId: string, filter?: SearchIndexCountFilter): Promise<number> | number;
 }
 
 /**
- * `index@1` as kits get it (review #2): every member takes the caller's context first, and the
+ * `search-index@1` as kits get it (review #2): every member takes the caller's context first, and the
  * kernel refuses a call whose tenant id (positional, `search`'s `tenantId`, or any upserted
- * document's `tenantId`) is not the context's. The host keeps the raw `IndexDriver`.
+ * document's `tenantId`) is not the context's. The host keeps the raw `SearchIndexDriver`.
  */
-export type IndexKitPort = KitDriverPort<IndexDriver>;
+export type SearchIndexKitPort = KitDriverPort<SearchIndexDriver>;
 
 const TOKEN_RE = /[\p{L}\p{N}]+/gu;
 const BM25_K1 = 1.2;
@@ -120,7 +120,7 @@ const BM25_B = 0.75;
 const TITLE_TERM_WEIGHT = 2;
 
 /** Deterministic Unicode word tokenizer used across in-memory and local SQLite FTS drivers. */
-export function tokenizeIndexText(text: string): string[] {
+export function tokenizeSearchIndexText(text: string): string[] {
   if (typeof text !== 'string' || text.length === 0) return [];
   return text.toLowerCase().match(TOKEN_RE) ?? [];
 }
@@ -130,8 +130,8 @@ export function tokenizeIndexText(text: string): string[] {
  * Fails closed on `revoked: true` and on any missing actor or scope requirement.
  */
 export function isDocumentVisibleToScope(
-  doc: Pick<IndexDocument, 'allowedActors' | 'allowedScopes' | 'requiredScopeSets'>,
-  scope: IndexScopeFilter | undefined
+  doc: Pick<SearchIndexDocument, 'allowedActors' | 'allowedScopes' | 'requiredScopeSets'>,
+  scope: SearchIndexScopeFilter | undefined
 ): boolean {
   if (scope?.revoked === true) return false;
 
@@ -158,8 +158,8 @@ export function buildWeightedTermFrequencies(title: string | undefined, text: st
   readonly termFreqs: ReadonlyMap<string, number>;
   readonly docLength: number;
 } {
-  const titleTokens = tokenizeIndexText(title ?? '');
-  const bodyTokens = tokenizeIndexText(text);
+  const titleTokens = tokenizeSearchIndexText(title ?? '');
+  const bodyTokens = tokenizeSearchIndexText(text);
   const counts = new Map<string, number>();
 
   for (const t of titleTokens) {
@@ -201,15 +201,15 @@ export function computeBm25Score(params: {
 }
 
 /** Validates required document fields and clones mutable nested arrays/objects defensively. */
-export function normalizeIndexDocument(doc: IndexDocument): IndexDocument {
+export function normalizeSearchIndexDocument(doc: SearchIndexDocument): SearchIndexDocument {
   if (!doc || typeof doc.id !== 'string' || doc.id.trim().length === 0) {
-    throw new Error('IndexDocument.id must be a non-empty string.');
+    throw new Error('SearchIndexDocument.id must be a non-empty string.');
   }
   if (typeof doc.tenantId !== 'string' || doc.tenantId.trim().length === 0) {
-    throw new Error(`IndexDocument "${doc.id}" requires a non-empty tenantId.`);
+    throw new Error(`SearchIndexDocument "${doc.id}" requires a non-empty tenantId.`);
   }
   if (typeof doc.kind !== 'string' || doc.kind.trim().length === 0) {
-    throw new Error(`IndexDocument "${doc.id}" requires a non-empty kind.`);
+    throw new Error(`SearchIndexDocument "${doc.id}" requires a non-empty kind.`);
   }
   return {
     id: doc.id,
@@ -228,22 +228,22 @@ export function normalizeIndexDocument(doc: IndexDocument): IndexDocument {
   };
 }
 
-export interface IndexContractFixture {
-  index: IndexDriver;
+export interface SearchIndexContractFixture {
+  index: SearchIndexDriver;
   cleanup?: () => Promise<void> | void;
 }
 
-export type IndexContractFixtureBuilder = () => Promise<IndexContractFixture> | IndexContractFixture;
+export type SearchIndexContractFixtureBuilder = () => Promise<SearchIndexContractFixture> | SearchIndexContractFixture;
 
-export interface IndexContractCase {
+export interface SearchIndexContractCase {
   name: string;
   run(): Promise<void>;
 }
 
-export function buildIndexContractCases(
-  createFixture: IndexContractFixtureBuilder
-): readonly IndexContractCase[] {
-  const withFixture = async (body: (f: IndexContractFixture) => Promise<void>): Promise<void> => {
+export function buildSearchIndexContractCases(
+  createFixture: SearchIndexContractFixtureBuilder
+): readonly SearchIndexContractCase[] {
+  const withFixture = async (body: (f: SearchIndexContractFixture) => Promise<void>): Promise<void> => {
     const fixture = await createFixture();
     try {
       await body(fixture);
@@ -346,7 +346,7 @@ export function buildIndexContractCases(
       name: 'scores from the documents the caller can see, so hidden documents never shift a score (review #41)',
       run: () =>
         withFixture(async ({ index }) => {
-          const reader: IndexScopeFilter = { actorId: 'reader', activeScopeIds: [], revoked: false };
+          const reader: SearchIndexScopeFilter = { actorId: 'reader', activeScopeIds: [], revoked: false };
           await index.upsert([
             { id: 'pub-1', tenantId: 'tenant-a', kind: 'chunk', text: 'merger timeline for the quarter' },
             { id: 'pub-2', tenantId: 'tenant-a', kind: 'chunk', text: 'office move schedule' },
@@ -473,7 +473,7 @@ export function buildIndexContractCases(
             { id: 'c2', tenantId: 't1', kind: 'chunk', sourceId: 's2', text: 'shared keyword two' },
             { id: 'm1', tenantId: 't1', kind: 'memory_claim', sourceId: 's1', text: 'shared keyword three' },
           ]);
-          const ids = async (q: Omit<IndexSearchQuery, 'tenantId' | 'query'>) =>
+          const ids = async (q: Omit<SearchIndexQuery, 'tenantId' | 'query'>) =>
             (await index.search({ tenantId: 't1', query: 'shared keyword', ...q })).map((h) => h.id).sort();
           assert.deepEqual(await ids({}), ['c1', 'c2', 'm1']);
           assert.deepEqual(await ids({ kinds: ['chunk'] }), ['c1', 'c2']);

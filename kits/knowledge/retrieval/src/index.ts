@@ -1,5 +1,5 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { INDEX_CONTRACT } from '@neusym/contract-index';
+import { SEARCH_INDEX_CONTRACT } from '@neusym/contract-search-index';
 import { INGESTION_EVENTS } from '@neusym/contract-ingestion';
 import { LINEAGE_EVENTS } from '@neusym/contract-lineage';
 import { MEMORY_EVENTS } from '@neusym/contract-memory';
@@ -17,7 +17,7 @@ export { RETRIEVAL_KIT } from './constants.js';
 export const retrievalKit: KitDefinition = {
   manifest: RETRIEVAL_KIT,
   contracts: {
-    ports: [RETRIEVAL_CONTRACT, SCOPES_CONTRACT, INDEX_CONTRACT],
+    ports: [RETRIEVAL_CONTRACT, SCOPES_CONTRACT, SEARCH_INDEX_CONTRACT],
     points: [...EXECUTOR_POINTS, ...RETRIEVAL_POINTS],
     events: [...SCOPES_EVENTS, ...INGESTION_EVENTS, ...LINEAGE_EVENTS, ...MEMORY_EVENTS],
   },

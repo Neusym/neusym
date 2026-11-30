@@ -1,4 +1,4 @@
-import { isDocumentVisibleToScope } from '@neusym/contract-index';
+import { isDocumentVisibleToScope } from '@neusym/contract-search-index';
 import {
   POINT_RETRIEVAL_SEARCH,
   type RetrievalCacheStats,

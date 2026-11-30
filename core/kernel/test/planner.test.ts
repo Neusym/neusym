@@ -416,7 +416,7 @@ describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () 
     assert.throws(() => plan(kits, { portContracts: contracts, extraRules: [lax] }), failsWith('Z99', 'k-bad'));
   });
 
-  it('review #12: Z14 refuses a guard kit that reaches candidate memory through retrieval@1, index@1 or another kit', () => {
+  it('review #12: Z14 refuses a guard kit that reaches candidate memory through retrieval@1, search-index@1 or another kit', () => {
     const z14: CompositionRule = { id: 'Z14', description: 'z14', check: checkNoMemoryInGuards };
     const contracts = new Map<string, PortContract>([
       ...TEST_PORT_CONTRACTS,

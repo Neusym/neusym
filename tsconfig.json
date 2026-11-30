@@ -326,7 +326,7 @@
       "path": "./kits/assurance/proposals"
     },
     {
-      "path": "./contracts/index"
+      "path": "./contracts/search-index"
     },
     {
       "path": "./contracts/embedding"
@@ -335,13 +335,13 @@
       "path": "./drivers/embedding/openai-compat"
     },
     {
-      "path": "./drivers/index/memory"
+      "path": "./drivers/search-index/memory"
     },
     {
-      "path": "./drivers/index/local-fts"
+      "path": "./drivers/search-index/local-fts"
     },
     {
-      "path": "./drivers/index/postgres"
+      "path": "./drivers/search-index/postgres"
     },
     {
       "path": "./contracts/ingestion"

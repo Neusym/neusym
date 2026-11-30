@@ -1,12 +1,12 @@
 import { EMBEDDING_PORT, normalizeVector, type EmbeddingDriver } from '@neusym/contract-embedding';
 import {
-  INDEX_PORT,
+  SEARCH_INDEX_PORT,
   isDocumentVisibleToScope,
-  resolveIndexScopeFilter,
-  type IndexDocument,
-  type IndexKitPort,
-  type IndexScopeFilter,
-} from '@neusym/contract-index';
+  resolveSearchIndexScopeFilter,
+  type SearchIndexDocument,
+  type SearchIndexKitPort,
+  type SearchIndexScopeFilter,
+} from '@neusym/contract-search-index';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { sha256Hex, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { COLLECTION } from './constants.js';
@@ -17,8 +17,8 @@ export const resolveScope = (
   rt: SearchVectorRuntime,
   ctx: RuntimeContext,
   callerScopes?: readonly string[]
-): Promise<IndexScopeFilter | undefined> =>
-  resolveIndexScopeFilter(rt.handles.requirePort<ScopesPort>(SCOPES_PORT), ctx, callerScopes);
+): Promise<SearchIndexScopeFilter | undefined> =>
+  resolveSearchIndexScopeFilter(rt.handles.requirePort<ScopesPort>(SCOPES_PORT), ctx, callerScopes);
 
 export const deleteBySource = async (rt: SearchVectorRuntime, ctx: RuntimeContext, sourceId: string): Promise<number> => {
   const { handles } = rt;
@@ -58,14 +58,14 @@ export const deleteByIds = async (rt: SearchVectorRuntime, ctx: RuntimeContext, 
   return writes.length;
 };
 
-export const indexDocuments = async (rt: SearchVectorRuntime, ctx: RuntimeContext, docs: readonly IndexDocument[]): Promise<number> => {
+export const indexDocuments = async (rt: SearchVectorRuntime, ctx: RuntimeContext, docs: readonly SearchIndexDocument[]): Promise<number> => {
   const { handles, configuredModel } = rt;
   if (docs.length === 0) return 0;
   const embedding = handles.requirePort<EmbeddingDriver>(EMBEDDING_PORT);
   const store = handles.storeFor(ctx);
 
   const toEmbed: Array<{
-    readonly doc: IndexDocument;
+    readonly doc: SearchIndexDocument;
     readonly input: string;
     readonly textHash: string;
     readonly existingVersion: number;
@@ -170,12 +170,12 @@ export const syncFromIndexByIds = async (
   rt: SearchVectorRuntime,
   ctx: RuntimeContext,
   ids: readonly string[],
-  scopeFilter?: IndexScopeFilter
+  scopeFilter?: SearchIndexScopeFilter
 ): Promise<number> => {
   const { handles } = rt;
   if (ids.length === 0) return 0;
-  const index = handles.requirePort<IndexKitPort>(INDEX_PORT);
-  const loaded: IndexDocument[] = [];
+  const index = handles.requirePort<SearchIndexKitPort>(SEARCH_INDEX_PORT);
+  const loaded: SearchIndexDocument[] = [];
   for (const id of new Set(ids)) {
     const doc = await index.get(ctx, ctx.tenantId, id);
     if (!doc) continue;

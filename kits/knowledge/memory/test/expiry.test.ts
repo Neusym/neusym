@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
+import { SEARCH_INDEX_PORT, type SearchIndexDriver } from '@neusym/contract-search-index';
 import { EVENT_MEMORY_CHANGED, MEMORY_PORT, memoryIndexDocId, type MemoryPort } from '@neusym/contract-memory';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import inprocBusDriver from '@neusym/driver-bus-inproc';
-import memoryIndexDriver from '@neusym/driver-index-memory';
+import memorySearchIndexDriver from '@neusym/driver-search-index-memory';
 import memoryStoreDriver from '@neusym/driver-store-memory';
 import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
@@ -29,7 +29,7 @@ const boot = (kitConfig: Record<string, unknown>) =>
     driverDefinitions: new Map<string, DriverDefinition>([
       ['store', memoryStoreDriver],
       ['bus', inprocBusDriver],
-      ['index', memoryIndexDriver],
+      ['search-index', memorySearchIndexDriver],
     ]),
     kitConfig,
     stubPorts: { [SCOPES_PORT]: noScopes },
@@ -82,11 +82,11 @@ describe('@neusym/kit-memory queryClaims filters', () => {
 });
 
 describe('@neusym/kit-memory expiry and decay without a host sweep', () => {
-  it('hides an expired candidate at once and sweeps it out of index@1 within sweepIntervalMs', async () => {
+  it('hides an expired candidate at once and sweeps it out of search-index@1 within sweepIntervalMs', async () => {
     const h = await boot({ sweepIntervalMs: 60_000 });
     try {
       const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
+      const index = h.kernel.requirePort<SearchIndexDriver>(SEARCH_INDEX_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1' });
       await memory.admitClaim(ctx, {
         id: 'maint',
@@ -104,7 +104,7 @@ describe('@neusym/kit-memory expiry and decay without a host sweep', () => {
       assert.equal((await memory.getClaim(ctx, 'maint'))?.status, 'candidate');
 
       // Once the interval has passed, the next call sweeps the tenant: the claim is invalidated and
-      // leaves index@1, where other kits search it directly.
+      // leaves search-index@1, where other kits search it directly.
       h.clock.advance(60_000);
       await memory.queryClaims(ctx);
       const swept = await memory.getClaim(ctx, 'maint');

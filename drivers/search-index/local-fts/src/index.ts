@@ -2,24 +2,24 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import {
-  INDEX_CONTRACT,
+  SEARCH_INDEX_CONTRACT,
   buildWeightedTermFrequencies,
   computeBm25Score,
   isDocumentVisibleToScope,
-  normalizeIndexDocument,
-  tokenizeIndexText,
-  type IndexCountFilter,
-  type IndexDocument,
-  type IndexDriver,
-  type IndexSearchHit,
-  type IndexSearchQuery,
-} from '@neusym/contract-index';
+  normalizeSearchIndexDocument,
+  tokenizeSearchIndexText,
+  type SearchIndexCountFilter,
+  type SearchIndexDocument,
+  type SearchIndexDriver,
+  type SearchIndexHit,
+  type SearchIndexQuery,
+} from '@neusym/contract-search-index';
 import type { DriverDefinition, DriverManifest } from '@neusym/sdk';
 import driverJson from '../driver.json' with { type: 'json' };
 
-export const LOCAL_FTS_INDEX_MANIFEST: DriverManifest = driverJson as DriverManifest;
+export const LOCAL_FTS_SEARCH_INDEX_MANIFEST: DriverManifest = driverJson as DriverManifest;
 
-export interface LocalFtsIndexOptions {
+export interface LocalFtsSearchIndexOptions {
   readonly path: string;
 }
 
@@ -77,7 +77,7 @@ interface DocRow {
   updated_at: string | null;
 }
 
-function docOfRow(row: DocRow): IndexDocument {
+function docOfRow(row: DocRow): SearchIndexDocument {
   return {
     id: row.id,
     tenantId: row.tenant_id,
@@ -109,11 +109,11 @@ function placeholders(count: number): string {
  * Durable local full-text index driver backed by `node:sqlite` (`WAL` + `synchronous = FULL`)
  * with tokenized inverted index tables (`index_docs` + `index_terms`) and BM25 scoring.
  */
-export class SqliteLocalFtsIndexDriver implements IndexDriver {
+export class SqliteLocalFtsSearchIndexDriver implements SearchIndexDriver {
   private readonly db: DatabaseSync;
   private closed = false;
 
-  constructor(options: LocalFtsIndexOptions) {
+  constructor(options: LocalFtsSearchIndexOptions) {
     if (options.path !== ':memory:') {
       mkdirSync(dirname(options.path), { recursive: true });
     }
@@ -139,9 +139,9 @@ export class SqliteLocalFtsIndexDriver implements IndexDriver {
     }
   }
 
-  async upsert(docs: readonly IndexDocument[]): Promise<number> {
+  async upsert(docs: readonly SearchIndexDocument[]): Promise<number> {
     if (docs.length === 0) return 0;
-    const normalized = docs.map(normalizeIndexDocument);
+    const normalized = docs.map(normalizeSearchIndexDocument);
 
     const upsertDocStmt = this.db.prepare(
       `INSERT INTO index_docs (
@@ -228,18 +228,18 @@ export class SqliteLocalFtsIndexDriver implements IndexDriver {
     }
   }
 
-  async get(tenantId: string, id: string): Promise<IndexDocument | undefined> {
+  async get(tenantId: string, id: string): Promise<SearchIndexDocument | undefined> {
     const row = this.db
       .prepare(`SELECT * FROM index_docs WHERE tenant_id = ? AND id = ?`)
       .get(tenantId, id) as DocRow | undefined;
     return row ? docOfRow(row) : undefined;
   }
 
-  async search(query: IndexSearchQuery): Promise<readonly IndexSearchHit[]> {
+  async search(query: SearchIndexQuery): Promise<readonly SearchIndexHit[]> {
     if (query.scope?.revoked === true) return [];
     const limit = query.limit ?? DEFAULT_SEARCH_LIMIT;
     if (limit <= 0) return [];
-    const queryTerms = [...new Set(tokenizeIndexText(query.query))];
+    const queryTerms = [...new Set(tokenizeSearchIndexText(query.query))];
     if (queryTerms.length === 0) return [];
     if (query.kinds && query.kinds.length === 0) return [];
     if (query.sourceIds && query.sourceIds.length === 0) return [];
@@ -316,7 +316,7 @@ export class SqliteLocalFtsIndexDriver implements IndexDriver {
       docMap.set(r.term, Number(r.tf));
     }
 
-    const hits: IndexSearchHit[] = [];
+    const hits: SearchIndexHit[] = [];
     for (const row of candidateRows) {
       if (!visibleIds.has(row.id)) continue;
       const doc = docOfRow(row);
@@ -340,7 +340,7 @@ export class SqliteLocalFtsIndexDriver implements IndexDriver {
     return hits.slice(0, limit);
   }
 
-  async count(tenantId: string, filter?: IndexCountFilter): Promise<number> {
+  async count(tenantId: string, filter?: SearchIndexCountFilter): Promise<number> {
     if (filter?.kinds && filter.kinds.length === 0) return 0;
     const where: string[] = ['tenant_id = ?'];
     const params: SQLInputValue[] = [tenantId];
@@ -372,16 +372,16 @@ export class SqliteLocalFtsIndexDriver implements IndexDriver {
   }
 }
 
-export function createLocalFtsIndexDriver(options: LocalFtsIndexOptions): SqliteLocalFtsIndexDriver {
-  return new SqliteLocalFtsIndexDriver(options);
+export function createLocalFtsSearchIndexDriver(options: LocalFtsSearchIndexOptions): SqliteLocalFtsSearchIndexDriver {
+  return new SqliteLocalFtsSearchIndexDriver(options);
 }
 
-export const localFtsIndexDriver: DriverDefinition<SqliteLocalFtsIndexDriver> = {
-  manifest: LOCAL_FTS_INDEX_MANIFEST,
-  contract: INDEX_CONTRACT,
+export const localFtsSearchIndexDriver: DriverDefinition<SqliteLocalFtsSearchIndexDriver> = {
+  manifest: LOCAL_FTS_SEARCH_INDEX_MANIFEST,
+  contract: SEARCH_INDEX_CONTRACT,
   create(_env, config) {
-    return new SqliteLocalFtsIndexDriver({ path: config.path as string });
+    return new SqliteLocalFtsSearchIndexDriver({ path: config.path as string });
   },
 };
 
-export default localFtsIndexDriver;
+export default localFtsSearchIndexDriver;

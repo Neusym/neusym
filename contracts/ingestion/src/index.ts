@@ -35,7 +35,7 @@ export interface SourceDocRecord {
   readonly content: string;
   readonly contentHash: string;
   /**
-   * The `contentHash` whose chunks are in `index@1`. Behind `contentHash` when indexing failed after
+   * The `contentHash` whose chunks are in `search-index@1`. Behind `contentHash` when indexing failed after
    * the source was saved; ingesting the same content again indexes it then (review #80).
    */
   readonly indexedContentHash?: string;
