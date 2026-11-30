@@ -6,6 +6,14 @@
   "engines": {
     "node": ">=22.14.0"
   },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git"
+  },
+  "homepage": "https://github.com/Neusym/neusym#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "workspaces": [
     "core/*",
     "contracts/*",
