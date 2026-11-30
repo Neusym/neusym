@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Core task and run state machine (tasks@1): run fencing, actor ownership, and the output-release and completion gates.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-budget": "^0.1.0",

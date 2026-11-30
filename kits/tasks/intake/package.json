@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Authenticated trigger admission (intake@1): deduplicates, verifies and rate-limits webhooks, operator calls and events, and admits them as tasks.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-intake": "^0.1.0",

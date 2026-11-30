@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Multi-step plans (planner@1): DAG steps with dependencies, bounded parallel dispatch, fan-out, and continuous monitoring goals.",
   "dependencies": {
     "@neusym/contract-artifacts": "^0.1.0",
     "@neusym/contract-blackboard": "^0.1.0",
