@@ -101,7 +101,7 @@ flowchart TB
   - *Tools:* `mcp-bridge`, `secrets`, `tool-gateway`
   - *Collaboration:* `artifacts`, `blackboard`, `delegation`, `workspace-ui`
   - *Assurance:* `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`
-- **OSS Examples:** `examples/demo-product` (incl. `@neusym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (`examples/delivery-blueprint` combines OSS kits with Enterprise `@neusym/kit-saga` and is excluded from clean OSS exports).
+- **OSS Examples:** `examples/demo-product` (incl. `@neusym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (both use only Apache-2.0 kits and drivers).
 
 ---
 
@@ -115,7 +115,7 @@ Neusym does not rely on manual checklists to protect Open-Core boundaries — ev
 | `npm run pack:oss` | Builds and packs strictly the 145 Apache-2.0 packages into `release/oss/` with `digests.json` and `manifest.json`. |
 | `npm run pack:ee` | *Maintainers only — runs in the private monorepo, not in the open-source repository.* Builds and packs strictly the 30 Enterprise Edition packages into `release/ee/`. |
 | `npm run pack:release` | Packs all publishable packages together with git commit provenance and full-file SHA-256 digests. |
-| `npm run export:oss` | *Maintainers only — runs in the private monorepo; the open-source repository is its output.* Generates a clean standalone Apache-2.0 repository tree in `release/oss-repo/` from committed files only (it refuses uncommitted changes unless given `--allow-dirty`), stripping all EE packages, EE scenario tests, `examples/delivery-blueprint`, `profiles-ee`, `docker-compose.self-host.yml`, `internal/`, and commercial license files. It prunes `package-lock.json` to the OSS workspaces, unlinks references to stripped EE packages, fails on any other broken relative link, then runs a strict IP & license leak audit (`--init-git` optional for single-commit squashed export). |
+| `npm run export:oss` | *Maintainers only — runs in the private monorepo; the open-source repository is its output.* Generates a clean standalone Apache-2.0 repository tree in `release/oss-repo/` from committed files only (it refuses uncommitted changes unless given `--allow-dirty`), stripping all EE packages, EE scenario tests, `profiles-ee`, `docker-compose.self-host.yml`, `internal/`, and commercial license files. It prunes `package-lock.json` to the OSS workspaces, unlinks references to stripped EE packages, fails on any other broken relative link, then runs a strict IP & license leak audit (`--init-git` optional for single-commit squashed export). |
 
 ---
 
