@@ -23,7 +23,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 function model(over: Partial<Model> = {}): Model {
   const dir = join(scratch, 'm');
-  return { ...initialModel({ cols: 120, rows: 36, folder: 'm', catalog, draft: readDraft(dir), agent: { t: 'ready' }, nowMs: 0 }), ...over };
+  return { ...initialModel({ cols: 120, rows: 36, folder: 'm', catalog, project: { draft: readDraft(dir), pack: undefined, notes: {} }, agent: { t: 'ready' }, nowMs: 0 }), ...over };
 }
 const text = (m: Model) => view(m).screen.lines().join('\n');
 const key = (name: string, extra: Record<string, unknown> = {}): Msg => ({ t: 'key', key: { name, ...extra } });
@@ -48,8 +48,8 @@ describe('builder view', () => {
         assert.ok(screen.lines().every((l) => l.length === cols));
       }
     }
-    const wide = text(model({ focus: 'kits' }));
-    for (const want of ['◆ neusym build', 'm · review · test', 'Builder', 'Kits', 'RUNTIME', 'SAFETY', 'harness', '◇', 'Plan', 'REVIEW NEEDS 6 · 6 MISSING']) {
+    const wide = text(model({ focus: 'kits', rows: 50 }));
+    for (const want of ['◆ neusym build', 'm · review · test · no real model', 'Builder', '1 Kits', '2 Files', '3 Settings', 'RUNTIME', 'TASKS', 'harness', '◇', 'Plan', 'REVIEW NEEDS 6 · 6 MISSING', 'STILL TO DO', 'Bind a real model']) {
       assert.ok(wide.includes(want), `missing "${want}"\n${wide}`);
     }
     assert.match(text(model({ cols: 40, rows: 10 })), /needs at least 60×16/);
@@ -208,7 +208,7 @@ describe('builder app', () => {
     await waitFor('the answer', () => app.state.log.some((l) => l.who === 'builder'));
     assert.ok(app.state.log.some((l) => l.who === 'tool' && l.text.startsWith('draft_plan') && l.ok === true));
     assert.equal(app.state.agent.t, 'ready');
-    assert.deepEqual(app.state.draft, draftView(session.draft, catalog));
+    assert.deepEqual(app.state.draft, draftView(session.project, catalog));
     assert.deepEqual(app.state.required, requiredKits(catalog, 'review'));
     term.feed('\x03');
     await done;

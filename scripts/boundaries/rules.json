@@ -136,11 +136,12 @@
         "declared:@neusym/contract-*",
         "node:fs",
         "node:path",
-        "node:url"
+        "node:url",
+        "node:child_process"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true,
-      "description": "The environment builder (neusym-build) is a host: it plans drafts and boots its own builder environment through @neusym/cli, draws with @neusym/tui's screen pieces, and reads installed kit manifests and the workspace file it builds. Kits and drivers load only by package name through the loader, never by import."
+      "description": "The environment builder (neusym-build) is a host: it plans drafts and boots its own builder environment through @neusym/cli, draws with @neusym/tui's screen pieces, reads installed kit manifests, writes the environment folder it builds (workspace file, domain pack, README, package.json), and runs `git init` there once. Kits and drivers load only by package name through the loader, never by import."
     },
     "examples/**": {
       "allowImports": [

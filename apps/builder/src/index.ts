@@ -1,10 +1,15 @@
 export * from './catalog.js';
 export * from './draft.js';
 export * from './plan.js';
+export * from './pack.js';
+export * from './models.js';
+export * from './repo.js';
+export * from './yaml-out.js';
 export * from './session.js';
 export * from './tools.js';
 export * from './agent.js';
+export * from './try.js';
 export * from './state.js';
 export * from './view.js';
-export { BuilderApp, type AgentHooks, type BuilderAppOptions } from './app.js';
-export { USAGE, parseBuildArgs, type BuildArgs } from './main.js';
+export { BuilderApp, fileEntries, readPreview, type AgentHooks, type BuilderAppOptions } from './app.js';
+export { USAGE, chooseAgent, onPath, parseBuildArgs, type AgentChoice, type BuildArgs } from './main.js';

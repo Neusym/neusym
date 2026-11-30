@@ -10,9 +10,12 @@ import {
   type Screen,
   type TerminalIo,
 } from '@neusym/tui';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
 import type { BuilderAgent } from './agent.js';
+import { projectFiles } from './pack.js';
 import type { DraftSession } from './session.js';
-import { draftView, initialModel, requiredKits, update, type Effect, type Model, type Msg } from './state.js';
+import { draftView, initialModel, requiredKits, update, type Effect, type FileEntry, type LogLine, type Model, type Msg } from './state.js';
 import type { ToolNote } from './tools.js';
 import { view } from './view.js';
 
@@ -33,6 +36,8 @@ export interface BuilderAppOptions {
   readonly agentLabel?: string;
   /** Why the agent is off, when `openAgent` is not given. */
   readonly agentOff?: string;
+  /** Runs a question in the environment being built (`/try`). */
+  readonly tryPrompt?: (prompt: string) => Promise<readonly LogLine[]>;
   readonly now?: () => number;
   /** Spinner frame interval in ms (default 100). */
   readonly tickMs?: number;
@@ -40,6 +45,23 @@ export interface BuilderAppOptions {
 
 function message(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
+}
+
+const MAX_PREVIEW_BYTES = 256 * 1024;
+
+/** The folder's files, the ones written in this session marked. */
+export function fileEntries(session: DraftSession): FileEntry[] {
+  const changed = session.changedFiles;
+  return projectFiles(session.draft.dir).map((path) => ({ path, changed: changed.has(path) }));
+}
+
+/** A file's text for the preview, or why it is not shown. */
+export function readPreview(dir: string, path: string): string {
+  const full = join(dir, path);
+  if (!existsSync(full)) return '(the file is gone)';
+  if (statSync(full).size > MAX_PREVIEW_BYTES) return '(too large to preview)';
+  const text = readFileSync(full, 'utf8');
+  return text.includes('\u0000') ? '(binary file)' : text;
 }
 
 /**
@@ -68,7 +90,8 @@ export class BuilderApp {
       rows: size.rows,
       folder: opts.folder,
       catalog: opts.session.catalog,
-      draft: opts.session.draft,
+      project: opts.session.project,
+      files: fileEntries(opts.session),
       agent: opts.openAgent ? { t: 'opening' } : { t: 'off', why: opts.agentOff ?? 'not configured.' },
       nowMs: this.now(),
     });
@@ -96,12 +119,20 @@ export class BuilderApp {
     this.cleanups.push(
       session.subscribe((e) => {
         if (e.t === 'backup') this.dispatch({ t: 'backup', path: e.path });
-        else this.dispatch({ t: 'draft', view: draftView(session.draft, session.catalog), required: requiredKits(session.catalog, session.draft.level), plan: e.plan });
+        else if (e.t === 'git-init') this.dispatch({ t: 'log', text: `Started a git repository in ${e.dir}.` });
+        else
+          this.dispatch({
+            t: 'draft',
+            view: draftView(session.project, session.catalog),
+            required: requiredKits(session.catalog, session.draft.level),
+            plan: e.plan,
+            files: fileEntries(session),
+          });
       })
     );
     const tick = setInterval(() => {
       const m = this.model;
-      if (m.planning || m.agent.t === 'busy' || m.agent.t === 'opening') this.dispatch({ t: 'tick', nowMs: this.now() });
+      if (m.planning || m.agent.t === 'busy' || m.agent.t === 'opening' || m.trying !== undefined) this.dispatch({ t: 'tick', nowMs: this.now() });
     }, this.opts.tickMs ?? 100);
     tick.unref?.();
     this.cleanups.push(() => clearInterval(tick));
@@ -174,9 +205,35 @@ export class BuilderApp {
         agent.send(effect.text).then(
           (result) => this.dispatch({ t: 'turn', result }),
           (err: unknown) => this.dispatch({ t: 'turn-error', message: message(err) })
+        ).finally(() => {
+          void agent.usage().then(
+            (u) => {
+              if (u) this.dispatch({ t: 'usage', usedUsd: u.usedUsd, ...(u.limitUsd !== undefined ? { limitUsd: u.limitUsd } : {}) });
+            },
+            () => undefined
+          );
+        });
+        return;
+      }
+      case 'try': {
+        const run = this.opts.tryPrompt;
+        if (!run) {
+          this.dispatch({ t: 'tried', lines: [{ who: 'error', text: 'Trying the environment is not available here.' }] });
+          return;
+        }
+        run(effect.prompt).then(
+          (lines) => this.dispatch({ t: 'tried', lines }),
+          (err: unknown) => this.dispatch({ t: 'tried', lines: [{ who: 'error', text: `The environment did not run: ${message(err)}` }] })
         );
         return;
       }
+      case 'preview':
+        try {
+          this.dispatch({ t: 'preview', path: effect.path, text: readPreview(session.draft.dir, effect.path) });
+        } catch (err) {
+          this.dispatch({ t: 'preview', path: effect.path, text: `(could not read it: ${message(err)})` });
+        }
+        return;
       case 'stop':
         void this.agent?.cancel().catch(failed);
         return;

@@ -7,6 +7,7 @@ import { BuilderAgent } from './agent.js';
 import { BuilderApp } from './app.js';
 import { folderLabel, loadKitCatalog } from './catalog.js';
 import { DraftSession } from './session.js';
+import { tryInEnvironment } from './try.js';
 
 export const USAGE = `neusym-build: build a Neusym environment with a builder agent and a kit board.
 
@@ -130,10 +131,15 @@ export async function main(argv: readonly string[]): Promise<void> {
     depth: detectColorDepth(process.env),
     session,
     folder: folderLabel(dir),
+    tryPrompt: (prompt) => tryInEnvironment(dir, prompt, fallbackRoot),
     ...(choice.on
       ? { openAgent: (hooks) => BuilderAgent.open({ envDir: choice.envDir, session, fallbackRoot, ...hooks }), agentLabel: choice.label }
       : { agentOff: choice.why }),
   });
+  // Node prints process warnings (an experimental SQLite driver, say) straight to stderr, which
+  // would draw over the screen; they go to the conversation log instead.
+  process.removeAllListeners('warning');
+  process.on('warning', (w) => app?.dispatch({ t: 'log', text: `${w.name}: ${w.message}` }));
   const quit = () => app?.stop();
   process.once('SIGTERM', quit);
   process.once('SIGHUP', quit);

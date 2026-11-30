@@ -55,7 +55,7 @@ describe('draft file', () => {
     d = withKits(d, catalog, ids(levelBaseline(catalog, 'review', ['harness']).kits));
     writeDraft(d, catalog, false);
     const text = readFileSync(d.file, 'utf8');
-    assert.match(text, /^level: review$/m);
+    assert.match(text, /^level: review +# read, search and answer/m);
     assert.match(text, /# runtime\n {2}- "@neusym\/kit-harness@0\.1\.0"/);
     assert.match(text, /systemStore: \[tenancy\]/);
     const plan = await planDraft(readDraft(dir), ROOT);
@@ -86,6 +86,10 @@ describe('draft file', () => {
       'kitConfigs:',
       '  budget:',
       '    defaultLimits: { maxCostUsd: 2.5 }',
+      '  tasks:',
+      '    allowedCreateRoles: [eval]',
+      '  custom:',
+      '    mode: fast',
       'observe: { capture: metadata, "odd key": "a: b" }',
       '',
     ].join('\n');
@@ -101,7 +105,9 @@ describe('draft file', () => {
     assert.equal(readFileSync(backup!, 'utf8'), original);
     const back = parseYaml(readFileSync(d.file, 'utf8')) as Record<string, unknown>;
     assert.deepEqual(back.packs, ['./pack']);
-    assert.deepEqual(back.kitConfigs, { budget: { defaultLimits: { maxCostUsd: 2.5 } } });
+    // Settings of a kit that is in stay, settings of an installed kit that is not in go (plan would
+    // refuse them), settings of a kit not installed here stay.
+    assert.deepEqual(back.kitConfigs, { tasks: { allowedCreateRoles: ['eval'] }, custom: { mode: 'fast' } });
     assert.deepEqual(back.observe, { capture: 'metadata', 'odd key': 'a: b' });
     assert.equal(back.profile, './profiles/mine.json');
     assert.equal(writeDraft(next, catalog, true).backup, undefined);
@@ -127,3 +133,64 @@ function writeDraftFile(dir: string, text: string, name = 'workspace.yaml'): voi
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, name), text);
 }
+
+describe('environment repository', () => {
+  it('writes YAML the loader reads back to the same value', async () => {
+    const { toYaml } = await import('../src/yaml-out.js');
+    const value = {
+      plain: 'claude-opus-5-5',
+      tricky: ['yes', 'a: b', '#x', ' lead', '0755', 'true', 'x, y', 'multi\nline', ''],
+      nested: { list: [{ a: 1, b: [true, null] }, [1, 2]], empty: {}, none: [] },
+      'odd key': 2.5,
+    };
+    assert.deepEqual(parseYaml(toYaml(value)), value);
+  });
+
+  it('writes a pack the plan accepts, reads it back, and keeps README notes in the README', async () => {
+    const { parsePackArgs } = await import('../src/tools.js');
+    const { readPack, packEntry } = await import('../src/pack.js');
+    const { readNotes } = await import('../src/repo.js');
+    const { modelBinding } = await import('../src/models.js');
+    const { DraftSession } = await import('../src/session.js');
+    const { withBinding, withPack } = await import('../src/draft.js');
+    const dir = join(scratch, 'repo');
+    const { pack, problems } = parsePackArgs({
+      id: 'support-docs',
+      workKind: 'support',
+      terms: [{ canonical: 'Refund', aliases: ['money back'] }],
+      skills: [{ id: 'answer', title: 'Answer from the docs', triggers: ['how'], body: '1. Search.\n2. Quote.' }],
+      agentInstructions: 'You answer from the docs only.',
+      agentMaxSteps: 6,
+      trials: [{ name: 'refund-window', prompt: 'How long can I ask for a refund?', outputIncludes: ['30 days'] }],
+    });
+    assert.deepEqual(problems, []);
+    assert.deepEqual(parsePackArgs({ id: 'Bad Id', trials: [{ name: 'x' }] }).problems.length, 2);
+    const session = new DraftSession(dir, catalog, ROOT, { gitInit: false });
+    const kits = [...ids(levelBaseline(catalog, 'review', ['harness']).kits), 'ontology', 'skills', 'evals'];
+    const notes = { title: 'Support bot', purpose: 'Answers from the docs --> never "<" changes.', kitReasons: { harness: 'runs it' }, todo: ['Load the docs.'] };
+    const plan = await session.update(
+      (p) => ({ draft: withPack(withBinding(withKits(p.draft, catalog, kits), 'model', modelBinding({ source: 'subscription' })), packEntry('support-docs')), pack: pack!, notes }),
+      'builder'
+    );
+    assert.ok(plan.ok, JSON.stringify(plan));
+    assert.deepEqual(readPack(dir, 'support-docs'), pack);
+    assert.deepEqual(readNotes(dir), notes);
+    const readme = readFileSync(join(dir, 'README.md'), 'utf8');
+    for (const want of ['# Support bot', '`review`', 'claude-opus-5-5 through the claude CLI', '| `harness` |', '**Trial cases**', '## Still To Do', '- Load the docs.']) {
+      assert.ok(readme.includes(want), want);
+    }
+    const pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8')) as { dependencies: Record<string, string> };
+    assert.equal(pkg.dependencies['@neusym/kit-evals'], '^0.1.0');
+    assert.equal(pkg.dependencies['@neusym/driver-model-claude-cli'], '^0.1.0');
+    assert.equal(readFileSync(join(dir, '.gitignore'), 'utf8'), 'node_modules/\n.neusym/\n*.bak\n');
+    assert.ok([...session.changedFiles].includes('packs/support-docs/domain/agents/default.md'));
+    // A new session finds the pack and the notes again.
+    const again = new DraftSession(dir, catalog, ROOT, { gitInit: false });
+    assert.deepEqual(again.project.pack, pack);
+    assert.deepEqual(again.project.notes, notes);
+    // A README the person wrote is never replaced.
+    writeFileSync(join(dir, 'README.md'), '# Mine\n');
+    await again.update((p) => ({ ...p, notes: { ...p.notes, title: 'Other' } }), 'builder');
+    assert.equal(readFileSync(join(dir, 'README.md'), 'utf8'), '# Mine\n');
+  });
+});

@@ -1,9 +1,10 @@
 # The builder agent's own environment, answering with an Anthropic API key (ANTHROPIC_API_KEY).
 # env/subscription is the same environment answering through your logged-in claude CLI; keep the
 # two the same apart from bindingOverrides (a test checks it).
-# neusym-build opens it and gives the agent six tools
-# (kits_list, kit_describe, level_baseline, draft_read, draft_plan, and draft_write, the only one
-# that writes). The rules below apply to the builder like to any other agent.
+# neusym-build opens it and gives the agent ten tools: five that read (kits_list, kit_describe,
+# level_baseline, draft_read, draft_plan) and five that write one part of the environment
+# (draft_write, kit_configure, model_bind, pack_write, readme_write). The rules below apply to the
+# builder like to any other agent.
 level: draft           # it may write a draft file, and a task closes only with evidence
 profile: test          # in-memory state: nothing of a builder session is kept after it ends
 
@@ -30,7 +31,7 @@ grants:
 
 kitConfigs:
   harness:
-    maxSteps: 40
+    maxSteps: 60
     # A refused completion goes back to the model with the reason, twice, before the turn fails.
     maxCompletionRetries: 2
     maxSeenToolChars: 8000
@@ -38,10 +39,11 @@ kitConfigs:
     # Tool observations are the evidence: the turn's own criterion asks for a passing draft_plan.
     requireEvidenceArtifacts: false
   injection-guard:
-    # A failed draft_plan comes back as an error, which marks the run tainted. draft_write takes
-    # structured fields only (a level, kit ids checked against the installed kits, a profile), so
-    # it may still run to fix the draft.
-    taintedDraftAllowlist: [draft_write]
+    # A failed draft_plan comes back as an error, which marks the run tainted. The write tools take
+    # structured fields only (kit ids checked against the installed kits, settings checked against
+    # each kit's schema, a model source from a fixed list, pack content in fixed shapes), so they
+    # may still run to fix the environment.
+    taintedDraftAllowlist: [draft_write, kit_configure, model_bind, pack_write, readme_write]
   budget:
     # Per builder session (one scope per launch).
     defaultLimits: { maxCostUsd: 3, maxSteps: 120 }

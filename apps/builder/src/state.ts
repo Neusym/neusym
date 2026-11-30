@@ -1,14 +1,16 @@
 import type { Key } from '@neusym/tui';
 import type { AuthorityLevel } from '@neusym/sdk';
 import { LEVELS, levelBaseline, type GrantName, type KitCatalog, type KitInfo } from './catalog.js';
-import { draftKitIds, type Draft } from './draft.js';
+import { draftKitIds } from './draft.js';
+import { describeModel } from './models.js';
 import type { PlanResult } from './plan.js';
+import type { Project } from './session.js';
 import type { TurnResult } from './agent.js';
 import type { ToolNote } from './tools.js';
 
 /** One entry of the conversation log. */
 export interface LogLine {
-  readonly who: 'you' | 'builder' | 'tool' | 'note' | 'error';
+  readonly who: 'you' | 'builder' | 'tool' | 'note' | 'error' | 'env' | 'trace';
   readonly text: string;
   readonly ok?: boolean;
 }
@@ -27,8 +29,24 @@ export interface DraftView {
   /** Workspace `kits` entries no installed kit matches. */
   readonly unknown: readonly string[];
   readonly grants: Readonly<Partial<Record<GrantName, readonly string[]>>>;
+  readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
+  /** What answers for the environment's agent, and whether it is a real model. */
+  readonly model: { readonly text: string; readonly real: boolean };
+  readonly pack?: { readonly id: string; readonly terms: number; readonly skills: number; readonly agent: boolean; readonly trials: readonly string[] };
+  readonly title?: string;
+  readonly todo: readonly string[];
   readonly otherFields: readonly string[];
 }
+
+export interface FileEntry {
+  /** Path relative to the environment folder. */
+  readonly path: string;
+  /** Written in this session. */
+  readonly changed: boolean;
+}
+
+export type RightTab = 'kits' | 'files' | 'settings';
+export const RIGHT_TABS: readonly RightTab[] = ['kits', 'files', 'settings'];
 
 export interface Model {
   readonly cols: number;
@@ -53,13 +71,25 @@ export interface Model {
   readonly agent: AgentState;
   readonly help: boolean;
   readonly nowMs: number;
+  readonly tab: RightTab;
+  readonly files: readonly FileEntry[];
+  readonly fileSel: number;
+  readonly preview?: { readonly path: string; readonly lines: readonly string[] };
+  readonly previewScroll: number;
+  /** Set while `/try` runs a question in the environment being built. */
+  readonly trying?: { readonly sinceMs: number; readonly prompt: string };
+  /** What the builder's own session has used of its budget. */
+  readonly usage?: { readonly usedUsd: number; readonly limitUsd?: number };
 }
 
 export type Msg =
   | { readonly t: 'key'; readonly key: Key }
   | { readonly t: 'resize'; readonly cols: number; readonly rows: number }
   | { readonly t: 'tick'; readonly nowMs: number }
-  | { readonly t: 'draft'; readonly view: DraftView; readonly required: readonly string[]; readonly plan: PlanResult | undefined }
+  | { readonly t: 'draft'; readonly view: DraftView; readonly required: readonly string[]; readonly plan: PlanResult | undefined; readonly files?: readonly FileEntry[] }
+  | { readonly t: 'preview'; readonly path: string; readonly text: string }
+  | { readonly t: 'usage'; readonly usedUsd: number; readonly limitUsd?: number }
+  | { readonly t: 'tried'; readonly lines: readonly LogLine[] }
   | { readonly t: 'planning' }
   | { readonly t: 'backup'; readonly path: string }
   | { readonly t: 'note'; readonly note: ToolNote }
@@ -77,6 +107,8 @@ export type Effect =
   | { readonly t: 'fill' }
   | { readonly t: 'replan' }
   | { readonly t: 'send'; readonly text: string }
+  | { readonly t: 'try'; readonly prompt: string }
+  | { readonly t: 'preview'; readonly path: string }
   | { readonly t: 'stop' }
   | { readonly t: 'quit' };
 
@@ -87,7 +119,9 @@ export function requiredKits(catalog: KitCatalog, level: AuthorityLevel): string
   return levelBaseline(catalog, level).kits.map((k) => k.id);
 }
 
-export function draftView(draft: Draft, catalog: KitCatalog): DraftView {
+export function draftView(project: Project, catalog: KitCatalog): DraftView {
+  const { draft, pack, notes } = project;
+  const model = describeModel(draft);
   return {
     file: draft.file,
     level: draft.level,
@@ -95,6 +129,13 @@ export function draftView(draft: Draft, catalog: KitCatalog): DraftView {
     kitIds: draftKitIds(draft, catalog),
     unknown: draft.kits.filter((s) => catalog.bySpec(s) === undefined),
     grants: draft.grants,
+    kitConfigs: draft.kitConfigs,
+    model,
+    ...(pack !== undefined
+      ? { pack: { id: pack.id, terms: pack.terms.length, skills: pack.skills.length, agent: pack.agent !== undefined, trials: pack.trials.map((t) => t.prompt) } }
+      : {}),
+    ...(notes.title !== undefined ? { title: notes.title } : {}),
+    todo: [...(notes.todo ?? []), ...(model.real ? [] : ['Bind a real model (the builder can: "use my Claude plan").'])],
     otherFields: Object.keys(draft.extra),
   };
 }
@@ -104,14 +145,15 @@ export interface InitOptions {
   readonly rows: number;
   readonly folder: string;
   readonly catalog: KitCatalog;
-  readonly draft: Draft;
+  readonly project: Project;
   readonly plan?: PlanResult;
   readonly agent: AgentState;
   readonly nowMs: number;
+  readonly files?: readonly FileEntry[];
 }
 
 export function initialModel(o: InitOptions): Model {
-  const draft = draftView(o.draft, o.catalog);
+  const draft = draftView(o.project, o.catalog);
   const agentUp = o.agent.t !== 'off';
   return {
     cols: o.cols,
@@ -129,9 +171,9 @@ export function initialModel(o: InitOptions): Model {
     log: [
       {
         who: 'note',
-        text: o.draft.existed
-          ? `Opened ${o.draft.file}. Your changes and the builder's are written to it and planned at once.`
-          : `No workspace file in ${o.folder} yet; the first change writes ${o.draft.file}.`,
+        text: o.project.draft.existed
+          ? `Opened the environment in ${o.folder}. Your changes and the builder's are written to the folder and planned at once.`
+          : `No environment in ${o.folder} yet; the first change writes workspace.yaml, the README and package.json there and starts a git repository if it is in none.`,
       },
       ...(o.agent.t === 'off' ? [{ who: 'note' as const, text: `Builder agent off: ${o.agent.why} The kit board works without it.` }] : []),
     ],
@@ -140,7 +182,21 @@ export function initialModel(o: InitOptions): Model {
     agent: o.agent,
     help: false,
     nowMs: o.nowMs,
+    tab: 'kits',
+    files: o.files ?? [],
+    fileSel: 0,
+    previewScroll: 0,
   };
+}
+
+/** The file the files tab shows, if any. */
+export function selectedFile(m: Model): FileEntry | undefined {
+  return m.files[Math.min(m.fileSel, m.files.length - 1)];
+}
+
+function previewEffect(m: Model): Effect[] {
+  const f = selectedFile(m);
+  return f !== undefined && m.preview?.path !== f.path ? [{ t: 'preview', path: f.path }] : [];
 }
 
 function pushLog(m: Model, ...lines: LogLine[]): Model {
@@ -196,9 +252,17 @@ function promptKey(m: Model, key: Key): [Model, Effect[]] {
     case 'enter': {
       const text = m.input.trim();
       if (text.length === 0) return [m, []];
-      if (m.agent.t === 'off') return [pushLog(m, { who: 'error', text: `The builder agent is off: ${m.agent.why}` }), []];
-      if (m.agent.t === 'opening') return [pushLog(m, { who: 'note', text: 'The builder is still starting; try again in a moment.' }), []];
+      if (m.agent.t === 'off' && !text.startsWith('/try')) return [pushLog(m, { who: 'error', text: `The builder agent is off: ${m.agent.why}` }), []];
+      if (m.agent.t === 'opening' && !text.startsWith('/try')) return [pushLog(m, { who: 'note', text: 'The builder is still starting; try again in a moment.' }), []];
       if (m.agent.t === 'busy') return [pushLog(m, { who: 'note', text: 'The builder is still working on your last message (esc stops it).' }), []];
+      if (m.trying !== undefined) return [pushLog(m, { who: 'note', text: 'The environment is still answering the last /try.' }), []];
+      if (text === '/try' || text.startsWith('/try ')) {
+        const prompt = text.slice(4).trim() || m.draft.pack?.trials[0] || '';
+        const cleared = { ...m, input: '', cursor: 0 };
+        if (prompt.length === 0) return [pushLog(cleared, { who: 'note', text: 'Write a question after /try, for example: /try what can you do?' }), []];
+        if (m.plan?.ok !== true) return [pushLog(cleared, { who: 'error', text: 'The environment does not plan yet; /try runs it once the plan passes.' }), []];
+        return [pushLog({ ...cleared, trying: { sinceMs: m.nowMs, prompt } }, { who: 'you', text: `/try ${prompt}` }), [{ t: 'try', prompt }]];
+      }
       const next = pushLog({ ...m, input: '', cursor: 0, streaming: '', agent: { t: 'busy', sinceMs: m.nowMs } }, { who: 'you', text });
       return [next, [{ t: 'send', text }]];
     }
@@ -238,6 +302,13 @@ function kitsChar(m: Model, ch: string): [Model, Effect[]] {
       return [{ ...m, focus: 'prompt' }, []];
     case '?':
       return [{ ...m, help: !m.help }, []];
+    case '1':
+    case '2':
+    case '3': {
+      const tab = RIGHT_TABS[Number(ch) - 1]!;
+      const next = { ...m, tab };
+      return [next, tab === 'files' ? previewEffect(next) : []];
+    }
     case 'q':
       return [m, [{ t: 'quit' }]];
     default:
@@ -258,7 +329,42 @@ function jumpSection(m: Model, dir: 1 | -1): number {
   return i;
 }
 
+function filesKey(m: Model, key: Key): [Model, Effect[]] | undefined {
+  if (m.tab !== 'files') return undefined;
+  const move = (fileSel: number): [Model, Effect[]] => {
+    const next = { ...m, fileSel: Math.max(0, Math.min(m.files.length - 1, fileSel)), previewScroll: 0 };
+    return [next, previewEffect(next)];
+  };
+  switch (key.name) {
+    case 'up':
+      return move(m.fileSel - 1);
+    case 'down':
+      return move(m.fileSel + 1);
+    case 'home':
+      return move(0);
+    case 'end':
+      return move(m.files.length - 1);
+    case 'pageup':
+    case 'left':
+      return [{ ...m, previewScroll: Math.max(0, m.previewScroll - 10) }, []];
+    case 'pagedown':
+    case 'right':
+      return [{ ...m, previewScroll: m.previewScroll + 10 }, []];
+    case 'enter':
+      return [m, []];
+    case 'text':
+      if (key.text === 'j') return move(m.fileSel + 1);
+      if (key.text === 'k') return move(m.fileSel - 1);
+      if (key.text === ' ') return [{ ...m, previewScroll: m.previewScroll + 10 }, []];
+      return undefined;
+    default:
+      return undefined;
+  }
+}
+
 function kitsKey(m: Model, key: Key): [Model, Effect[]] {
+  const inFiles = filesKey(m, key);
+  if (inFiles !== undefined) return inFiles;
   switch (key.name) {
     case 'up':
       return [{ ...m, sel: Math.max(0, m.sel - 1) }, []];
@@ -309,8 +415,19 @@ export function update(m: Model, msg: Msg): { readonly model: Model; readonly ef
       return done({ ...m, nowMs: msg.nowMs });
     case 'planning':
       return done({ ...m, planning: true });
-    case 'draft':
-      return done({ ...m, draft: msg.view, required: msg.required, plan: msg.plan, planning: false });
+    case 'draft': {
+      const files = msg.files ?? m.files;
+      const next = { ...m, draft: msg.view, required: msg.required, plan: msg.plan, planning: false, files, fileSel: Math.min(m.fileSel, Math.max(0, files.length - 1)) };
+      // A file on screen may have changed: read it again.
+      const f = selectedFile(next);
+      return done(next, m.tab === 'files' && f !== undefined ? [{ t: 'preview', path: f.path }] : []);
+    }
+    case 'preview':
+      return done({ ...m, preview: { path: msg.path, lines: msg.text.replace(/\r/g, '').split('\n') }, previewScroll: m.preview?.path === msg.path ? m.previewScroll : 0 });
+    case 'usage':
+      return done({ ...m, usage: { usedUsd: msg.usedUsd, ...(msg.limitUsd !== undefined ? { limitUsd: msg.limitUsd } : {}) } });
+    case 'tried':
+      return done(pushLog({ ...m, trying: undefined }, ...msg.lines));
     case 'backup':
       return done(pushLog(m, { who: 'note', text: `Saved the file as it was before to ${msg.path}.` }));
     case 'note':

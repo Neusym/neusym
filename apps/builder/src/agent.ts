@@ -1,10 +1,11 @@
 import { openWorkspace, type OpenWorkspaceOptions, type WorkspaceSession } from '@neusym/cli';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import { TASKS_PORT, type TaskAcceptanceCriterion, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { draftKitIds } from './draft.js';
 import type { DraftSession } from './session.js';
-import { BUILDER_TOOLS, PLAN_TOOL, READ_TOOLS, WRITE_TOOL, builderTools, type ToolNote } from './tools.js';
+import { BUILDER_TOOLS, PLAN_TOOL, READ_TOOLS, WRITE_TOOLS, builderTools, type ToolNote } from './tools.js';
 
 const LEVELS_TEXT = `Levels, lowest first (each keeps everything below it):
 - review: read, search and answer; every write is blocked.
@@ -12,34 +13,39 @@ const LEVELS_TEXT = `Levels, lowest first (each keeps everything below it):
 - execute: routine live writes, each with a grant, a journal entry and an audit record.
 - commit: high-stakes writes after a different person approves the exact details.`;
 
-const COMMON = `You work on one Neusym environment: a workspace file with an authority level, a profile, the kits it loads, and grants. Kits are parts; each adds one rule or capability. \`neusym plan\` checks a draft and names what is missing, and its verdict is final.
+const COMMON = `You work on one Neusym environment: a folder that becomes its own repository. It holds workspace.yaml (an authority level, a profile, the kits it loads, grants, kit settings and the model binding), a domain pack under packs/<id>/ (terms, playbooks, the environment agent's instructions, trial cases), a README and a package.json. Kits are parts; each adds one rule or capability. \`neusym plan\` checks the whole folder and names what is wrong, and its verdict is final.
 
 ${LEVELS_TEXT}
 
 Executors run the tasks; an environment that runs agents needs exactly one: harness (a model loop), cli-executor (an external coding agent CLI in a session) or procedure-executor (fixed steps, no model).
-Profiles: test keeps state in memory with a scripted model; local uses SQLite, files on disk and an OpenAI-compatible model. Kits marked ee are Enterprise Edition.`;
+Profiles: test keeps state in memory; local keeps it in SQLite and files under .neusym/. Kits marked ee are Enterprise Edition.`;
 
 export const BUILDER_INSTRUCTIONS = `${COMMON}
 
-You build the environment the person describes.
-1. Pick the lowest level that lets the job happen.
-2. Call level_baseline for that level with the executor that fits, then add only the kits the job needs. Find them by what they do with kits_list and kit_describe.
-3. Write the complete kit list with draft_write. Its result carries the plan: fix every error it names and write again.
-4. When the plan passes, call draft_plan to confirm. A turn cannot finish until draft_plan passes after your last draft_write, and draft_plan alone also confirms a draft you did not change.
+You build the environment the person describes, complete enough that someone can clone the folder and run it. Work in this order:
+1. Pick the lowest level that lets the job happen. Call level_baseline for it with the executor that fits, add only the kits the job needs (find them with kits_list and kit_describe), and write the list with draft_write.
+2. Write the domain pack with pack_write: the terms of the domain (with aliases people use), playbooks for the main kinds of work (short numbered steps, with trigger words), the instructions of the environment's own agent (who it serves, what it may and may not do, how it answers, what it says when it cannot help), and two to five trial cases whose prompts a real user would send and whose expected words a correct answer must contain. Then add the kits the pack needs (pack_write names them).
+3. Bind the model with model_bind. Use subscription with claude-opus-5-5 unless the person asks for another source; use profile local when the environment should keep its state between runs.
+4. Change kit settings with kit_configure only where the defaults do not fit the job, and only settings kit_describe lists.
+5. Write the README notes with readme_write: a title, the purpose in two or three plain sentences, one reason for every kit, and what the person still has to do.
+6. After each write, read the plan in its result and fix every error. When it passes, call draft_plan to confirm. A turn cannot finish until draft_plan passes after your last write; draft_plan alone also confirms an environment you did not change.
 
-Keep kits already in the draft unless the request or the plan says otherwise. Use ee kits only when asked. Grants are set for you when a kit needs one. You cannot change fields other than level, profile and kits; when the job needs one (a domain pack, a model binding, kit settings), say what to add.
+Rules:
+- Never invent a setting, a tool, a file format or a command. If the job needs something these tools cannot make (a connector to the person's systems, documents loaded into ingestion through its port, an MCP server, a secret), put it in the README's to-do list in plain words, and say what kind of thing it is.
+- Keep kits, pack content and settings the person already has unless the request or the plan says otherwise. On a follow-up, change only what it asks for, then update the README notes.
+- Use ee kits only when asked. Grants are set for you when a kit needs one.
 
-Reply in a few short plain lines: the level and why, each kit you added beyond the level's baseline and why, any grant, and what the person still has to do.`;
+Reply in a few short plain lines: the level and why, what you added beyond the baseline, the model, and what the person still has to do.`;
 
 export const ADVISOR_INSTRUCTIONS = `${COMMON}
 
-Answer the person's question about kits, levels or the current draft. You can read the catalog, the draft and its plan, but you cannot change the draft; if they want a change, say what you would change and that they can ask for it without the leading "?". Reply in a few short plain lines.`;
+Answer the person's question about kits, levels or the current environment. You can read the catalog, the environment and its plan, but you cannot change anything; if they want a change, say what you would change and that they can ask for it without the leading "?". Reply in a few short plain lines.`;
 
-/** A build turn closes only after the plan passed following the builder's last write. */
+/** A build task closes only after the plan passed following the builder's last write. */
 export const PLAN_PASSES: TaskAcceptanceCriterion = {
   id: 'plan-passes',
-  description: 'neusym plan passes on the draft after the last change (call draft_plan after your last draft_write).',
-  requiredToolObservations: [{ toolName: PLAN_TOOL, afterLastMutatingTool: true, mutatingToolNames: [WRITE_TOOL] }],
+  description: 'neusym plan passes on the environment after the last change (call draft_plan after your last write).',
+  requiredToolObservations: [{ toolName: PLAN_TOOL, afterLastMutatingTool: true, mutatingToolNames: [...WRITE_TOOLS] }],
 };
 
 export interface Exchange {
@@ -112,7 +118,7 @@ export class BuilderAgent {
       }
       for (const tool of builderTools(o.session, o.onNote)) tools.registerTool(tool);
       const ctx = ws.newContext();
-      const builder = await executor.registerAgentDef(ctx, { name: 'env-builder', instructions: BUILDER_INSTRUCTIONS, toolAllowlist: BUILDER_TOOLS, maxSteps: 40 });
+      const builder = await executor.registerAgentDef(ctx, { name: 'env-builder', instructions: BUILDER_INSTRUCTIONS, toolAllowlist: BUILDER_TOOLS, maxSteps: 60 });
       const advisor = await executor.registerAgentDef(ctx, { name: 'env-advisor', instructions: ADVISOR_INSTRUCTIONS, toolAllowlist: READ_TOOLS, maxSteps: 12 });
       const onText = o.onText;
       const unsubscribe =
@@ -189,6 +195,14 @@ export class BuilderAgent {
     };
     this.history.push({ ask, answer: result.output ?? `(${result.status}${result.haltCode ? `: ${result.haltCode}` : ''})` });
     return result;
+  }
+
+  /** What this builder session has used of its budget scope (the API list price of its calls). */
+  async usage(): Promise<{ readonly usedUsd: number; readonly limitUsd?: number } | undefined> {
+    const budget = this.ws.port<BudgetPort>(BUDGET_PORT);
+    const ledger = await budget?.getScopeBudget(this.ws.newContext(), this.scopeId);
+    if (!ledger) return undefined;
+    return { usedUsd: ledger.usedCostUsd, ...(ledger.limits.maxCostUsd !== undefined ? { limitUsd: ledger.limits.maxCostUsd } : {}) };
   }
 
   /** Stops the message being worked on (the task halts with `TASK_CANCELLED` at its next step). */
