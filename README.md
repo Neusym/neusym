@@ -46,7 +46,7 @@ An environment is a world agents work in, the rules they work under, and the che
 | World and tools | One domain's terms, rules, skills, connectors and MCP tools | Domain packs: `pack.yaml` and its domain files |
 | Checks | Tasks paired with a check each, run by the `evals` kit | Trial suites in a pack |
 | Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres and Firecracker in production | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
-| Lock | A SHA-256 digest of every package and domain file, so the environment that runs is the one you reviewed | `neusym.lock.json`, written by `neusym lock` |
+| Lock | A SHA-256 digest of every package and domain file, so code that changed after review does not load | `neusym.lock.json`, written by `neusym lock` |
 
 Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds two reference ones.
 
