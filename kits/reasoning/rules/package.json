@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Versioned declarative rule tables (rules@1) for admission, action authorization and completion, with deny precedence and rollback.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",
