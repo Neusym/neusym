@@ -1,8 +1,0 @@
-# HMAC-signed issue-tracker webhook configuration for `@neusym/server --webhooks`.
-# Schema matches `loadWebhookConfigFile` in `@neusym/server`.
-issue-tracker:
-  tenantId: default
-  producerToken: bp-issue-tracker-producer
-  actorId: webhook-issue-tracker
-  workerRole: preflight
-  promptTemplate: "Deliver incoming issue webhook via deterministic preflight + parallel workers."
