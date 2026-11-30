@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Authority for task.complete: checks computed evidence, trusted evidence fields, goal criteria and unresolved operations before a task is done.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-artifacts": "^0.1.0",

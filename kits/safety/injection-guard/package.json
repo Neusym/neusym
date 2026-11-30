@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Prompt-injection boundary: tags untrusted context, blocks writes from tainted runs, and allows only explicit declassification.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-executor": "^0.1.0",

@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Spend, token, step and action limits (budget@1) with a tenant kill switch and per-run reservations.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-budget": "^0.1.0",

@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Tenant scope authorization (scopes@1) and cross-tenant output leak protection (dlp@1).",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-dlp": "^0.1.0",

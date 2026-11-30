@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Authority for action.authorize (grants@1): versioned, revocable grants and standing seals for write actions.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-delegation": "^0.1.0",

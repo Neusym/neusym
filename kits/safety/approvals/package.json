@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Human approvals (approvals@1) bound to exact arguments, goal revision and target state, with separation of duties and expiry.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-approvals": "^0.1.0",

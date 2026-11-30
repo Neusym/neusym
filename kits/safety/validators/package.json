@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Deterministic structural and invariant guards on action.authorize, task.complete and memory.admit.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-memory": "^0.1.0",
