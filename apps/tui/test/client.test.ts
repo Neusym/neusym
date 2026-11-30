@@ -1,0 +1,147 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+import { ApiError, NeusymClient, createSseParser, type ApprovalRow, type SseFrame, type StreamEvent } from '../src/client.js';
+
+interface Call {
+  readonly url: string;
+  readonly method: string;
+  readonly headers: Record<string, string>;
+  readonly body?: unknown;
+}
+
+function fakeFetch(respond: (call: Call) => Response): { fetchImpl: typeof fetch; calls: Call[] } {
+  const calls: Call[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const call: Call = {
+      url: String(input),
+      method: init?.method ?? 'GET',
+      headers: Object.fromEntries(Object.entries((init?.headers ?? {}) as Record<string, string>)),
+      ...(init?.body !== undefined ? { body: JSON.parse(String(init.body)) } : {}),
+    };
+    calls.push(call);
+    return respond(call);
+  }) as typeof fetch;
+  return { fetchImpl, calls };
+}
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+describe('createSseParser', () => {
+  it('emits one frame per blank-line-terminated block, whatever the chunking', () => {
+    const frames: SseFrame[] = [];
+    const feed = createSseParser((f) => frames.push(f));
+    const text = ': connected\n\nid: 7\nevent: task.changed\ndata: {"a":1}\n\n: keepalive\n\nid: 8\ndata: x\ndata: y\n\n';
+    for (const ch of text) feed(ch);
+    assert.deepEqual(frames, [
+      { id: '7', event: 'task.changed', data: '{"a":1}' },
+      { id: '8', data: 'x\ny' },
+    ]);
+  });
+
+  it('accepts CRLF line endings', () => {
+    const frames: SseFrame[] = [];
+    createSseParser((f) => frames.push(f))('id: 1\r\ndata: z\r\n\r\n');
+    assert.deepEqual(frames, [{ id: '1', data: 'z' }]);
+  });
+});
+
+describe('NeusymClient', () => {
+  it('sends the token as a Bearer header only, never in the URL', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json(200, { tasks: [{ id: 't1', status: 'queued', prompt: 'p' }] }));
+    const client = new NeusymClient({ baseUrl: 'http://h:1/', token: 'sekret', fetchImpl });
+    const tasks = await client.tasks(5);
+    assert.equal(tasks[0]?.id, 't1');
+    assert.equal(calls[0]?.url, 'http://h:1/tasks?limit=5');
+    assert.equal(calls[0]?.headers.authorization, 'Bearer sekret');
+    assert.ok(!calls[0]!.url.includes('sekret'));
+  });
+
+  it('turns an error response into an ApiError with the server code and message', async () => {
+    // The shape @neusym/server writes: { error: "<CODE>", message }.
+    const { fetchImpl } = fakeFetch(() => json(403, { error: 'FORBIDDEN', message: 'no access' }));
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    await assert.rejects(client.approvals(), (err: unknown) => err instanceof ApiError && err.status === 403 && err.code === 'FORBIDDEN' && err.message === 'no access');
+    // Other shapes are read too: a nested error object, and a bare code.
+    const nested = fakeFetch(() => json(409, { error: { code: 'CONFLICT', message: 'busy' } }));
+    await assert.rejects(new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: nested.fetchImpl }).sweepUnknown(), (err: unknown) => err instanceof ApiError && err.code === 'CONFLICT' && err.message === 'busy');
+    const bare = fakeFetch(() => new Response('gateway down', { status: 502 }));
+    await assert.rejects(new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl: bare.fetchImpl }).sweepUnknown(), (err: unknown) => err instanceof ApiError && err.code === 'HTTP_502' && err.message === 'HTTP 502');
+  });
+
+  it('reports a network failure as status 0', async () => {
+    const fetchImpl = (async () => {
+      throw new TypeError('fetch failed');
+    }) as unknown as typeof fetch;
+    await assert.rejects(new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl }).tasks(), (err: unknown) => err instanceof ApiError && err.status === 0 && err.code === 'NETWORK');
+  });
+
+  it('binds an approval to its target state only when approving', async () => {
+    const { fetchImpl, calls } = fakeFetch(() => json(200, {}));
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    const approval: ApprovalRow = { id: 'a/1', status: 'pending', toolName: 'deploy', targetStateHash: 'abc' };
+    await client.decide(approval, 'approved', 'ok');
+    await client.decide(approval, 'rejected', 'no');
+    assert.equal(calls[0]?.url, 'http://h/approvals/a%2F1/decide');
+    assert.deepEqual(calls[0]?.body, { decision: 'approved', reason: 'ok', currentTargetStateHash: 'abc' });
+    assert.deepEqual(calls[1]?.body, { decision: 'rejected', reason: 'no' });
+  });
+
+  it('maps the other actions onto the routes the console used', async () => {
+    const { fetchImpl, calls } = fakeFetch((c) => (c.url.endsWith('/budget/kill-switch') && c.method === 'GET' ? json(200, { enabled: true }) : json(200, {})));
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    assert.equal(await client.killSwitch(), true);
+    await client.setKillSwitch(false, 'r');
+    await client.reconcile('op 1', 'CONFIRMED', 'n');
+    await client.sweepUnknown();
+    await client.rollback('triage', 'bad');
+    await client.cancelTask('t1', 'why');
+    assert.deepEqual(
+      calls.map((c) => `${c.method} ${c.url.replace('http://h', '')}`),
+      ['GET /budget/kill-switch', 'POST /budget/kill-switch', 'POST /operations/op%201/reconcile', 'POST /operations/sweep-unknown', 'POST /releases/rollback', 'POST /tasks/t1/cancel']
+    );
+    assert.deepEqual(calls[1]?.body, { enabled: false, reason: 'r' });
+    assert.deepEqual(calls[2]?.body, { status: 'CONFIRMED', note: 'n' });
+    assert.deepEqual(calls[4]?.body, { name: 'triage', reason: 'bad' });
+  });
+
+  it('treats a missing budget scope and a missing task tree as empty', async () => {
+    const { fetchImpl } = fakeFetch(() => json(404, { error: 'NOT_FOUND', message: 'x' }));
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    assert.equal(await client.budgetScope('s'), undefined);
+    assert.equal(await client.taskTree('t'), undefined);
+  });
+
+  it('streams events, resuming from a cursor, skipping comments and bad frames', async () => {
+    const enc = new TextEncoder();
+    const chunks = [': connected\n\nid: 5\nevent: task.changed\ndata: {"seq":5,"type":"task.chan', 'ged","occurredAt":"2026-01-01T00:00:00Z","taskId":"t1","payload":{"status":"running"}}\n\n', 'id: 6\ndata: not json\n\nid: 7\ndata: {"seq":7,"type":"kill_switch.changed","occurredAt":"2026-01-01T00:00:01Z"}\n\n'];
+    const { fetchImpl, calls } = fakeFetch(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const c of chunks) controller.enqueue(enc.encode(c));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } }
+        )
+    );
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 'tok', fetchImpl });
+    const seen: StreamEvent[] = [];
+    let opened = 0;
+    await client.streamEvents({ afterSeq: 4, signal: new AbortController().signal, onOpen: () => opened++, onEvent: (e) => seen.push(e) });
+    assert.equal(calls[0]?.url, 'http://h/events/stream?afterSeq=4');
+    assert.equal(calls[0]?.headers.accept, 'text/event-stream');
+    assert.equal(opened, 1);
+    assert.deepEqual(seen.map((e) => [e.seq, e.type, e.taskId, e.payload?.status]), [
+      [5, 'task.changed', 't1', 'running'],
+      [7, 'kill_switch.changed', undefined, undefined],
+    ]);
+  });
+
+  it('rejects a refused stream with the HTTP status', async () => {
+    const { fetchImpl } = fakeFetch(() => json(429, { error: 'STREAM_LIMIT_REACHED', message: 'full' }));
+    const client = new NeusymClient({ baseUrl: 'http://h', token: 't', fetchImpl });
+    await assert.rejects(client.streamEvents({ signal: new AbortController().signal, onEvent: () => undefined }), (err: unknown) => err instanceof ApiError && err.status === 429);
+  });
+});

@@ -116,6 +116,18 @@
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": true
     },
+    "apps/tui": {
+      "allowImports": [
+        "@neusym/server",
+        "node:fs",
+        "node:path",
+        "node:url",
+        "node:crypto"
+      ],
+      "allowNetwork": "from-manifest",
+      "allowNonDeterminism": true,
+      "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym."
+    },
     "examples/**": {
       "allowImports": [
         "@neusym/sdk",

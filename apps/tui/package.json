@@ -1,0 +1,31 @@
+{
+  "name": "@neusym/tui",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "bin": {
+    "neusym-tui": "./dist/src/main.js"
+  },
+  "description": "Full-screen terminal operator UI for @neusym/server: agents, approvals, environments, releases and live events. Zero third-party dependencies.",
+  "dependencies": {
+    "@neusym/server": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/contract-approvals": "^0.1.0",
+    "@neusym/contract-budget": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

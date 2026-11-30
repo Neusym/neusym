@@ -500,6 +500,9 @@
       "path": "./apps/console"
     },
     {
+      "path": "./apps/tui"
+    },
+    {
       "path": "./contracts/solver"
     },
     {

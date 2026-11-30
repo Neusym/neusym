@@ -820,7 +820,7 @@ function matchLayerRule(pkgRel) {
   if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
   if (pkgRel.startsWith('drivers/')) return boundaryRules.layers['drivers/*/*'];
   if (pkgRel.startsWith('kits/')) return boundaryRules.layers['kits/*/*'];
-  if (pkgRel.startsWith('apps/')) return boundaryRules.layers['apps/*'];
+  if (pkgRel.startsWith('apps/')) return boundaryRules.layers[pkgRel] ?? boundaryRules.layers['apps/*'];
   if (pkgRel.startsWith('examples/')) return boundaryRules.layers['examples/**'];
   return null;
 }
