@@ -52,7 +52,7 @@ neusym/
 ├── drivers/     <port>/<driver>/                             37 built drivers across 15 unified driver ports
 ├── kits/        <section>/<kit-id>/                          62 kits (61 built, 1 shelved) in 9 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
-│                                                               permissions · tools · collaboration · assurance
+│                                                               safety · tools · collaboration · assurance
 ├── apps/        cli · server · console                       operator entrypoints and the console UI the server serves (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
 ├── profiles-ee/ @neusym-ee/profiles                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
