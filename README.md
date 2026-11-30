@@ -40,7 +40,7 @@ neusym/
 ├── profiles-ee/ @neusym-ee/profiles                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
 ├── schemas/     *.schema.json                                JSON Schemas for kit, engine, profile, pack, workspace, connector
 ├── scenarios/   catalog.json · test/                         35 catalog scenarios (v5-01..35) + 4 platform proofs + acceptance & swap tests
-├── examples/    demo-product · coding-benchmark · delivery-blueprint   runnable reference workspaces & real-repo A/B benchmark
+├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates
 ├── ARCHITECTURE.md                                           canonical specification, rules 1-12 & auto-synced manifest tables
