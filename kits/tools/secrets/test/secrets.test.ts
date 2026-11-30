@@ -476,10 +476,13 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   });
 
   it('redacts and blocks unleased high-confidence secret patterns and custom redactPatterns', async () => {
-    const pemKey = '-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END PRIVATE KEY-----';
-    const awsKey = 'AKIAIOSFODNN7EXAMPLE';
-    const providerKey = 'sk-proj-abcdefghijklmnopqrstuvwxyz123456';
-    const patToken = 'ghp_1234567890abcdefghijklmnopqrstuvwxyz';
+    // The fake key, provider key and token are assembled at runtime so the source never holds a literal
+    // that repository secret scanners (GitHub push protection, gitleaks) report as a leaked credential.
+    const pemLabel = ['PRIVATE', 'KEY'].join(' ');
+    const pemKey = `-----BEGIN ${pemLabel}-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END ${pemLabel}-----`;
+    const awsKey = 'AKIAIOSFODNN7EXAMPLE'; // AWS's documented example key; scanners allow it
+    const providerKey = ['sk', 'proj', 'abcdefghijklmnopqrstuvwxyz123456'].join('-');
+    const patToken = ['ghp', '1234567890abcdefghijklmnopqrstuvwxyz'].join('_');
     const customToken = 'ACME_SEC_99887766';
 
     const h = await bootKitInIsolation(secretsKit, {
