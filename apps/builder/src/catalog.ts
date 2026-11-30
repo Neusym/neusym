@@ -12,7 +12,9 @@ export const LEVELS: readonly AuthorityLevel[] = ['review', 'draft', 'execute', 
 /** The kits that run tasks: an environment that runs agents needs exactly one of them. */
 export const EXECUTOR_PORT = 'executor@1';
 
-const EE_LICENSE = 'SEE LICENSE IN LICENSE-EE';
+// Every @neusym kit is either open source under this license or Enterprise Edition. The check names the
+// open license, not the EE one, so the public repository never points at a license file it does not ship.
+const OSS_LICENSE = 'Apache-2.0';
 
 export interface KitConfigOption {
   readonly name: string;
@@ -92,7 +94,7 @@ function readKit(pkgDir: string): KitInfo | undefined {
     version: pkg.version,
     spec: `${pkg.name}@${pkg.version}`,
     section: sectionOf(realDir),
-    edition: pkg.license === EE_LICENSE ? 'ee' : 'oss',
+    edition: pkg.license === OSS_LICENSE ? 'oss' : 'ee',
     summary: typeof pkg.description === 'string' ? pkg.description : '',
     minLevel: (LEVELS as readonly string[]).includes(needs.minLevel ?? '') ? (needs.minLevel as AuthorityLevel) : 'review',
     provides: strings(kit.provides),
