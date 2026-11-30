@@ -241,7 +241,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
     }
   });
 
-  it('W0.3: taintedDraftAllowlist permits listed draft tools while still blocking execute, commit, and unlisted draft tools', async () => {
+  it('taintedDraftAllowlist permits listed draft tools while still blocking execute, commit, and unlisted draft tools', async () => {
     const h = await bootKitInIsolation(injectionGuardKit, {
       engineDefinitions: engines(),
       level: 'commit',

@@ -173,7 +173,7 @@ export function createReversibilityGuards(rt: ReversibilityGateRuntime): NonNull
         return { decision: 'abstain', commitEvents: [evaluatedEvent] };
       }
 
-      // Tier: `no_undo` -> require explicit human approval (wakeable via W0.5 even on execute tools!)
+      // Tier: `no_undo` -> require explicit human approval (the approval is wakeable, even on execute tools)
       if (await isApprovedAction(rt, ctx, proposal)) {
         return { decision: 'abstain', commitEvents: [evaluatedEvent] };
       }

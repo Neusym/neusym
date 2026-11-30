@@ -12,7 +12,7 @@ import type { EngineDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
 
-describe('WP 3.4: Budget Rolling Spend Velocity Circuit-Breaker', () => {
+describe('Budget Rolling Spend Velocity Circuit-Breaker', () => {
   it('trips BUDGET_VELOCITY_EXCEEDED when window spend hits maxSpendPerWindowUsd and recovers once window expires', async () => {
     const h = await bootKitInIsolation(budgetKit, {
       engineDefinitions: new Map<string, EngineDefinition>([
