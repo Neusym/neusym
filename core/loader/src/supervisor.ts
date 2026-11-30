@@ -20,7 +20,7 @@ export interface KernelSupervisorOptions<THandle extends SupervisedWorkspaceHand
 }
 
 /**
- * Zero-downtime rolling workspace supervisor (`WP 5.2`):
+ * Zero-downtime rolling workspace supervisor:
  * 1. Boots and validates a shadow `Kernel` while the active `Kernel` continues serving traffic.
  * 2. If shadow boot fails (composition, schema, lock signature, or migration), keeps the active `Kernel` untouched.
  * 3. Atomically swaps the active pointer, drains any `workers@1` in-flight work on the retiring `Kernel`,

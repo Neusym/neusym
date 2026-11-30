@@ -29,7 +29,7 @@ const CATALOG_V2_CONTRACT: PortContract = {
   description: 'Upgraded catalog v2 port',
 };
 
-describe('WP 5.1: Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
+describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
   it('runs sequential fenced migrations v1 -> v2 -> v3 before start(), exposes @1 + @2 via contractAdapters, and blocks downgrades or missing steps', async () => {
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();

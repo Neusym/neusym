@@ -14,7 +14,7 @@ import {
   type PackageDigestLock,
 } from '../src/index.js';
 
-describe('WP 3.3: Ed25519 Cryptographic Lockfile Signing & Boot Verification', () => {
+describe('Ed25519 Cryptographic Lockfile Signing & Boot Verification', () => {
   it('signs lockfiles with Ed25519, verifies trusted signers, and rejects unsigned, tampered, or untrusted-key locks before boot', () => {
     const kpTrusted = generateEd25519SigningKeyPair('prod-release-2026');
     const kpUntrusted = generateEd25519SigningKeyPair('rogue-key');

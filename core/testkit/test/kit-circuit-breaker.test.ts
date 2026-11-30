@@ -37,7 +37,7 @@ const TEST_POINTS: readonly ExtensionPointContract[] = [
   },
 ];
 
-describe('WP 5.3: Per-Kit Latency Budget & Circuit Breaker', () => {
+describe('Per-Kit Latency Budget & Circuit Breaker', () => {
   it('opens circuit for slow/failing optional collectors and recovers half-open, while guards ALWAYS fail closed on timeout and never bypass', async () => {
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();
