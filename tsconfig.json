@@ -431,6 +431,9 @@
       "path": "./apps/builder"
     },
     {
+      "path": "./apps/neusym"
+    },
+    {
       "path": "./contracts/solver"
     },
     {

@@ -45,12 +45,12 @@ Package names are `@neusym/driver-<id>` for drivers, `@neusym/kit-<id>` for kits
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/sdk`, `@neusym/testkit`) | 0 | 0 |
 | **Contracts (`contracts/*`)** | **65** | **65** | 0 | 0 |
-| **Apps (`apps/*`)** | **4** | **4** (`@neusym/builder`, `@neusym/cli`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
+| **Apps (`apps/*`)** | **5** | **5** (`@neusym/builder`, `@neusym/cli`, `neusym`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`) | **1** (`@neusym/profiles-ee`) | 0 |
 | **Drivers (`drivers/*/*`)** | **38** | **27** | **11** | 0 |
 | **Kits (`kits/*/*`)** | **61** | **43** | **18** | 0 |
 | **Examples & Scenarios** | **3** | 0 | 0 | **3** (`@neusym/example-connector-demo`, `@neusym/example-status-report`, `@neusym/scenarios`) |
-| **Total** | **178** | **145** | **30** | **3** |
+| **Total** | **179** | **146** | **30** | **3** |
 <!-- END:AUTO:EDITIONS_BREAKDOWN -->
 
 ## What the open-source edition contains
@@ -60,7 +60,7 @@ This list is generated too.
 <!-- BEGIN:AUTO:OSS_SUMMARY -->
 - **Core:** `core/kernel`, `core/loader`, `core/operator`, `core/sdk`, `core/testkit`
 - **Contracts:** every package in `contracts/*`
-- **Apps:** `apps/builder` (`@neusym/builder`), `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`), `apps/tui` (`@neusym/tui`)
+- **Apps:** `apps/builder` (`@neusym/builder`), `apps/cli` (`@neusym/cli`), `apps/neusym` (`neusym`), `apps/server` (`@neusym/server`), `apps/tui` (`@neusym/tui`)
 - **Profiles:** `profiles` (`@neusym/profiles`)
 - **Drivers:** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,claude-cli,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `search-index/{local-fts,memory}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Kits:**

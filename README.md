@@ -96,7 +96,7 @@ neusym/
 ├── kits/        <section>/<kit-id>/                          43 kits in 8 sections:
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               safety · tools · collaboration · assurance
-├── apps/        cli · server · tui                           operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
+├── apps/        cli · server · tui · builder · neusym        operator entrypoints and the terminal UI that talks to the server (import core + contracts, never kits/drivers)
 ├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
 ├── schemas/     *.schema.json                                JSON Schemas for kit, driver, contract, profile, pack, workspace, connector
 ├── scenarios/   catalog.json · test/                         27 catalog scenarios + 3 platform proofs + acceptance & swap tests
@@ -160,5 +160,5 @@ Every package is either open source or Enterprise, and CI keeps the line clean: 
 - **Docs and specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
 - **Catalogs:** [kits/README.md](./kits/README.md) · [drivers/README.md](./drivers/README.md) · [contracts/README.md](./contracts/README.md) · [profiles/README.md](./profiles/README.md)
 - **Core packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
-- **Apps and examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [apps/builder](./apps/builder/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
+- **Apps and examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [apps/builder](./apps/builder/README.md) · [apps/neusym](./apps/neusym/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
 - **Design records:** [Tenant-Bound Driver Facades](./docs/design/driver-tenant-facades.md) · [Trial Runs for Evals](./docs/design/sandbox-evaluation.md)

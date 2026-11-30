@@ -1,0 +1,28 @@
+{
+  "name": "neusym",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "neusym": "./dist/src/main.js"
+  },
+  "description": "The Neusym CLI under its short name, so `npx neusym plan ./my-env` works anywhere. The commands live in @neusym/cli.",
+  "dependencies": {
+    "@neusym/cli": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "apps/neusym"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/apps/neusym#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}
