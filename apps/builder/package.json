@@ -26,6 +26,15 @@
     "@neusym/tui": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "apps/builder"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/apps/builder#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "env"
