@@ -147,6 +147,9 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
         },
         license: 'Apache-2.0',
         files: ['dist/src', 'dist/kit.json', 'kit.json'],
+        // Scoped packages publish as restricted unless told otherwise; `npm run check:licensing`
+        // requires this on every Apache-2.0 package in the repository.
+        publishConfig: { access: 'public' },
       },
       null,
       2
