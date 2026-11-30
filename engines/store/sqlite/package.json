@@ -23,5 +23,8 @@
     "engine.json",
     "migrations",
     "connection-pragmas.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
