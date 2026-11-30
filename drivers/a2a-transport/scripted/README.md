@@ -1,6 +1,6 @@
 # @neusym/driver-a2a-transport-scripted
 
-Deterministic offline scripted A2A v1.0 transport driver driver (`a2a-transport@1`) for unit, contract, and acceptance testing.
+Deterministic offline scripted A2A v1.0 transport driver (`a2a-transport@1`) for unit, contract, and acceptance testing.
 
 ## Manifest Overview
 

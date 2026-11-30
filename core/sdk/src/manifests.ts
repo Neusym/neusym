@@ -158,7 +158,7 @@ export interface DriverManifest {
 }
 
 export interface ProfileBinding {
-  /** Package name of the driver driver (e.g. `"@neusym/driver-store-memory"`). */
+  /** Package name of the driver (e.g. `"@neusym/driver-store-memory"`). */
   driver: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;

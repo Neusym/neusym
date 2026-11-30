@@ -168,7 +168,7 @@ export interface KitDefinition {
   create(handles: RuntimeHandles, config: Record<string, unknown>): KitInstance | Promise<KitInstance>;
 }
 
-/** Runtime environment passed by the driver loader when instantiating a driver driver. */
+/** Runtime environment passed by the driver loader when instantiating a driver. */
 export interface DriverCreateEnv {
   readonly clock: Clock;
   readonly ids: IdGenerator;
@@ -187,7 +187,7 @@ export interface DriverInstance {
 }
 
 /**
- * A driver driver package's default export: its manifest (`driver.json`), its port contract,
+ * A driver package's default export: its manifest (`driver.json`), its port contract,
  * and a uniform constructor built by the driver loader from a profile binding.
  */
 export interface DriverDefinition<TInstance = unknown> {

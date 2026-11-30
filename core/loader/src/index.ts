@@ -624,7 +624,7 @@ async function readContractPackage(
 export interface LoadWorkspaceContractsOptions {
   /** Kit package specs, as `workspace.json` lists them. */
   kitSpecs: readonly string[];
-  /** Driver driver package specs (the selected profile bindings). */
+  /** Driver package specs (the selected profile bindings). */
   driverSpecs: readonly string[];
   fromDir: string;
   fallbackDirs?: readonly string[];
@@ -1747,7 +1747,7 @@ export interface LoadDriversFromProfileOptions {
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  /** Optional pre-import verifier invoked before each driver driver package is imported. */
+  /** Optional pre-import verifier invoked before each driver package is imported. */
   verifyPackage?: VerifyPackageFn;
   /**
    * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path

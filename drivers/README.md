@@ -1,6 +1,6 @@
 # Neusym Drivers Catalog
 
-> **Inventory:** **37** built driver drivers across **15** unified driver ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
+> **Inventory:** **37** built drivers across **15** unified driver ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|

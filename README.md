@@ -2,7 +2,7 @@
 
 **An open runtime and a library of kits for building governed environments: places where AI agents do real work under rules you can check.**
 
-> **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), **65 / 65** built open contracts, **37 / 37** built driver drivers across **15** unified ports (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), **61** built kits (+ **1** shelved = **62** across **9** sections), **131** closed-policy `@neusym/server` HTTP/SSE routes, full `@neusym/cli`, the `@neusym/console` operator UI, **35 / 35** catalog failure scenarios, **4 / 4** platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
+> **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), **65 / 65** built open contracts, **37 / 37** built drivers across **15** unified ports (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), **61** built kits (+ **1** shelved = **62** across **9** sections), **131** closed-policy `@neusym/server` HTTP/SSE routes, full `@neusym/cli`, the `@neusym/console` operator UI, **35 / 35** catalog failure scenarios, **4 / 4** platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
 
 Neusym (`neusym`) builds and runs **governed environments** for autonomous agents. Inside an environment, probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates. Models propose and deterministic code decides: that split is the modular neuro-symbolic design, and the runtime itself names no domain.
 
@@ -11,7 +11,7 @@ flowchart LR
     EXT["External Domain Packs<br/>workspace.yaml · pack.yaml<br/>MCP & Custom Connectors"] --> HOSTS["@neusym/cli · @neusym/server<br/>(131 Closed-Policy Routes + SSE)"]
     HOSTS --> CORE["@neusym/kernel (I/O-Free) · @neusym/sdk · @neusym/loader<br/>65 Open Apache-2.0 Contracts (Ports · Points · Events · Z1-Z14)"]
     CORE --> KITS["62 Modular Kits across 9 Sections<br/>Authority · Taint · Journal · Approvals · Reliability<br/>Planner · Blackboard · Knowledge · Evals · Self-Learning"]
-    CORE --> ENG["37 Swappable Driver Drivers (15 Ports)<br/>Local OSS (SQLite · Docker · ACP · MCP) ↔<br/>Enterprise HA (Postgres · S3 · OpenBao · OIDC · Firecracker)"]
+    CORE --> ENG["37 Swappable Drivers (15 Ports)<br/>Local OSS (SQLite · Docker · ACP · MCP) ↔<br/>Enterprise HA (Postgres · S3 · OpenBao · OIDC · Firecracker)"]
 ```
 
 ---

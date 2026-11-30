@@ -1,6 +1,6 @@
 # @neusym/driver-cli-harness-acp
 
-Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness driver driver (`cli-harness@1`).
+Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness driver (`cli-harness@1`).
 
 ## Manifest Overview
 
