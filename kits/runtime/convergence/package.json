@@ -37,6 +37,15 @@
     "@neusym/kit-working-state": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/runtime/convergence"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/runtime/convergence#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/kit.json",

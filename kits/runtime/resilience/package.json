@@ -31,6 +31,15 @@
     "@neusym/driver-queue-memory": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/runtime/resilience"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/runtime/resilience#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/kit.json",

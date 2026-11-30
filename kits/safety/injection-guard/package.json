@@ -24,6 +24,15 @@
     "@neusym/driver-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/safety/injection-guard"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/safety/injection-guard#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/kit.json",

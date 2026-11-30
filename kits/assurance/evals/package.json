@@ -36,6 +36,15 @@
     "@neusym/driver-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "kits/assurance/evals"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/kits/assurance/evals#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/kit.json",
