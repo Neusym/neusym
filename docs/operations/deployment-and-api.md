@@ -1,6 +1,6 @@
 # Self-Host Deployment, HTTP/SSE Control Plane & CLI Operations
 
-This guide covers running Neusym in production — from single-node `local` SQLite deployments (Apache-2.0) to multi-process, high-availability VPC deployments (`self-host`, Enterprise Edition), operating `@neusym/server`'s **125 closed-policy routes**, embedding a Host Commercial API Relay Proxy, and maintaining forensic auditability.
+This guide covers running Neusym in production — from single-node `local` SQLite deployments (Apache-2.0) to multi-process, high-availability VPC deployments (`self-host`, Enterprise Edition), operating `@neusym/server`'s **131 closed-policy routes**, embedding a Host Commercial API Relay Proxy, and maintaining forensic auditability.
 
 ---
 
@@ -29,7 +29,7 @@ On-demand ports (`embedding@1`, `cli-harness@1`, `mcp-transport@1`, `a2a-transpo
 ```mermaid
 flowchart TB
     BROWSER["Operator Browser / Web UI"] -->|"Same-origin OIDC PKCE Session Cookie"| BFF["Reverse Proxy / BFF<br/>Injects Authorization: Bearer<br/>Relays GET /events/stream via fetch() + Last-Event-ID"]
-    WEBHOOKS["External Systems<br/>(ERP · CRM · Ticketing)"] -->|"POST /webhooks/:source<br/>HMAC-SHA256 + Timestamp + Replay ID"| SRV["@neusym/server (CORS-Free)<br/>125 Closed-Policy HTTP/SSE Routes<br/>identity-oidc RBAC (client · approver · operator)"]
+    WEBHOOKS["External Systems<br/>(ERP · CRM · Ticketing)"] -->|"POST /webhooks/:source<br/>HMAC-SHA256 + Timestamp + Replay ID"| SRV["@neusym/server (CORS-Free)<br/>131 Closed-Policy HTTP/SSE Routes<br/>identity-oidc RBAC (client · approver · operator)"]
 
     BFF -->|"HTTPS + Bearer JWT"| SRV
 
@@ -55,7 +55,7 @@ flowchart TB
 ```
 
 ### Reference Local Self-Host Stack
-When using the Enterprise `self-host` profile locally, start the companion stack (`PostgreSQL`, `MinIO`, `OpenBao`, `Dex OIDC`, `OTel Collector`):
+When using the Enterprise `self-host` profile locally, start the companion stack (`PostgreSQL`, `MinIO`, `OpenBao`, `Dex OIDC`, `OTel Collector`) with the compose file that ships with the Enterprise Edition:
 
 ```bash
 docker compose -f docker-compose.self-host.yml up -d
@@ -63,7 +63,7 @@ docker compose -f docker-compose.self-host.yml up -d
 
 ---
 
-## 3. `@neusym/server` Control Plane (`125` Closed-Policy Routes)
+## 3. `@neusym/server` Control Plane (`131` Closed-Policy Routes)
 
 Every HTTP request matches an entry in [apps/server/src/route-policy.ts](../../apps/server/src/route-policy.ts) before any handler runs. Responses always attach strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`), map errors strictly through `SERVER_ERROR_CODES`, and **never** serve CORS headers or `OPTIONS` routes (browser apps connect through a same-origin BFF injecting `Authorization: Bearer`).
 
