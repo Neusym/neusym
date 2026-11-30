@@ -4,19 +4,7 @@ Thank you for your interest in contributing to **Neusym**, the open runtime and 
 
 ## Open Source & Licensing Model
 
-Neusym uses an **Open-Core** model with strict architectural separation (see [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md)):
-
-- **Open Source Core (`Apache-2.0`, `145` packages, see [LICENSE](./LICENSE)):**
-  - `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/testkit`)
-  - All `65` `contracts/*` packages and `schemas/*`
-  - `apps/cli` (`@neusym/cli`), headless `apps/server` (`@neusym/server`, `129` closed-policy routes), and `apps/tui` (`@neusym/tui`, the terminal operator UI, a client of the server)
-  - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol drivers (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
-  - `44` core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, reliability (`working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`), and all 5 authority-level safety kits (`empty` → `commit`)
-- **Neusym Enterprise Edition (Commercial, `30` packages, separate distribution):**
-  - Multi-process HA & enterprise self-host infrastructure drivers (`@neusym-ee/profiles`, `postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`, `a2a-transport-http`)
-  - Automated self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`, `digital-twin`, `model-registry`, `reasoner`, `solver`, `browser-agent`)
-
-All external packs, connectors, and Enterprise packages interoperate strictly through the open Apache-2.0 `contracts/*` interfaces.
+Neusym is open core. The runtime (`core/*`), every contract in `contracts/*`, the schemas, the operator apps, the `test` and `local` profiles, the single-node drivers, and the kits for all five authority levels are open source under [Apache-2.0](./LICENSE). The Enterprise Edition (multi-process self-host drivers, plus the governance, coordination and self-learning kits) is commercial and distributed separately. It plugs into the same open `contracts/*` interfaces, nothing open source depends on it, and `npm run check:licensing` enforces both. [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md) lists which package belongs to which edition.
 
 ## Developer Certificate of Origin (DCO)
 
