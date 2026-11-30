@@ -1,6 +1,6 @@
 # @neusym/contract-tools
 
-Tool registration and mediated execution gateway (J4 tool + J9 effect + R1 data contracts).
+Tool registration and mediated execution gateway 
 
 ## Contract Overview
 
