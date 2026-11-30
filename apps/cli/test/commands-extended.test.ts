@@ -17,7 +17,7 @@ const repoRoot = resolve(import.meta.dirname, '../../../..');
 const hasProposalsAndReleases =
   existsSync(join(repoRoot, 'kits/assurance/proposals/src')) &&
   existsSync(join(repoRoot, 'kits/assurance/release-manager/src'));
-const hasSimulationKit = existsSync(join(repoRoot, 'kits/tools/simulation/src'));
+const hasSimulationKit = existsSync(join(repoRoot, 'kits/reasoning/simulation/src'));
 const hasSagaKit = existsSync(join(repoRoot, 'kits/runtime/saga/src'));
 const hasA2aBridgeKit = existsSync(join(repoRoot, 'kits/collaboration/a2a-bridge/src'));
 

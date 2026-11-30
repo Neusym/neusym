@@ -72,12 +72,12 @@ flowchart LR
 You do **not** need to learn all 62 kits at once. A basic read-only workspace uses only ~8 kits; you plug in extra Lego bricks only when you need that job:
 
 1. **Running the Agent (`runtime`)** — The AI loop (`harness`), external CLI runner (`cli-executor`), zero-AI runner (`procedure-executor`), crash-safe journal (`operation-journal`), offline `sandbox`, timers (`scheduler`), background `worker-pool`, `working-state`, `convergence`, and rollback `saga`.
-2. **Managing Work (`tasks`)** — Front-door webhooks (`intake`), `tasks` status tracker, `goals`, `completion-gate`, multi-step `planner`, and hybrid `event-router`.
-3. **Safety (`safety`)** — Tenant isolation (`tenancy`), `budget` & kill switch, `injection-guard`, `action-gate`, human `approvals`, `reversibility-gate`, `policy-engine`, and `supply-chain`.
-4. **Tools & External Systems (`tools`)** — Checked `tool-gateway`, vault `secrets` redaction, `mcp-bridge`, and dry-run `simulation`.
-5. **Knowledge & Memory (`knowledge`)** — Glossary (`ontology`), document `ingestion`, unified `retrieval` (`search-keyword`, `search-vector`, `search-graph`), `memory`, short `constraints`, `knowledge-graph`, `lineage`, and `memory-consolidation`.
-6. **Models & Skills (`model`)** — Reusable playbooks (`skills`) and multi-provider `model-router`.
-7. **Rules & Checks (`reasoning`)** — Exact business `rules` and invariant `validators`.
+2. **Managing Work (`tasks`)** — Front-door webhooks (`intake`), `tasks` status tracker, `goals`, multi-step `planner`, and hybrid `event-router`.
+3. **Safety (`safety`)** — Tenant isolation (`tenancy`), `budget` & kill switch, `injection-guard`, `action-gate`, human `approvals`, `reversibility-gate`, proof before "done" (`completion-gate`), invariant `validators`, vault `secrets` redaction, `policy-engine`, and `supply-chain`.
+4. **Tools & External Systems (`tools`)** — Checked `tool-gateway`, `mcp-bridge`, and sandboxed `browser-agent`.
+5. **Knowledge & Memory (`knowledge`)** — Glossary (`ontology`), reusable playbooks (`skills`), document `ingestion`, unified `retrieval` (`search-keyword`, `search-vector`, `search-graph`), `memory`, `knowledge-graph`, `lineage`, `memory-consolidation`, and the live `digital-twin`.
+6. **Models (`model`)** — Multi-provider `model-router` and the `model-registry` catalog.
+7. **Rules & Checks (`reasoning`)** — Exact business `rules`, short `constraints`, the `reasoner` and `solver`, and dry-run `simulation`.
 8. **People & Teamwork (`collaboration`)** — Versioned `artifacts`, `blackboard` locks, `delegation`, `workspace-ui`, and external `a2a-bridge`.
 9. **Testing, Audit & Learning (`assurance`)** — Traces (`observability`), `diagnostics` & defect tags, locked `evals`, `audit-ledger`, `independent-review`, `proposals`, and `release-manager`.
 

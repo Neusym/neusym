@@ -72,7 +72,7 @@
       "path": "../../../kits/safety/budget"
     },
     {
-      "path": "../../../kits/tasks/completion-gate"
+      "path": "../../../kits/safety/completion-gate"
     },
     {
       "path": "../../../kits/tasks/goals"
@@ -84,7 +84,7 @@
       "path": "../../../kits/runtime/operation-journal"
     },
     {
-      "path": "../../../kits/tools/secrets"
+      "path": "../../../kits/safety/secrets"
     },
     {
       "path": "../../../kits/tasks/tasks"
@@ -96,7 +96,7 @@
       "path": "../../../kits/tools/tool-gateway"
     },
     {
-      "path": "../../../kits/reasoning/validators"
+      "path": "../../../kits/safety/validators"
     }
   ],
   "include": [

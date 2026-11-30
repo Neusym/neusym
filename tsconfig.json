@@ -131,7 +131,7 @@
       "path": "./kits/safety/tenancy"
     },
     {
-      "path": "./kits/tools/secrets"
+      "path": "./kits/safety/secrets"
     },
     {
       "path": "./kits/safety/injection-guard"
@@ -224,10 +224,10 @@
       "path": "./kits/collaboration/artifacts"
     },
     {
-      "path": "./kits/reasoning/validators"
+      "path": "./kits/safety/validators"
     },
     {
-      "path": "./kits/tasks/completion-gate"
+      "path": "./kits/safety/completion-gate"
     },
     {
       "path": "./contracts/grants"
@@ -311,7 +311,7 @@
       "path": "./kits/tasks/planner"
     },
     {
-      "path": "./kits/model/skills"
+      "path": "./kits/knowledge/skills"
     },
     {
       "path": "./contracts/releases"
@@ -401,7 +401,7 @@
       "path": "./kits/knowledge/search-graph"
     },
     {
-      "path": "./kits/tools/simulation"
+      "path": "./kits/reasoning/simulation"
     },
     {
       "path": "./contracts/cli-harness"
@@ -467,7 +467,7 @@
       "path": "./contracts/constraints"
     },
     {
-      "path": "./kits/knowledge/constraints"
+      "path": "./kits/reasoning/constraints"
     },
     {
       "path": "./contracts/saga"

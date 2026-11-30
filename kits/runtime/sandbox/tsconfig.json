@@ -54,7 +54,7 @@
       "path": "../cli-executor"
     },
     {
-      "path": "../../tasks/completion-gate"
+      "path": "../../safety/completion-gate"
     },
     {
       "path": "../../tasks/goals"

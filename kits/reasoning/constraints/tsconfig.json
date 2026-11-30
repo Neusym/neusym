@@ -18,7 +18,7 @@
     { "path": "../../safety/budget" },
     { "path": "../../runtime/scheduler" },
     { "path": "../../tasks/planner" },
-    { "path": "../../tasks/completion-gate" },
+    { "path": "../../safety/completion-gate" },
     { "path": "../../tools/tool-gateway" }
   ],
   "include": [

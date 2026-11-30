@@ -8,7 +8,7 @@ Versioned operational playbook and isolated script kit (`skills@1`) supporting p
 |---|---|
 | **Kit ID** | `skills` |
 | **Package** | `@neusym/kit-skills@0.1.0` |
-| **Section** | `model` |
+| **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

@@ -8,7 +8,7 @@ Deterministic structural and invariant validation guards on `action.authorize`, 
 |---|---|
 | **Kit ID** | `validators` |
 | **Package** | `@neusym/kit-validators@0.1.0` |
-| **Section** | `reasoning` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `draft` |

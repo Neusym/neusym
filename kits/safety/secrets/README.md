@@ -8,7 +8,7 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 |---|---|
 | **Kit ID** | `secrets` |
 | **Package** | `@neusym/kit-secrets@0.1.0` |
-| **Section** | `tools` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

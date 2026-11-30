@@ -78,7 +78,7 @@ flowchart TB
 | | `kits/knowledge/knowledge-graph` | `@neusym/kit-knowledge-graph` | Built | Cross-system entity/relation graph & permission-intersected summaries |
 | | `kits/knowledge/search-graph` | `@neusym/kit-search-graph` | Built | Graph traversal search contributor to `retrieval@1` |
 | | `kits/knowledge/lineage` | `@neusym/kit-lineage` | Built | Cycle-safe transitive invalidation (`derived.invalidated`) |
-| | `kits/tools/simulation` | `@neusym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
+| | `kits/reasoning/simulation` | `@neusym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
 | **Reasoning, Twin, Registry & Browser Kits (5)** | `kits/knowledge/digital-twin` | `@neusym/kit-digital-twin` | Built | Live mirrored system digital twin with staleness measurement, invariant checks & blast-radius simulation |
 | | `kits/model/model-registry` | `@neusym/kit-model-registry` | Built | Tenant-scoped model catalog with pricing, capabilities, provenance & lifecycle status |
 | | `kits/reasoning/reasoner` | `@neusym/kit-reasoner` | Built | Deterministic stratified Datalog rule chaining & proof traces |
@@ -94,11 +94,11 @@ flowchart TB
 - **Drivers (26):** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Built Kits (43 + 1 shelved `outbox`):**
   - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state` *(+ shelved `outbox`)*
-  - *Tasks:* `completion-gate`, `goals`, `intake`, `planner`, `tasks`
-  - *Knowledge:* `constraints`, `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`
-  - *Model & Reasoning:* `skills`, `rules`, `validators`
-  - *Permissions:* `action-gate`, `approvals`, `budget`, `injection-guard`, `reversibility-gate`, `tenancy`
-  - *Tools:* `mcp-bridge`, `secrets`, `tool-gateway`
+  - *Tasks:* `goals`, `intake`, `planner`, `tasks`
+  - *Knowledge:* `ingestion`, `memory`, `ontology`, `retrieval`, `search-keyword`, `search-vector`, `skills`
+  - *Reasoning:* `constraints`, `rules`
+  - *Safety:* `action-gate`, `approvals`, `budget`, `completion-gate`, `injection-guard`, `reversibility-gate`, `secrets`, `tenancy`, `validators`
+  - *Tools:* `mcp-bridge`, `tool-gateway`
   - *Collaboration:* `artifacts`, `blackboard`, `delegation`, `workspace-ui`
   - *Assurance:* `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`
 - **OSS Examples:** `examples/demo-product` (incl. `@neusym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (both use only Apache-2.0 kits and drivers).

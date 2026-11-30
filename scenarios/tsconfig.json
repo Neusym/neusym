@@ -123,7 +123,7 @@
       "path": "../kits/assurance/observability"
     },
     {
-      "path": "../kits/tools/secrets"
+      "path": "../kits/safety/secrets"
     },
     {
       "path": "../kits/tasks/tasks"
@@ -180,10 +180,10 @@
       "path": "../kits/collaboration/artifacts"
     },
     {
-      "path": "../kits/reasoning/validators"
+      "path": "../kits/safety/validators"
     },
     {
-      "path": "../kits/tasks/completion-gate"
+      "path": "../kits/safety/completion-gate"
     },
     {
       "path": "../contracts/grants"
@@ -234,7 +234,7 @@
       "path": "../kits/knowledge/ontology"
     },
     {
-      "path": "../kits/model/skills"
+      "path": "../kits/knowledge/skills"
     },
     {
       "path": "../contracts/scheduler"
@@ -366,7 +366,7 @@
       "path": "../kits/knowledge/search-graph"
     },
     {
-      "path": "../kits/tools/simulation"
+      "path": "../kits/reasoning/simulation"
     },
     {
       "path": "../contracts/cli-harness"
@@ -423,7 +423,7 @@
       "path": "../contracts/constraints"
     },
     {
-      "path": "../kits/knowledge/constraints"
+      "path": "../kits/reasoning/constraints"
     },
     {
       "path": "../contracts/a2a-transport"

@@ -8,7 +8,7 @@ Authority kit for `task.complete` verifying computed evidence observations, trus
 |---|---|
 | **Kit ID** | `completion-gate` |
 | **Package** | `@neusym/kit-completion-gate@0.1.0` |
-| **Section** | `tasks` |
+| **Section** | `safety` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `draft` |

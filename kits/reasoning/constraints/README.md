@@ -8,7 +8,7 @@ Provides `constraints@1`: versioned, scope-matched deterministic constraint sets
 |---|---|
 | **Kit ID** | `constraints` |
 | **Package** | `@neusym/kit-constraints@0.1.0` |
-| **Section** | `knowledge` |
+| **Section** | `reasoning` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Minimum Level** | `review` |

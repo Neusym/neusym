@@ -158,7 +158,7 @@
       "kits/runtime/harness/src/execute-task.ts": 1700
     },
     "allowIndexImports": [
-      "kits/model/skills/src/skill-md.ts"
+      "kits/knowledge/skills/src/skill-md.ts"
     ]
   }
 }
