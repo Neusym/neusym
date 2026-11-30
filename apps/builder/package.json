@@ -10,16 +10,20 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Environment builder library: the installed kit catalog, the fewest kits each level needs, and the draft workspace file, written and checked by neusym plan on every change.",
+  "description": "Environment builder: a builder agent, itself a governed draft-level environment, picks kits for a job and writes workspace.yaml until neusym plan passes; plus the kit catalog, level baselines and the draft file it works on.",
   "dependencies": {
     "@neusym/cli": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
     "@neusym/contract-levels": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0",
     "@neusym/loader": "^0.1.0",
     "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [
-    "dist/src"
+    "dist/src",
+    "env"
   ],
   "publishConfig": {
     "access": "public"

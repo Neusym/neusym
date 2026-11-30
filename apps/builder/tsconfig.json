@@ -15,6 +15,15 @@
       "path": "../../contracts/levels"
     },
     {
+      "path": "../../contracts/tools"
+    },
+    {
+      "path": "../../contracts/tasks"
+    },
+    {
+      "path": "../../contracts/executor"
+    },
+    {
       "path": "../cli"
     }
   ],
