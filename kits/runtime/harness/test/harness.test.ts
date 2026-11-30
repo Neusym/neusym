@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_PORT, type BudgetLedger, type BudgetPort } from '@nsym/contract-budget';
+import { BUDGET_PORT, type BudgetLedger, type BudgetPort } from '@neusym/contract-budget';
 import {
   buildExecutorContractCases,
   EVENT_MODEL_CALLED,
@@ -12,9 +12,9 @@ import {
   type ExecutorPort,
   type HarnessStepInput,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
-import type { ModelResponse } from '@nsym/contract-model';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+} from '@neusym/contract-executor';
+import type { ModelResponse } from '@neusym/contract-model';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -23,13 +23,13 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@nsym/sdk';
-import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import harnessKit, { estimateInputTokens, HALT_REQUEUE_LIMIT_EXCEEDED, type RunManifest } from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -241,7 +241,7 @@ function captureStepGuardKit(seen: HarnessStepInput[]): KitDefinition {
   };
 }
 
-describe('@nsym/kit-harness (standalone)', () => {
+describe('@neusym/kit-harness (standalone)', () => {
   for (const tc of buildExecutorContractCases(async () => {
     const stubs = createStubs();
     // The model answers every call until the suite fails it; the step guard refuses once told to.

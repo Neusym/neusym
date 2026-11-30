@@ -1,5 +1,5 @@
-import type { CliHarnessEvent } from '@nsym/contract-cli-harness';
-import { assertSafeRelativePath } from '@nsym/contract-runner';
+import type { CliHarnessEvent } from '@neusym/contract-cli-harness';
+import { assertSafeRelativePath } from '@neusym/contract-runner';
 
 export type AcpPermissionPolicy = 'allow-workspace' | 'read-only' | 'deny-all';
 export type AcpProtocolVersionPref = 'auto' | '2.0-preview' | '1.0';

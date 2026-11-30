@@ -1,9 +1,9 @@
-import { BUDGET_CONTRACT, BUDGET_EVENTS, BUDGET_PORT, type BudgetLimits } from '@nsym/contract-budget';
-import { DELEGATION_POINTS } from '@nsym/contract-delegation';
-import { EXECUTOR_EVENTS, EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { TASKS_CONTRACT, TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { BUDGET_CONTRACT, BUDGET_EVENTS, BUDGET_PORT, type BudgetLimits } from '@neusym/contract-budget';
+import { DELEGATION_POINTS } from '@neusym/contract-delegation';
+import { EXECUTOR_EVENTS, EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { TASKS_CONTRACT, TASKS_EVENTS } from '@neusym/contract-tasks';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { BUDGET_KIT } from './constants.js';
 import { createBudgetEvents } from './events.js';
 import { createBudgetGuards } from './guards.js';

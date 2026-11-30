@@ -1,4 +1,4 @@
-# @nsym/contract-queue
+# @neusym/contract-queue
 
 Leased work queue with heartbeat renewal and rising fencing epochs.
 
@@ -6,7 +6,7 @@ Leased work queue with heartbeat renewal and rising fencing epochs.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-queue@0.1.0` |
+| **Package** | `@neusym/contract-queue@0.1.0` |
 | **Port** | `queue@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

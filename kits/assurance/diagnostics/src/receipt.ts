@@ -1,4 +1,4 @@
-import type { RunCategory, RunSummary } from '@nsym/contract-diagnostics';
+import type { RunCategory, RunSummary } from '@neusym/contract-diagnostics';
 
 export const DEFAULT_RUN_BUDGET_USD = 1.0;
 

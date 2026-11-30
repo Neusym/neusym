@@ -13,7 +13,7 @@ import type {
   RuntimeHandles,
   StoredEvent,
   TenantCommitRequest,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 export const CODE_ISOLATE_CRASHED = 'ISOLATE_CRASHED' as const;
 export const CODE_ISOLATE_TIMEOUT = 'ISOLATE_TIMEOUT' as const;

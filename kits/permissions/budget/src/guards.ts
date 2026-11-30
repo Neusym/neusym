@@ -8,11 +8,11 @@ import {
   type BudgetExceededPayload,
   type BudgetLedger,
   type TokenReservation,
-} from '@nsym/contract-budget';
-import type { DelegationSpawnInput } from '@nsym/contract-delegation';
-import type { HarnessStepInput } from '@nsym/contract-executor';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-budget';
+import type { DelegationSpawnInput } from '@neusym/contract-delegation';
+import type { HarnessStepInput } from '@neusym/contract-executor';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import type { KitInstance } from '@neusym/sdk';
 import { BUDGET_KIT, KILL_SWITCH_DOC_ID } from './constants.js';
 import { estimatedInputOf, hasAnyLimit, isDurationExceeded, isVelocityExceeded, modelPricesOf } from './helpers.js';
 import { held, ledgerFor, outputCap, sweepAttempts, withoutReservation, withReservations } from './ledger.js';

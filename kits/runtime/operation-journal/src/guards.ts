@@ -1,7 +1,7 @@
-import { operationParamsHash, type OperationRecord } from '@nsym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, type TaskCompleteInput } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { KitInstance } from '@nsym/sdk';
+import { operationParamsHash, type OperationRecord } from '@neusym/contract-operations';
+import { COMPLETION_NEEDS_RECONCILIATION, type TaskCompleteInput } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import type { KitInstance } from '@neusym/sdk';
 import { OPERATIONS_COLLECTION } from './constants.js';
 import { isWriteEffect, opDocId } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';

@@ -1,4 +1,4 @@
-# @nsym/contract-workers
+# @neusym/contract-workers
 
 Host-only: runs queued tasks for every tenant, each under a context the kernel issues for the task's own tenant, actor and event origin.
 
@@ -6,7 +6,7 @@ Host-only: runs queued tasks for every tenant, each under a context the kernel i
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-workers@0.1.0` |
+| **Package** | `@neusym/contract-workers@0.1.0` |
 | **Port** | `workers@1` |
 | **Kind** | `kit` |
 | **Audience** | `host` |

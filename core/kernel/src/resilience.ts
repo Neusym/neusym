@@ -1,4 +1,4 @@
-import type { Clock, KitResilienceBudget, WorkspaceResilienceConfig } from '@nsym/sdk';
+import type { Clock, KitResilienceBudget, WorkspaceResilienceConfig } from '@neusym/sdk';
 
 export const CODE_KIT_STAGE_TIMEOUT = 'KIT_STAGE_TIMEOUT' as const;
 export const CODE_GUARD_TIMEOUT_DENIED = 'GUARD_TIMEOUT_DENIED' as const;

@@ -4,17 +4,17 @@ import {
   APPROVALS_PORT,
   buildApprovalsContractCases,
   type ApprovalsPort,
-} from '@nsym/contract-approvals';
-import { EVENT_GOAL_REVISED, GOALS_EVENTS } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@nsym/contract-grants';
-import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine, type NotifierKitPort } from '@nsym/contract-notifier';
-import { EVENT_SIGNAL_RESOLVED } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-approvals';
+import { EVENT_GOAL_REVISED, GOALS_EVENTS } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@neusym/contract-grants';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine, type NotifierKitPort } from '@neusym/contract-notifier';
+import { EVENT_SIGNAL_RESOLVED } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import approvalsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -66,7 +66,7 @@ function stubGrants(): GrantsPort {
   };
 }
 
-describe('@nsym/kit-approvals (standalone isolation & approvals@1 contract)', () => {
+describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', () => {
   for (const tc of buildApprovalsContractCases(async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',

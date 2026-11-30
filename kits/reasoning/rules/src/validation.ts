@@ -1,7 +1,7 @@
-import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
-import type { DeclarativeRule } from '@nsym/contract-rules';
-import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
+import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
+import type { DeclarativeRule } from '@neusym/contract-rules';
+import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import { VALID_RULE_DECISIONS, VALID_RULE_POINTS } from './constants.js';
 
 export function validateRule(rule: DeclarativeRule, path: string): void {

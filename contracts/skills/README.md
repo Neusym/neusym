@@ -1,4 +1,4 @@
-# @nsym/contract-skills
+# @neusym/contract-skills
 
 Versioned skill playbooks with tenant-scoped storage, active pointers, and shadow-mode evaluation overrides.
 
@@ -6,7 +6,7 @@ Versioned skill playbooks with tenant-scoped storage, active pointers, and shado
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-skills@0.1.0` |
+| **Package** | `@neusym/contract-skills@0.1.0` |
 | **Port** | `skills@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

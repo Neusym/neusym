@@ -1,4 +1,4 @@
-# @nsym/contract-review
+# @neusym/contract-review
 
 Contract for `review@1`: context-isolated independent reviewer quorum (`unanimous` by default, or `majority` / `threshold` with `minApproveCount`) bound to immutable target artifact digests and action arguments, auto-passing when the quorum approves, feeding findings back when it rejects, escalating to human arbiters only on disagreement or review timeout (`timed_out`), and optionally requiring distinct reviewer agent definitions (`REVIEW_DIVERSITY_UNSATISFIED`).
 
@@ -6,7 +6,7 @@ Contract for `review@1`: context-isolated independent reviewer quorum (`unanimou
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-review@0.1.0` |
+| **Package** | `@neusym/contract-review@0.1.0` |
 | **Port** | `review@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

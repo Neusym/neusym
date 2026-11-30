@@ -3,35 +3,35 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { HALT_LEASE_LOST, POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import localTokenIdentityEngine from '@nsym/engine-identity-local-token';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import sqliteQueueEngine from '@nsym/engine-queue-sqlite';
-import sqliteStoreEngine from '@nsym/engine-store-sqlite';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import actionGateKit from '@nsym/kit-action-gate';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import resilienceKit, { CIRCUIT_OPEN_CODE } from '@nsym/kit-resilience';
-import schedulerKit from '@nsym/kit-scheduler';
-import validatorsKit from '@nsym/kit-validators';
-import workerPoolKit from '@nsym/kit-worker-pool';
-import { StoreError, type EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { HALT_LEASE_LOST, POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import localTokenIdentityEngine from '@neusym/engine-identity-local-token';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import sqliteQueueEngine from '@neusym/engine-queue-sqlite';
+import sqliteStoreEngine from '@neusym/engine-store-sqlite';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import actionGateKit from '@neusym/kit-action-gate';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import resilienceKit, { CIRCUIT_OPEN_CODE } from '@neusym/kit-resilience';
+import schedulerKit from '@neusym/kit-scheduler';
+import validatorsKit from '@neusym/kit-validators';
+import workerPoolKit from '@neusym/kit-worker-pool';
+import { StoreError, type EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 function deferred<T>() {
@@ -77,8 +77,8 @@ async function bootExecuteWorkerNode(opts: {
       ['identity', localTokenIdentityEngine],
     ]),
     bindingOverrides: {
-      store: { driver: '@nsym/engine-store-sqlite', config: { path: opts.sqlitePath } },
-      queue: { driver: '@nsym/engine-queue-sqlite', config: { leaseMs: 5_000 } },
+      store: { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } },
+      queue: { driver: '@neusym/engine-queue-sqlite', config: { leaseMs: 5_000 } },
     },
     kitConfigs: {
       'worker-pool': { leaseMs: 5_000, maxAttempts: 3, retryAfterMs: 0 },
@@ -128,7 +128,7 @@ async function bootExecuteWorkerNode(opts: {
 
 describe('Resilience & run-lease fencing acceptance (M6 · v5-04)', () => {
   it('v5-04: expired worker lease returns; fencing rejects create and update', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-resilience-v5-04-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-resilience-v5-04-'));
     const sqlitePath = join(dir, 'state.db');
     const clock = new FakeClock(1_700_000_000_000);
     const executions: string[] = [];
@@ -288,7 +288,7 @@ describe('Resilience & run-lease fencing acceptance (M6 · v5-04)', () => {
   });
 
   it('never double-executes a non-idempotent keyed mutation on timeout when operation-journal and resilience are both loaded', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-resilience-no-double-pay-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-resilience-no-double-pay-'));
     const sqlitePath = join(dir, 'state.db');
     const clock = new FakeClock(1_700_000_000_000);
     const executions: string[] = [];

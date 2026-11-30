@@ -5,8 +5,8 @@ import {
   TRUSTED_CONTEXT_SOURCES,
   toolContextSource,
   type ContextBuildInput,
-} from '@nsym/contract-executor';
-import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+} from '@neusym/contract-executor';
+import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   TOOLS_CONTRACT,
   TOOLS_POINTS,
@@ -16,8 +16,8 @@ import {
   type ActionAuthorizeInput,
   type ToolInvocationResult,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import { validateJsonValue, type ContextItem, type KitDefinition, type KitManifest } from '@nsym/sdk';
+} from '@neusym/contract-tools';
+import { validateJsonValue, type ContextItem, type KitDefinition, type KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const INJECTION_GUARD_KIT: KitManifest = kitJson as KitManifest;

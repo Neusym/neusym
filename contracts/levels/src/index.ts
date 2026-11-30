@@ -1,4 +1,4 @@
-import { levelContractRules, type CompositionRule, type LevelPolicy } from '@nsym/sdk';
+import { levelContractRules, type CompositionRule, type LevelPolicy } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 /**

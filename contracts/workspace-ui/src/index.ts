@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict';
-import type { ApprovalRecord } from '@nsym/contract-approvals';
-import type { ArtifactKind } from '@nsym/contract-artifacts';
-import type { AuditAnchor } from '@nsym/contract-audit';
-import type { PathLease } from '@nsym/contract-blackboard';
+import type { ApprovalRecord } from '@neusym/contract-approvals';
+import type { ArtifactKind } from '@neusym/contract-artifacts';
+import type { AuditAnchor } from '@neusym/contract-audit';
+import type { PathLease } from '@neusym/contract-blackboard';
 import type {
   DefectSeverity,
   FeedbackRecord,
   RunDefectSource,
   RunSummary,
   SessionSummary,
-} from '@nsym/contract-diagnostics';
-import type { GoalRecord } from '@nsym/contract-goals';
-import type { OperationRecord } from '@nsym/contract-operations';
-import type { ProposalRecord } from '@nsym/contract-proposals';
-import type { ReleaseRecord } from '@nsym/contract-releases';
-import type { RunRecord, RunUsageSummary, TaskRecord, TaskStatus } from '@nsym/contract-tasks';
-import type { TelemetrySpan } from '@nsym/contract-telemetry';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-diagnostics';
+import type { GoalRecord } from '@neusym/contract-goals';
+import type { OperationRecord } from '@neusym/contract-operations';
+import type { ProposalRecord } from '@neusym/contract-proposals';
+import type { ReleaseRecord } from '@neusym/contract-releases';
+import type { RunRecord, RunUsageSummary, TaskRecord, TaskStatus } from '@neusym/contract-tasks';
+import type { TelemetrySpan } from '@neusym/contract-telemetry';
+import type { PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const WORKSPACE_UI_PORT = 'workspace-ui@1' as const;

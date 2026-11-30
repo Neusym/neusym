@@ -1,4 +1,4 @@
-import type { KitManifest } from '@nsym/sdk';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const OPERATION_JOURNAL_KIT: KitManifest = kitJson as KitManifest;

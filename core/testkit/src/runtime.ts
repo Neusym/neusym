@@ -1,4 +1,4 @@
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import {
   bootKernel,
   type BoundEngineEntry,
@@ -6,8 +6,8 @@ import {
   type DeliveryRetryOptions,
   type EventDeliveryMode,
   type Kernel,
-} from '@nsym/kernel';
-import { instantiateEnginesFromProfile } from '@nsym/loader';
+} from '@neusym/kernel';
+import { instantiateEnginesFromProfile } from '@neusym/loader';
 import {
   compareWorkspaceLevel,
   EMPTY_CONFIG_SCHEMA,
@@ -26,7 +26,7 @@ import {
   type StoreSlot,
   type WorkspaceGrants,
   type WorkspaceLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { FakeClock } from './clock.js';
 import { FaultInjector } from './faults.js';
 import { SeqIdGenerator } from './ids.js';

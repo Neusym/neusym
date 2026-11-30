@@ -1,6 +1,6 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { extname, isAbsolute, resolve, sep } from 'node:path';
-import type { DomainConfigManifest, PackManifest, WorkspaceConfig } from '@nsym/sdk';
+import type { DomainConfigManifest, PackManifest, WorkspaceConfig } from '@neusym/sdk';
 import { parseMarkdownFrontmatter, parseYaml } from './yaml.js';
 
 export interface DomainAgentDefSeed {

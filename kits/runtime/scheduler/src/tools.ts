@@ -1,5 +1,5 @@
-import { SCHEDULER_WAIT_TOOL, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { SCHEDULER_WAIT_TOOL, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { waitTimerId } from './helpers.js';
 import type { SchedulerRuntime } from './types.js';
 

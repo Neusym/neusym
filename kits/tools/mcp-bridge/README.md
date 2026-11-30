@@ -1,4 +1,4 @@
-# @nsym/kit-mcp-bridge
+# @neusym/kit-mcp-bridge
 
 Schema-pinned Model Context Protocol (MCP) tool bridge connecting operator-declared remote tools over `mcp-transport@1` (`stdio`, `http`, or `scripted`) with per-call `schemaSha256` drift protection (`MCP_SCHEMA_DRIFT`) and untrusted-by-default output wrapping.
 
@@ -7,7 +7,7 @@ Schema-pinned Model Context Protocol (MCP) tool bridge connecting operator-decla
 | Field | Value |
 |---|---|
 | **Kit ID** | `mcp-bridge` |
-| **Package** | `@nsym/kit-mcp-bridge@0.1.0` |
+| **Package** | `@neusym/kit-mcp-bridge@0.1.0` |
 | **Section** | `tools` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -48,5 +48,5 @@ A remote result with `isError: true` never resolves as success: the bridge throw
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-mcp-bridge@0.1.0"
+  - "@neusym/kit-mcp-bridge@0.1.0"
 ```

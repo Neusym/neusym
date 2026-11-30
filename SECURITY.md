@@ -8,7 +8,7 @@ Security, authority enforcement, and verifiable accountability are core design i
 
 Instead, report suspected security issues privately by emailing **security@neusym.com** (or using GitHub Private Vulnerability Reporting on the repository) with:
 
-- A clear description of the vulnerability and affected package(s) (`@nsym/*`)
+- A clear description of the vulnerability and affected package(s) (`@neusym/*`)
 - Reproduction steps or a minimal proof-of-concept test
 - Affected authority level (`review`, `draft`, `execute`, `commit`) or invariant (guard Phase 1 isolation, taint propagation, secret redaction, tenant isolation, package digest verification, sandbox isolation, or approval/grant binding)
 - Any suggested remediation
@@ -23,7 +23,7 @@ High-priority security areas in the Open Source runtime include:
 - **Prompt injection & taint tracking:** Untrusted inputs triggering unauthorized writes or bypassing `injection-guard`
 - **Secret & cross-tenant DLP leakage:** Secret values escaping `secrets@1` redaction or crossing tenant boundaries in `output.release` / `context.build`
 - **Write-ahead journaling & bound approvals:** Duplicate writes on timeout, argument tampering (`ACTION_ARGS_CHANGED`), or self-approval bypasses
-- **Supply-chain & sandbox boundaries:** Digest lock (`nsym.lock.json`) / symlink bypasses in `@nsym/loader`, or container/secret escapes in `@nsym/engine-runner-docker` / `@nsym/kit-sandbox`
+- **Supply-chain & sandbox boundaries:** Digest lock (`neusym.lock.json`) / symlink bypasses in `@neusym/loader`, or container/secret escapes in `@neusym/engine-runner-docker` / `@neusym/kit-sandbox`
 - **Memory governance (`Z14`):** Candidate or untrusted memory influencing authorization guards
 
 ## Disclosure Policy

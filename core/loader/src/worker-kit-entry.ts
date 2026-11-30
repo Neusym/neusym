@@ -1,7 +1,7 @@
 import Module, { register } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
-import { stableJson } from '@nsym/sdk';
+import { stableJson } from '@neusym/sdk';
 import type {
   ContextItem,
   GuardVote,
@@ -13,7 +13,7 @@ import type {
   RuntimeHandles,
   StoredEvent,
   TenantCommitRequest,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 const FORBIDDEN_BARE_MODULES = [
   'fs',
@@ -125,7 +125,7 @@ function callHost(op: string, payload: Record<string, unknown>): Promise<unknown
   });
 }
 
-const TOKEN_SYM: unique symbol = Symbol('nsym.worker.callToken');
+const TOKEN_SYM: unique symbol = Symbol('neusym.worker.callToken');
 type WorkerBoundCtx = RuntimeContext & { readonly [TOKEN_SYM]: string };
 
 function hydrateWorkerContext(meta: SerializedCtxMeta): WorkerBoundCtx {

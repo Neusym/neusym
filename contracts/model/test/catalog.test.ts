@@ -10,7 +10,7 @@ import {
   resolveModelPricing,
 } from '../src/index.js';
 
-describe('@nsym/contract-model catalog', () => {
+describe('@neusym/contract-model catalog', () => {
   it('contract review #10: a dated or tagged snapshot resolves to its model, a sibling model does not', () => {
     for (const [id, base] of [
       ['gpt-4o-2024-11-20', 'gpt-4o'],

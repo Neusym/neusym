@@ -1,9 +1,9 @@
-import { BUDGET_CONTRACT, BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { DELEGATION_CONTRACT, DELEGATION_EVENTS, DELEGATION_POINTS, DELEGATION_PORT } from '@nsym/contract-delegation';
-import { SCHEDULER_CONTRACT, SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { BUDGET_CONTRACT, BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { DELEGATION_CONTRACT, DELEGATION_EVENTS, DELEGATION_POINTS, DELEGATION_PORT } from '@neusym/contract-delegation';
+import { SCHEDULER_CONTRACT, SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { DELEGATION_KIT } from './constants.js';
 import { createDelegationEvents } from './events.js';
 import { createDelegationPort } from './port.js';

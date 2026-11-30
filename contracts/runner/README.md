@@ -1,4 +1,4 @@
-# @nsym/contract-runner
+# @neusym/contract-runner
 
 Isolated offline container execution with patch extraction and bounded inline output.
 
@@ -6,7 +6,7 @@ Isolated offline container execution with patch extraction and bounded inline ou
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-runner@0.1.0` |
+| **Package** | `@neusym/contract-runner@0.1.0` |
 | **Port** | `runner@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

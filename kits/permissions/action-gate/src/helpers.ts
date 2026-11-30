@@ -2,8 +2,8 @@ import {
   EVENT_STANDING_SEAL_CHANGED,
   type StandingSealChangedPayload,
   type StandingSealRecord,
-} from '@nsym/contract-grants';
-import { StoreError, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-grants';
+import { StoreError, type RuntimeContext } from '@neusym/sdk';
 import { ACTION_GATE_KIT } from './constants.js';
 
 export function isCasConflict(err: unknown): boolean {

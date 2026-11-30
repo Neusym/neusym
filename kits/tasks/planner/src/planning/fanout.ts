@@ -4,8 +4,8 @@ import {
   PLAN_STEP_FAILED,
   type PlanRecord,
   type PlanStep,
-} from '@nsym/contract-planner';
-import { readOwnDottedPath, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { readOwnDottedPath, type RuntimeContext } from '@neusym/sdk';
 import { mutatePlan } from '../store.js';
 import type { PlannerRuntime } from '../types.js';
 import { activeIdsOf, effectiveDependencies } from './dag.js';

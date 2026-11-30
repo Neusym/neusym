@@ -1,4 +1,4 @@
-# @nsym/engine-cli-harness-acp
+# @neusym/engine-cli-harness-acp
 
 Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness engine driver (`cli-harness@1`).
 
@@ -7,7 +7,7 @@ Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness engin
 | Field | Value |
 |---|---|
 | **Engine ID** | `cli-harness-acp` |
-| **Package** | `@nsym/engine-cli-harness-acp@0.1.0` |
+| **Package** | `@neusym/engine-cli-harness-acp@0.1.0` |
 | **Port** | `cli-harness@1` |
 | **Target Profile** | `by-need` |
 | **Status** | Built |
@@ -28,7 +28,7 @@ Agent Client Protocol (ACP v2/v1) bidirectional JSON-RPC 2.0 stdio harness engin
 ```json
 {
   "cli-harness": {
-    "driver": "@nsym/engine-cli-harness-acp",
+    "driver": "@neusym/engine-cli-harness-acp",
     "config": {},
     "secrets": {}
   }

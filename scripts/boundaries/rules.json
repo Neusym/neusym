@@ -13,18 +13,18 @@
     },
     "core/kernel": {
       "allowImports": [
-        "@nsym/sdk",
+        "@neusym/sdk",
         "node:async_hooks"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,
-      "description": "The kernel plans and runs a workspace; it reads no files and imports no modules (that is @nsym/loader).",
+      "description": "The kernel plans and runs a workspace; it reads no files and imports no modules (that is @neusym/loader).",
       "dynamicImport": false
     },
     "core/loader": {
       "allowImports": [
-        "@nsym/sdk",
-        "@nsym/kernel",
+        "@neusym/sdk",
+        "@neusym/kernel",
         "node:fs",
         "node:path",
         "node:url",
@@ -38,10 +38,10 @@
     },
     "core/operator": {
       "allowImports": [
-        "@nsym/sdk",
-        "@nsym/kernel",
-        "@nsym/loader",
-        "declared:@nsym/contract-*"
+        "@neusym/sdk",
+        "@neusym/kernel",
+        "@neusym/loader",
+        "declared:@neusym/contract-*"
       ],
       "allowNetwork": false,
       "allowNonDeterminism": false,
@@ -50,9 +50,9 @@
     },
     "core/testkit": {
       "allowImports": [
-        "@nsym/sdk",
-        "@nsym/kernel",
-        "@nsym/loader",
+        "@neusym/sdk",
+        "@neusym/kernel",
+        "@neusym/loader",
         "contracts/*",
         "node:assert",
         "node:assert/strict"
@@ -62,20 +62,20 @@
     },
     "contracts/*": {
       "allowImports": [
-        "@nsym/sdk",
-        "declared-type:@nsym/contract-*",
+        "@neusym/sdk",
+        "declared-type:@neusym/contract-*",
         "node:assert",
         "node:assert/strict"
       ],
       "dynamicImport": false,
       "allowNetwork": false,
       "allowNonDeterminism": false,
-      "description": "A contract imports @nsym/sdk, and other contract packages only as declared, type-only (`import type`) dependencies with no cycle between contracts: contracts share types, never code."
+      "description": "A contract imports @neusym/sdk, and other contract packages only as declared, type-only (`import type`) dependencies with no cycle between contracts: contracts share types, never code."
     },
     "engines/*/*": {
       "allowImports": [
-        "@nsym/sdk",
-        "declared:@nsym/contract-*",
+        "@neusym/sdk",
+        "declared:@neusym/contract-*",
         "declared:deps",
         "node:fs",
         "node:path",
@@ -90,22 +90,22 @@
     },
     "kits/*/*": {
       "allowImports": [
-        "@nsym/sdk",
-        "declared:@nsym/contract-*"
+        "@neusym/sdk",
+        "declared:@neusym/contract-*"
       ],
       "dynamicImport": false,
       "allowNetwork": false,
       "allowNonDeterminism": false,
-      "description": "A kit imports only @nsym/sdk and its declared @nsym/contract-* packages (ports, points, events). It never imports another kit: kits meet through ports, extension points and events."
+      "description": "A kit imports only @neusym/sdk and its declared @neusym/contract-* packages (ports, points, events). It never imports another kit: kits meet through ports, extension points and events."
     },
     "apps/*": {
       "allowImports": [
-        "@nsym/sdk",
-        "@nsym/kernel",
-        "@nsym/loader",
-        "@nsym/operator",
-        "@nsym/console",
-        "declared:@nsym/contract-*",
+        "@neusym/sdk",
+        "@neusym/kernel",
+        "@neusym/loader",
+        "@neusym/operator",
+        "@neusym/console",
+        "declared:@neusym/contract-*",
         "node:fs",
         "node:path",
         "node:url",
@@ -118,8 +118,8 @@
     },
     "examples/**": {
       "allowImports": [
-        "@nsym/sdk",
-        "declared:@nsym/contract-*"
+        "@neusym/sdk",
+        "declared:@neusym/contract-*"
       ],
       "allowNetwork": "from-manifest",
       "allowNonDeterminism": false,

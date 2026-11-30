@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildIntakeContractCases, INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+import { buildIntakeContractCases, INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition, StoreSlot } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import intakeKit from '../src/index.js';
 import { matchesTrigger, parseTriggerRules } from '../src/triggers.js';
 
@@ -61,7 +61,7 @@ function makeFakeTasksPort(): { port: TasksPort; created: Map<string, TaskRecord
   return { port, created };
 }
 
-describe('@nsym/kit-intake (standalone + intake@1 contract suite)', () => {
+describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
   for (const tc of buildIntakeContractCases(async (options) => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
@@ -343,7 +343,7 @@ describe('@nsym/kit-intake (standalone + intake@1 contract suite)', () => {
   });
 });
 
-describe('@nsym/kit-intake trigger throttles', () => {
+describe('@neusym/kit-intake trigger throttles', () => {
   // A rule following up each admission of producer "hook", at most once a minute.
   const followUpRule = {
     id: 'follow-up',
@@ -454,7 +454,7 @@ describe('@nsym/kit-intake trigger throttles', () => {
   });
 });
 
-describe('@nsym/kit-intake intent ordering cost', () => {
+describe('@neusym/kit-intake intent ordering cost', () => {
   /** A memory store that counts reads of an intent's records (the `by_intent` index). */
   const countingStore = (counter: { intentQueries: number }): EngineDefinition => ({
     ...memoryStoreEngine,

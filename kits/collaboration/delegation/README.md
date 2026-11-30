@@ -1,4 +1,4 @@
-# @nsym/kit-delegation
+# @neusym/kit-delegation
 
 Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out batches, `all`/`any` barriers, shared parent budget scope inheritance, named-arbiter disputes with optional scheduler timeouts (a dispute `expiresAtMs` that `scheduler@1` cannot schedule refuses the dispute with `DELEGATION_TIMEOUT_UNSCHEDULABLE`, so a parked task never waits on an expiry nothing fires), and `delegation.*` wait/resume tools. A wait can carry a deadline (`awaitDelegations` / `delegation.await` / `delegation.delegate` `timeoutMs`, or the `defaultWaitTimeoutMs` config): when it passes with children still running, they are halted with `DELEGATION_WAIT_TIMED_OUT`, their delegations fail, the wait resolves and `delegation.barrier_timed_out` is emitted once. A deadline needs `scheduler@1`; without it the wait is refused with `DELEGATION_TIMEOUT_UNSCHEDULABLE` and nothing is recorded. When a parent task is halted, fails or is blocked, its children still running are halted with `DELEGATION_PARENT_ENDED` (and theirs in turn), so they stop spending the shared budget scope; a parent that completes leaves its children running.
 
@@ -7,7 +7,7 @@ Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out 
 | Field | Value |
 |---|---|
 | **Kit ID** | `delegation` |
-| **Package** | `@nsym/kit-delegation@0.1.0` |
+| **Package** | `@neusym/kit-delegation@0.1.0` |
 | **Section** | `collaboration` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -50,5 +50,5 @@ Multi-agent task delegation kit (`delegation@1`) providing record-first fan-out 
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-delegation@0.1.0"
+  - "@neusym/kit-delegation@0.1.0"
 ```

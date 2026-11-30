@@ -6,24 +6,24 @@ import {
   HALT_SAME_SAW_REPEATED,
   buildConvergenceContractCases,
   type ConvergencePort,
-} from '@nsym/contract-convergence';
-import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { PLANNER_PORT, PLAN_STEP_STALLED, type PlannerPort } from '@nsym/contract-planner';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { WORKING_STATE_PORT, type WorkingStatePort } from '@nsym/contract-working-state';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import budgetKit from '@nsym/kit-budget';
-import goalsKit from '@nsym/kit-goals';
-import plannerKit from '@nsym/kit-planner';
-import schedulerKit from '@nsym/kit-scheduler';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import workingStateKit from '@nsym/kit-working-state';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-convergence';
+import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { PLANNER_PORT, PLAN_STEP_STALLED, type PlannerPort } from '@neusym/contract-planner';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { WORKING_STATE_PORT, type WorkingStatePort } from '@neusym/contract-working-state';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import budgetKit from '@neusym/kit-budget';
+import goalsKit from '@neusym/kit-goals';
+import plannerKit from '@neusym/kit-planner';
+import schedulerKit from '@neusym/kit-scheduler';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import workingStateKit from '@neusym/kit-working-state';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import convergenceKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -54,7 +54,7 @@ const allowCompleteKit: KitDefinition = {
   },
 };
 
-describe('@nsym/kit-convergence (contract suite + guards + planner integration)', () => {
+describe('@neusym/kit-convergence (contract suite + guards + planner integration)', () => {
   const cases = buildConvergenceContractCases(async () => {
     const h = await bootKitInIsolation(convergenceKit, {
       level: 'review',

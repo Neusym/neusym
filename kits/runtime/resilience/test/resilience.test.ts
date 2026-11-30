@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import resilienceKit, { CIRCUIT_OPEN_CODE } from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -41,7 +41,7 @@ const allowCompleteKit: KitDefinition = {
   create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
 };
 
-describe('@nsym/kit-resilience (retry, circuit-breaker, and run-lease guard)', () => {
+describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)', () => {
   it('retries transient reads and keyed writes, skips unkeyed or retryable:false errors, and recovers breaker after quarantineMs', async () => {
     const h = await bootKitInIsolation(resilienceKit, {
       level: 'draft',

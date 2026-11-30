@@ -4,8 +4,8 @@ import type {
   IntakeDecision,
   IntakePort,
   TriggerInput,
-} from '@nsym/contract-intake';
-import type { RuntimeContext, RuntimeHandles, WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-intake';
+import type { RuntimeContext, RuntimeHandles, WriteOp } from '@neusym/sdk';
 import type { TriggerRule } from './triggers.js';
 
 export interface StoredIntakeRecord {

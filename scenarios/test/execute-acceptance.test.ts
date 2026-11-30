@@ -3,38 +3,38 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_CONTRACT, GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_POINTS, TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import sqliteStoreEngine from '@nsym/engine-store-sqlite';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import { CompositionError } from '@nsym/kernel';
-import actionGateKit from '@nsym/kit-action-gate';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import validatorsKit from '@nsym/kit-validators';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/contract-budget';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_CONTRACT, GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_POINTS, TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import sqliteStoreEngine from '@neusym/engine-store-sqlite';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import { CompositionError } from '@neusym/kernel';
+import actionGateKit from '@neusym/kit-action-gate';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
   StoreError,
   type EngineDefinition,
   type KitDefinition,
-} from '@nsym/sdk';
-import { createBaseplateHarness, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { createBaseplateHarness, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 function createExecuteKits(): readonly KitDefinition[] {
@@ -78,7 +78,7 @@ async function bootExecuteWorkspace(opts?: {
     ...(opts?.sqlitePath
       ? {
           bindingOverrides: {
-            store: { driver: '@nsym/engine-store-sqlite', config: { path: opts.sqlitePath } },
+            store: { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } },
           },
         }
       : {}),
@@ -91,7 +91,7 @@ async function bootExecuteWorkspace(opts?: {
 
 describe('M3 Execute Level Acceptance Scenarios (v5-14..17, v5-21, v5-28) & Proofs', () => {
   it('v5-14: same external action retried under a new run produces one effect', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-exec-v5-14-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-exec-v5-14-'));
     const sqlitePath = join(dir, 'state.db');
     let sideEffects = 0;
 
@@ -373,7 +373,7 @@ describe('M3 Execute Level Acceptance Scenarios (v5-14..17, v5-21, v5-28) & Proo
   });
 
   it('v5-21: after backup restore, restore mode blocks new writes until reconciled', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-exec-v5-21-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-exec-v5-21-'));
     const sqlitePath = join(dir, 'state.db');
 
     const registerTools = (tools: ToolsPort, onWrite: () => void) => {

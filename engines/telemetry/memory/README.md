@@ -1,4 +1,4 @@
-# @nsym/engine-telemetry-memory
+# @neusym/engine-telemetry-memory
 
 In-memory trace & cost collector for test assertions.
 
@@ -7,7 +7,7 @@ In-memory trace & cost collector for test assertions.
 | Field | Value |
 |---|---|
 | **Engine ID** | `telemetry-memory` |
-| **Package** | `@nsym/engine-telemetry-memory@0.1.0` |
+| **Package** | `@neusym/engine-telemetry-memory@0.1.0` |
 | **Port** | `telemetry@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "telemetry": {
-    "driver": "@nsym/engine-telemetry-memory",
+    "driver": "@neusym/engine-telemetry-memory",
     "config": {},
     "secrets": {}
   }

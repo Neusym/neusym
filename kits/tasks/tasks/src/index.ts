@@ -1,9 +1,9 @@
-import { BUDGET_EVENTS } from '@nsym/contract-budget';
-import { EXECUTOR_CONTRACT } from '@nsym/contract-executor';
-import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS } from '@nsym/contract-operations';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TaskRecord } from '@nsym/contract-tasks';
-import type { KitDefinition } from '@nsym/sdk';
+import { BUDGET_EVENTS } from '@neusym/contract-budget';
+import { EXECUTOR_CONTRACT } from '@neusym/contract-executor';
+import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS } from '@neusym/contract-operations';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_POINTS, TASKS_PORT, type TaskRecord } from '@neusym/contract-tasks';
+import type { KitDefinition } from '@neusym/sdk';
 import { TASKS_KIT } from './constants.js';
 import { createTasksEvents } from './events.js';
 import { createTasksPort } from './port.js';

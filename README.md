@@ -1,13 +1,13 @@
 # neusym — Governed Autonomous Agent Runtime (Modular Neuro-Symbolic Architecture)
 
-> **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), **65 / 65** built open contracts, **37 / 37** built engine drivers across **15** unified ports (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), **61** built kits (+ **1** shelved = **62** across **9** sections), **131** closed-policy `@nsym/server` HTTP/SSE routes, full `@nsym/cli`, the `@nsym/console` operator UI, **35 / 35** catalog failure scenarios, **4 / 4** platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
+> **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), **65 / 65** built open contracts, **37 / 37** built engine drivers across **15** unified ports (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), **61** built kits (+ **1** shelved = **62** across **9** sections), **131** closed-policy `@neusym/server` HTTP/SSE routes, full `@neusym/cli`, the `@neusym/console` operator UI, **35 / 35** catalog failure scenarios, **4 / 4** platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
 
-Neusym (`nsym`) is a **domain-agnostic, modular neuro-symbolic runtime** for building and operating governed autonomous agents. Probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates.
+Neusym (`neusym`) is a **domain-agnostic, modular neuro-symbolic runtime** for building and operating governed autonomous agents. Probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates.
 
 ```mermaid
 flowchart LR
-    EXT["External Domain Packs<br/>workspace.yaml · pack.yaml<br/>MCP & Custom Connectors"] --> HOSTS["@nsym/cli · @nsym/server<br/>(131 Closed-Policy Routes + SSE)"]
-    HOSTS --> CORE["@nsym/kernel (I/O-Free) · @nsym/sdk · @nsym/loader<br/>65 Open Apache-2.0 Contracts (Ports · Points · Events · Z1-Z14)"]
+    EXT["External Domain Packs<br/>workspace.yaml · pack.yaml<br/>MCP & Custom Connectors"] --> HOSTS["@neusym/cli · @neusym/server<br/>(131 Closed-Policy Routes + SSE)"]
+    HOSTS --> CORE["@neusym/kernel (I/O-Free) · @neusym/sdk · @neusym/loader<br/>65 Open Apache-2.0 Contracts (Ports · Points · Events · Z1-Z14)"]
     CORE --> KITS["62 Modular Kits across 9 Sections<br/>Authority · Taint · Journal · Approvals · Reliability<br/>Planner · Blackboard · Knowledge · Evals · Self-Learning"]
     CORE --> ENG["37 Swappable Engine Drivers (15 Ports)<br/>Local OSS (SQLite · Docker · ACP · MCP) ↔<br/>Enterprise HA (Postgres · S3 · OpenBao · OIDC · Firecracker)"]
 ```
@@ -36,8 +36,8 @@ neusym/
 │                                                               runtime · tasks · knowledge · model · reasoning
 │                                                               permissions · tools · collaboration · assurance
 ├── apps/        cli · server · console                       operator entrypoints and the console UI the server serves (import core + contracts, never kits/engines)
-├── profiles/    @nsym/profiles                               Apache-2.0 OSS profiles: test · local
-├── profiles-ee/ @nsym-ee/profiles                            Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
+├── profiles/    @neusym/profiles                             Apache-2.0 OSS profiles: test · local
+├── profiles-ee/ @neusym-ee/profiles                          Enterprise Edition profile: self-host (Postgres, S3, OpenBao, OIDC, OTel, Webhook)
 ├── schemas/     *.schema.json                                JSON Schemas for kit, engine, profile, pack, workspace, connector
 ├── scenarios/   catalog.json · test/                         35 catalog scenarios (v5-01..35) + 4 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark · delivery-blueprint   runnable reference workspaces & real-repo A/B benchmark
@@ -53,8 +53,8 @@ neusym/
 
 Neusym uses a CI-enforced **Open-Core** model across **177** workspace packages (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private test/example packages) — see **[Open-Core Editions Guide](./docs/guides/open-core-editions.md)** for the full package matrix:
 
-- **Open Source Core (`Apache-2.0`, [LICENSE](./LICENSE)):** All `5` `core/*` packages, **all `65` `contracts/*` packages**, `schemas/*`, `@nsym/cli`, headless `@nsym/server`, `@nsym/console`, `@nsym/profiles` (`test` & `local`), `26` local/test/open-protocol engines (`memory`, `sqlite`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`), `44` kits covering all **5 authority levels** (`empty` → `commit`), structured taint declassification, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP, hybrid vector + FTS retrieval, locked held-out replay/trial `evals`, `examples/demo-product`, and `examples/coding-benchmark`.
-- **Enterprise Edition (Commercial, `LICENSE-EE`):** Multi-process HA VPC drivers (`@nsym-ee/profiles`, `store/bus/queue/index-postgres`, `blobs-s3`, `vault-openbao`, `identity-oidc`, `telemetry-otel-genai`, `notifier-webhook`, `runner-firecracker`, `a2a-transport-http`), automated closed-loop self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`) and the reasoning, model-lifecycle and automation kits (`reasoner`, `solver`, `digital-twin`, `model-registry`, `browser-agent`).
+- **Open Source Core (`Apache-2.0`, [LICENSE](./LICENSE)):** All `5` `core/*` packages, **all `65` `contracts/*` packages**, `schemas/*`, `@neusym/cli`, headless `@neusym/server`, `@neusym/console`, `@neusym/profiles` (`test` & `local`), `26` local/test/open-protocol engines (`memory`, `sqlite`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`), `44` kits covering all **5 authority levels** (`empty` → `commit`), structured taint declassification, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP, hybrid vector + FTS retrieval, locked held-out replay/trial `evals`, `examples/demo-product`, and `examples/coding-benchmark`.
+- **Enterprise Edition (Commercial, `LICENSE-EE`):** Multi-process HA VPC drivers (`@neusym-ee/profiles`, `store/bus/queue/index-postgres`, `blobs-s3`, `vault-openbao`, `identity-oidc`, `telemetry-otel-genai`, `notifier-webhook`, `runner-firecracker`, `a2a-transport-http`), automated closed-loop self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`) and the reasoning, model-lifecycle and automation kits (`reasoner`, `solver`, `digital-twin`, `model-registry`, `browser-agent`).
 
 Zero OSS → Enterprise package dependencies or port coupling are enforced automatically by `npm run check:licensing`.
 
@@ -95,10 +95,10 @@ node examples/coding-benchmark/run-benchmark.mjs --mode scripted --repeats 3
 
 External repositories consume Neusym strictly as standard npm packages (or packed tarballs from `npm run pack:release`) — zero monorepo checkout required:
 
-1. **Install packages:** Install `@nsym/cli` and/or `@nsym/server`, plus the `@nsym/kit-*` and `@nsym/engine-*` packages your workspace declares. Add `@nsym-ee/profiles` and Enterprise kits/engines when deploying multi-process HA self-host stacks.
+1. **Install packages:** Install `@neusym/cli` and/or `@neusym/server`, plus the `@neusym/kit-*` and `@neusym/engine-*` packages your workspace declares. Add `@neusym-ee/profiles` and Enterprise kits/engines when deploying multi-process HA self-host stacks.
 2. **Author a declarative YAML workspace & Domain Pack:** Define `workspace.yaml`, `pack.yaml`, `ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, and idempotent `domain.seeds` (`agentDefs`, `defectDefinitions`, `versionedConstraintSets`, `reversibilityPolicies`, `budgetScopes`, `standingSeals`, `grants`, `actorScopes`, `trialSuites`) — zero core edits.
-3. **Connect tools & verify digests:** Wire local/remote MCP servers via `@nsym/kit-mcp-bridge` (`schemaSha256`-pinned) or custom `ConnectorDefinition` packages, pin every file with `npx nsym lock ./my-workspace --write`, and enforce `NSYM_PACKAGE_LOCK=./my-workspace/nsym.lock.json`.
-4. **Operate via CLI or HTTP/SSE:** Run `npx nsym-server ./my-workspace --port 8787 --watch` (`131` closed-policy RBAC routes + `GET /events/stream` SSE) or embed programmatically via `openServerWorkspace`.
+3. **Connect tools & verify digests:** Wire local/remote MCP servers via `@neusym/kit-mcp-bridge` (`schemaSha256`-pinned) or custom `ConnectorDefinition` packages, pin every file with `npx neusym lock ./my-workspace --write`, and enforce `NEUSYM_PACKAGE_LOCK=./my-workspace/neusym.lock.json`.
+4. **Operate via CLI or HTTP/SSE:** Run `npx neusym-server ./my-workspace --port 8787 --watch` (`131` closed-policy RBAC routes + `GET /events/stream` SSE) or embed programmatically via `openServerWorkspace`.
 
 ---
 

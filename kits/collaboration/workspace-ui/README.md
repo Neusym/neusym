@@ -1,4 +1,4 @@
-# @nsym/kit-workspace-ui
+# @neusym/kit-workspace-ui
 
 Pure, zero-network operator projection kit (`workspace-ui@1`) rendering tenant snapshots, run views, waiting queues, and bounded breadth-first delegation task trees with optional artifact, lease, and defect enrichments. The waiting queue lists waiting tasks from the tasks port's status index (`listTasks`, up to 1,000), so a task parked on a delegation barrier or dispute stays listed however long it waits; only a tasks port without `listTasks` falls back to the 200 most recent `waiting` activity rows.
 
@@ -7,7 +7,7 @@ Pure, zero-network operator projection kit (`workspace-ui@1`) rendering tenant s
 | Field | Value |
 |---|---|
 | **Kit ID** | `workspace-ui` |
-| **Package** | `@nsym/kit-workspace-ui@0.1.0` |
+| **Package** | `@neusym/kit-workspace-ui@0.1.0` |
 | **Section** | `collaboration` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -40,5 +40,5 @@ Pure, zero-network operator projection kit (`workspace-ui@1`) rendering tenant s
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-workspace-ui@0.1.0"
+  - "@neusym/kit-workspace-ui@0.1.0"
 ```

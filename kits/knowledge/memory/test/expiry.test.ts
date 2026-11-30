@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
-import { EVENT_MEMORY_CHANGED, MEMORY_PORT, memoryIndexDocId, type MemoryPort } from '@nsym/contract-memory';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { EVENT_MEMORY_CHANGED, MEMORY_PORT, memoryIndexDocId, type MemoryPort } from '@neusym/contract-memory';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import memoryKit from '../src/index.js';
 
 const noScopes = {
@@ -37,7 +37,7 @@ const boot = (kitConfig: Record<string, unknown>) =>
 
 const DAY = 86_400_000;
 
-describe('@nsym/kit-memory queryClaims filters', () => {
+describe('@neusym/kit-memory queryClaims filters', () => {
   it('finds the matches of a status or kind filter however many better-ranked hits it filters out', async () => {
     const h = await boot({ sweepIntervalMs: 0 });
     try {
@@ -81,7 +81,7 @@ describe('@nsym/kit-memory queryClaims filters', () => {
   });
 });
 
-describe('@nsym/kit-memory expiry and decay without a host sweep', () => {
+describe('@neusym/kit-memory expiry and decay without a host sweep', () => {
   it('hides an expired candidate at once and sweeps it out of index@1 within sweepIntervalMs', async () => {
     const h = await boot({ sweepIntervalMs: 60_000 });
     try {

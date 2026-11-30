@@ -1,4 +1,4 @@
-# @nsym/kit-completion-gate
+# @neusym/kit-completion-gate
 
 Authority kit for `task.complete` verifying computed evidence observations, trusted JSON evidence field predicates, goal status/criteria, and zero unresolved `operations@1` records before task completion.
 
@@ -7,7 +7,7 @@ Authority kit for `task.complete` verifying computed evidence observations, trus
 | Field | Value |
 |---|---|
 | **Kit ID** | `completion-gate` |
-| **Package** | `@nsym/kit-completion-gate@0.1.0` |
+| **Package** | `@neusym/kit-completion-gate@0.1.0` |
 | **Section** | `tasks` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -45,5 +45,5 @@ enforced: a task criterion that reuses its id is checked as well, never in its p
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-completion-gate@0.1.0"
+  - "@neusym/kit-completion-gate@0.1.0"
 ```

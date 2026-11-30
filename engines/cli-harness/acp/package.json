@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-cli-harness-acp",
+  "name": "@neusym/engine-cli-harness-acp",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,22 +13,22 @@
   },
   "description": "Bidirectional JSON-RPC 2.0 Agent Client Protocol (ACP v2/v1) CLI harness engine over fenced runner interactive sessions.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-cli-harness": "^0.1.0",
-    "@nsym/contract-runner": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-cli-harness": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/contract-artifacts": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/engine-blobs-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-runner-docker": "^0.1.0",
-    "@nsym/engine-runner-process": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/kit-artifacts": "^0.1.0",
-    "@nsym/kit-cli-executor": "^0.1.0",
-    "@nsym/kit-tasks": "^0.1.0",
-    "@nsym/testkit": "^0.1.0"
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/engine-blobs-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-runner-docker": "^0.1.0",
+    "@neusym/engine-runner-process": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/kit-artifacts": "^0.1.0",
+    "@neusym/kit-cli-executor": "^0.1.0",
+    "@neusym/kit-tasks": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

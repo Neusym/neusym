@@ -1,4 +1,4 @@
-import type { RuntimeContext, WriteOp } from '@nsym/sdk';
+import type { RuntimeContext, WriteOp } from '@neusym/sdk';
 import { INTAKE_RECORDS_COLLECTION, INTENT_HEADS_COLLECTION } from './constants.js';
 import { intentHeadId } from './helpers.js';
 import type { IntakeRuntime, StoredIntakeRecord, StoredIntentHead } from './types.js';

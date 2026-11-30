@@ -3,30 +3,30 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { KernelSupervisor } from '@nsym/loader';
+import { KernelSupervisor } from '@neusym/loader';
 import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
 const BASE_KITS = [
-  '@nsym/kit-intake@0.1.0',
-  '@nsym/kit-tasks@0.1.0',
-  '@nsym/kit-harness@0.1.0',
-  '@nsym/kit-tool-gateway@0.1.0',
-  '@nsym/kit-secrets@0.1.0',
-  '@nsym/kit-budget@0.1.0',
-  '@nsym/kit-tenancy@0.1.0',
-  '@nsym/kit-injection-guard@0.1.0',
-  '@nsym/kit-observability@0.1.0',
-  '@nsym/kit-diagnostics@0.1.0',
-  '@nsym/kit-goals@0.1.0',
-  '@nsym/kit-artifacts@0.1.0',
-  '@nsym/kit-validators@0.1.0',
-  '@nsym/kit-completion-gate@0.1.0',
-  '@nsym/kit-action-gate@0.1.0',
-  '@nsym/kit-operation-journal@0.1.0',
-  '@nsym/kit-audit-ledger@0.1.0',
-  '@nsym/kit-approvals@0.1.0',
+  '@neusym/kit-intake@0.1.0',
+  '@neusym/kit-tasks@0.1.0',
+  '@neusym/kit-harness@0.1.0',
+  '@neusym/kit-tool-gateway@0.1.0',
+  '@neusym/kit-secrets@0.1.0',
+  '@neusym/kit-budget@0.1.0',
+  '@neusym/kit-tenancy@0.1.0',
+  '@neusym/kit-injection-guard@0.1.0',
+  '@neusym/kit-observability@0.1.0',
+  '@neusym/kit-diagnostics@0.1.0',
+  '@neusym/kit-goals@0.1.0',
+  '@neusym/kit-artifacts@0.1.0',
+  '@neusym/kit-validators@0.1.0',
+  '@neusym/kit-completion-gate@0.1.0',
+  '@neusym/kit-action-gate@0.1.0',
+  '@neusym/kit-operation-journal@0.1.0',
+  '@neusym/kit-audit-ledger@0.1.0',
+  '@neusym/kit-approvals@0.1.0',
 ];
 
 function writeWorkspace(dir: string, extraKits: readonly string[] = [], profile = 'test'): void {
@@ -47,7 +47,7 @@ function writeWorkspace(dir: string, extraKits: readonly string[] = [], profile 
 
 describe('WP 5.2: Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
   it('hot-reloads added kits with zero dropped requests, preserves active generation on invalid shadow config, and enforces RBAC admin:reload', async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-hot-reload-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-hot-reload-'));
     writeWorkspace(wsDir);
 
     const supervisor = new KernelSupervisor({
@@ -85,7 +85,7 @@ describe('WP 5.2: Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
       const deniedBody = (await deniedReload.json()) as { error?: string };
       assert.equal(deniedBody.error, 'INSUFFICIENT_PERMISSIONS');
 
-      // 2. Generation 1 does not have `@nsym/kit-constraints` loaded -> GET /constraints returns 503 PORT_UNAVAILABLE
+      // 2. Generation 1 does not have `@neusym/kit-constraints` loaded -> GET /constraints returns 503 PORT_UNAVAILABLE
       const constraintsBefore = await fetch(`${bound.url}/constraints`, {
         headers: { authorization: 'Bearer admin-op' },
       });
@@ -107,8 +107,8 @@ describe('WP 5.2: Zero-Downtime KernelSupervisor & POST /admin/reload', () => {
       });
       assert.equal(healthyAfterFailedReload.status, 200);
 
-      // 4. Valid workspace update adding `@nsym/kit-constraints@0.1.0` swaps atomically to Generation 2 with zero dropped requests
-      writeWorkspace(wsDir, ['@nsym/kit-constraints@0.1.0'], 'test');
+      // 4. Valid workspace update adding `@neusym/kit-constraints@0.1.0` swaps atomically to Generation 2 with zero dropped requests
+      writeWorkspace(wsDir, ['@neusym/kit-constraints@0.1.0'], 'test');
       const [reloadRes, ...concurrentReads] = await Promise.all([
         fetch(`${bound.url}/admin/reload`, {
           method: 'POST',

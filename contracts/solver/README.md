@@ -1,4 +1,4 @@
-# @nsym/contract-solver
+# @neusym/contract-solver
 
 Deterministic finite-domain constraint satisfaction, resource allocation, and linear objective optimization solver.
 
@@ -6,7 +6,7 @@ Deterministic finite-domain constraint satisfaction, resource allocation, and li
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-solver@0.1.0` |
+| **Package** | `@neusym/contract-solver@0.1.0` |
 | **Port** | `solver@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

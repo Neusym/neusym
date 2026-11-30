@@ -5,8 +5,8 @@ import {
   type NoticeInput,
   type NoticeRecord,
   type NotifierEngine,
-} from '@nsym/contract-notifier';
-import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@nsym/sdk';
+} from '@neusym/contract-notifier';
+import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const CLI_NOTIFIER_MANIFEST: EngineManifest = engineJson as EngineManifest;

@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@nsym/contract-constraints';
-import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@nsym/contract-goals';
-import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@neusym/contract-constraints';
+import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@neusym/contract-goals';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
+import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import completionGateKit, { TASK_CRITERIA_UNMET } from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -67,7 +67,7 @@ function stubArtifacts(records: ArtifactRecord[], contents: Map<string, string> 
   };
 }
 
-describe('@nsym/kit-completion-gate (standalone isolation)', () => {
+describe('@neusym/kit-completion-gate (standalone isolation)', () => {
   it('denies completion without evidence and allows when verified evidence is present', async () => {
     const goalsMap = new Map<string, GoalRecord>();
     const h = await bootKitInIsolation(completionGateKit, {

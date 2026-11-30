@@ -1,4 +1,4 @@
-# @nsym/contract-retrieval
+# @neusym/contract-retrieval
 
 Hybrid search, reranking, and scope-aware retrieval cache (Z11/Z12).
 
@@ -6,7 +6,7 @@ Hybrid search, reranking, and scope-aware retrieval cache (Z11/Z12).
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-retrieval@0.1.0` |
+| **Package** | `@neusym/contract-retrieval@0.1.0` |
 | **Port** | `retrieval@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

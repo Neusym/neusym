@@ -1,4 +1,4 @@
-# @nsym/contract-model-registry
+# @neusym/contract-model-registry
 
 Tenant-scoped model catalog tracking provider, context window, token pricing, capability tags, and lifecycle health status.
 
@@ -6,7 +6,7 @@ Tenant-scoped model catalog tracking provider, context window, token pricing, ca
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-model-registry@0.1.0` |
+| **Package** | `@neusym/contract-model-registry@0.1.0` |
 | **Port** | `model-registry@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

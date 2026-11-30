@@ -39,8 +39,8 @@ import {
   type RunnerMountSpec,
   type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
-} from '@nsym/contract-runner';
-import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import type { Clock, EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 import type { ExternalStructuredMerger } from './session-tree.js';
 import {
@@ -112,7 +112,7 @@ export function isRootUserSpec(user: string): boolean {
  * run --name` fails, and a timed-out run's `docker rm -f <name>` could hit the other worker's container.
  */
 export function newContainerName(kind: 'run' | 'ses'): string {
-  return `nsym-${kind}-${process.pid}-${++containerSeq}-${randomBytes(4).toString('hex')}`;
+  return `neusym-${kind}-${process.pid}-${++containerSeq}-${randomBytes(4).toString('hex')}`;
 }
 
 export interface DockerSpawnResult {
@@ -290,7 +290,7 @@ export function writeDockerEnvFile(env: Readonly<Record<string, string>> | undef
     }
     lines.push(`${key}=${value}`);
   }
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-env-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-env-'));
   const path = join(dir, 'env');
   writeFileSync(path, `${lines.join('\n')}\n`, { mode: 0o600 });
   return { path, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
@@ -312,7 +312,7 @@ export function buildDockerRunArgs(params: {
   tmpfsSize?: string;
   cwd?: string;
   mounts?: readonly RunnerMountSpec[];
-  /** Optional container labels (e.g. `nsym.session`, `nsym.epoch`). */
+  /** Optional container labels (e.g. `neusym.session`, `neusym.epoch`). */
   labels?: Readonly<Record<string, string>>;
   /** Optional host Unix domain socket mounted read-only at `RUNNER_RELAY_SOCKET_TARGET`. */
   relaySocketPath?: string;
@@ -613,7 +613,7 @@ const probeDockerRootless = (): Promise<boolean> =>
   });
 
 /**
- * Picks, from `docker ps --format '{{.ID}} {{.Label "nsym.epoch"}}'` output, the containers started
+ * Picks, from `docker ps --format '{{.ID}} {{.Label "neusym.epoch"}}'` output, the containers started
  * at `maxEpoch` or an older epoch. A container without a readable epoch label counts as epoch 0 (an
  * older runner started it), so any holder may stop it; one labelled with a newer epoch is never picked.
  */
@@ -629,8 +629,8 @@ export function selectSessionContainersUpToEpoch(psOutput: string, maxEpoch: num
 }
 
 /**
- * Removes the session's containers started at `maxEpoch` or an older epoch (labels `nsym.session` and
- * `nsym.epoch`). Matching on the session label alone let a stale holder's close remove the container
+ * Removes the session's containers started at `maxEpoch` or an older epoch (labels `neusym.session` and
+ * `neusym.epoch`). Matching on the session label alone let a stale holder's close remove the container
  * a newer holder had started in the meantime.
  */
 export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number): Promise<void> =>
@@ -638,7 +638,7 @@ export const stopDockerSessionContainers = (sessionId: string, maxEpoch: number)
     let out = '';
     const ps = spawn(
       'docker',
-      ['ps', '-a', '--filter', `label=nsym.session=${sessionId}`, '--format', '{{.ID}} {{.Label "nsym.epoch"}}'],
+      ['ps', '-a', '--filter', `label=neusym.session=${sessionId}`, '--format', '{{.ID}} {{.Label "neusym.epoch"}}'],
       { shell: false, stdio: ['ignore', 'pipe', 'ignore'] }
     );
     const timer = setTimeout(() => {
@@ -924,8 +924,8 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
           ...(meta.mounts.length > 0 ? { mounts: meta.mounts } : {}),
           labels: {
-            'nsym.session': meta.sessionId,
-            'nsym.epoch': String(meta.claimEpoch),
+            'neusym.session': meta.sessionId,
+            'neusym.epoch': String(meta.claimEpoch),
           },
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
@@ -989,8 +989,8 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
           ...(request.cwd !== undefined ? { cwd: request.cwd } : {}),
           ...(meta.mounts.length > 0 ? { mounts: meta.mounts } : {}),
           labels: {
-            'nsym.session': meta.sessionId,
-            'nsym.epoch': String(meta.claimEpoch),
+            'neusym.session': meta.sessionId,
+            'neusym.epoch': String(meta.claimEpoch),
           },
           ...(meta.relaySocketPath !== undefined ? { relaySocketPath: meta.relaySocketPath } : {}),
           ...(runAs !== undefined ? { user: runAs } : {}),
@@ -1227,7 +1227,7 @@ export function createDockerRunnerEngine(options: DockerRunnerOptions = {}): Run
         Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
       );
       const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
-      const workDir = mkdtempSync(join(tmpdir(), 'nsym-docker-run-'));
+      const workDir = mkdtempSync(join(tmpdir(), 'neusym-docker-run-'));
       const startedMs = Date.now();
 
       try {

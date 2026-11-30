@@ -3,8 +3,8 @@ import {
   type EmbeddingEngine,
   type EmbeddingRequest,
   type EmbeddingResponse,
-} from '@nsym/contract-embedding';
-import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-embedding';
+import type { EngineDefinition, EngineManifest, RuntimeContext } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const OPENAI_COMPAT_EMBEDDING_MANIFEST: EngineManifest = engineJson as EngineManifest;

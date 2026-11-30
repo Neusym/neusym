@@ -6,7 +6,7 @@ import {
   type GuardRefusedPayload,
   type PortContract,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const DIAGNOSTICS_PORT = 'diagnostics@1' as const;

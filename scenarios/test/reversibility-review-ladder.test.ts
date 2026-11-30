@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import {
   CODE_UNDO_TIER_EVIDENCE_REQUIRED,
   CODE_UNDO_TIER_NO_UNDO,
@@ -10,24 +10,24 @@ import {
   CODE_UNDO_TIER_TRACE_REQUIRED,
   REVERSIBILITY_PORT,
   type ReversibilityPort,
-} from '@nsym/contract-reversibility';
-import { REVIEW_PORT, type ReviewPort, type ReviewVerdictOutput } from '@nsym/contract-review';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import independentReviewKit from '@nsym/kit-independent-review';
-import reversibilityGateKit from '@nsym/kit-reversibility-gate';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-reversibility';
+import { REVIEW_PORT, type ReviewPort, type ReviewVerdictOutput } from '@neusym/contract-review';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import independentReviewKit from '@neusym/kit-independent-review';
+import reversibilityGateKit from '@neusym/kit-reversibility-gate';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 
 describe('Reversibility + Independent Review 3-tier ladder (OSS)', () => {
   it('enforces one_click -> cleanup (Tier-01 evidence + Tier-02 trace + Tier-03 review) -> no_undo (wakeable approval on execute tool)', async () => {
@@ -71,7 +71,7 @@ describe('Reversibility + Independent Review 3-tier ladder (OSS)', () => {
       const review = h.kernel.requirePort<ReviewPort>(REVIEW_PORT);
       const revGate = h.kernel.requirePort<ReversibilityPort>(REVERSIBILITY_PORT);
 
-      let runLadderInsideTask: ((runCtx: import('@nsym/sdk').RuntimeContext, runId: string) => Promise<void>) | undefined;
+      let runLadderInsideTask: ((runCtx: import('@neusym/sdk').RuntimeContext, runId: string) => Promise<void>) | undefined;
       tasks.registerExecutor(async (runCtx, task, run) => {
         if (task.prompt === 'Ship changes' && runLadderInsideTask) {
           await runLadderInsideTask(runCtx, run.id);

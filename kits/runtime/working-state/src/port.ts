@@ -8,8 +8,8 @@ import {
   type WorkingAttemptOutcome,
   type WorkingStatePort,
   type WorkingStateRecord,
-} from '@nsym/contract-working-state';
-import { compareText, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-working-state';
+import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS, VALID_OUTCOMES } from './constants.js';
 import { codedError, dedupeNewest, dedupeStrings, isCasConflict, requireScopeId } from './helpers.js';
 import { sanitizeList, sanitizeText } from './sanitize.js';

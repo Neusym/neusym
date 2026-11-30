@@ -1,4 +1,4 @@
-# @nsym/engine-vault-env
+# @neusym/engine-vault-env
 
 Environment/local secret store with in-memory automatic secret redactor.
 
@@ -7,7 +7,7 @@ Environment/local secret store with in-memory automatic secret redactor.
 | Field | Value |
 |---|---|
 | **Engine ID** | `vault-env` |
-| **Package** | `@nsym/engine-vault-env@0.1.0` |
+| **Package** | `@neusym/engine-vault-env@0.1.0` |
 | **Port** | `vault@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ Environment/local secret store with in-memory automatic secret redactor.
 ```json
 {
   "vault": {
-    "driver": "@nsym/engine-vault-env",
+    "driver": "@neusym/engine-vault-env",
     "config": {},
     "secrets": {}
   }

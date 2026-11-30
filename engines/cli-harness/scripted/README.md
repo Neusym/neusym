@@ -1,4 +1,4 @@
-# @nsym/engine-cli-harness-scripted
+# @neusym/engine-cli-harness-scripted
 
 Deterministic scripted CLI harness driver for contract and acceptance scenarios.
 
@@ -7,7 +7,7 @@ Deterministic scripted CLI harness driver for contract and acceptance scenarios.
 | Field | Value |
 |---|---|
 | **Engine ID** | `cli-harness-scripted` |
-| **Package** | `@nsym/engine-cli-harness-scripted@0.1.0` |
+| **Package** | `@neusym/engine-cli-harness-scripted@0.1.0` |
 | **Port** | `cli-harness@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -29,7 +29,7 @@ Deterministic scripted CLI harness driver for contract and acceptance scenarios.
 ```json
 {
   "cli-harness": {
-    "driver": "@nsym/engine-cli-harness-scripted",
+    "driver": "@neusym/engine-cli-harness-scripted",
     "config": {},
     "secrets": {}
   }

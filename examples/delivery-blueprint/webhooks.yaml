@@ -1,5 +1,5 @@
-# HMAC-signed issue-tracker webhook configuration for `@nsym/server --webhooks`.
-# Schema matches `loadWebhookConfigFile` in `@nsym/server`.
+# HMAC-signed issue-tracker webhook configuration for `@neusym/server --webhooks`.
+# Schema matches `loadWebhookConfigFile` in `@neusym/server`.
 issue-tracker:
   tenantId: default
   producerToken: bp-issue-tracker-producer

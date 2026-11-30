@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-working-state",
+  "name": "@neusym/contract-working-state",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Structured external working-state ledger (known, tried, next, never) that survives crashes and context compaction.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

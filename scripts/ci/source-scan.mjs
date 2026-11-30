@@ -682,7 +682,7 @@ export function scanSource(code, opts = {}) {
 export function isImportAllowed(spec, allowImports, pkgDeps, typeOnly) {
   for (const pat of allowImports) {
     if (pat === spec) return true;
-    if (pat === 'contracts/*' && spec.startsWith('@nsym/contract-')) return true;
+    if (pat === 'contracts/*' && spec.startsWith('@neusym/contract-')) return true;
     if (pat === 'declared:deps' && pkgDeps.has(spec)) return true;
     if (pat.startsWith('declared-type:')) {
       const prefix = pat.slice('declared-type:'.length).replace(/\*$/, '');
@@ -749,7 +749,7 @@ export function checkSourceFile({ code, fileRel, pkgRel, rule, pkgDeps, netAllow
     } else if (f.kind === 'determinism') {
       out.push(`${fileRel}:${f.line}: forbidden non-deterministic global "${f.label}" (as \`${f.what}\`) in deterministic layer (${pkgRel})`);
     } else if (f.kind === 'raw-literal') {
-      out.push(`${fileRel}:${f.line}: raw connection string literal "${f.what}" in kit code (import constant from @nsym/contract-* instead; Rule 3)`);
+      out.push(`${fileRel}:${f.line}: raw connection string literal "${f.what}" in kit code (import constant from @neusym/contract-* instead; Rule 3)`);
     } else if (f.kind === 'prototype-mutation') {
       out.push(`${fileRel}:${f.line}: intrinsic prototype mutation (${f.what}) is forbidden in ${pkgRel}`);
     }

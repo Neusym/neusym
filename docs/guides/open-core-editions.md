@@ -10,14 +10,14 @@ Neusym uses a **strictly enforced, buyer-based Open-Core model** across all **17
 flowchart TB
     subgraph OSS["Open Source Core — Apache-2.0 (139 Packages)"]
         C1["Thin Core (5): sdk · kernel · loader · operator · testkit"]
-        C2["ALL 60 Open Contracts (@nsym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
-        C3["Operator Hosts (2): @nsym/cli · @nsym/server (125 Routes)"]
-        C4["Local & Test Profiles (@nsym/profiles) + 26 Engines<br/>sqlite · memory · fs · local-fts · docker · openai-compat<br/>ai-sdk · mcp-transport (stdio/http) · cli-harness-acp"]
+        C2["ALL 60 Open Contracts (@neusym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
+        C3["Operator Hosts (2): @neusym/cli · @neusym/server (125 Routes)"]
+        C4["Local & Test Profiles (@neusym/profiles) + 26 Engines<br/>sqlite · memory · fs · local-fts · docker · openai-compat<br/>ai-sdk · mcp-transport (stdio/http) · cli-harness-acp"]
         C5["44 Core, Safety, Reliability & Knowledge Kits<br/>All 5 Authority Levels (empty -> commit) · taint declassification<br/>working-state · convergence · constraints · reversibility-gate<br/>independent-review · blackboard · planner · delegation · evals"]
     end
 
     subgraph EE["Enterprise Edition — Commercial License (30 Packages)"]
-        E1["HA Self-Host Profile (@nsym-ee/profiles) + 11 Engines<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
+        E1["HA Self-Host Profile (@neusym-ee/profiles) + 11 Engines<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
         E2["Automated Closed-Loop Self-Learning (3 Built Kits)<br/>proposals · release-manager · memory-consolidation"]
         E3["Enterprise Governance, Multi-System & Graph (10 Built Kits)<br/>policy-engine · supply-chain · model-router · simulation<br/>saga · a2a-bridge · event-router<br/>knowledge-graph · search-graph · lineage"]
         E4["Reserved Optional Scaffolds (5 Unbuilt)<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
@@ -27,8 +27,8 @@ flowchart TB
 ```
 
 ### Why This Split Works for Both Developers and Enterprises
-1. **100% Open Contract Layer:** Every single port, extension point, event, JSON Schema, and rule (`Z1–Z14`) is `Apache-2.0`. Neither vendor lock-in nor hidden internal hooks exist: Enterprise packages plug into the exact same `@nsym/contract-*` interfaces available to community kits and engines.
-2. **Complete Single-Node Governed Runtime in OSS:** Individual developers, researchers, and teams can run all **5 authority levels (`empty` → `commit`)**, write-ahead `operation-journal`, bound `approvals`, `reversibility-gate`, `independent-review`, structured taint declassification, `working-state`, `convergence`, `constraints`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP (`stdio`/`http`), ACP interactive sessions (`cli-harness-acp`), vector + FTS retrieval, locked held-out replay/trial `evals`, `@nsym/cli`, `@nsym/server`, `examples/demo-product`, and the full `examples/coding-benchmark` completely under **Apache-2.0**.
+1. **100% Open Contract Layer:** Every single port, extension point, event, JSON Schema, and rule (`Z1–Z14`) is `Apache-2.0`. Neither vendor lock-in nor hidden internal hooks exist: Enterprise packages plug into the exact same `@neusym/contract-*` interfaces available to community kits and engines.
+2. **Complete Single-Node Governed Runtime in OSS:** Individual developers, researchers, and teams can run all **5 authority levels (`empty` → `commit`)**, write-ahead `operation-journal`, bound `approvals`, `reversibility-gate`, `independent-review`, structured taint declassification, `working-state`, `convergence`, `constraints`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP (`stdio`/`http`), ACP interactive sessions (`cli-harness-acp`), vector + FTS retrieval, locked held-out replay/trial `evals`, `@neusym/cli`, `@neusym/server`, `examples/demo-product`, and the full `examples/coding-benchmark` completely under **Apache-2.0**.
 3. **Enterprise Edition (`LICENSE-EE`) Focuses on Organizational Scale & Automation:** Multi-process HA VPC infrastructure (`postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`), cross-system compensating `saga` rollbacks, federated HTTPS `a2a-bridge`, hybrid LLM `event-router`, automated multi-target `proposals` + `release-manager` rollouts, enterprise `policy-engine` + `supply-chain` vetting, multi-provider `model-router`, `knowledge-graph` + `lineage` + `memory-consolidation`, and counterfactual `simulation`.
 
 ---
@@ -39,11 +39,11 @@ flowchart TB
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`sdk`, `kernel`, `loader`, `operator`, `testkit`) | 0 | 0 |
 | **Contracts (`contracts/*`)** | **60** | **60** (all 15 engine ports, 42 kit ports, `levels`, `points`, `events`) | 0 | 0 |
-| **Apps (`apps/*`)** | **2** | **2** (`@nsym/cli`, `@nsym/server`) | 0 | 0 |
-| **Profiles (`profiles*`)** | **2** | **1** (`@nsym/profiles`: `test`, `local`) | **1** (`@nsym-ee/profiles`: `self-host`) | 0 |
+| **Apps (`apps/*`)** | **2** | **2** (`@neusym/cli`, `@neusym/server`) | 0 | 0 |
+| **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`: `test`, `local`) | **1** (`@neusym-ee/profiles`: `self-host`) | 0 |
 | **Engines (`engines/*/*`)** | **37** | **26** (all built) | **11** (all built) | 0 |
 | **Kits (`kits/*/*`)** | **62** | **44** (`43` built + `1` shelved `outbox`) | **18** (`13` built + `5` optional scaffolds) | 0 |
-| **Examples & Scenarios** | **3** | **1** (`@nsym/example-connector-demo`) | 0 | **2** (`scenarios`, `status-report`) |
+| **Examples & Scenarios** | **3** | **1** (`@neusym/example-connector-demo`) | 0 | **2** (`scenarios`, `status-report`) |
 | **Total** | **171** | **139** | **30** | **2** |
 
 ---
@@ -54,43 +54,43 @@ flowchart TB
 
 | Category | Package Path | Package Name | Status | Purpose |
 |---|---|---|---|---|
-| **Profile** | `profiles-ee` | `@nsym-ee/profiles` | Built | Production multi-process `self-host` profile wiring |
-| **Engines (11)** | `engines/store/postgres` | `@nsym/engine-store-postgres` | Built | Multi-process PostgreSQL document, CAS, fence & event store |
-| | `engines/bus/postgres` | `@nsym/engine-bus-postgres` | Built | Multi-process event bus (`LISTEN/NOTIFY`, tenant leases) |
-| | `engines/queue/postgres` | `@nsym/engine-queue-postgres` | Built | Durable multi-worker queue (`FOR UPDATE SKIP LOCKED`) |
-| | `engines/index/postgres` | `@nsym/engine-index-postgres` | Built | PostgreSQL `tsvector` scope-filtered search index |
-| | `engines/blobs/s3` | `@nsym/engine-blobs-s3` | Built | S3 / MinIO / R2 content-addressed tenant blob storage |
-| | `engines/vault/openbao` | `@nsym/engine-vault-openbao` | Built | OpenBao / Vault dynamic secret leases & revocation |
-| | `engines/identity/oidc` | `@nsym/engine-identity-oidc` | Built | Enterprise OIDC / JWKS SSO & role mapping |
-| | `engines/telemetry/otel-genai` | `@nsym/engine-telemetry-otel-genai` | Built | OpenTelemetry GenAI OTLP trace & cost exporter |
-| | `engines/notifier/webhook` | `@nsym/engine-notifier-webhook` | Built | HMAC-signed outbound webhook operator notifications |
-| | `engines/runner/firecracker` | `@nsym/engine-runner-firecracker` | Built | Hardened offline Firecracker microVM runner (jailer, seccomp L2, warm CoW pool) |
-| | `engines/a2a-transport/http` | `@nsym/engine-a2a-transport-http` | Built | Production HTTPS A2A v1.0 transport with peer allowlist, card pinning & vault auth |
-| **Self-Learning Kits (3)** | `kits/assurance/proposals` | `@nsym/kit-proposals` | Built | Automated multi-target proposal drafting (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`) |
-| | `kits/assurance/release-manager` | `@nsym/kit-release-manager` | Built | Held-out replay & async trial-gated release promotion, compatibility & instant rollback |
-| | `kits/knowledge/memory-consolidation` | `@nsym/kit-memory-consolidation` | Built | Automated episode capture & multi-episode memory distillation (`Z14`) |
-| **Governance & Multi-System Kits (10)** | `kits/permissions/policy-engine` | `@nsym/kit-policy-engine` | Built | Organization-wide declarative policy rules (`Z13–Z14`) |
-| | `kits/permissions/supply-chain` | `@nsym/kit-supply-chain` | Built | Package & connector install vetting (`package.install`) |
-| | `kits/runtime/saga` | `@nsym/kit-saga` | Built | Durable reverse-order compensating transaction coordinator |
-| | `kits/collaboration/a2a-bridge` | `@nsym/kit-a2a-bridge` | Built | Governed A2A v1.0 inbound (tainted) & outbound (pinned) peer federation |
-| | `kits/tasks/event-router` | `@nsym/kit-event-router` | Built | Hybrid symbolic + taint-isolated LLM semantic event router |
-| | `kits/model/model-router` | `@nsym/kit-model-router` | Built | Versioned multi-model routing, tier escalation & cooldown fallbacks |
-| | `kits/knowledge/knowledge-graph` | `@nsym/kit-knowledge-graph` | Built | Cross-system entity/relation graph & permission-intersected summaries |
-| | `kits/knowledge/search-graph` | `@nsym/kit-search-graph` | Built | Graph traversal search contributor to `retrieval@1` |
-| | `kits/knowledge/lineage` | `@nsym/kit-lineage` | Built | Cycle-safe transitive invalidation (`derived.invalidated`) |
-| | `kits/tools/simulation` | `@nsym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
-| **Frozen EE Scaffolds (5)** | `kits/knowledge/digital-twin` | `@nsym/kit-digital-twin` | Optional | Mirrored external state twin scaffold |
-| | `kits/model/model-registry` | `@nsym/kit-model-registry` | Optional | Centralized enterprise model catalog scaffold |
-| | `kits/reasoning/reasoner` | `@nsym/kit-reasoner` | Optional | Symbolic reasoning engine scaffold |
-| | `kits/reasoning/solver` | `@nsym/kit-solver` | Optional | Constraint/optimization solver scaffold |
-| | `kits/tools/browser-agent` | `@nsym/kit-browser-agent` | Optional | Sandboxed browser automation kit scaffold |
+| **Profile** | `profiles-ee` | `@neusym-ee/profiles` | Built | Production multi-process `self-host` profile wiring |
+| **Engines (11)** | `engines/store/postgres` | `@neusym/engine-store-postgres` | Built | Multi-process PostgreSQL document, CAS, fence & event store |
+| | `engines/bus/postgres` | `@neusym/engine-bus-postgres` | Built | Multi-process event bus (`LISTEN/NOTIFY`, tenant leases) |
+| | `engines/queue/postgres` | `@neusym/engine-queue-postgres` | Built | Durable multi-worker queue (`FOR UPDATE SKIP LOCKED`) |
+| | `engines/index/postgres` | `@neusym/engine-index-postgres` | Built | PostgreSQL `tsvector` scope-filtered search index |
+| | `engines/blobs/s3` | `@neusym/engine-blobs-s3` | Built | S3 / MinIO / R2 content-addressed tenant blob storage |
+| | `engines/vault/openbao` | `@neusym/engine-vault-openbao` | Built | OpenBao / Vault dynamic secret leases & revocation |
+| | `engines/identity/oidc` | `@neusym/engine-identity-oidc` | Built | Enterprise OIDC / JWKS SSO & role mapping |
+| | `engines/telemetry/otel-genai` | `@neusym/engine-telemetry-otel-genai` | Built | OpenTelemetry GenAI OTLP trace & cost exporter |
+| | `engines/notifier/webhook` | `@neusym/engine-notifier-webhook` | Built | HMAC-signed outbound webhook operator notifications |
+| | `engines/runner/firecracker` | `@neusym/engine-runner-firecracker` | Built | Hardened offline Firecracker microVM runner (jailer, seccomp L2, warm CoW pool) |
+| | `engines/a2a-transport/http` | `@neusym/engine-a2a-transport-http` | Built | Production HTTPS A2A v1.0 transport with peer allowlist, card pinning & vault auth |
+| **Self-Learning Kits (3)** | `kits/assurance/proposals` | `@neusym/kit-proposals` | Built | Automated multi-target proposal drafting (`agent_def`, `skill`, `rule_table`, `model_route`, `constraint_set`) |
+| | `kits/assurance/release-manager` | `@neusym/kit-release-manager` | Built | Held-out replay & async trial-gated release promotion, compatibility & instant rollback |
+| | `kits/knowledge/memory-consolidation` | `@neusym/kit-memory-consolidation` | Built | Automated episode capture & multi-episode memory distillation (`Z14`) |
+| **Governance & Multi-System Kits (10)** | `kits/permissions/policy-engine` | `@neusym/kit-policy-engine` | Built | Organization-wide declarative policy rules (`Z13–Z14`) |
+| | `kits/permissions/supply-chain` | `@neusym/kit-supply-chain` | Built | Package & connector install vetting (`package.install`) |
+| | `kits/runtime/saga` | `@neusym/kit-saga` | Built | Durable reverse-order compensating transaction coordinator |
+| | `kits/collaboration/a2a-bridge` | `@neusym/kit-a2a-bridge` | Built | Governed A2A v1.0 inbound (tainted) & outbound (pinned) peer federation |
+| | `kits/tasks/event-router` | `@neusym/kit-event-router` | Built | Hybrid symbolic + taint-isolated LLM semantic event router |
+| | `kits/model/model-router` | `@neusym/kit-model-router` | Built | Versioned multi-model routing, tier escalation & cooldown fallbacks |
+| | `kits/knowledge/knowledge-graph` | `@neusym/kit-knowledge-graph` | Built | Cross-system entity/relation graph & permission-intersected summaries |
+| | `kits/knowledge/search-graph` | `@neusym/kit-search-graph` | Built | Graph traversal search contributor to `retrieval@1` |
+| | `kits/knowledge/lineage` | `@neusym/kit-lineage` | Built | Cycle-safe transitive invalidation (`derived.invalidated`) |
+| | `kits/tools/simulation` | `@neusym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
+| **Frozen EE Scaffolds (5)** | `kits/knowledge/digital-twin` | `@neusym/kit-digital-twin` | Optional | Mirrored external state twin scaffold |
+| | `kits/model/model-registry` | `@neusym/kit-model-registry` | Optional | Centralized enterprise model catalog scaffold |
+| | `kits/reasoning/reasoner` | `@neusym/kit-reasoner` | Optional | Symbolic reasoning engine scaffold |
+| | `kits/reasoning/solver` | `@neusym/kit-solver` | Optional | Constraint/optimization solver scaffold |
+| | `kits/tools/browser-agent` | `@neusym/kit-browser-agent` | Optional | Sandboxed browser automation kit scaffold |
 
 ### B. Open Source Core Summary (`139` Apache-2.0 Packages)
 
 - **Core (5):** `core/sdk`, `core/kernel`, `core/loader`, `core/operator`, `core/testkit`
 - **Contracts (60):** Every package in `contracts/*`
-- **Apps (2):** `apps/cli` (`@nsym/cli`), `apps/server` (`@nsym/server`)
-- **Profiles (1):** `profiles` (`@nsym/profiles`: `test`, `local`)
+- **Apps (2):** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`)
+- **Profiles (1):** `profiles` (`@neusym/profiles`: `test`, `local`)
 - **Engines (26):** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Built Kits (43 + 1 shelved `outbox`):**
   - *Runtime:* `cli-executor`, `convergence`, `harness`, `operation-journal`, `procedure-executor`, `resilience`, `sandbox`, `scheduler`, `worker-pool`, `working-state` *(+ shelved `outbox`)*
@@ -101,7 +101,7 @@ flowchart TB
   - *Tools:* `mcp-bridge`, `secrets`, `tool-gateway`
   - *Collaboration:* `artifacts`, `blackboard`, `delegation`, `workspace-ui`
   - *Assurance:* `audit-ledger`, `diagnostics`, `evals`, `independent-review`, `observability`
-- **OSS Examples:** `examples/demo-product` (incl. `@nsym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (`examples/delivery-blueprint` combines OSS kits with Enterprise `@nsym/kit-saga` and is excluded from clean OSS exports).
+- **OSS Examples:** `examples/demo-product` (incl. `@neusym/example-connector-demo` & `status-report`) and `examples/coding-benchmark` (`examples/delivery-blueprint` combines OSS kits with Enterprise `@neusym/kit-saga` and is excluded from clean OSS exports).
 
 ---
 
@@ -121,8 +121,8 @@ Neusym does not rely on manual checklists to protect Open-Core boundaries — ev
 
 ## 5. Upgrading From Open Source (`local`) to Enterprise (`self-host`)
 
-Because your Domain Packs, connectors, and `workspace.yaml` target open `@nsym/contract-*` ports, upgrading from single-node OSS to multi-process Enterprise HA requires **zero application or connector code changes**:
+Because your Domain Packs, connectors, and `workspace.yaml` target open `@neusym/contract-*` ports, upgrading from single-node OSS to multi-process Enterprise HA requires **zero application or connector code changes**:
 
-1. Install `@nsym-ee/profiles` and the required Enterprise engine/kit packages.
+1. Install `@neusym-ee/profiles` and the required Enterprise engine/kit packages.
 2. Change `profile: local` → `profile: self-host` in `workspace.yaml` (and configure `DATABASE_URL`, `OPENBAO_TOKEN`, `S3_*`, `OIDC_*`, `NOTIFIER_SECRET`).
-3. Optionally append Enterprise kits (`@nsym/kit-proposals`, `@nsym/kit-release-manager`, `@nsym/kit-policy-engine`, `@nsym/kit-saga`, `@nsym/kit-event-router`, `@nsym/kit-a2a-bridge`, etc.) to `kits:` and re-run `nsym plan` + `nsym lock --write`.
+3. Optionally append Enterprise kits (`@neusym/kit-proposals`, `@neusym/kit-release-manager`, `@neusym/kit-policy-engine`, `@neusym/kit-saga`, `@neusym/kit-event-router`, `@neusym/kit-a2a-bridge`, etc.) to `kits:` and re-run `neusym plan` + `neusym lock --write`.

@@ -12,10 +12,10 @@ import {
   type RegistryKitEntry,
   type SignedKitRegistryIndex,
 } from './kit-scaffold.js';
-import { assertSeedPortsAvailable } from '@nsym/operator';
+import { assertSeedPortsAvailable } from '@neusym/operator';
 import { openWorkspace, type OpenWorkspaceOptions } from './session.js';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { planWorkspace } from '@nsym/kernel';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { planWorkspace } from '@neusym/kernel';
 import {
   collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
@@ -40,7 +40,7 @@ import {
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
   type VerifyPackageFn,
-} from '@nsym/loader';
+} from '@neusym/loader';
 import {
   CAPTURE_LEVELS,
   SPAN_DETAILS,
@@ -50,7 +50,7 @@ import {
   validateConfigSchemaDefaults,
   type CaptureLevel,
   type CompositionPlan,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 export interface WorkspacePlanSummary {
   profile: string;
@@ -69,7 +69,7 @@ export interface PlanWorkspaceDirOptions {
 }
 
 /**
- * Plans a workspace directory strictly through `@nsym/kernel` + package-name manifest resolution
+ * Plans a workspace directory strictly through `@neusym/kernel` + package-name manifest resolution
  * (zero folder scanning of `kits/<section>/`, zero imports of kit or engine code, and zero kit-id
  * checks: authority-level safety is enforced by the platform level policy's socket rules Z5-Z8).
  * Contracts come from the contract packages the kits and engines depend on, port contract rules
@@ -83,9 +83,9 @@ export async function planWorkspaceDir(
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = fallbackRoot ? [resolve(fallbackRoot)] : [];
   const env = options.env ?? process.env;
-  const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
+  const lockPath = (options.packageLockPath ?? env.NEUSYM_PACKAGE_LOCK)?.trim() || undefined;
   const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
-  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS);
+  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS);
   verifyPackageDigestLockSignature(parsedLock, trustedKeys);
   const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
@@ -216,76 +216,76 @@ export async function planWorkspaceDir(
 
 export const USAGE = [
   'Usage:',
-  '  nsym plan <dir>',
-  '  nsym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
-  '  nsym migrate <dir> [--dry-run | --apply] [--json]',
-  '  nsym kit init <section>/<kit-id> [--dir <rootDir>]',
-  '  nsym kit verify <kitDir>',
-  '  nsym kit search <query> --registry <registry-index.json>',
-  '  nsym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]',
-  '  nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]',
-  '  nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]',
-  '  nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]',
-  '  nsym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
-  '  nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect|capability_gap] [--release <id>] [--shadow] [--json]',
-  '  nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
-  '  nsym session <dir> <sessionId> [--limit n] [--full] [--json]',
-  '  nsym sessions <dir> [--limit n] [--json]',
-  '  nsym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]',
-  '  nsym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]... [--expect-excludes text]... [--expect-status s] [--max-steps n]',
-  '  nsym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> (--expect-status s | --expect-includes t | --expect-excludes t)...) [--json]',
-  '  nsym eval trial-start <dir> <suite> --max-cost <usd> [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id | --pair-with-target-kind k --pair-with-target-id id] [--json]',
-  '  nsym eval trial-status <dir> <evalRunId> [--json]',
-  '  nsym eval trial-cancel <dir> <evalRunId> [--json]',
-  '  nsym eval run <dir> <suite> [--repeats k] [--session <id>] [--json]',
-  '  nsym eval list <dir> [suite] [--json]',
-  '  nsym eval prune <dir> [--days n] [--json]',
-  '  nsym events <dir> [--run <runId>] [--task <taskId>] [--trace <traceId>] [--session <id>] [--cause <eventId>] [--type t]... [--after seq] [--limit n] [--json]',
-  '  nsym events <dir> --failures [--json]',
-  '  nsym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
-  '  nsym work <dir> [--watch] [--interval ms] [--json]',
-  '  nsym waiting <dir> [--json]',
-  '  nsym status <dir> [--role r]... [--json]',
-  '  nsym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
-  '  nsym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
-  '  nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
-  '  nsym audit anchor <dir> [--json]',
-  '  nsym audit witness <dir> [--out <file>] [--json]',
-  '  nsym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]',
-  '  nsym proposals list <dir> [--agent-def name] [--target-kind k] [--target-name name] [--state s] [--json]',
-  '  nsym proposals get <dir> <proposalId> [--json]',
-  '  nsym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]',
-  '  nsym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]',
-  '  nsym releases list <dir> [--name name] [--state s] [--json]',
-  '  nsym releases get <dir> <releaseId> [--json]',
-  '  nsym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]',
-  '  nsym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]',
-  '  nsym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]',
-  '  nsym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]',
-  '  nsym defects define|tag|list <dir> ... [--json]',
-  '  nsym grants list|issue|revoke|seal|unseal <dir> ... [--json]',
-  '  nsym budget status|set <dir> --scope <scopeId> ... [--json]',
-  '  nsym blackboard leases <dir> [--scope s] [--task id] [--limit n] [--json]',
-  '  nsym blackboard contracts <dir> [--scope s] [--key k] [--frozen-only] [--include-invalidated] [--limit n] [--json]',
-  '  nsym blackboard notes <dir> [--scope s] [--kind symbol_map|constraint|interface_spec|discovery] [--limit n] [--json]',
-  '  nsym sagas list <dir> [--status s] [--task id] [--json]',
-  '  nsym sagas get <dir> <sagaId> [--json]',
-  '  nsym sagas compensate <dir> <sagaId> [--reason text] [--as actorId] [--json]',
-  '  nsym a2a card <dir> [--json]',
-  '  nsym a2a exchanges <dir> [--direction inbound|outbound] [--json]',
-  '  nsym goals create|list|get <dir> ... [--json]',
-  '  nsym plans create|list|get|status <dir> ... [--json]',
-  '  nsym memory claims <dir> [--query q] [--kind k]... [--status s]... [--source id] [--limit n] [--as actorId] [--json]',
-  '  nsym memory verify <dir> <claimId> --as <actorId> [--json]',
-  '  nsym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]',
-  '  nsym memory export <dir> [--as actorId] [--json]',
-  '  nsym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
-  '  nsym retention prune <dir> (--days <n> | --before <iso>) [--target tasks|feedback|evals|events]... [--json]',
-  '  nsym reviews list|request|resolve <dir> ... [--json]',
-  '  nsym constraints list|register|activate <dir> ... [--json]',
-  '  nsym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
-  '  nsym reversibility list|upsert <dir> ... [--json]',
-  '  nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
+  '  neusym plan <dir>',
+  '  neusym lock <dir> [--write] [--sign-key <pemPath|env:VAR>] [--key-id <id>]',
+  '  neusym migrate <dir> [--dry-run | --apply] [--json]',
+  '  neusym kit init <section>/<kit-id> [--dir <rootDir>]',
+  '  neusym kit verify <kitDir>',
+  '  neusym kit search <query> --registry <registry-index.json>',
+  '  neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]',
+  '  neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]',
+  '  neusym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]',
+  '  neusym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]',
+  '  neusym runs <dir> [--run <runId>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]',
+  '  neusym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect|capability_gap] [--release <id>] [--shadow] [--json]',
+  '  neusym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment text] [--correction text] [--label l]... [--source person|scorer]',
+  '  neusym session <dir> <sessionId> [--limit n] [--full] [--json]',
+  '  neusym sessions <dir> [--limit n] [--json]',
+  '  neusym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]',
+  '  neusym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]... [--expect-excludes text]... [--expect-status s] [--max-steps n]',
+  '  neusym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> (--expect-status s | --expect-includes t | --expect-excludes t)...) [--json]',
+  '  neusym eval trial-start <dir> <suite> --max-cost <usd> [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id | --pair-with-target-kind k --pair-with-target-id id] [--json]',
+  '  neusym eval trial-status <dir> <evalRunId> [--json]',
+  '  neusym eval trial-cancel <dir> <evalRunId> [--json]',
+  '  neusym eval run <dir> <suite> [--repeats k] [--session <id>] [--json]',
+  '  neusym eval list <dir> [suite] [--json]',
+  '  neusym eval prune <dir> [--days n] [--json]',
+  '  neusym events <dir> [--run <runId>] [--task <taskId>] [--trace <traceId>] [--session <id>] [--cause <eventId>] [--type t]... [--after seq] [--limit n] [--json]',
+  '  neusym events <dir> --failures [--json]',
+  '  neusym events <dir> --redeliver [--consumer <id>] [--seq n]... [--json]',
+  '  neusym work <dir> [--watch] [--interval ms] [--json]',
+  '  neusym waiting <dir> [--json]',
+  '  neusym status <dir> [--role r]... [--json]',
+  '  neusym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]',
+  '  neusym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]',
+  '  neusym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]',
+  '  neusym audit anchor <dir> [--json]',
+  '  neusym audit witness <dir> [--out <file>] [--json]',
+  '  neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]',
+  '  neusym proposals list <dir> [--agent-def name] [--target-kind k] [--target-name name] [--state s] [--json]',
+  '  neusym proposals get <dir> <proposalId> [--json]',
+  '  neusym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]',
+  '  neusym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]',
+  '  neusym releases list <dir> [--name name] [--state s] [--json]',
+  '  neusym releases get <dir> <releaseId> [--json]',
+  '  neusym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]',
+  '  neusym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]',
+  '  neusym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]',
+  '  neusym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]',
+  '  neusym defects define|tag|list <dir> ... [--json]',
+  '  neusym grants list|issue|revoke|seal|unseal <dir> ... [--json]',
+  '  neusym budget status|set <dir> --scope <scopeId> ... [--json]',
+  '  neusym blackboard leases <dir> [--scope s] [--task id] [--limit n] [--json]',
+  '  neusym blackboard contracts <dir> [--scope s] [--key k] [--frozen-only] [--include-invalidated] [--limit n] [--json]',
+  '  neusym blackboard notes <dir> [--scope s] [--kind symbol_map|constraint|interface_spec|discovery] [--limit n] [--json]',
+  '  neusym sagas list <dir> [--status s] [--task id] [--json]',
+  '  neusym sagas get <dir> <sagaId> [--json]',
+  '  neusym sagas compensate <dir> <sagaId> [--reason text] [--as actorId] [--json]',
+  '  neusym a2a card <dir> [--json]',
+  '  neusym a2a exchanges <dir> [--direction inbound|outbound] [--json]',
+  '  neusym goals create|list|get <dir> ... [--json]',
+  '  neusym plans create|list|get|status <dir> ... [--json]',
+  '  neusym memory claims <dir> [--query q] [--kind k]... [--status s]... [--source id] [--limit n] [--as actorId] [--json]',
+  '  neusym memory verify <dir> <claimId> --as <actorId> [--json]',
+  '  neusym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]',
+  '  neusym memory export <dir> [--as actorId] [--json]',
+  '  neusym kill-switch status|on|off <dir> [--as actorId] [--reason text] [--json]',
+  '  neusym retention prune <dir> (--days <n> | --before <iso>) [--target tasks|feedback|evals|events]... [--json]',
+  '  neusym reviews list|request|resolve <dir> ... [--json]',
+  '  neusym constraints list|register|activate <dir> ... [--json]',
+  '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
+  '  neusym reversibility list|upsert <dir> ... [--json]',
+  '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
   'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model engine),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
 ].join('\n');
@@ -393,7 +393,7 @@ export async function runCli(
     }
     const out = JSON.stringify(lock, null, 2);
     if (write) {
-      writeFileSync(join(wsDir, 'nsym.lock.json'), out + '\n', 'utf8');
+      writeFileSync(join(wsDir, 'neusym.lock.json'), out + '\n', 'utf8');
     }
     return { exitCode: 0, stdout: out };
   }
@@ -469,7 +469,7 @@ export async function runCli(
 }
 
 export { executeCommand, parseArgs, SESSION_COMMANDS, SUBCOMMAND_COMMANDS, type CommandResult } from './commands.js';
-export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from '@nsym/operator';
+export { applyDomainSeeds, assertSeedPortsAvailable, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
 export { createProcessIds, openWorkspace, systemClock, type OpenWorkspaceOptions, type WorkspaceSession } from './session.js';
 export { describeSpan, renderSpanTree } from './render.js';
 export { collectCliWaiting, renderWaiting, type CliWaitingSnapshot } from './waiting.js';
@@ -483,7 +483,7 @@ export {
   type SignedKitRegistryIndex,
 } from './kit-scaffold.js';
 
-/** True when this file is the process entry point (the `nsym` bin, also through a symlink), not an import. */
+/** True when this file is the process entry point (the `neusym` bin, also through a symlink), not an import. */
 function isEntryPoint(): boolean {
   const entry = process.argv[1];
   if (!entry) return false;

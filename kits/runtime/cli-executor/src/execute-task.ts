@@ -1,11 +1,11 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   BLACKBOARD_PORT,
   CODE_RESOURCE_LOCK_CONFLICT,
   parseLeaseTarget,
   type BlackboardPort,
   type PathLease,
-} from '@nsym/contract-blackboard';
+} from '@neusym/contract-blackboard';
 import {
   BUDGET_PORT,
   budgetScopeFor,
@@ -14,7 +14,7 @@ import {
   HALT_KILL_SWITCH_ACTIVE,
   HALT_TOKENS_RESERVED,
   type BudgetPort,
-} from '@nsym/contract-budget';
+} from '@neusym/contract-budget';
 import {
   CLI_HARNESS_PORT,
   CODE_CLI_HARNESS_FAILED,
@@ -23,7 +23,7 @@ import {
   type CliHarnessEngine,
   type CliHarnessEvent,
   type CliHarnessRunResult,
-} from '@nsym/contract-cli-harness';
+} from '@neusym/contract-cli-harness';
 import {
   EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
@@ -36,7 +36,7 @@ import {
   type ContextBuildInput,
   type HarnessStepInput,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
+} from '@neusym/contract-executor';
 import {
   checkSymbolWriteScope,
   CODE_SESSION_NOT_FOUND,
@@ -47,8 +47,8 @@ import {
   type RunnerOpenSessionRequest,
   type RunnerSessionArchive,
   type RunnerSessionHandle,
-} from '@nsym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+} from '@neusym/contract-runner';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
@@ -60,7 +60,7 @@ import {
   type TaskRecord,
   type TasksPort,
   type ToolObservation,
-} from '@nsym/contract-tasks';
+} from '@neusym/contract-tasks';
 import {
   captureAllows,
   compareText,
@@ -68,7 +68,7 @@ import {
   type ContextItem,
   type KitEnginePort,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { getActiveAgentDef, getAgentDef, pinRunManifest } from './agent-defs.js';
 import {
   ARCHIVE_CONTENT_TYPE,

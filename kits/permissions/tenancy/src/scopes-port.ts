@@ -3,8 +3,8 @@ import {
   type ScopeRecord,
   type ScopeRevokedPayload,
   type ScopesPort,
-} from '@nsym/contract-scopes';
-import { StoreError, type ReadOnlyTenantStoreView } from '@nsym/sdk';
+} from '@neusym/contract-scopes';
+import { StoreError, type ReadOnlyTenantStoreView } from '@neusym/sdk';
 import { MAX_MARKER_WRITE_ATTEMPTS, RESERVED_TENANT_IDS, TENANCY_KIT } from './constants.js';
 import { assertNotReservedTenant, byId, scopeVerdict } from './helpers.js';
 import type { TenancyRuntime } from './types.js';

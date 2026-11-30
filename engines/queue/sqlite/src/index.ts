@@ -12,9 +12,9 @@ import {
   type ListJobsFilter,
   type QueueEngine,
   type QueueJob,
-} from '@nsym/contract-queue';
-import { STORE_PORT, type StoredDoc, type StoreSlot, type WriteOp } from '@nsym/contract-store';
-import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@nsym/sdk';
+} from '@neusym/contract-queue';
+import { STORE_PORT, type StoredDoc, type StoreSlot, type WriteOp } from '@neusym/contract-store';
+import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const SQLITE_QUEUE_MANIFEST: EngineManifest = engineJson as EngineManifest;

@@ -1,23 +1,23 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import processRunnerEngine from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import processRunnerEngine from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import sandboxKit, {
   assertZeroSecretSandboxInputs,
   isForbiddenSecretEnvName,
 } from '../src/index.js';
 
-describe('@nsym/kit-sandbox zero-secret environment hygiene module', () => {
+describe('@neusym/kit-sandbox zero-secret environment hygiene module', () => {
   it('identifies credential env var names and blocks leased secret values from entering sandbox inputs', () => {
     assert.equal(isForbiddenSecretEnvName('OPENAI_API_KEY'), true);
-    assert.equal(isForbiddenSecretEnvName('NSYM_OPERATOR_TOKEN'), true);
+    assert.equal(isForbiddenSecretEnvName('NEUSYM_OPERATOR_TOKEN'), true);
     assert.equal(isForbiddenSecretEnvName('AWS_SECRET_ACCESS_KEY'), true);
     assert.equal(isForbiddenSecretEnvName('DATABASE_URL'), true);
     assert.equal(isForbiddenSecretEnvName('LANG'), false);

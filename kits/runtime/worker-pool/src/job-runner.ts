@@ -1,14 +1,14 @@
-import type { JobLease } from '@nsym/contract-queue';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
+import type { JobLease } from '@neusym/contract-queue';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import {
   CODE_WORKER_ROLE_MISMATCH,
   taskQueueForRole,
   type TaskJobPayload,
   type TaskOrigin,
   type WorkOutcome,
-} from '@nsym/contract-workers';
-import { stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-workers';
+import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import {
   MAX_BACKOFF_DOUBLINGS,
   REQUEUE_MARKER,

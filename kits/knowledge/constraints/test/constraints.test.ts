@@ -7,23 +7,23 @@ import {
   buildConstraintsContractCases,
   type ConstraintsChangedPayload,
   type ConstraintsPort,
-} from '@nsym/contract-constraints';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { CODE_PLAN_SPLIT_RULE_VIOLATION, PLANNER_PORT, type PlannerPort } from '@nsym/contract-planner';
-import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import budgetKit from '@nsym/kit-budget';
-import completionGateKit, { TASK_CRITERIA_UNMET } from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import plannerKit from '@nsym/kit-planner';
-import schedulerKit from '@nsym/kit-scheduler';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-constraints';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { CODE_PLAN_SPLIT_RULE_VIOLATION, PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
+import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import budgetKit from '@neusym/kit-budget';
+import completionGateKit, { TASK_CRITERIA_UNMET } from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import plannerKit from '@neusym/kit-planner';
+import schedulerKit from '@neusym/kit-scheduler';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import constraintsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -32,7 +32,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-constraints (contract suite + completion-gate & planner enforcement)', () => {
+describe('@neusym/kit-constraints (contract suite + completion-gate & planner enforcement)', () => {
   const cases = buildConstraintsContractCases(async () => {
     const h = await bootKitInIsolation(constraintsKit, {
       level: 'review',

@@ -1,4 +1,4 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REJECTED,
@@ -6,10 +6,10 @@ import {
   CODE_INDEPENDENT_REVIEW_TIMED_OUT,
   computeReviewBindingHash,
   type ReviewRequestRecord,
-} from '@nsym/contract-review';
-import type { TaskCompleteInput } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { compareText, sha256Hex, stableJson, type KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-review';
+import type { TaskCompleteInput } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { compareText, sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
 import { COLLECTION, REVIEW_GOAL_ID } from './constants.js';
 import { extractActionArtifactIds, pickLatestForBinding } from './helpers.js';
 import { loadArtifactDigests } from './reviews.js';

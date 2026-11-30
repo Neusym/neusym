@@ -1,6 +1,6 @@
 # Neusym Kits Catalog
 
-> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@nsym/kit-<id>`).
+> **Inventory:** **61** built kits + **1** shelved (`outbox`) = **62** kits across **9** sections (**44** `Apache-2.0` · **18** Enterprise). Section folders organize the repository only—kits are always loaded by npm package name (`@neusym/kit-<id>`).
 
 | Section | Kit | Status | Edition | Min Level | Provides |
 |---|---|---|---|---|---|

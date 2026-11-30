@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DIAGNOSTICS_PORT, EVENT_DEFECT_RECORDED, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE } from '@nsym/contract-events';
-import { EVENT_REVIEW_COMPLETED, REVIEW_EVENTS } from '@nsym/contract-review';
-import { EVENT_SAGA_COMPENSATION_FAILED, SAGA_EVENTS } from '@nsym/contract-saga';
-import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+import { DIAGNOSTICS_PORT, EVENT_DEFECT_RECORDED, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE } from '@neusym/contract-events';
+import { EVENT_REVIEW_COMPLETED, REVIEW_EVENTS } from '@neusym/contract-review';
+import { EVENT_SAGA_COMPENSATION_FAILED, SAGA_EVENTS } from '@neusym/contract-saga';
+import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
-} from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import diagnosticsKit from '../src/index.js';
 
 /** Publishes the events the automatic defect rules listen to, the way tasks, review and saga would. */
@@ -72,7 +72,7 @@ async function bootAutoDefects(autoDefectRules: Record<string, unknown> = {}) {
   return { h, ctx, diagnostics, emit, startRun, recorded };
 }
 
-describe('@nsym/kit-diagnostics automatic defect rules', () => {
+describe('@neusym/kit-diagnostics automatic defect rules', () => {
   it('keeps a defect definition an operator tuned when a rule tags it again', async () => {
     const { h, ctx, diagnostics, emit, startRun, recorded } = await bootAutoDefects();
     try {

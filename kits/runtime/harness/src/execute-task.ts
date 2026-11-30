@@ -1,4 +1,4 @@
-import { BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
+import { BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
 import {
   BUDGET_PORT,
   budgetScopeFor,
@@ -7,7 +7,7 @@ import {
   HALT_TOKENS_RESERVED,
   modelCallAllowance,
   type BudgetPort,
-} from '@nsym/contract-budget';
+} from '@neusym/contract-budget';
 import {
   CONTEXT_KIND_TOOL_OUTPUT,
   EVENT_MODEL_CALLED,
@@ -23,7 +23,7 @@ import {
   type ExecutorStreamEvent,
   type HarnessStepInput,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
+} from '@neusym/contract-executor';
 import {
   MODEL_PORT,
   spentModelUsageOf,
@@ -34,15 +34,15 @@ import {
   type ModelRequest,
   type ModelResponse,
   type ModelStreamChunk,
-} from '@nsym/contract-model';
+} from '@neusym/contract-model';
 import {
   CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
   MODEL_ROUTER_PORT,
   type ModelRouteDecision,
   type ModelRouterPort,
-} from '@nsym/contract-model-router';
-import { RELEASES_PORT, type ReleasesPort } from '@nsym/contract-releases';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+} from '@neusym/contract-model-router';
+import { RELEASES_PORT, type ReleasesPort } from '@neusym/contract-releases';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
@@ -54,8 +54,8 @@ import {
   type TaskRecord,
   type TasksPort,
   type ToolObservation,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolInvocationResult, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
 import {
   stableJson,
   StoreError,
@@ -63,7 +63,7 @@ import {
   type ActiveSpan,
   type ContextItem,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { getActiveAgentDef, getAgentDef, getRunManifest, pinRunManifest } from './agent-defs.js';
 import {
   HALT_REQUEUE_LIMIT_EXCEEDED,

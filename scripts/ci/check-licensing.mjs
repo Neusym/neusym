@@ -102,7 +102,7 @@ for (const { rel, pkg } of ossPackages) {
   if (pkg.license !== OSS_LICENSE) {
     fail(`${rel}/package.json (OSS) must declare "license": "${OSS_LICENSE}", got ${JSON.stringify(pkg.license)}.`);
   }
-  // Scoped packages default to restricted access on npm, so `npm publish` of an @nsym/* package
+  // Scoped packages default to restricted access on npm, so `npm publish` of an @neusym/* package
   // without this fails (or would need a paid private org).
   if (pkg.publishConfig?.access !== 'public') {
     fail(`${rel}/package.json (OSS) must declare "publishConfig": { "access": "public" }.`);

@@ -5,16 +5,16 @@ import {
   TASKS_PORT,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import workerPoolKit from '../src/index.js';
 
-describe('@nsym/kit-worker-pool non-retryable error fast-fail', () => {
+describe('@neusym/kit-worker-pool non-retryable error fast-fail', () => {
   it('settles the job immediately without burning retries when runTask throws a retryable:false error', async () => {
     const tasksMap = new Map<string, TaskRecord>();
     let runAttempts = 0;

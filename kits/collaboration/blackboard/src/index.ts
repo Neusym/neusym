@@ -1,9 +1,9 @@
-import { BLACKBOARD_CONTRACT, BLACKBOARD_EVENTS, BLACKBOARD_PORT } from '@nsym/contract-blackboard';
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition, KitManifest } from '@nsym/sdk';
+import { BLACKBOARD_CONTRACT, BLACKBOARD_EVENTS, BLACKBOARD_PORT } from '@neusym/contract-blackboard';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_EVENTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition, KitManifest } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import {
   DEFAULT_LEASE_TTL_MS,

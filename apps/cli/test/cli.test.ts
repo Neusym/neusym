@@ -3,13 +3,13 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, write
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort, type FailureReport } from '@nsym/contract-diagnostics';
-import type { EvalRunReport, EvalSuiteSummary } from '@nsym/contract-evals';
-import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
-import type { StoredEvent } from '@nsym/sdk';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort, type FailureReport } from '@neusym/contract-diagnostics';
+import type { EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
+import type { StoredEvent } from '@neusym/sdk';
 import { executeCommand, openWorkspace, planWorkspaceDir, runCli, type WorkspaceSession } from '../src/index.js';
 import { renderEvalReport, renderSuites } from '../src/render.js';
 
@@ -17,7 +17,7 @@ const repoRoot = resolve(import.meta.dirname, '../../../..');
 const demoDir = resolve(repoRoot, 'examples/demo-product');
 const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
 
-describe('@nsym/cli plan command (package-name loading & kernel socket rules)', () => {
+describe('@neusym/cli plan command (package-name loading & kernel socket rules)', () => {
   it('plans examples/demo-product cleanly by package name and demand-driven engine selection', async () => {
     const summary = await planWorkspaceDir(demoDir, repoRoot);
     assert.equal(summary.profile, 'test');
@@ -41,7 +41,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
   });
 
   it('Rule 8: allows unplugging observability at review, while kernel Z5 refuses omitting injection-guard', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-sockets-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-sockets-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
@@ -65,7 +65,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
   });
 
   it('Rule 1: loads an external kit package from outside kits/<section>/ by package name', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-ext-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-ext-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
 
@@ -96,7 +96,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
           collections: [],
           runs: [],
           contributes: [
-            // Shares phase "budget" with @nsym/kit-budget (Rule 6: phases allow multiple kits)
+            // Shares phase "budget" with @neusym/kit-budget (Rule 6: phases allow multiple kits)
             { point: 'action.authorize', kind: 'guard', stage: 'acme-extra', phase: 'budget' },
           ],
           events: { publishes: [], listens: [] },
@@ -117,7 +117,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
   });
 
   it('refuses manifest-only scaffolds, versions the installed package does not have, and packs that cannot run tasks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-runnable-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-runnable-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
@@ -140,11 +140,11 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
 
       // A requested version the installed package does not have is an error, not ignored.
       write((ws) => {
-        ws.kits = ws.kits.map((k) => (k.startsWith('@nsym/kit-intake') ? '@nsym/kit-intake@99.0.0' : k));
+        ws.kits = ws.kits.map((k) => (k.startsWith('@neusym/kit-intake') ? '@neusym/kit-intake@99.0.0' : k));
       });
       await assert.rejects(() => planWorkspaceDir(dir, repoRoot), /kit-intake" is version 0\.1\.0.*"99\.0\.0"/);
       write((ws) => {
-        ws.kits = ws.kits.map((k) => (k.startsWith('@nsym/kit-intake') ? '@nsym/kit-intake@^0.1.0' : k));
+        ws.kits = ws.kits.map((k) => (k.startsWith('@neusym/kit-intake') ? '@neusym/kit-intake@^0.1.0' : k));
       });
       assert.equal((await planWorkspaceDir(dir, repoRoot)).kits.length, 13);
 
@@ -159,7 +159,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
   });
 
   it('Rule 11: rejects misspelled config keys or config for an unloaded kit in workspace.json', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-cfg-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-cfg-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
@@ -175,7 +175,7 @@ describe('@nsym/cli plan command (package-name loading & kernel socket rules)', 
 
 const inspectTurn = (id: string, itemId: string) => ({ toolCalls: [{ id, toolName: 'demo_inspect', args: { itemId } }] });
 
-describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from the command line)', () => {
+describe('@neusym/cli run, runs, report, feedback and eval (the learning loop from the command line)', () => {
   it('runs a task with a trace view, then lists, reports, rates and replays it in one session', async () => {
     const session = await openWorkspace(demoDir, {
       fallbackRoot: repoRoot,
@@ -383,12 +383,12 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
   });
 
   it('keeps runs across separate invocations on a durable store, and reports an interrupted run as resumable', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-loop-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-loop-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
-      ws.bindingOverrides = { store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      ws.bindingOverrides = { store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');
       writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
@@ -416,19 +416,19 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
 
       const usage = await runCli(['nope'], repoRoot);
       assert.equal(usage.exitCode, 1);
-      assert.match(usage.stdout, /nsym eval run <dir> <suite>/);
+      assert.match(usage.stdout, /neusym eval run <dir> <suite>/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   });
 
   it('reports defect tags by defect across several runs: tagged runs, failures, sources and example runs', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-defects-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-defects-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
-      ws.bindingOverrides = { store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      ws.bindingOverrides = { store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');
       writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
@@ -481,14 +481,14 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
   });
 
   it('follows a session from start to end across invocations, and keeps only what --capture allows', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-session-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-session-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
       ws.bindingOverrides = {
-        store: { driver: '@nsym/engine-store-sqlite', config: { path: join(dir, 'state.db') } },
-        telemetry: { driver: '@nsym/engine-telemetry-jsonl', config: { file: join(dir, 'trace.jsonl') } },
+        store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } },
+        telemetry: { driver: '@neusym/engine-telemetry-jsonl', config: { file: join(dir, 'trace.jsonl') } },
       };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');
@@ -549,7 +549,7 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
   });
 
   it('validates and passes connectorConfigs at plan and openWorkspace, and resolves relative runner workspaces', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-conn-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-conn-'));
     try {
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
@@ -605,11 +605,11 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
       writeFileSync(join(repoTree, 'marker.txt'), 'relative-ws-ok', 'utf8');
       const draftKits = [
         ...(baseWs.kits as string[]),
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-sandbox@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-sandbox@0.1.0',
       ];
       writeFileSync(
         wsPath,
@@ -729,10 +729,10 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
   });
 
   it(
-    'vets pack connectors under platform tenant default even with --tenant tenant-b, and supports nsym lock',
+    'vets pack connectors under platform tenant default even with --tenant tenant-b, and supports neusym lock',
     { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
     async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-cli-sc-lock-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-cli-sc-lock-'));
     try {
       const connDir = join(wsDir, 'cli-conn');
       mkdirSync(connDir, { recursive: true });
@@ -769,27 +769,27 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
         level: 'review',
         profile: 'local',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-supply-chain@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-supply-chain@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       };
 
       // Vet the connector under platform tenant "default"
       writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify(baseWs));
-      const { SUPPLY_CHAIN_PORT } = await import('@nsym/contract-supply-chain');
-      const { computePackageDigest } = await import('@nsym/loader');
+      const { SUPPLY_CHAIN_PORT } = await import('@neusym/contract-supply-chain');
+      const { computePackageDigest } = await import('@neusym/loader');
       const bootstrap = await openWorkspace(wsDir, { fallbackRoot: repoRoot });
       try {
-        const sc = bootstrap.kernel.requirePort<import('@nsym/contract-supply-chain').SupplyChainPort>(SUPPLY_CHAIN_PORT);
+        const sc = bootstrap.kernel.requirePort<import('@neusym/contract-supply-chain').SupplyChainPort>(SUPPLY_CHAIN_PORT);
         await sc.registerVetting(bootstrap.newContext({ actorId: 'admin' }), {
           packageName: 'cli-conn',
           version: '1.0.0',
@@ -799,14 +799,14 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
         await bootstrap.close();
       }
 
-      // Attach pack and generate nsym.lock.json via `nsym lock --write`
+      // Attach pack and generate neusym.lock.json via `neusym lock --write`
       writeFileSync(join(wsDir, 'workspace.json'), JSON.stringify({ ...baseWs, packs: ['./pack.json'] }));
       const lockRes = await runCli(['lock', wsDir, '--write'], repoRoot);
       assert.equal(lockRes.exitCode, 0);
-      const lockPath = join(wsDir, 'nsym.lock.json');
+      const lockPath = join(wsDir, 'neusym.lock.json');
       const lockJson = JSON.parse(readFileSync(lockPath, 'utf8')) as { packages: Record<string, string> };
-      assert.ok(lockJson.packages['@nsym/kit-tasks@0.1.0']);
-      assert.ok(lockJson.packages['@nsym/contract-tasks@0.1.0']);
+      assert.ok(lockJson.packages['@neusym/kit-tasks@0.1.0']);
+      assert.ok(lockJson.packages['@neusym/contract-tasks@0.1.0']);
       assert.ok(lockJson.packages['cli-conn@1.0.0']);
 
       // Boot with `--tenant tenant-b` and the digest lock: connector vetted under "default" boots cleanly
@@ -821,10 +821,10 @@ describe('@nsym/cli run, runs, report, feedback and eval (the learning loop from
         await tenantB.close();
       }
 
-      // `nsym plan` with the digest lock also passes, and fails if a contract is removed from the lock
+      // `neusym plan` with the digest lock also passes, and fails if a contract is removed from the lock
       const planOk = await runCli(['plan', wsDir], repoRoot, { packageLockPath: lockPath });
       assert.equal(planOk.exitCode, 0);
-      delete lockJson.packages['@nsym/contract-tasks@0.1.0'];
+      delete lockJson.packages['@neusym/contract-tasks@0.1.0'];
       writeFileSync(lockPath, JSON.stringify(lockJson, null, 2));
       await assert.rejects(
         runCli(['plan', wsDir], repoRoot, { packageLockPath: lockPath }),

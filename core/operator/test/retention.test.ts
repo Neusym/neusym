@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { DIAGNOSTICS_PORT } from '@nsym/contract-diagnostics';
-import { EVALS_PORT } from '@nsym/contract-evals';
-import { TASKS_PORT } from '@nsym/contract-tasks';
-import { WORKSPACE_UI_PORT } from '@nsym/contract-workspace-ui';
-import type { RuntimeContext } from '@nsym/sdk';
+import { DIAGNOSTICS_PORT } from '@neusym/contract-diagnostics';
+import { EVALS_PORT } from '@neusym/contract-evals';
+import { TASKS_PORT } from '@neusym/contract-tasks';
+import { WORKSPACE_UI_PORT } from '@neusym/contract-workspace-ui';
+import type { RuntimeContext } from '@neusym/sdk';
 import { pruneRetention, RetentionTargetUnavailableError, type RetentionKernel } from '../src/index.js';
 
 const BEFORE = '2026-11-01T00:00:00.000Z';
@@ -53,7 +53,7 @@ function fakeKernel(omit: readonly string[] = []) {
   return { kernel, calls };
 }
 
-describe('@nsym/operator pruneRetention', () => {
+describe('@neusym/operator pruneRetention', () => {
   it('prunes every target by default, the activity feed with the tasks, and settles deliveries before the events', async () => {
     const { kernel, calls } = fakeKernel();
     const result = await pruneRetention(kernel, ctx, { beforeIso: BEFORE });

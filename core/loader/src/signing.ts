@@ -5,7 +5,7 @@ import {
   sign as cryptoSign,
   verify as cryptoVerify,
 } from 'node:crypto';
-import { sha256Hex, stableJson } from '@nsym/sdk';
+import { sha256Hex, stableJson } from '@neusym/sdk';
 import type { PackageDigestLock } from './index.js';
 
 export const CODE_LOCK_SIGNATURE_INVALID = 'SIGNATURE_INVALID' as const;
@@ -76,7 +76,7 @@ function normalizePublicKeyPem(pemOrBase64Spki: string): string {
 }
 
 /**
- * Parses `NSYM_TRUSTED_PUBKEYS` or an explicit `trustedPublicKeys` map.
+ * Parses `NEUSYM_TRUSTED_PUBKEYS` or an explicit `trustedPublicKeys` map.
  * Accepts either a JSON object `{"key_1":"-----BEGIN PUBLIC KEY-----..."}` or semicolon-delimited
  * `<keyId>=<base64SpkiOrPem>` pairs.
  */
@@ -93,7 +93,7 @@ export function parseTrustedPublicKeys(
   if (trimmed.startsWith('{')) {
     const parsed = JSON.parse(trimmed) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('NSYM_TRUSTED_PUBKEYS JSON must be an object mapping keyId -> public key.');
+      throw new Error('NEUSYM_TRUSTED_PUBKEYS JSON must be an object mapping keyId -> public key.');
     }
     const out: Record<string, string> = {};
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
@@ -107,7 +107,7 @@ export function parseTrustedPublicKeys(
     if (!piece) continue;
     const eq = piece.indexOf('=');
     if (eq <= 0) {
-      throw new Error(`Invalid NSYM_TRUSTED_PUBKEYS entry "${piece}" (expected <keyId>=<publicKey>).`);
+      throw new Error(`Invalid NEUSYM_TRUSTED_PUBKEYS entry "${piece}" (expected <keyId>=<publicKey>).`);
     }
     const keyId = piece.slice(0, eq).trim();
     const pub = piece.slice(eq + 1).trim();

@@ -4,12 +4,12 @@ import {
   type OperationChangedPayload,
   type OperationRecord,
   type OperationStatus,
-} from '@nsym/contract-operations';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import { isActionNotStarted, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@nsym/contract-tools';
-import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@nsym/sdk';
+} from '@neusym/contract-operations';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { isActionNotStarted, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@neusym/contract-tools';
+import { stableHash, type KitInstance, type RuntimeContext, type TenantStoreView } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
 import { isCasConflict, isDefinitiveRejection, isWriteEffect, opDocId, resolveExistingOperation } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';

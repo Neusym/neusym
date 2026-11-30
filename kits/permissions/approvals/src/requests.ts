@@ -10,14 +10,14 @@ import {
   type ApprovalRequestedPayload,
   type ApprovalStalePayload,
   type RequestApprovalInput,
-} from '@nsym/contract-approvals';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-approvals';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   APPROVAL_ESCALATE_TIMER_PREFIX,
   APPROVAL_EXPIRY_TIMER_PREFIX,

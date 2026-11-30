@@ -1,8 +1,8 @@
 import { describe, it } from 'node:test';
-import { buildA2aTransportContractCases } from '@nsym/contract-a2a-transport';
+import { buildA2aTransportContractCases } from '@neusym/contract-a2a-transport';
 import { createScriptedA2aTransportEngine } from '../src/index.js';
 
-describe('@nsym/engine-a2a-transport-scripted (a2a-transport@1 contract suite)', () => {
+describe('@neusym/engine-a2a-transport-scripted (a2a-transport@1 contract suite)', () => {
   for (const tc of buildA2aTransportContractCases(() => ({
     transport: createScriptedA2aTransportEngine({
       peers: {

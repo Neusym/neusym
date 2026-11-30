@@ -1,4 +1,4 @@
-# @nsym/contract-embedding
+# @neusym/contract-embedding
 
 Versioned text-to-vector embedding interface (by-need for semantic search).
 
@@ -6,7 +6,7 @@ Versioned text-to-vector embedding interface (by-need for semantic search).
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-embedding@0.1.0` |
+| **Package** | `@neusym/contract-embedding@0.1.0` |
 | **Port** | `embedding@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

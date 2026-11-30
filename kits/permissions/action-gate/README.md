@@ -1,4 +1,4 @@
-# @nsym/kit-action-gate
+# @neusym/kit-action-gate
 
 Authority kit for `action.authorize` (`grants@1`). Once the kernel's level ceiling and earlier guards pass, it allows `read`/`draft` and requires a matching versioned, revocable grant for `execute`/`commit` (`GRANT_REQUIRED`, `GRANT_REVOKED`, `GRANT_EXPIRED`, `GRANT_GOAL_INACTIVE`, `GRANT_GOAL_STALE`). It adds standing seals as a fallback under `standingSealMode: "enforce"` (never for `commit`; `delegation.spawn` then needs an active seal, `STANDING_SEAL_REQUIRED`), automatic `goal.revised` invalidation, and `commit` approval deferral (`require_approval` while no usable grant exists).
 
@@ -9,7 +9,7 @@ A grant leaves the `active` set once it can authorize nothing more: the call tha
 | Field | Value |
 |---|---|
 | **Kit ID** | `action-gate` |
-| **Package** | `@nsym/kit-action-gate@0.1.0` |
+| **Package** | `@neusym/kit-action-gate@0.1.0` |
 | **Section** | `permissions` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -51,5 +51,5 @@ A grant leaves the `active` set once it can authorize nothing more: the call tha
 ```yaml
 level: execute
 kits:
-  - "@nsym/kit-action-gate@0.1.0"
+  - "@neusym/kit-action-gate@0.1.0"
 ```

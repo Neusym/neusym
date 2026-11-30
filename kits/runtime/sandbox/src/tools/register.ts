@@ -1,5 +1,5 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { SandboxRuntime } from '../types.js';
 import { registerSandboxExecTool } from './exec.js';
 import { registerIntegrateArchivesTool } from './integrate-archives.js';

@@ -1,4 +1,4 @@
-import type { RunnerEngine } from '@nsym/contract-runner';
+import type { RunnerEngine } from '@neusym/contract-runner';
 
 /**
  * Budget for a command a Docker case expects to finish. The runner's 10s default timeout counts

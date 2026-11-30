@@ -15,4 +15,4 @@ export {
   type ModelPricing,
   type PricingResolutionConfig,
   type ResolvedModelPricing,
-} from '@nsym/contract-model';
+} from '@neusym/contract-model';

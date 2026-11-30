@@ -1,6 +1,6 @@
-import type { ArtifactRecord } from '@nsym/contract-artifacts';
-import type { RunUsageSummary } from '@nsym/contract-tasks';
-import type { WorkspaceTaskTreeArtifactSummary } from '@nsym/contract-workspace-ui';
+import type { ArtifactRecord } from '@neusym/contract-artifacts';
+import type { RunUsageSummary } from '@neusym/contract-tasks';
+import type { WorkspaceTaskTreeArtifactSummary } from '@neusym/contract-workspace-ui';
 
 export function projectUsage(raw: RunUsageSummary | undefined): RunUsageSummary | undefined {
   if (!raw) return undefined;

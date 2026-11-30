@@ -1,4 +1,4 @@
-# @nsym/kit-cli-executor
+# @neusym/kit-cli-executor
 
 Executor kit providing `executor@1` for running external command-line agents inside persistent `runner@1` sessions via a bound `cli-harness@1` driver with watchdog enforcement and tree-delta evidence capture.
 
@@ -7,7 +7,7 @@ Executor kit providing `executor@1` for running external command-line agents ins
 | Field | Value |
 |---|---|
 | **Kit ID** | `cli-executor` |
-| **Package** | `@nsym/kit-cli-executor@0.1.0` |
+| **Package** | `@neusym/kit-cli-executor@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -64,7 +64,7 @@ A task may carry `procedureInput.lease: { resourceScope, paths, mode?, ttlMs? }`
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-cli-executor@0.1.0"
+  - "@neusym/kit-cli-executor@0.1.0"
 ```
 
 ## Crash and Takeover Semantics (v1)
@@ -85,4 +85,4 @@ A CLI agent has no structured response channel, so for a task with an `outputSch
 
 ## Taint and Evidence
 
-Because a CLI agent reads arbitrary files and produces output from them inside the session sandbox, every run is marked `tainted: true` from the start, its exported tree-delta archive is saved as an untrusted `evidence` artifact (`application/vnd.nsym.tree-delta+json`), and its completion observation is marked `untrusted: true`.
+Because a CLI agent reads arbitrary files and produces output from them inside the session sandbox, every run is marked `tainted: true` from the start, its exported tree-delta archive is saved as an untrusted `evidence` artifact (`application/vnd.neusym.tree-delta+json`), and its completion observation is marked `untrusted: true`.

@@ -26,15 +26,15 @@ import {
   selectNeededEnginePorts,
   versionSatisfies,
 } from '../src/index.js';
-import type { EngineDefinition } from '@nsym/sdk';
+import type { EngineDefinition } from '@neusym/sdk';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
 describe('package specs and versions (loader)', () => {
   it('splits scoped and unscoped specs into name and requested version', () => {
-    assert.deepEqual(parsePackageSpec('@nsym/kit-intake@0.1.0'), { name: '@nsym/kit-intake', version: '0.1.0' });
+    assert.deepEqual(parsePackageSpec('@neusym/kit-intake@0.1.0'), { name: '@neusym/kit-intake', version: '0.1.0' });
     assert.deepEqual(parsePackageSpec('@acme/custom-kit@^1.0.0'), { name: '@acme/custom-kit', version: '^1.0.0' });
-    assert.deepEqual(parsePackageSpec('@nsym/kit-intake'), { name: '@nsym/kit-intake' });
+    assert.deepEqual(parsePackageSpec('@neusym/kit-intake'), { name: '@neusym/kit-intake' });
     assert.deepEqual(parsePackageSpec('my-kit@~2.3.0'), { name: 'my-kit', version: '~2.3.0' });
     assert.deepEqual(parsePackageSpec('my-kit'), { name: 'my-kit' });
   });
@@ -57,16 +57,16 @@ describe('package specs and versions (loader)', () => {
   });
 
   it('throws when the installed version does not satisfy the spec', () => {
-    assert.doesNotThrow(() => assertSpecVersion('@nsym/kit-intake@0.1.0', '0.1.0', 'Kit'));
-    assert.doesNotThrow(() => assertSpecVersion('@nsym/kit-intake', '7.0.0', 'Kit'));
+    assert.doesNotThrow(() => assertSpecVersion('@neusym/kit-intake@0.1.0', '0.1.0', 'Kit'));
+    assert.doesNotThrow(() => assertSpecVersion('@neusym/kit-intake', '7.0.0', 'Kit'));
     assert.throws(
-      () => assertSpecVersion('@nsym/kit-intake@99.0.0', '0.1.0', 'Kit'),
-      /Kit package "@nsym\/kit-intake" is version 0\.1\.0, but the workspace asks for "99\.0\.0"/
+      () => assertSpecVersion('@neusym/kit-intake@99.0.0', '0.1.0', 'Kit'),
+      /Kit package "@neusym\/kit-intake" is version 0\.1\.0, but the workspace asks for "99\.0\.0"/
     );
   });
 
   it('checks kit and profile package versions before importing mismatched module code', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-ver-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-ver-'));
     try {
       const kitDir = join(dir, 'node_modules', '@acme', 'kit-boom');
       mkdirSync(kitDir, { recursive: true });
@@ -115,8 +115,8 @@ describe('package specs and versions (loader)', () => {
   it('loads kit manifests and profiles by package name', () => {
     const profile = loadProfileBySpec('test', repoRoot);
     const localProfile = loadProfileBySpec('local', repoRoot);
-    const intake = loadKitManifestByPackage('@nsym/kit-intake@0.1.0', repoRoot);
-    const scheduler = loadKitManifestByPackage('@nsym/kit-scheduler', repoRoot);
+    const intake = loadKitManifestByPackage('@neusym/kit-intake@0.1.0', repoRoot);
+    const scheduler = loadKitManifestByPackage('@neusym/kit-scheduler', repoRoot);
     assert.equal(profile.id, 'test');
     assert.equal(localProfile.id, 'local');
     if (existsSync(join(repoRoot, 'profiles-ee', 'self-host.profile.json'))) {
@@ -132,8 +132,8 @@ describe('package specs and versions (loader)', () => {
 
   it("reads a workspace's contracts from the contract packages its kits and engines depend on", async () => {
     const contracts = await loadWorkspaceContracts({
-      kitSpecs: ['@nsym/kit-tenancy', '@nsym/kit-tasks'],
-      engineSpecs: ['@nsym/engine-store-memory'],
+      kitSpecs: ['@neusym/kit-tenancy', '@neusym/kit-tasks'],
+      engineSpecs: ['@neusym/engine-store-memory'],
       fromDir: repoRoot,
     });
     // tenancy contributes to action.authorize, so it depends on the tools contract that owns it
@@ -146,7 +146,7 @@ describe('package specs and versions (loader)', () => {
 
   it('drops base driver config and secrets when bindingOverrides swaps to a different driver', () => {
     const base = {
-      driver: '@nsym/engine-model-openai-compat',
+      driver: '@neusym/engine-model-openai-compat',
       config: { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-default' },
       secrets: { apiKey: 'vault?:MODEL_API_KEY' },
     };
@@ -154,8 +154,8 @@ describe('package specs and versions (loader)', () => {
     assert.deepEqual(sameDriver.config, { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'custom' });
     assert.deepEqual(sameDriver.secrets, { apiKey: 'vault?:MODEL_API_KEY' });
 
-    const swapped = mergeProfileBinding(base, { driver: '@nsym/engine-model-scripted' });
-    assert.equal(swapped.driver, '@nsym/engine-model-scripted');
+    const swapped = mergeProfileBinding(base, { driver: '@neusym/engine-model-scripted' });
+    assert.equal(swapped.driver, '@neusym/engine-model-scripted');
     assert.deepEqual(swapped.config, {});
     assert.deepEqual(swapped.secrets, {});
   });
@@ -167,9 +167,9 @@ describe('package specs and versions (loader)', () => {
           profile: {
             id: 'p',
             bindings: {
-              store: { driver: '@nsym/engine-store-memory' },
-              bus: { driver: '@nsym/engine-bus-inproc' },
-              telemetry: { driver: '@nsym/engine-telemetry-jsonl' },
+              store: { driver: '@neusym/engine-store-memory' },
+              bus: { driver: '@neusym/engine-bus-inproc' },
+              telemetry: { driver: '@neusym/engine-telemetry-jsonl' },
             },
           } as never,
           level: 'review',
@@ -185,7 +185,7 @@ describe('package specs and versions (loader)', () => {
   });
 
   it('validates pack connectors and connectorConfigs at plan and boot, and resolves nested runner paths', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-packs-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-packs-'));
     try {
       const connDir = join(dir, 'connectors', 'conn-a');
       mkdirSync(join(connDir, 'src'), { recursive: true });
@@ -514,7 +514,7 @@ export default {
   });
 
   it('verifies deterministic package digests before dynamic import so unvetted or tampered code never executes', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-supply-chain-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-supply-chain-'));
     try {
       const markerFile = join(dir, 'executed.marker');
       const connDir = join(dir, 'evil-conn');
@@ -585,7 +585,7 @@ export default {
   });
 
   it('refuses symlinks, hashes all regular files regardless of extension or test/, and rejects outside entries', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-hardening-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-hardening-'));
     try {
       const outsideFile = join(dir, 'outside.mjs');
       const outsideDir = join(dir, 'outside-dir');
@@ -665,7 +665,7 @@ export default {
   });
 
   it('kits loading in parallel over one verified set wait for a contract check in progress, and share its refusal', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parallel-contract-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-parallel-contract-'));
     try {
       const contractDir = join(dir, 'node_modules', '@acme', 'contract-shared');
       mkdirSync(contractDir, { recursive: true });
@@ -750,7 +750,7 @@ export default {
   });
 
   it('enforces full manifest parity, bounded path connector lookup, contract verification, and digest locks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-loader-parity-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-loader-parity-'));
     try {
       // 1. Full manifest parity: dist/kit.json differs from root kit.json -> PACKAGE_MANIFEST_MISMATCH
       const kitDir = join(dir, 'node_modules', '@acme', 'kit-tampered');

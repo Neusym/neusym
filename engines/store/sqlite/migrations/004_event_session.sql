@@ -1,4 +1,4 @@
--- @nsym/engine-store-sqlite schema version 4: sessions and capture on every event.
+-- @neusym/engine-store-sqlite schema version 4: sessions and capture on every event.
 -- The kernel stamps the session the committing work belongs to (when sessions are on) and its
 -- capture level when below 'content', so a session's activity can be read back from start to end
 -- and listeners keep no more than the work that caused an event allowed. Applied once, in order,

@@ -1,4 +1,4 @@
-# @nsym/engine-blobs-fs
+# @neusym/engine-blobs-fs
 
 Local filesystem SHA-256 content-addressed blob directory, one subdirectory per tenant.
 
@@ -7,7 +7,7 @@ Local filesystem SHA-256 content-addressed blob directory, one subdirectory per 
 | Field | Value |
 |---|---|
 | **Engine ID** | `blobs-fs` |
-| **Package** | `@nsym/engine-blobs-fs@0.1.0` |
+| **Package** | `@neusym/engine-blobs-fs@0.1.0` |
 | **Port** | `blobs@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -28,7 +28,7 @@ Local filesystem SHA-256 content-addressed blob directory, one subdirectory per 
 ```json
 {
   "blobs": {
-    "driver": "@nsym/engine-blobs-fs",
+    "driver": "@neusym/engine-blobs-fs",
     "config": {},
     "secrets": {}
   }

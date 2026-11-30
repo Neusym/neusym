@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-browser-agent",
+  "name": "@neusym/contract-browser-agent",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Sandboxed headless browser automation port contract (browser-agent@1).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

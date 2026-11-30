@@ -1,5 +1,5 @@
-import type { DelegationBarrierOutcome, DelegationRecord } from '@nsym/contract-delegation';
-import { stableHash, StoreError } from '@nsym/sdk';
+import type { DelegationBarrierOutcome, DelegationRecord } from '@neusym/contract-delegation';
+import { stableHash, StoreError } from '@neusym/sdk';
 import type { BatchItem } from './types.js';
 
 export async function casRetryDelay(attempt: number, seed: string): Promise<void> {

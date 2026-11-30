@@ -1,4 +1,4 @@
-# @nsym/contract-goals
+# @neusym/contract-goals
 
 Finite & continuous goals with monotonic revision, scope, and acceptance criteria.
 
@@ -6,7 +6,7 @@ Finite & continuous goals with monotonic revision, scope, and acceptance criteri
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-goals@0.1.0` |
+| **Package** | `@neusym/contract-goals@0.1.0` |
 | **Port** | `goals@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

@@ -1,4 +1,4 @@
-# @nsym/kit-approvals
+# @neusym/kit-approvals
 
 Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exact arguments, goal revision, and live target-state hashes (`readTargetState`), enforcing separation of duties (`allowSelfApprove: false`), multi-signature quorum (`requiredApprovers` distinct approvers, 1-5; `DUPLICATE_APPROVER`; one rejection rejects), approver roles (`allowedApproverRoles`, matched against `approverRolesByActor` and `scopes@1` scopes; `APPROVER_ROLE_FORBIDDEN`), scheduler expiry and SLA escalation timers (`escalationSteps`, which add their roles to any approver-role restriction and notify through `notifier@1`), `signal.resolved` wakeups, and rejection feedback.
 
@@ -7,7 +7,7 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 | Field | Value |
 |---|---|
 | **Kit ID** | `approvals` |
-| **Package** | `@nsym/kit-approvals@0.1.0` |
+| **Package** | `@neusym/kit-approvals@0.1.0` |
 | **Section** | `permissions` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -51,5 +51,5 @@ Human-in-the-loop approval kit (`approvals@1`) binding approval requests to exac
 ```yaml
 level: commit
 kits:
-  - "@nsym/kit-approvals@0.1.0"
+  - "@neusym/kit-approvals@0.1.0"
 ```

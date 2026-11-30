@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, stableJson, type PortContract, type TenantBinding } from '@nsym/sdk';
+import { sha256Hex, stableJson, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const A2A_TRANSPORT_PORT = 'a2a-transport@1' as const;

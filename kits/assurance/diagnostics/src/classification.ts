@@ -1,6 +1,6 @@
-import type { RunCategory, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
-import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@nsym/contract-executor';
-import type { StoredEvent } from '@nsym/sdk';
+import type { RunCategory, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
+import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import type { StoredEvent } from '@neusym/sdk';
 import {
   BUDGET_HALT_PREFIX,
   COMPLETION_REFUSALS,

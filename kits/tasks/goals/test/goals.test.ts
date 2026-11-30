@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import {
   buildGoalsContractCases,
   EVENT_GOAL_REVISED,
@@ -8,11 +8,11 @@ import {
   GOALS_PORT,
   type GoalStatusChangedPayload,
   type GoalsPort,
-} from '@nsym/contract-goals';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-goals';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import goalsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -21,7 +21,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-goals (standalone isolation & goals@1 contract)', () => {
+describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   for (const tc of buildGoalsContractCases(async () => {
     const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
     return {

@@ -1,5 +1,5 @@
-import type { RetrievalHit } from '@nsym/contract-retrieval';
-import type { RuntimeContext, StoredDoc, WriteOp } from '@nsym/sdk';
+import type { RetrievalHit } from '@neusym/contract-retrieval';
+import type { RuntimeContext, StoredDoc, WriteOp } from '@neusym/sdk';
 import {
   CACHE_COLLECTION,
   CACHE_GENERATION_FENCE,

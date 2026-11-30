@@ -1,7 +1,7 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import type { ReviewArtifactDigest } from '@nsym/contract-review';
-import { compareText, type RuntimeContext } from '@nsym/sdk';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import type { ReviewArtifactDigest } from '@neusym/contract-review';
+import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { REVIEW_GOAL_ID } from './constants.js';
 import { codedError } from './helpers.js';
 import type { IndependentReviewRuntime } from './types.js';

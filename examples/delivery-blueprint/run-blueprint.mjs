@@ -18,37 +18,37 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { openWorkspace } from '@nsym/cli';
-import { ARTIFACTS_PORT } from '@nsym/contract-artifacts';
-import { BLACKBOARD_PORT } from '@nsym/contract-blackboard';
-import { DIAGNOSTICS_PORT } from '@nsym/contract-diagnostics';
-import { GOALS_PORT } from '@nsym/contract-goals';
-import { PLAN_CONTRACT_CONTEXT_KIND, PLANNER_PORT } from '@nsym/contract-planner';
-import { REVIEW_PORT } from '@nsym/contract-review';
+import { openWorkspace } from '@neusym/cli';
+import { ARTIFACTS_PORT } from '@neusym/contract-artifacts';
+import { BLACKBOARD_PORT } from '@neusym/contract-blackboard';
+import { DIAGNOSTICS_PORT } from '@neusym/contract-diagnostics';
+import { GOALS_PORT } from '@neusym/contract-goals';
+import { PLAN_CONTRACT_CONTEXT_KIND, PLANNER_PORT } from '@neusym/contract-planner';
+import { REVIEW_PORT } from '@neusym/contract-review';
 import {
   computeTreeDigest,
   extractExportedSymbols,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
-} from '@nsym/contract-runner';
-import { SAGA_PORT } from '@nsym/contract-saga';
-import { TASKS_PORT } from '@nsym/contract-tasks';
-import { TOOLS_PORT } from '@nsym/contract-tools';
-import { createAcpCliHarness } from '@nsym/engine-cli-harness-acp';
-import { createProcessRunnerEngine } from '@nsym/engine-runner-process';
-import { readConfigFile } from '@nsym/loader';
+} from '@neusym/contract-runner';
+import { SAGA_PORT } from '@neusym/contract-saga';
+import { TASKS_PORT } from '@neusym/contract-tasks';
+import { TOOLS_PORT } from '@neusym/contract-tools';
+import { createAcpCliHarness } from '@neusym/engine-cli-harness-acp';
+import { createProcessRunnerEngine } from '@neusym/engine-runner-process';
+import { readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   loadWebhookConfigFile,
   registerWebhookProducers,
   signWebhookPayload,
-} from '@nsym/server';
-import { sha256Hex, stableJson } from '@nsym/sdk';
+} from '@neusym/server';
+import { sha256Hex, stableJson } from '@neusym/sdk';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const SAMPLE_REPO_DIR = resolve(HERE, '../coding-benchmark/repo');
-const TREE_DELTA_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+const TREE_DELTA_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 const VERIFY_CMD = 'node';
 const VERIFY_ARGS = ['--test', 'test/pricing.test.js', 'test/checkout.test.js', 'test/api.test.js'];
 
@@ -409,15 +409,15 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, zeroLlmSteps
 
   const sharedOverrides = {
     store: {
-      driver: '@nsym/engine-store-sqlite',
+      driver: '@neusym/engine-store-sqlite',
       config: { path: dbPath },
     },
     blobs: {
-      driver: '@nsym/engine-blobs-fs',
+      driver: '@neusym/engine-blobs-fs',
       config: { rootDir: blobsDir },
     },
     runner: {
-      driver: '@nsym/engine-runner-process',
+      driver: '@neusym/engine-runner-process',
       config: {
         testOnly: true,
         snapshotStrategy: 'auto',
@@ -430,7 +430,7 @@ async function runBlueprintScenario({ name, tmpRoot, scriptedTurns, zeroLlmSteps
     cliOpts?.mode === 'live'
       ? {
           model: {
-            driver: '@nsym/engine-model-openai-compat',
+            driver: '@neusym/engine-model-openai-compat',
             config: {
               ...(cliOpts.baseUrl ? { baseUrl: cliOpts.baseUrl } : {}),
               ...(cliOpts.model ? { defaultModel: cliOpts.model } : {}),
@@ -554,7 +554,7 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
         bindingOverrides: {
           ...baseWorkerWs.bindingOverrides,
           runner: {
-            driver: '@nsym/engine-runner-process',
+            driver: '@neusym/engine-runner-process',
             config: { testOnly: true, snapshotStrategy: 'auto', workspaces: { repo: { baseDir: repoDir } } },
           },
         },
@@ -570,7 +570,7 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
     runtimeOverrides: { model: { turns: [] } },
   });
   try {
-    // 1. HMAC Webhook Intake via webhooks.yaml + @nsym/server
+    // 1. HMAC Webhook Intake via webhooks.yaml + @neusym/server
     const rawHooks = loadWebhookConfigFile(join(HERE, 'webhooks.yaml'), 'default');
     const webhookSecret = 'bp-hmac-test-secret-01';
     const webhooks = {
@@ -594,9 +594,9 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': ts,
-          'x-nsym-event-id': eventId,
-          'x-nsym-signature': 'sha256=' + '0'.repeat(64),
+          'x-neusym-timestamp': ts,
+          'x-neusym-event-id': eventId,
+          'x-neusym-signature': 'sha256=' + '0'.repeat(64),
         },
         body: payload,
       });
@@ -607,9 +607,9 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': ts,
-          'x-nsym-event-id': eventId,
-          'x-nsym-signature': sig,
+          'x-neusym-timestamp': ts,
+          'x-neusym-event-id': eventId,
+          'x-neusym-signature': sig,
         },
         body: payload,
       });
@@ -626,9 +626,9 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': ts,
-          'x-nsym-event-id': eventId,
-          'x-nsym-signature': sig,
+          'x-neusym-timestamp': ts,
+          'x-neusym-event-id': eventId,
+          'x-neusym-signature': sig,
         },
         body: payload,
       });
@@ -764,7 +764,7 @@ async function runWebhookAndSagaScenarios(tmpRoot, cliOpts) {
 
 async function main() {
   const cliOpts = parseCliArgs(process.argv.slice(2));
-  const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-delivery-bp-'));
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-delivery-bp-'));
   try {
     // 1. Clean parallel delivery with hot-file ast-merge-3way merge & frozen contract injection
     const cleanTurns = createRoutedTurns([

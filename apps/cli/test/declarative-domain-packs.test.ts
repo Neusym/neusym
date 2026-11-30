@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@nsym/contract-executor';
-import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import { computeWorkspaceDigestLock } from '@nsym/loader';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@neusym/contract-executor';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { computeWorkspaceDigestLock } from '@neusym/loader';
 import { openWorkspace, planWorkspaceDir, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -31,18 +31,18 @@ profile: test
 packs:
   - ./packs/legal-review/pack.yaml
 kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-diagnostics@0.1.0"
-${hasPolicyEngine ? '  - "@nsym/kit-policy-engine@0.1.0"\n' : ''}  - "@nsym/kit-ontology@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
+${hasPolicyEngine ? '  - "@neusym/kit-policy-engine@0.1.0"\n' : ''}  - "@neusym/kit-ontology@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -205,9 +205,9 @@ You are a legal contract analyst. Never give ungrounded legal conclusions; cite 
   return wsDir;
 }
 
-describe('@nsym/cli declarative YAML domain packs', () => {
+describe('@neusym/cli declarative YAML domain packs', () => {
   it('plans, digest-locks, and boots a pure-YAML Legal Contract Review workspace with zero custom kits', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-cli-legal-pack-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-cli-legal-pack-'));
     try {
       const wsDir = createLegalYamlWorkspace(tmp);
 
@@ -225,7 +225,7 @@ describe('@nsym/cli declarative YAML domain packs', () => {
         levelPolicy: PLATFORM_LEVEL_POLICY,
         fallbackDirs: [repoRoot],
       });
-      assert.ok(Object.keys(lock.packages).some((k) => k.startsWith('@nsym/kit-ontology@')));
+      assert.ok(Object.keys(lock.packages).some((k) => k.startsWith('@neusym/kit-ontology@')));
 
       const session = await openWorkspace(wsDir, { fallbackRoot: repoRoot, tenantId: 'law-firm-a' });
       try {
@@ -312,7 +312,7 @@ describe('@nsym/cli declarative YAML domain packs', () => {
   });
 
   it('supports YAML --model-turns scripts and --agent-def / --role / --goal routing with runCli', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-cli-yaml-turns-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-cli-yaml-turns-'));
     try {
       const wsDir = createLegalYamlWorkspace(tmp);
       const turnsFile = join(tmp, 'turns.yaml');

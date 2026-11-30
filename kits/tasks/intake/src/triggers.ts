@@ -3,7 +3,7 @@ import {
   EVENT_INTAKE_ACCEPTED,
   EVENT_INTAKE_REJECTED,
   type TriggerContextMode,
-} from '@nsym/contract-intake';
+} from '@neusym/contract-intake';
 import {
   EVENT_WILDCARD,
   matchesEventTypeList,
@@ -13,7 +13,7 @@ import {
   type EventWhereClause,
   type JsonSchema,
   type StoredEvent,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 /** Admissions a trigger rule makes name `event:<rule id>` as their source (producer). */
 export const EVENT_TRIGGER_SOURCE_PREFIX = 'event:';

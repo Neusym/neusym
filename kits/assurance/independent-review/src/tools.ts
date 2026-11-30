@@ -3,8 +3,8 @@ import {
   REVIEW_SIGNAL_KIND,
   type ReviewPort,
   type ReviewSubjectKind,
-} from '@nsym/contract-review';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-review';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import type { IndependentReviewRuntime } from './types.js';
 
 export function registerIndependentReviewTools(rt: IndependentReviewRuntime, reviewPort: ReviewPort): void {

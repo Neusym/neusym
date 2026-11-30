@@ -1,32 +1,32 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { EVALS_PORT, type EvalsPort } from '@nsym/contract-evals';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { EVALS_PORT, type EvalsPort } from '@neusym/contract-evals';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import {
   POINT_TASK_COMPLETE,
   TASKS_POINTS,
   TASKS_PORT,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import budgetKit from '@nsym/kit-budget';
-import evalsKit from '@nsym/kit-evals';
-import harnessKit from '@nsym/kit-harness';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import schedulerKit from '@nsym/kit-scheduler';
-import secretsKit from '@nsym/kit-secrets';
-import tasksKit from '@nsym/kit-tasks';
-import tenancyKit from '@nsym/kit-tenancy';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import budgetKit from '@neusym/kit-budget';
+import evalsKit from '@neusym/kit-evals';
+import harnessKit from '@neusym/kit-harness';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import schedulerKit from '@neusym/kit-scheduler';
+import secretsKit from '@neusym/kit-secrets';
+import tasksKit from '@neusym/kit-tasks';
+import tenancyKit from '@neusym/kit-tenancy';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 
 function allowCompleteKit(): KitDefinition {
   return {

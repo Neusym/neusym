@@ -1,12 +1,12 @@
 # Self-Host Deployment, HTTP/SSE Control Plane & CLI Operations
 
-This guide covers running Neusym in production — from single-node `local` SQLite deployments (Apache-2.0) to multi-process, high-availability VPC deployments (`self-host`, Enterprise Edition), operating `@nsym/server`'s **125 closed-policy routes**, embedding a Host Commercial API Relay Proxy, and maintaining forensic auditability.
+This guide covers running Neusym in production — from single-node `local` SQLite deployments (Apache-2.0) to multi-process, high-availability VPC deployments (`self-host`, Enterprise Edition), operating `@neusym/server`'s **125 closed-policy routes**, embedding a Host Commercial API Relay Proxy, and maintaining forensic auditability.
 
 ---
 
 ## 1. Deployment Profiles: `test` → `local` → `self-host`
 
-| Port | `test` (`@nsym/profiles`, OSS) | `local` (`@nsym/profiles`, OSS) | `self-host` (`@nsym-ee/profiles`, Enterprise) |
+| Port | `test` (`@neusym/profiles`, OSS) | `local` (`@neusym/profiles`, OSS) | `self-host` (`@neusym-ee/profiles`, Enterprise) |
 |---|---|---|---|
 | `store@1` | `store-memory` | `store-sqlite` (WAL + `FULL`) | `store-postgres` (visibility-safe `seq`, advisory locks) |
 | `bus@1` | `bus-inproc` | `bus-inproc` | `bus-postgres` (`LISTEN/NOTIFY`, tenant leases) |
@@ -29,7 +29,7 @@ On-demand ports (`embedding@1`, `cli-harness@1`, `mcp-transport@1`, `a2a-transpo
 ```mermaid
 flowchart TB
     BROWSER["Operator Browser / Web UI"] -->|"Same-origin OIDC PKCE Session Cookie"| BFF["Reverse Proxy / BFF<br/>Injects Authorization: Bearer<br/>Relays GET /events/stream via fetch() + Last-Event-ID"]
-    WEBHOOKS["External Systems<br/>(ERP · CRM · Ticketing)"] -->|"POST /webhooks/:source<br/>HMAC-SHA256 + Timestamp + Replay ID"| SRV["@nsym/server (CORS-Free)<br/>125 Closed-Policy HTTP/SSE Routes<br/>identity-oidc RBAC (client · approver · operator)"]
+    WEBHOOKS["External Systems<br/>(ERP · CRM · Ticketing)"] -->|"POST /webhooks/:source<br/>HMAC-SHA256 + Timestamp + Replay ID"| SRV["@neusym/server (CORS-Free)<br/>125 Closed-Policy HTTP/SSE Routes<br/>identity-oidc RBAC (client · approver · operator)"]
 
     BFF -->|"HTTPS + Bearer JWT"| SRV
 
@@ -40,7 +40,7 @@ flowchart TB
 
     RELAY["Host Commercial API Relay Proxy<br/>Per-session Unix Socket (relaySocketProvider)<br/>Injects API Keys on Host · /budget/attempts/*"]
 
-    subgraph INFRA["Self-Host VPC Infrastructure (@nsym-ee/profiles)"]
+    subgraph INFRA["Self-Host VPC Infrastructure (@neusym-ee/profiles)"]
         PG[("PostgreSQL 16+<br/>store · bus · queue · index")]
         S3[("S3 / MinIO<br/>blobs-s3")]
         VAULT["OpenBao / Vault<br/>vault-openbao"]
@@ -63,7 +63,7 @@ docker compose -f docker-compose.self-host.yml up -d
 
 ---
 
-## 3. `@nsym/server` Control Plane (`125` Closed-Policy Routes)
+## 3. `@neusym/server` Control Plane (`125` Closed-Policy Routes)
 
 Every HTTP request matches an entry in [apps/server/src/route-policy.ts](../../apps/server/src/route-policy.ts) before any handler runs. Responses always attach strict security headers (`Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`), map errors strictly through `SERVER_ERROR_CODES`, and **never** serve CORS headers or `OPTIONS` routes (browser apps connect through a same-origin BFF injecting `Authorization: Bearer`).
 
@@ -91,7 +91,7 @@ Events stream as standard SSE frames (`id: <seq>`, `event: <type>`, `data: <json
 
 ```bash
 curl -N \
-  -H "Authorization: Bearer $NSYM_OPERATOR_TOKEN" \
+  -H "Authorization: Bearer $NEUSYM_OPERATOR_TOKEN" \
   -H "Last-Event-ID: 142" \
   "http://127.0.0.1:8787/events/stream"
 ```
@@ -100,18 +100,18 @@ curl -N \
 
 ## 4. Embedding a Zero-Secret Host Relay Proxy (`cli-executor`)
 
-When running external CLI harnesses inside offline Docker or Firecracker sessions (`cli-executor` with `billingMode: "external-proxy"`), **never mount commercial LLM API keys inside the container**. Instead, embed `@nsym/server` with a per-session Unix socket relay:
+When running external CLI harnesses inside offline Docker or Firecracker sessions (`cli-executor` with `billingMode: "external-proxy"`), **never mount commercial LLM API keys inside the container**. Instead, embed `@neusym/server` with a per-session Unix socket relay:
 
 ```ts
-import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@nsym/server';
+import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@neusym/server';
 
 const ws = await openServerWorkspace('./builder-workspace', {
-  packageLockPath: './builder-workspace/nsym.lock.json',
+  packageLockPath: './builder-workspace/neusym.lock.json',
   runtimeOverrides: {
     runner: {
       // Allocate one host-side Unix socket per sandbox session.
       // Bind (tenantId, runId, taskId, claimEpoch, budgetScopeId, traceId) strictly
-      // from `ctx` — strip and overwrite any container-supplied x-nsym-* headers!
+      // from `ctx` — strip and overwrite any container-supplied x-neusym-* headers!
       relaySocketProvider: async (ctx) => startPerSessionRelaySocket(ctx),
       onSessionClosed: async ({ sessionId }) => stopPerSessionRelaySocket(sessionId),
     },
@@ -124,7 +124,7 @@ const server = createOperatorServer({
 });
 await server.listen({ host: '127.0.0.1', port: 8787 });
 
-// Periodic worker tick (or pass --watch to nsym-server)
+// Periodic worker tick (or pass --watch to neusym-server)
 await runServerWorkerTick(ws.kernel);
 ```
 
@@ -132,26 +132,26 @@ Before forwarding an upstream LLM request, the Host Relay Proxy reserves spend v
 
 ---
 
-## 5. Day-2 Operator Playbook (`nsym` CLI)
+## 5. Day-2 Operator Playbook (`neusym` CLI)
 
 ```bash
 # 1. Inspect everything currently waiting on a human (approvals, UNKNOWN ops, dead letters)
-nsym waiting ./ws
+neusym waiting ./ws
 
 # 2. Approve a bound commit action after verifying live target state
-nsym approve ./ws <approvalId> --as approver-2 --reason "Verified invoice match"
+neusym approve ./ws <approvalId> --as approver-2 --reason "Verified invoice match"
 
 # 3. Reconcile an ambiguous external timeout after checking the target system
-nsym reconcile ./ws <opKey> confirmed --as ops-1 --note "Confirmed receipt #88412"
+neusym reconcile ./ws <opKey> confirmed --as ops-1 --note "Confirmed receipt #88412"
 
 # 4. Pull a tamper-evident SHA-256 audit anchor to an external witness and verify anytime
-nsym audit anchor ./ws
-nsym audit verify ./ws --anchor 420:8f3c...
+neusym audit anchor ./ws
+neusym audit verify ./ws --anchor 420:8f3c...
 
 # 5. Emergency tenant kill switch (immediately blocks new model calls & writes; reads continue)
-nsym kill-switch on ./ws --as ops-1 --reason "Upstream ERP incident"
-nsym kill-switch off ./ws --as ops-1 --reason "Incident resolved"
+neusym kill-switch on ./ws --as ops-1 --reason "Upstream ERP incident"
+neusym kill-switch off ./ws --as ops-1 --reason "Incident resolved"
 
 # 6. Prune old operational records per tenant (preserves run summaries & audit-ledger)
-nsym retention prune ./ws --days 30 --target tasks --target feedback --target evals --target events
+neusym retention prune ./ws --days 30 --target tasks --target feedback --target evals --target events
 ```

@@ -19,8 +19,8 @@ import {
   type PathLease,
   type PublishContractInput,
   type PutNoteInput,
-} from '@nsym/contract-blackboard';
-import { sha256Hex, stableJson, type RuntimeContext, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-blackboard';
+import { sha256Hex, stableJson, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import {
   CONTRACTS_COLLECTION,

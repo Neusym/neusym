@@ -1,4 +1,4 @@
-import type { ArtifactsPort } from '@nsym/contract-artifacts';
+import type { ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   assertSafeImageRef,
   assertSafeRelativePath,
@@ -8,10 +8,10 @@ import {
   validateSessionArchive,
   type ArchiveConflictStrategy,
   type RunnerSessionArchive,
-} from '@nsym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import type { ToolsPort } from '@nsym/contract-tools';
-import { captureAllows } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import type { ToolsPort } from '@neusym/contract-tools';
+import { captureAllows } from '@neusym/sdk';
 import {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
   CODE_INVALID_ARCHIVE_ARTIFACT,

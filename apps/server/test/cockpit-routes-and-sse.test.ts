@@ -6,14 +6,14 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKSPACE_UI_PORT, type WorkspaceTaskTree, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
-import type { Kernel } from '@nsym/kernel';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKSPACE_UI_PORT, type WorkspaceTaskTree, type WorkspaceUiPort } from '@neusym/contract-workspace-ui';
+import type { Kernel } from '@neusym/kernel';
 import { createOperatorServer, openServerWorkspace, type ServerPrincipal } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -134,28 +134,28 @@ class SseClient {
 }
 
 function createCockpitWorkspaceDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-server-cockpit-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-server-cockpit-'));
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify({
       level: 'draft',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-delegation@0.1.0',
-        '@nsym/kit-blackboard@0.1.0',
-        '@nsym/kit-workspace-ui@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-delegation@0.1.0',
+        '@neusym/kit-blackboard@0.1.0',
+        '@neusym/kit-workspace-ui@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -167,7 +167,7 @@ function createCockpitWorkspaceDir(): string {
   return dir;
 }
 
-describe('@nsym/server M4 cockpit routes (task tree, artifacts, goals, budget scopes, SSE)', () => {
+describe('@neusym/server M4 cockpit routes (task tree, artifacts, goals, budget scopes, SSE)', () => {
   it('enforces role guards, task tree ownership/redaction/truncation, artifact safety/redaction/size cap, goals, and budget scopes', async () => {
     const dir = createCockpitWorkspaceDir();
     const coldSecret = 'sk_live_cold_secret_token_88421';

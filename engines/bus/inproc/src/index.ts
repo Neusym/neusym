@@ -3,8 +3,8 @@ import {
   type BusDeliveryReport,
   type BusEngine,
   type BusSubscription,
-} from '@nsym/contract-bus';
-import { STORE_PORT } from '@nsym/contract-store';
+} from '@neusym/contract-bus';
+import { STORE_PORT } from '@neusym/contract-store';
 import {
   DEFAULT_MAX_DELIVERY_ATTEMPTS,
   EVENT_WILDCARD,
@@ -21,7 +21,7 @@ import {
   type StoredEvent,
   type StoreSlot,
   type WorkspaceLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const INPROC_BUS_MANIFEST: EngineManifest = engineJson as EngineManifest;
@@ -129,7 +129,7 @@ function positiveInt(value: number | undefined, fallback: number, name: string):
  * every listener in the same drain whatever order they subscribed in. Each consumer reads the log a
  * page at a time and saves its cursor once per page, not once per event.
  *
- * Across buses on one store (`nsym work --watch` beside `nsym run`), each delivery first takes the
+ * Across buses on one store (`neusym work --watch` beside `neusym run`), each delivery first takes the
  * tenant's delivery fence (`DELIVERY_FENCE_SCOPE`). It checks the fence before every handler call,
  * and saves cursors and counts failures only under it, so once a later delivery takes the tenant over
  * the earlier one stops (`yielded`) without counting a failure: a `dead-letter` consumer still gets

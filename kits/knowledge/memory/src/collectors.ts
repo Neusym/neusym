@@ -1,7 +1,7 @@
-import type { ContextBuildInput } from '@nsym/contract-executor';
-import { INDEX_PORT, type IndexKitPort } from '@nsym/contract-index';
-import type { MemoryClaimRecord } from '@nsym/contract-memory';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import type { ContextBuildInput } from '@neusym/contract-executor';
+import { INDEX_PORT, type IndexKitPort } from '@neusym/contract-index';
+import type { MemoryClaimRecord } from '@neusym/contract-memory';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM } from './constants.js';
 import { isClaimVisible, isSweptOut } from './helpers.js';
 import { resolveScope } from './indexing.js';

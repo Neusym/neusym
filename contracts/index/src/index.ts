@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, KitEnginePort, PortContract, RuntimeContext, TenantBinding } from '@nsym/sdk';
+import type { EngineInstance, KitEnginePort, PortContract, RuntimeContext, TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INDEX_PORT = 'index@1' as const;

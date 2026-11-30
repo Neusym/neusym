@@ -1,35 +1,35 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
   EVENT_ACTION_COMPLETED,
   TOOLS_PORT,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import completionGateKit from '@nsym/kit-completion-gate';
-import diagnosticsKit from '@nsym/kit-diagnostics';
-import goalsKit from '@nsym/kit-goals';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import validatorsKit from '@nsym/kit-validators';
-import type { EngineDefinition, JsonSchema, KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import completionGateKit from '@neusym/kit-completion-gate';
+import diagnosticsKit from '@neusym/kit-diagnostics';
+import goalsKit from '@neusym/kit-goals';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import validatorsKit from '@neusym/kit-validators';
+import type { EngineDefinition, JsonSchema, KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 const INVOICE_OUTPUT_SCHEMA: JsonSchema = {

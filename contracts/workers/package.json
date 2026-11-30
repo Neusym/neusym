@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-workers",
+  "name": "@neusym/contract-workers",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "Host-only port that runs queued tasks for every tenant.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

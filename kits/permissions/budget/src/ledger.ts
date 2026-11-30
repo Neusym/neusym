@@ -10,8 +10,8 @@ import {
   type BudgetThresholdReachedPayload,
   type ModelUsageRecord,
   type TokenReservation,
-} from '@nsym/contract-budget';
-import { StoreError, type EventInput, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-budget';
+import { StoreError, type EventInput, type RuntimeContext } from '@neusym/sdk';
 import { BUDGET_KIT, MAX_LEDGER_WRITE_ATTEMPTS, USAGE_DEDUPE_TTL_MS } from './constants.js';
 import { casRetryDelay, isVelocityExceeded, recordVelocitySpend } from './helpers.js';
 import type { BudgetRuntime, ModelPrices } from './types.js';

@@ -1,5 +1,5 @@
-import { CODE_INVALID_PROCEDURE_INPUT, MAX_PROCEDURE_INPUT_BYTES, type PruneTasksOptions } from '@nsym/contract-tasks';
-import { stableJson, type RuntimeContext } from '@nsym/sdk';
+import { CODE_INVALID_PROCEDURE_INPUT, MAX_PROCEDURE_INPUT_BYTES, type PruneTasksOptions } from '@neusym/contract-tasks';
+import { stableJson, type RuntimeContext } from '@neusym/sdk';
 import { DAY_MS, SIGNAL_WAIT_RETRIES } from './constants.js';
 import type { SignalResolution } from './types.js';
 

@@ -5,22 +5,22 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   buildCliHarnessContractCases,
   type CliHarnessEvent,
-} from '@nsym/contract-cli-harness';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import { createDockerRunnerEngine } from '@nsym/engine-runner-docker';
-import processRunnerEngine, { createProcessRunnerEngine } from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import cliExecutorKit from '@nsym/kit-cli-executor';
-import tasksKit from '@nsym/kit-tasks';
-import { EMPTY_CONFIG_SCHEMA, sha256Hex, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-cli-harness';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import { createDockerRunnerEngine } from '@neusym/engine-runner-docker';
+import processRunnerEngine, { createProcessRunnerEngine } from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import cliExecutorKit from '@neusym/kit-cli-executor';
+import tasksKit from '@neusym/kit-tasks';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import acpCliHarnessEngine, { createAcpCliHarness } from '../src/index.js';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -36,9 +36,9 @@ const dockerSkip = dockerImageAvailable(DOCKER_ACP_IMAGE)
   ? false
   : `Docker daemon or ${DOCKER_ACP_IMAGE} image not available locally`;
 
-describe('@nsym/engine-cli-harness-acp (cli-harness@1 contract suite)', () => {
+describe('@neusym/engine-cli-harness-acp (cli-harness@1 contract suite)', () => {
   for (const tc of buildCliHarnessContractCases(() => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-contract-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-contract-'));
     const baseDir = join(tmpRoot, 'base');
     const sessionRootDir = join(tmpRoot, 'sessions');
     mkdirSync(baseDir, { recursive: true });
@@ -91,9 +91,9 @@ describe('@nsym/engine-cli-harness-acp (cli-harness@1 contract suite)', () => {
   }
 });
 
-describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-executor E2E)', () => {
+describe('@neusym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-executor E2E)', () => {
   it('supports ACP v2 rich updates (tool_call, plan, subagent_session, compaction, usage_observation) and seamless v1 fallback', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-proto-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-proto-'));
     try {
       const baseDir = join(tmpRoot, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -178,7 +178,7 @@ describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-ex
   });
 
   it('enforces session/request_permission policies (rejects path traversal and enforces read-only)', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-perm-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-perm-'));
     try {
       const baseDir = join(tmpRoot, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -268,7 +268,7 @@ describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-ex
   });
 
   it('runs end-to-end inside kit-cli-executor and exports modified workspace files as a tree-delta archive', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-e2e-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-e2e-'));
     try {
       const baseDir = join(tmpRoot, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -345,7 +345,7 @@ describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-ex
         assert.equal(done.status, 'completed', done.haltReason ?? '');
 
         const arts = await artifacts.listArtifacts(ctx, { taskId: task.id });
-        const deltaArt = arts.find((a) => a.contentType === 'application/vnd.nsym.tree-delta+json');
+        const deltaArt = arts.find((a) => a.contentType === 'application/vnd.neusym.tree-delta+json');
         assert.ok(deltaArt, 'expected tree-delta archive exported by cli-executor');
         const loaded = await artifacts.getArtifactContent(ctx, deltaArt.id);
         const parsed = JSON.parse(loaded!.text!) as { entries: Array<{ path: string }> };
@@ -362,7 +362,7 @@ describe('@nsym/engine-cli-harness-acp (ACP v2/v1 protocol, permissions & cli-ex
     'runs bidirectional ACP v2 over real Docker spawnInSession container stdio and exports archive delta',
     { skip: dockerSkip },
     async () => {
-      const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-acp-docker-'));
+      const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-acp-docker-'));
       try {
         const baseDir = join(tmpRoot, 'base');
         mkdirSync(baseDir, { recursive: true });

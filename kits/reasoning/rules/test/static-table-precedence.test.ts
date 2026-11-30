@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -23,7 +23,7 @@ const denyDrop = {
   when: { toolName: 'db.drop' },
 };
 
-describe('@nsym/kit-rules workspace tables', () => {
+describe('@neusym/kit-rules workspace tables', () => {
   it('keeps a workspace-configured table in force when a stored table of the same name is activated', async () => {
     const h = await bootKitInIsolation(rulesKit, {
       engineDefinitions: engines(),

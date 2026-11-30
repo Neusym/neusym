@@ -1,6 +1,6 @@
-import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
-import type { WorkingStatePort } from '@nsym/contract-working-state';
-import type { KitInstance } from '@nsym/sdk';
+import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@neusym/contract-tasks';
+import type { WorkingStatePort } from '@neusym/contract-working-state';
+import type { KitInstance } from '@neusym/sdk';
 import type { WorkingStateRuntime } from './types.js';
 
 export function createWorkingStateEvents(rt: WorkingStateRuntime, workingStatePort: WorkingStatePort): NonNullable<KitInstance['events']> {

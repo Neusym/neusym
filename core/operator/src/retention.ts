@@ -1,9 +1,9 @@
-import { DIAGNOSTICS_PORT, type DiagnosticsPort, type PruneFeedbackResult } from '@nsym/contract-diagnostics';
-import { EVALS_PORT, type EvalsPort, type PruneRecordingsResult } from '@nsym/contract-evals';
-import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@nsym/contract-tasks';
-import { WORKSPACE_UI_PORT, type PruneActivityResult, type WorkspaceUiPort } from '@nsym/contract-workspace-ui';
-import type { Kernel } from '@nsym/kernel';
-import type { PruneEventsResult, RuntimeContext } from '@nsym/sdk';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort, type PruneFeedbackResult } from '@neusym/contract-diagnostics';
+import { EVALS_PORT, type EvalsPort, type PruneRecordingsResult } from '@neusym/contract-evals';
+import { TASKS_PORT, type PruneTasksResult, type TasksPort } from '@neusym/contract-tasks';
+import { WORKSPACE_UI_PORT, type PruneActivityResult, type WorkspaceUiPort } from '@neusym/contract-workspace-ui';
+import type { Kernel } from '@neusym/kernel';
+import type { PruneEventsResult, RuntimeContext } from '@neusym/sdk';
 
 export const RETENTION_TARGETS = ['tasks', 'feedback', 'evals', 'events'] as const;
 export type RetentionTarget = (typeof RETENTION_TARGETS)[number];

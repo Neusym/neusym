@@ -5,8 +5,8 @@ import type {
   LanguageModelV4CallOptions,
   LanguageModelV4StreamPart,
 } from '@ai-sdk/provider';
-import { isModelError, type ModelStreamChunk } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { isModelError, type ModelStreamChunk } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createAiSdkModel, toV4Prompt } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -30,7 +30,7 @@ function streamFrom(parts: readonly LanguageModelV4StreamPart[]): ReadableStream
   });
 }
 
-describe('@nsym/engine-model-ai-sdk multimodal and streaming (R1-5A)', () => {
+describe('@neusym/engine-model-ai-sdk multimodal and streaming (R1-5A)', () => {
   it('translates user multimodal file parts to LanguageModelV4FilePart and rejects unresolved blob parts', () => {
     const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46]);
     const prompt = toV4Prompt([

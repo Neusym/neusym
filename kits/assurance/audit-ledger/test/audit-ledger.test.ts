@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@nsym/contract-audit';
-import { BLOBS_CONTRACT, type BlobsEngine } from '@nsym/contract-blobs';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@neusym/contract-audit';
+import { BLOBS_CONTRACT, type BlobsEngine } from '@neusym/contract-blobs';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import auditLedgerKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -52,7 +52,7 @@ const flakyBlobs = (down: () => boolean): { engine: EngineDefinition; written: s
   return { engine: engine as unknown as EngineDefinition, written };
 };
 
-describe('@nsym/kit-audit-ledger (standalone isolation & audit@1 contract)', () => {
+describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', () => {
   for (const tc of buildAuditContractCases(async () => {
     const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });

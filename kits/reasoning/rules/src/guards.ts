@@ -1,7 +1,7 @@
-import { POINT_TRIGGER_ADMIT, type TriggerAdmitInput } from '@nsym/contract-intake';
-import { POINT_TASK_COMPLETE, type TaskCompleteInput } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, type ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { KitInstance } from '@nsym/sdk';
+import { POINT_TRIGGER_ADMIT, type TriggerAdmitInput } from '@neusym/contract-intake';
+import { POINT_TASK_COMPLETE, type TaskCompleteInput } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, type ActionAuthorizeInput } from '@neusym/contract-tools';
+import type { KitInstance } from '@neusym/sdk';
 import { evaluate } from './evaluation.js';
 import { matchesActionRule, matchesCompletionRule, matchesTriggerRule } from './matching.js';
 import { isApprovedCall } from './store.js';

@@ -1,4 +1,4 @@
-# @nsym/contract-notifier
+# @neusym/contract-notifier
 
 Delivers pending approval and escalation notices to human operators.
 
@@ -6,7 +6,7 @@ Delivers pending approval and escalation notices to human operators.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-notifier@0.1.0` |
+| **Package** | `@neusym/contract-notifier@0.1.0` |
 | **Port** | `notifier@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

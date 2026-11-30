@@ -1,4 +1,4 @@
-# @nsym/engine-runner-process
+# @neusym/engine-runner-process
 
 Test-only child-process runner for kit unit tests; never executes untrusted agent code.
 
@@ -7,7 +7,7 @@ Test-only child-process runner for kit unit tests; never executes untrusted agen
 | Field | Value |
 |---|---|
 | **Engine ID** | `runner-process` |
-| **Package** | `@nsym/engine-runner-process@0.1.0` |
+| **Package** | `@neusym/engine-runner-process@0.1.0` |
 | **Port** | `runner@1` |
 | **Target Profile** | `test-only` |
 | **Status** | Built |
@@ -42,7 +42,7 @@ Test-only child-process runner for kit unit tests; never executes untrusted agen
 ```json
 {
   "runner": {
-    "driver": "@nsym/engine-runner-process",
+    "driver": "@neusym/engine-runner-process",
     "config": {},
     "secrets": {}
   }

@@ -1,4 +1,4 @@
-# @nsym/engine-blobs-memory
+# @neusym/engine-blobs-memory
 
 In-memory SHA-256 content-addressed blob store for CI.
 
@@ -7,7 +7,7 @@ In-memory SHA-256 content-addressed blob store for CI.
 | Field | Value |
 |---|---|
 | **Engine ID** | `blobs-memory` |
-| **Package** | `@nsym/engine-blobs-memory@0.1.0` |
+| **Package** | `@neusym/engine-blobs-memory@0.1.0` |
 | **Port** | `blobs@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "blobs": {
-    "driver": "@nsym/engine-blobs-memory",
+    "driver": "@neusym/engine-blobs-memory",
     "config": {},
     "secrets": {}
   }

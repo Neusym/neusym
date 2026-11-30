@@ -1,5 +1,5 @@
-import type { ActiveConstraintSetPointer, ConstraintSetVersionRecord } from '@nsym/contract-constraints';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { ActiveConstraintSetPointer, ConstraintSetVersionRecord } from '@neusym/contract-constraints';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredHead {
   readonly kind: 'head';

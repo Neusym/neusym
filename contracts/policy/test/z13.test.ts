@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { CompositionPlan, KitManifest } from '@nsym/sdk';
+import type { CompositionPlan, KitManifest } from '@neusym/sdk';
 import { Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS } from '../src/index.js';
 
 function kit(id: string, provides: string[], requires: string[]): KitManifest {
@@ -16,7 +16,7 @@ function plan(kits: KitManifest[]): CompositionPlan {
 const flagged = (p: CompositionPlan) =>
   Z13_POLICY_FORBIDS_CANDIDATE_CLAIMS.check(p).map((d) => /depend on "([^"]+)"/.exec(d.message)?.[1]);
 
-describe('@nsym/contract-policy Z13 (contract review #16)', () => {
+describe('@neusym/contract-policy Z13 (contract review #16)', () => {
   it('refuses a policy provider that reaches memory@1 or retrieval@1 through another kit', () => {
     const memory = kit('memory', ['memory@1'], []);
     const kb = kit('kb', ['kb@1'], ['memory@1']);

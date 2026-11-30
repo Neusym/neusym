@@ -1,4 +1,4 @@
-# @nsym/kit-observability
+# @neusym/kit-observability
 
 Event-to-telemetry forwarding kit exporting every event as a telemetry event (carrying its run, task and span ids so it joins the run's span tree), redacted event payloads (respecting capture ceilings; the tenant's secrets@1 cache is warmed before each redaction, so a freshly started process or a delivery-only worker never exports a payload it could not yet redact, and a failed warm-up fails the delivery instead), and one cost record per `model.called` event to `telemetry@1`. A model call's event is exported first and its cost last, in the `model.called` listener (the wildcard listener skips model calls), so a delivery retried after a failed export never records the cost twice (and one whose cost export failed does not export its event again in the same process).
 
@@ -7,7 +7,7 @@ Event-to-telemetry forwarding kit exporting every event as a telemetry event (ca
 | Field | Value |
 |---|---|
 | **Kit ID** | `observability` |
-| **Package** | `@nsym/kit-observability@0.1.0` |
+| **Package** | `@neusym/kit-observability@0.1.0` |
 | **Section** | `assurance` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -35,5 +35,5 @@ Event-to-telemetry forwarding kit exporting every event as a telemetry event (ca
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-observability@0.1.0"
+  - "@neusym/kit-observability@0.1.0"
 ```

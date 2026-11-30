@@ -1,4 +1,4 @@
-import type { ApprovalRecord } from '@nsym/contract-approvals';
+import type { ApprovalRecord } from '@neusym/contract-approvals';
 
 /** Default reminder threshold (48 hours) before an undecided approval expires. */
 export const DEFAULT_APPROVAL_REMINDER_MS = 48 * 60 * 60 * 1000;

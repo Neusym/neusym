@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, stableJson, type EventContract, type PortContract, type TenantBinding } from '@nsym/sdk';
+import { sha256Hex, stableJson, type EventContract, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const MCP_TRANSPORT_PORT = 'mcp-transport@1' as const;

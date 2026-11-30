@@ -1,5 +1,5 @@
-import type { DefectDefinition, PruneFeedbackOptions, RunDefectRecord } from '@nsym/contract-diagnostics';
-import { narrowestCapture, StoreError, type CaptureLevel, type RuntimeContext, type StoredEvent } from '@nsym/sdk';
+import type { DefectDefinition, PruneFeedbackOptions, RunDefectRecord } from '@neusym/contract-diagnostics';
+import { narrowestCapture, StoreError, type CaptureLevel, type RuntimeContext, type StoredEvent } from '@neusym/sdk';
 import { DAY_MS, DEFECT_ID_TIME_DIGITS, MAX_SESSION_IDS } from './constants.js';
 import type { StoredDefectDefinition, StoredRunDefectRecord } from './types.js';
 

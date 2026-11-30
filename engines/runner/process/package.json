@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-runner-process",
+  "name": "@neusym/engine-runner-process",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,9 +13,9 @@
   },
   "description": "Test-only child-process runner for kit unit tests; never executes untrusted agent code.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-runner": "^0.1.0",
-    "@nsym/engine-runner-docker": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0",
+    "@neusym/engine-runner-docker": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

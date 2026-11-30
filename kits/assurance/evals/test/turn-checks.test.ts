@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { RecordedToolCall } from '@nsym/contract-evals';
+import type { RecordedToolCall } from '@neusym/contract-evals';
 import {
   checkErrorsHandled,
   checkGroundedNumbers,
@@ -8,7 +8,7 @@ import {
   scoreOutcome,
 } from '../src/index.js';
 
-describe('@nsym/kit-evals deterministic turn-checks module', () => {
+describe('@neusym/kit-evals deterministic turn-checks module', () => {
   it('grounded_numbers matches exact values, scaled shorthand, commas, percentages, and nested JSON strings', () => {
     const sources = [
       {

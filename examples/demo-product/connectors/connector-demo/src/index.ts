@@ -1,9 +1,9 @@
-import type { ToolDefinition } from '@nsym/contract-tools';
+import type { ToolDefinition } from '@neusym/contract-tools';
 import {
   validateConfig,
   type ConnectorDefinition,
   type ConnectorManifest,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import manifestJson from '../manifest.json' with { type: 'json' };
 
 export const CONNECTOR_DEMO_MANIFEST: ConnectorManifest = manifestJson as ConnectorManifest;
@@ -55,7 +55,7 @@ function buildDemoTools(
 }
 
 /**
- * Neutral external connector built strictly against `@nsym/sdk` + `@nsym/contract-tools`
+ * Neutral external connector built strictly against `@neusym/sdk` + `@neusym/contract-tools`
  * (zero changes to `core/` or to any kit).
  */
 export const demoConnector: ConnectorDefinition<ToolDefinition> = {

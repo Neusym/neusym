@@ -1,6 +1,6 @@
-import type { BlobsKitPort } from '@nsym/contract-blobs';
-import type { RunnerEngine, RunnerMountSpec } from '@nsym/contract-runner';
-import type { KitEnginePort, RuntimeHandles } from '@nsym/sdk';
+import type { BlobsKitPort } from '@neusym/contract-blobs';
+import type { RunnerEngine, RunnerMountSpec } from '@neusym/contract-runner';
+import type { KitEnginePort, RuntimeHandles } from '@neusym/sdk';
 
 export interface SymbolDriftFinding {
   readonly producerArtifactId: string;

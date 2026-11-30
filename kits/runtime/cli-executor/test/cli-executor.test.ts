@@ -4,19 +4,19 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   BLACKBOARD_PORT,
   CODE_RESOURCE_LOCK_CONFLICT,
   type BlackboardPort,
-} from '@nsym/contract-blackboard';
-import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
+} from '@neusym/contract-blackboard';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/contract-budget';
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_SESSION_SOURCE_MISSING,
   type CliHarnessEngine,
   type CliHarnessEvent,
-} from '@nsym/contract-cli-harness';
+} from '@neusym/contract-cli-harness';
 import {
   buildExecutorContractCases,
   EVENT_MODEL_CALLED,
@@ -25,7 +25,7 @@ import {
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
+} from '@neusym/contract-executor';
 import {
   applyArchiveToTree,
   CODE_SESSION_ARCHIVE_CONFLICT,
@@ -36,7 +36,7 @@ import {
   type RunnerOpenSessionRequest,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
-} from '@nsym/contract-runner';
+} from '@neusym/contract-runner';
 import {
   POINT_TASK_COMPLETE,
   TASKS_PORT,
@@ -46,18 +46,18 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedCliHarnessEngine, { type ScriptedCliTurn } from '@nsym/engine-cli-harness-scripted';
-import processRunnerEngine from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import blackboardKit from '@nsym/kit-blackboard';
-import budgetKit from '@nsym/kit-budget';
-import tasksKit from '@nsym/kit-tasks';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedCliHarnessEngine, { type ScriptedCliTurn } from '@neusym/engine-cli-harness-scripted';
+import processRunnerEngine from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import blackboardKit from '@neusym/kit-blackboard';
+import budgetKit from '@neusym/kit-budget';
+import tasksKit from '@neusym/kit-tasks';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
   CODE_CLI_LEASE_INVALID,
@@ -68,7 +68,7 @@ import cliExecutorKit, {
 } from '../src/index.js';
 
 function createTempWorkspace() {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-exec-test-'));
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-exec-test-'));
   const baseDir = path.join(tmpDir, 'base');
   const sessionRootDir = path.join(tmpDir, 'sessions');
   fs.mkdirSync(baseDir, { recursive: true });
@@ -142,7 +142,7 @@ function makeTestAuthorityKit(withActionAuthorize = false): KitDefinition {
   };
 }
 
-describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () => {
+describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () => {
   for (const tc of buildExecutorContractCases(async () => {
     const ws = createTempWorkspace();
     let refuseCode: string | undefined;
@@ -385,7 +385,7 @@ describe('@nsym/kit-cli-executor (executor@1 contract suite + behaviors)', () =>
       const evArtifact = await artifacts.getLatestByKey(ctx, `session/${run.id}`);
       assert.ok(evArtifact);
       assert.equal(evArtifact.kind, 'evidence');
-      assert.equal(evArtifact.contentType, 'application/vnd.nsym.tree-delta+json');
+      assert.equal(evArtifact.contentType, 'application/vnd.neusym.tree-delta+json');
       assert.equal(evArtifact.trusted, undefined);
 
       const withContent = (await artifacts.getArtifactContent(ctx, evArtifact.id))!;

@@ -1,4 +1,4 @@
-import type { SkillsPort } from '@nsym/contract-skills';
+import type { SkillsPort } from '@neusym/contract-skills';
 import { shadowKey } from './helpers.js';
 import { getActiveSkill, getSkill, listActiveSkills, listSkills, registerSkill, setActiveSkill } from './store.js';
 import type { SkillsRuntime } from './types.js';

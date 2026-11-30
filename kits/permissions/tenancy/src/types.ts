@@ -1,4 +1,4 @@
-import type { RuntimeHandles, SystemStoreView } from '@nsym/sdk';
+import type { RuntimeHandles, SystemStoreView } from '@neusym/sdk';
 import type { MARKERS_KIND, REGISTRY_HEAD_KIND } from './constants.js';
 
 export interface TenantMarkersDoc {

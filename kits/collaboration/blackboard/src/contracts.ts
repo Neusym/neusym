@@ -1,5 +1,5 @@
-import { leasePathsOverlap, parseLeaseTarget, type PathLease } from '@nsym/contract-blackboard';
-import type { RuntimeContext } from '@nsym/sdk';
+import { leasePathsOverlap, parseLeaseTarget, type PathLease } from '@neusym/contract-blackboard';
+import type { RuntimeContext } from '@neusym/sdk';
 import { CONTRACTS_COLLECTION, MAX_LIST_LIMIT } from './constants.js';
 import { toPublicLease } from './helpers.js';
 import { effectiveModeOf, holdsLease } from './lease-rules.js';

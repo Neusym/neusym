@@ -5,7 +5,7 @@ import {
   buildMcpTransportContractCases,
   CODE_MCP_TOOL_NOT_FOUND,
   computeMcpSchemaSha256,
-} from '@nsym/contract-mcp-transport';
+} from '@neusym/contract-mcp-transport';
 import {
   CODE_MCP_INSECURE_URL,
   CODE_MCP_RESPONSE_TOO_LARGE,
@@ -179,7 +179,7 @@ async function startFakeMcpHttpServer(options: { sseForCall?: boolean } = {}): P
   };
 }
 
-describe('@nsym/engine-mcp-transport-http (mcp-transport@1 contract & Streamable HTTP)', () => {
+describe('@neusym/engine-mcp-transport-http (mcp-transport@1 contract & Streamable HTTP)', () => {
   for (const tc of buildMcpTransportContractCases(async () => {
     const srv = await startFakeMcpHttpServer();
     const transport = createHttpMcpTransportEngine({

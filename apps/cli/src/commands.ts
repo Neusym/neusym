@@ -15,96 +15,96 @@ import {
   type ReportGrouping,
   type RunCategory,
   type RunDefectSource,
-} from '@nsym/contract-diagnostics';
+} from '@neusym/contract-diagnostics';
 import {
   A2A_PORT,
   type A2aExchangeDirection,
   type A2aPort,
-} from '@nsym/contract-a2a';
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
+} from '@neusym/contract-a2a';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
 import {
   AUDIT_PORT,
   parseAuditWitnessPayload,
   type AuditAnchor,
   type AuditPort,
-} from '@nsym/contract-audit';
+} from '@neusym/contract-audit';
 import {
   BLACKBOARD_PORT,
   type BlackboardNoteKind,
   type BlackboardPort,
-} from '@nsym/contract-blackboard';
-import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@nsym/contract-budget';
+} from '@neusym/contract-blackboard';
+import { BUDGET_PORT, type BudgetLimits, type BudgetPort } from '@neusym/contract-budget';
 import {
   SAGA_PORT,
   type SagaPort,
   type SagaStatus,
-} from '@nsym/contract-saga';
+} from '@neusym/contract-saga';
 import {
   CONSTRAINTS_PORT,
   type ConstraintEntry,
   type ConstraintsPort,
-} from '@nsym/contract-constraints';
-import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+} from '@neusym/contract-constraints';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
   type ReversibilityRule,
   type UndoTier,
-} from '@nsym/contract-reversibility';
+} from '@neusym/contract-reversibility';
 import {
   REVIEW_PORT,
   type ReviewPort,
   type ReviewStatus,
   type ReviewSubjectKind,
-} from '@nsym/contract-review';
+} from '@neusym/contract-review';
 import {
   EVALS_PORT,
   type CreateTrialCaseInput,
   type EvalExpectation,
   type EvalTargetRef,
   type EvalsPort,
-} from '@nsym/contract-evals';
+} from '@neusym/contract-evals';
 import {
   GOALS_PORT,
   type CreateGoalInput,
   type GoalKind,
   type GoalStatus,
   type GoalsPort,
-} from '@nsym/contract-goals';
+} from '@neusym/contract-goals';
 import {
   GRANTS_PORT,
   type GrantStatus,
   type GrantsPort,
-} from '@nsym/contract-grants';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+} from '@neusym/contract-grants';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
   MEMORY_PORT,
   type MemoryClaimKind,
   type MemoryClaimRecord,
   type MemoryClaimStatus,
   type MemoryPort,
-} from '@nsym/contract-memory';
-import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
+} from '@neusym/contract-memory';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
 import {
   PLANNER_PORT,
   type CreatePlanInput,
   type PlanStatus,
   type PlannerPort,
-} from '@nsym/contract-planner';
+} from '@neusym/contract-planner';
 import {
   PROPOSALS_PORT,
   PROPOSAL_STATES,
   type ProposalRecord,
   type ProposalState,
   type ProposalsPort,
-} from '@nsym/contract-proposals';
+} from '@neusym/contract-proposals';
 import {
   RELEASES_PORT,
   type ReleaseRecord,
   type ReleaseState,
   type ReleaseTargetKind,
   type ReleasesPort,
-} from '@nsym/contract-releases';
+} from '@neusym/contract-releases';
 import {
   isTaskStatus,
   isTerminalTaskStatus,
@@ -112,14 +112,14 @@ import {
   WORKER_ROLE_RE,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TIMERS_PORT, type FireReport, type TimersPort } from '@nsym/contract-timers';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@nsym/contract-workers';
-import type { EventQuery } from '@nsym/kernel';
-import { readConfigFile } from '@nsym/loader';
-import type { ActionEffectKind, BusDeliveryFailure, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { TIMERS_PORT, type FireReport, type TimersPort } from '@neusym/contract-timers';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@neusym/contract-workers';
+import type { EventQuery } from '@neusym/kernel';
+import { readConfigFile } from '@neusym/loader';
+import type { ActionEffectKind, BusDeliveryFailure, RuntimeContext } from '@neusym/sdk';
 import {
   renderCases,
   renderDeliveryFailures,
@@ -141,7 +141,7 @@ import {
   RetentionTargetUnavailableError,
   type RetentionPruneResult,
   type RetentionTarget,
-} from '@nsym/operator';
+} from '@neusym/operator';
 import type { WorkspaceSession } from './session.js';
 import { collectCliWaiting, renderWaiting } from './waiting.js';
 
@@ -185,7 +185,7 @@ const SWITCHES = new Set([
 /** Rounds of "deliver events, run queued tasks" one command makes before it stops looping. */
 const MAX_WORK_ROUNDS = 50;
 
-/** Rolling cap for retained outcomes/failures in long-running `nsym work --watch` mode. */
+/** Rolling cap for retained outcomes/failures in long-running `neusym work --watch` mode. */
 const MAX_WATCH_HISTORY = 500;
 
 /**
@@ -368,7 +368,7 @@ function assertAllowedFlags(commandKey: string, args: ParsedArgs): void {
   }
 }
 
-/** Events `nsym events` lists when no `--limit` is given. */
+/** Events `neusym events` lists when no `--limit` is given. */
 const DEFAULT_EVENT_LIMIT = 200;
 
 export function parseArgs(argv: readonly string[]): ParsedArgs {
@@ -481,7 +481,7 @@ async function createTask(
   return task;
 }
 
-/** `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
+/** `neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json|@path>] [--full] [--json]` */
 async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const resume = one(args, 'resume');
@@ -579,7 +579,7 @@ async function runTask(session: WorkspaceSession, args: ParsedArgs): Promise<Com
 }
 
 /**
- * `nsym work <dir> [--watch] [--interval ms] [--json]`: runs queued tasks for every tenant until none
+ * `neusym work <dir> [--watch] [--interval ms] [--json]`: runs queued tasks for every tenant until none
  * is left (each round lets events deliver first, which is how new tasks reach the queue), for at most
  * `MAX_WORK_ROUNDS` rounds. `--watch` keeps going while jobs keep coming, polls every `--interval` ms
  * (default 1000) once the queue is empty, and stops after the current batch on Ctrl-C.
@@ -665,9 +665,9 @@ async function work(session: WorkspaceSession, args: ParsedArgs): Promise<Comman
 }
 
 /**
- * `nsym events <dir> [--run id] [--task id] [--trace id] [--cause eventId] [--type t]... [--after seq]
- * [--limit n] [--json]`, `nsym events <dir> --failures [--json]`, or
- * `nsym events <dir> --redeliver [--consumer id] [--seq n]... [--json]`
+ * `neusym events <dir> [--run id] [--task id] [--trace id] [--cause eventId] [--type t]... [--after seq]
+ * [--limit n] [--json]`, `neusym events <dir> --failures [--json]`, or
+ * `neusym events <dir> --redeliver [--consumer id] [--seq n]... [--json]`
  */
 async function listEvents(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   if (args.switches.has('failures')) {
@@ -721,7 +721,7 @@ async function listEvents(session: WorkspaceSession, args: ParsedArgs): Promise<
   return { exitCode: 0, stdout: renderEvents(events) + more };
 }
 
-/** `nsym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]` */
+/** `neusym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up|down] [--limit n] [--shadow] [--json]` */
 async function listRuns(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
   const ctx = session.newContext();
@@ -751,7 +751,7 @@ async function listRuns(session: WorkspaceSession, args: ParsedArgs): Promise<Co
   return args.switches.has('json') ? json(runs) : { exitCode: 0, stdout: renderRuns(runs) };
 }
 
-/** `nsym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]` */
+/** `neusym report <dir> [--by category|haltCode|tool|refusal|manifest|model|defect] [--release <id>] [--shadow] [--json]` */
 async function report(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
   const by = one(args, 'by') ?? 'category';
@@ -764,7 +764,7 @@ async function report(session: WorkspaceSession, args: ParsedArgs): Promise<Comm
   return args.switches.has('json') ? json(result) : { exitCode: 0, stdout: renderReport(result) };
 }
 
-/** `nsym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment c] [--correction c] [--label l]...` */
+/** `neusym feedback <dir> (<runId> | --task <taskId>) <up|down> [--comment c] [--correction c] [--label l]...` */
 async function feedback(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
   const taskId = one(args, 'task');
@@ -810,7 +810,7 @@ async function feedback(session: WorkspaceSession, args: ParsedArgs): Promise<Co
   };
 }
 
-/** `nsym eval capture|run|list <dir> ...` */
+/** `neusym eval capture|run|list <dir> ...` */
 async function evalCommand(session: WorkspaceSession, sub: string | undefined, args: ParsedArgs): Promise<CommandResult> {
   const evals = requirePort<EvalsPort>(session, EVALS_PORT);
   const ctx = session.newContext();
@@ -819,7 +819,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     const runId = one(args, 'run');
     const taskId = one(args, 'task');
     if (suite === undefined || (runId === undefined && taskId === undefined)) {
-      throw new Error('Usage: nsym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]...');
+      throw new Error('Usage: neusym eval capture <dir> --suite <name> (--run <runId> | --task <taskId>) [--expect-includes text]...');
     }
     const status = one(args, 'expect-status');
     const maxSteps = positiveInt(args, 'max-steps');
@@ -858,10 +858,10 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
   }
   if (sub === 'run') {
     const suite = args.positionals[0];
-    if (suite === undefined) throw new Error('Usage: nsym eval run <dir> <suite> [--repeats k] [--agent-def id]');
+    if (suite === undefined) throw new Error('Usage: neusym eval run <dir> <suite> [--repeats k] [--agent-def id]');
     const repeats = positiveInt(args, 'repeats');
     const agentDefId = one(args, 'agent-def');
-    // The replays share one session, so `nsym session` shows the whole eval run.
+    // The replays share one session, so `neusym session` shows the whole eval run.
     const sessionId = one(args, 'session') ?? session.newSessionId();
     const runCtx = session.newContext(sessionId !== undefined ? { sessionId } : {});
     const result = await evals.runSuite(runCtx, suite, {
@@ -878,7 +878,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     if (!evals.configureSuite) throw new Error(`This workspace's ${EVALS_PORT} provider does not support configureSuite.`);
     const [suite, ...extra] = args.positionals;
     if (suite === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]');
+      throw new Error('Usage: neusym eval configure <dir> <suite> [--kind replay|trial] [--held-out] [--lock] [--description text] [--json]');
     }
     const kind = one(args, 'kind');
     if (kind !== undefined && kind !== 'replay' && kind !== 'trial') {
@@ -903,7 +903,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     const suite = one(args, 'suite');
     if (!suite) {
       throw new Error(
-        'Usage: nsym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> --expect-status s|--expect-includes t|--expect-excludes t) [--json]'
+        'Usage: neusym eval trial-add <dir> --suite <name> (--file <case.json|yaml> | --name <name> --prompt <text> --expect-status s|--expect-includes t|--expect-excludes t) [--json]'
       );
     }
     const file = one(args, 'file');
@@ -949,7 +949,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     const costRaw = one(args, 'max-cost');
     if (suite === undefined || extra.length > 0 || costRaw === undefined) {
       throw new Error(
-        'Usage: nsym eval trial-start <dir> <suite> --max-cost <usd> [--max-tokens n] [--max-steps n] [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id | --pair-with-target-kind k --pair-with-target-id id] [--json]'
+        'Usage: neusym eval trial-start <dir> <suite> --max-cost <usd> [--max-tokens n] [--max-steps n] [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id | --pair-with-target-kind k --pair-with-target-id id] [--json]'
       );
     }
     const maxCostUsd = Number(costRaw);
@@ -1003,7 +1003,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
   if (sub === 'trial-status') {
     const [evalRunId, ...extra] = args.positionals;
     if (evalRunId === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym eval trial-status <dir> <evalRunId> [--json]');
+      throw new Error('Usage: neusym eval trial-status <dir> <evalRunId> [--json]');
     }
     const report = await evals.getReport(ctx, evalRunId);
     if (!report) return { exitCode: 1, stdout: `No eval run "${evalRunId}".` };
@@ -1014,7 +1014,7 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     if (!evals.cancelTrialRun) throw new Error(`This workspace's ${EVALS_PORT} provider does not support cancelTrialRun.`);
     const [evalRunId, ...extra] = args.positionals;
     if (evalRunId === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym eval trial-cancel <dir> <evalRunId> [--json]');
+      throw new Error('Usage: neusym eval trial-cancel <dir> <evalRunId> [--json]');
     }
     const report = await evals.cancelTrialRun(ctx, evalRunId);
     await session.flushEvents();
@@ -1045,28 +1045,28 @@ async function evalCommand(session: WorkspaceSession, sub: string | undefined, a
     return args.switches.has('json') ? json(suites) : { exitCode: 0, stdout: renderSuites(suites) };
   }
   throw new Error(
-    'Usage: nsym eval capture|configure|trial-add|trial-start|trial-status|trial-cancel|run|list|prune <dir> ...'
+    'Usage: neusym eval capture|configure|trial-add|trial-start|trial-status|trial-cancel|run|list|prune <dir> ...'
   );
 }
 
 /**
- * `nsym session <dir> <sessionId> [--limit n] [--full] [--json]`: one session from start to end, its
+ * `neusym session <dir> <sessionId> [--limit n] [--full] [--json]`: one session from start to end, its
  * summary (with `diagnostics`), its event timeline and the span tree of every trace it made.
  */
 async function showSession(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const sessionId = args.positionals[0];
-  if (sessionId === undefined) throw new Error('Usage: nsym session <dir> <sessionId> [--limit n] [--full] [--json]');
+  if (sessionId === undefined) throw new Error('Usage: neusym session <dir> <sessionId> [--limit n] [--full] [--json]');
   const limit = positiveInt(args, 'limit') ?? DEFAULT_EVENT_LIMIT;
   const summary = await session.port<DiagnosticsPort>(DIAGNOSTICS_PORT)?.getSession(session.newContext(), sessionId);
   const events = await session.kernel.readEvents(session.tenantId, { sessionId, limit });
   const spans = await session.readSpans({ sessionId });
   if (!summary && events.length === 0 && spans.length === 0) return { exitCode: 1, stdout: `No recorded session "${sessionId}".` };
   if (args.switches.has('json')) return json({ sessionId, summary, events, spans });
-  const more = events.length === limit ? `\n(first ${limit} events; see the rest with nsym events --session ${sessionId} --after ${events.at(-1)!.seq})` : '';
+  const more = events.length === limit ? `\n(first ${limit} events; see the rest with neusym events --session ${sessionId} --after ${events.at(-1)!.seq})` : '';
   return { exitCode: 0, stdout: renderSession(sessionId, summary, events, spans, { full: args.switches.has('full') }) + more };
 }
 
-/** `nsym sessions <dir> [--limit n] [--json]`: recorded sessions, most recent first. */
+/** `neusym sessions <dir> [--limit n] [--json]`: recorded sessions, most recent first. */
 async function listSessions(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const diagnostics = requirePort<DiagnosticsPort>(session, DIAGNOSTICS_PORT);
   const limit = positiveInt(args, 'limit');
@@ -1074,7 +1074,7 @@ async function listSessions(session: WorkspaceSession, args: ParsedArgs): Promis
   return args.switches.has('json') ? json(sessions) : { exitCode: 0, stdout: renderSessions(sessions) };
 }
 
-/** `nsym waiting <dir> [--json]`: unified view of pending approvals, unresolved operations, and delivery failures. */
+/** `neusym waiting <dir> [--json]`: unified view of pending approvals, unresolved operations, and delivery failures. */
 /** The roles a workspace's own configuration names: those its worker-pool serves and its tasks kit may create. */
 function configuredRoles(kitConfigs: WorkspaceSession['kitConfigs']): string[] {
   const names = (value: unknown): string[] =>
@@ -1095,7 +1095,7 @@ function renderQueueDepths(tenantId: string, depths: readonly TaskQueueDepth[]):
 }
 
 /**
- * `nsym status <dir> [--role r]... [--json]`: the depth of the tenant's task queues (Step 1.3): the
+ * `neusym status <dir> [--role r]... [--json]`: the depth of the tenant's task queues (Step 1.3): the
  * plain `tasks` queue and the queue of each role this workspace's worker-pool serves or its tasks kit
  * may create, plus each `--role`. A task whose role no workspace serves waits for good; its queue's
  * `ready` count is where that shows.
@@ -1122,7 +1122,7 @@ async function showWaiting(session: WorkspaceSession, args: ParsedArgs): Promise
 /**
  * The person a decision is recorded for (`--as`). The CLI trusts whoever runs it with the workspace,
  * so it never decides as itself: separation of duties compares this name with the requester's, and
- * the record keeps it as `decidedBy` / `reconciledBy`. (`@nsym/server` takes it from the caller's token.)
+ * the record keeps it as `decidedBy` / `reconciledBy`. (`@neusym/server` takes it from the caller's token.)
  */
 function decider(args: ParsedArgs, usage: string): string {
   const actorId = one(args, 'as')?.trim();
@@ -1136,14 +1136,14 @@ function renderApproval(approval: ApprovalRecord): string {
       (approval.taskId !== undefined ? ` · task=${approval.taskId}` : ''),
     ...(approval.grantId !== undefined ? [`grant ${approval.grantId} (single use, for exactly the approved call)`] : []),
     ...(approval.taskId !== undefined
-      ? [`the task waiting on it is woken; nsym work <dir> runs it on`]
+      ? [`the task waiting on it is woken; neusym work <dir> runs it on`]
       : []),
   ].join('\n');
 }
 
 /**
- * `nsym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]` and
- * `nsym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]`: decides a pending request.
+ * `neusym approve <dir> <approvalId> --as <actorId> [--reason text] [--target-state hash] [--json]` and
+ * `neusym reject <dir> <approvalId> --as <actorId> [--reason text] [--json]`: decides a pending request.
  * The decision wakes the task waiting on it (its events are delivered before this returns).
  */
 async function decideApproval(
@@ -1152,7 +1152,7 @@ async function decideApproval(
   args: ParsedArgs
 ): Promise<CommandResult> {
   const verb = decision === 'approved' ? 'approve' : 'reject';
-  const usage = `Usage: nsym ${verb} <dir> <approvalId> --as <actorId> [--reason text]${decision === 'approved' ? ' [--target-state hash]' : ''} [--json]`;
+  const usage = `Usage: neusym ${verb} <dir> <approvalId> --as <actorId> [--reason text]${decision === 'approved' ? ' [--target-state hash]' : ''} [--json]`;
   const approvals = requirePort<ApprovalsPort>(session, APPROVALS_PORT);
   const [approvalId, ...extra] = args.positionals;
   if (approvalId === undefined || extra.length > 0) throw new Error(usage);
@@ -1170,7 +1170,7 @@ async function decideApproval(
           ? `Approval ${approvalId} is bound to the state of what ${pending.toolName} would change. Its current state is:\n` +
               `${JSON.stringify(reading.state, null, 2)}\n` +
               (reading.hash !== pending.targetStateHash ? 'It changed since the request was made, so this request can no longer be approved.\n' : '') +
-              `To approve this state: nsym approve <dir> ${approvalId} --as <actorId> --target-state ${reading.hash}`
+              `To approve this state: neusym approve <dir> ${approvalId} --as <actorId> --target-state ${reading.hash}`
           : `Approval ${approvalId} is bound to the state of what ${pending.toolName} would change, which cannot be read here: pass --target-state with the hash of the state you checked.`
       );
     }
@@ -1194,14 +1194,14 @@ function renderOperation(operation: OperationRecord): string {
 }
 
 /**
- * `nsym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]`:
+ * `neusym reconcile <dir> <opKey> <confirmed|rejected> --as <actorId> [--note text] [--error-code c] [--json]`:
  * records what happened to an operation whose outcome is unknown (or that never got past PREPARED),
  * after someone checked the external system. A task held in `reconciling` goes back to the queue once
  * none of its operations is unresolved.
  */
 async function reconcileOperation(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const usage =
-    'Usage: nsym reconcile <dir> (<opKey> <confirmed|rejected> | --sweep [--limit N]) --as <actorId> [--note text] [--error-code c] [--json]';
+    'Usage: neusym reconcile <dir> (<opKey> <confirmed|rejected> | --sweep [--limit N]) --as <actorId> [--note text] [--error-code c] [--json]';
   const operations = requirePort<OperationsPort>(session, OPERATIONS_PORT);
   if (args.switches.has('sweep')) {
     if (!operations.sweepUnknown) throw new Error(`Port "${OPERATIONS_PORT}" does not support sweepUnknown.`);
@@ -1239,8 +1239,8 @@ async function reconcileOperation(session: WorkspaceSession, args: ParsedArgs): 
 }
 
 /**
- * `nsym audit anchor <dir> [--json]` prints the head of the tenant's audit chain as an anchor to keep
- * somewhere the store's writers cannot reach. `nsym audit verify <dir> [--anchor <seq>:<hash>]...
+ * `neusym audit anchor <dir> [--json]` prints the head of the tenant's audit chain as an anchor to keep
+ * somewhere the store's writers cannot reach. `neusym audit verify <dir> [--anchor <seq>:<hash>]...
  * [--json]` verifies the chain, and that it still holds every anchor given (review #95): a rewrite
  * that recomputed every hash and the head inside the store still fails against an anchor kept outside.
  * Exit code 1 when the chain does not verify.
@@ -1254,7 +1254,7 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
     return {
       exitCode: 0,
       stdout: anchor
-        ? `anchor ${anchor.seq}:${anchor.hash} (tenant ${anchor.tenantId})\nkeep it outside this workspace; nsym audit verify <dir> --anchor ${anchor.seq}:${anchor.hash} checks the chain still holds it`
+        ? `anchor ${anchor.seq}:${anchor.hash} (tenant ${anchor.tenantId})\nkeep it outside this workspace; neusym audit verify <dir> --anchor ${anchor.seq}:${anchor.hash} checks the chain still holds it`
         : `The audit chain of tenant ${ctx.tenantId} is empty: nothing to anchor yet.`,
     };
   }
@@ -1294,7 +1294,7 @@ async function auditCommand(session: WorkspaceSession, sub: string | undefined, 
         : `audit chain BROKEN at seq ${verification.brokenAtSeq ?? '?'}: ${verification.reason ?? 'invalid'}`,
     };
   }
-  throw new Error('Usage: nsym audit anchor|witness <dir> [--out <file>] [--json] | nsym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]');
+  throw new Error('Usage: neusym audit anchor|witness <dir> [--out <file>] [--json] | neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]');
 }
 
 const RELEASE_STATES: readonly ReleaseState[] = [
@@ -1328,7 +1328,7 @@ function renderMemoryClaimLine(c: MemoryClaimRecord): string {
   return `${c.id}  [${c.status}]  ${c.kind}/${c.scope}${title}  source=${c.source}`;
 }
 
-/** `nsym proposals list|get|draft|reject <dir> ...` */
+/** `neusym proposals list|get|draft|reject <dir> ...` */
 async function proposalsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1368,7 +1368,7 @@ async function proposalsCommand(
   if (sub === 'get') {
     const [proposalId, ...extra] = args.positionals;
     if (proposalId === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym proposals get <dir> <proposalId> [--json]');
+      throw new Error('Usage: neusym proposals get <dir> <proposalId> [--json]');
     }
     const proposal = await proposals.getProposal(session.newContext(), proposalId);
     if (!proposal) return { exitCode: 1, stdout: `No proposal "${proposalId}".` };
@@ -1388,7 +1388,7 @@ async function proposalsCommand(
     const [agentDefName, ...extra] = args.positionals;
     if (agentDefName === undefined || extra.length > 0) {
       throw new Error(
-        'Usage: nsym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]'
+        'Usage: neusym proposals draft <dir> <agentDefName> [--target-kind agent_def|skill|rule_table|model_route|constraint_set] [--target-name name] [--auto-route] [--trial-max-cost usd] [--max-runs n] [--as actorId] [--json]'
       );
     }
     const maxRuns = positiveInt(args, 'max-runs');
@@ -1434,7 +1434,7 @@ async function proposalsCommand(
     };
   }
   if (sub === 'reject') {
-    const usage = 'Usage: nsym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]';
+    const usage = 'Usage: neusym proposals reject <dir> <proposalId> --as <actorId> --reason <text> [--json]';
     const [proposalId, ...extra] = args.positionals;
     const reason = one(args, 'reason')?.trim();
     if (proposalId === undefined || extra.length > 0 || !reason) throw new Error(usage);
@@ -1447,10 +1447,10 @@ async function proposalsCommand(
       stdout: [renderProposalLine(proposal), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
     };
   }
-  throw new Error('Usage: nsym proposals list|get|draft|reject <dir> ...');
+  throw new Error('Usage: neusym proposals list|get|draft|reject <dir> ...');
 }
 
-/** `nsym releases list|get|evaluate|promote|rollback|revoke <dir> ...` */
+/** `neusym releases list|get|evaluate|promote|rollback|revoke <dir> ...` */
 async function releasesCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1476,7 +1476,7 @@ async function releasesCommand(
   if (sub === 'get') {
     const [releaseId, ...extra] = args.positionals;
     if (releaseId === undefined || extra.length > 0) {
-      throw new Error('Usage: nsym releases get <dir> <releaseId> [--json]');
+      throw new Error('Usage: neusym releases get <dir> <releaseId> [--json]');
     }
     const release = await releases.getRelease(session.newContext(), releaseId);
     if (!release) return { exitCode: 1, stdout: `No release "${releaseId}".` };
@@ -1485,7 +1485,7 @@ async function releasesCommand(
   }
   if (sub === 'evaluate') {
     const usage =
-      'Usage: nsym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]';
+      'Usage: neusym releases evaluate <dir> <releaseId> --suite <suite> [--repeats n] [--max-judge-cost usd] [--json]';
     const [releaseId, ...extra] = args.positionals;
     const suite = one(args, 'suite')?.trim();
     if (releaseId === undefined || extra.length > 0 || !suite) throw new Error(usage);
@@ -1512,7 +1512,7 @@ async function releasesCommand(
   }
   if (sub === 'promote') {
     const usage =
-      'Usage: nsym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]';
+      'Usage: neusym releases promote <dir> <releaseId> --as <actorId> [--eval-run id] [--allow-cost-increase] [--bootstrap] [--json]';
     const [releaseId, ...extra] = args.positionals;
     if (releaseId === undefined || extra.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -1531,7 +1531,7 @@ async function releasesCommand(
     };
   }
   if (sub === 'rollback') {
-    const usage = 'Usage: nsym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]';
+    const usage = 'Usage: neusym releases rollback <dir> --as <actorId> [--name name] [--to releaseId] [--reason text] [--json]';
     if (args.positionals.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
     const name = one(args, 'name');
@@ -1550,7 +1550,7 @@ async function releasesCommand(
     };
   }
   if (sub === 'revoke') {
-    const usage = 'Usage: nsym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]';
+    const usage = 'Usage: neusym releases revoke <dir> <releaseId> --as <actorId> --reason <text> [--json]';
     const [releaseId, ...extra] = args.positionals;
     const reason = one(args, 'reason')?.trim();
     if (releaseId === undefined || extra.length > 0 || !reason) throw new Error(usage);
@@ -1563,10 +1563,10 @@ async function releasesCommand(
       stdout: [renderReleaseLine(release), ...renderDeliveryFailures(deliveryFailures)].join('\n'),
     };
   }
-  throw new Error('Usage: nsym releases list|get|evaluate|promote|rollback|revoke <dir> ...');
+  throw new Error('Usage: neusym releases list|get|evaluate|promote|rollback|revoke <dir> ...');
 }
 
-/** `nsym memory claims|verify|invalidate|export <dir> ...` */
+/** `neusym memory claims|verify|invalidate|export <dir> ...` */
 async function memoryCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1605,7 +1605,7 @@ async function memoryCommand(
     };
   }
   if (sub === 'verify') {
-    const usage = 'Usage: nsym memory verify <dir> <claimId> --as <actorId> [--json]';
+    const usage = 'Usage: neusym memory verify <dir> <claimId> --as <actorId> [--json]';
     const [claimId, ...extra] = args.positionals;
     if (claimId === undefined || extra.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -1618,7 +1618,7 @@ async function memoryCommand(
     };
   }
   if (sub === 'invalidate') {
-    const usage = 'Usage: nsym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]';
+    const usage = 'Usage: neusym memory invalidate <dir> <claimId> --as <actorId> [--reason text] [--json]';
     const [claimId, ...extra] = args.positionals;
     if (claimId === undefined || extra.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -1637,10 +1637,10 @@ async function memoryCommand(
     const markdown = await memory.exportAuditMarkdown(ctx);
     return args.switches.has('json') ? json({ markdown }) : { exitCode: 0, stdout: markdown };
   }
-  throw new Error('Usage: nsym memory claims|verify|invalidate|export <dir> ...');
+  throw new Error('Usage: neusym memory claims|verify|invalidate|export <dir> ...');
 }
 
-/** `nsym kill-switch status|on|off <dir> ...` */
+/** `neusym kill-switch status|on|off <dir> ...` */
 async function killSwitchCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1656,7 +1656,7 @@ async function killSwitchCommand(
     };
   }
   if (sub === 'on' || sub === 'off') {
-    const usage = `Usage: nsym kill-switch ${sub} <dir> --as <actorId> [--reason text] [--json]`;
+    const usage = `Usage: neusym kill-switch ${sub} <dir> --as <actorId> [--reason text] [--json]`;
     if (args.positionals.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
     const enabled = sub === 'on';
@@ -1672,13 +1672,13 @@ async function killSwitchCommand(
       ].join('\n'),
     };
   }
-  throw new Error('Usage: nsym kill-switch status|on|off <dir> ...');
+  throw new Error('Usage: neusym kill-switch status|on|off <dir> ...');
 }
 
-/** `nsym simulate <dir> --file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] [--as actorId] [--json]` */
+/** `neusym simulate <dir> --file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] [--as actorId] [--json]` */
 async function simulateCommand(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const usage =
-    'Usage: nsym simulate <dir> (--file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] | --get <simId>) [--as actorId] [--json]';
+    'Usage: neusym simulate <dir> (--file <candidates.json> [--id simId] [--goal goalId] [--goal-revision n] | --get <simId>) [--as actorId] [--json]';
   const tools = requirePort<ToolsPort>(session, TOOLS_PORT);
   const getId = one(args, 'get');
   const file = one(args, 'file');
@@ -1828,7 +1828,7 @@ const VALID_CLI_EFFECTS: ReadonlySet<ActionEffectKind> = new Set(['read', 'draft
 const VALID_CLI_GOAL_STATUSES: ReadonlySet<GoalStatus> = new Set(['active', 'achieved', 'paused', 'cancelled']);
 const VALID_CLI_PLAN_STATUSES: ReadonlySet<PlanStatus> = new Set(['active', 'paused', 'completed', 'cancelled']);
 
-/** `nsym defects define|tag|list <dir> ...` */
+/** `neusym defects define|tag|list <dir> ...` */
 async function defectsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1846,7 +1846,7 @@ async function defectsCommand(
     const severity = one(args, 'severity');
     if (!id || extra.length > 0 || !title || !severity || !DEFECT_SEVERITIES.includes(severity as DefectSeverity)) {
       throw new Error(
-        `Usage: nsym defects define <dir> <defectId> --title <text> --severity ${DEFECT_SEVERITIES.join('|')} [--remediation-target t] [--description text] [--as actorId] [--json]`
+        `Usage: neusym defects define <dir> <defectId> --title <text> --severity ${DEFECT_SEVERITIES.join('|')} [--remediation-target t] [--description text] [--as actorId] [--json]`
       );
     }
     const ownerLayer = one(args, 'owner-layer')?.trim();
@@ -1874,7 +1874,7 @@ async function defectsCommand(
     const [runId, defectId, ...extra] = args.positionals;
     if (!runId || !defectId || extra.length > 0) {
       throw new Error(
-        'Usage: nsym defects tag <dir> <runId> <defectId> [--source validator|verifier|tool|person] [--summary text] [--evidence id] [--dedupe-key k] [--as actorId] [--json]'
+        'Usage: neusym defects tag <dir> <runId> <defectId> [--source validator|verifier|tool|person] [--summary text] [--evidence id] [--dedupe-key k] [--as actorId] [--json]'
       );
     }
     const source = one(args, 'source') ?? 'person';
@@ -1928,10 +1928,10 @@ async function defectsCommand(
           : list.map((r) => `${r.id}  run=${r.runId}  defect=${r.defectId}  source=${r.source}`).join('\n'),
     };
   }
-  throw new Error('Usage: nsym defects define|tag|list <dir> ...');
+  throw new Error('Usage: neusym defects define|tag|list <dir> ...');
 }
 
-/** `nsym grants list|issue|revoke|seal|unseal <dir> ...` */
+/** `neusym grants list|issue|revoke|seal|unseal <dir> ...` */
 async function grantsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -1964,7 +1964,7 @@ async function grantsCommand(
   if (sub === 'issue') {
     const tools = all(args, 'tool').map((t) => t.trim()).filter(Boolean);
     if (tools.length === 0) {
-      throw new Error('Usage: nsym grants issue <dir> --tool <name>... [--effect read|draft|execute|commit]... [--as actorId] [--json]');
+      throw new Error('Usage: neusym grants issue <dir> --tool <name>... [--effect read|draft|execute|commit]... [--as actorId] [--json]');
     }
     const effectsRaw = all(args, 'effect');
     for (const e of effectsRaw) {
@@ -2001,7 +2001,7 @@ async function grantsCommand(
     return { exitCode: 0, stdout: `grant ${grant.id}: active · tools=${grant.tools.join(',')} · effects=${grant.effects.join(',')}` };
   }
   if (sub === 'revoke') {
-    const usage = 'Usage: nsym grants revoke <dir> <grantId> --as <actorId> [--reason text] [--json]';
+    const usage = 'Usage: neusym grants revoke <dir> <grantId> --as <actorId> [--reason text] [--json]';
     const [grantId, ...extra] = args.positionals;
     if (!grantId || extra.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -2015,7 +2015,7 @@ async function grantsCommand(
     const workKind = one(args, 'work-kind')?.trim();
     const tools = all(args, 'tool').map((t) => t.trim()).filter(Boolean);
     if (!workKind || tools.length === 0) {
-      throw new Error('Usage: nsym grants seal <dir> --work-kind <label> --tool <name>... [--effect read|draft|execute]... [--id id] [--as actorId] [--json]');
+      throw new Error('Usage: neusym grants seal <dir> --work-kind <label> --tool <name>... [--effect read|draft|execute]... [--id id] [--as actorId] [--json]');
     }
     const effectsRaw = all(args, 'effect');
     for (const e of effectsRaw) {
@@ -2039,7 +2039,7 @@ async function grantsCommand(
     return { exitCode: 0, stdout: `standing seal ${seal.id}: active · workKind=${seal.workKind} · tools=${seal.tools.join(',')}` };
   }
   if (sub === 'unseal') {
-    const usage = 'Usage: nsym grants unseal <dir> <sealId> --as <actorId> [--json]';
+    const usage = 'Usage: neusym grants unseal <dir> <sealId> --as <actorId> [--json]';
     const [sealId, ...extra] = args.positionals;
     if (!sealId || extra.length > 0) throw new Error(usage);
     const ctx = session.newContext({ actorId: decider(args, usage) });
@@ -2048,10 +2048,10 @@ async function grantsCommand(
     if (args.switches.has('json')) return json(seal);
     return { exitCode: 0, stdout: `standing seal ${seal.id}: revoked` };
   }
-  throw new Error('Usage: nsym grants list|issue|revoke|seal|unseal <dir> ...');
+  throw new Error('Usage: neusym grants list|issue|revoke|seal|unseal <dir> ...');
 }
 
-/** `nsym budget status|set <dir> ...` */
+/** `neusym budget status|set <dir> ...` */
 async function budgetCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2060,7 +2060,7 @@ async function budgetCommand(
   const budget = requirePort<BudgetPort>(session, BUDGET_PORT);
   const scopeId = one(args, 'scope')?.trim() || args.positionals[0]?.trim();
   if (sub === 'status') {
-    if (!scopeId) throw new Error('Usage: nsym budget status <dir> --scope <scopeId> [--json]');
+    if (!scopeId) throw new Error('Usage: neusym budget status <dir> --scope <scopeId> [--json]');
     const ledger = await budget.getScopeBudget(session.newContext(), scopeId);
     if (!ledger) return { exitCode: 1, stdout: `No budget scope "${scopeId}".` };
     if (args.switches.has('json')) return json(ledger);
@@ -2072,7 +2072,7 @@ async function budgetCommand(
   if (sub === 'set') {
     if (!scopeId) {
       throw new Error(
-        'Usage: nsym budget set <dir> --scope <scopeId> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms] [--as actorId] [--json]'
+        'Usage: neusym budget set <dir> --scope <scopeId> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms] [--as actorId] [--json]'
       );
     }
     const limits: BudgetLimits = {};
@@ -2103,7 +2103,7 @@ async function budgetCommand(
     // setScopeBudget replaces every limit: with none given the scope would become unlimited.
     if (Object.keys(limits).length === 0) {
       throw new Error(
-        'nsym budget set needs at least one of --max-cost, --max-tokens, --max-steps, --max-actions or --max-duration-ms.'
+        'neusym budget set needs at least one of --max-cost, --max-tokens, --max-steps, --max-actions or --max-duration-ms.'
       );
     }
     const actor = one(args, 'as')?.trim();
@@ -2113,7 +2113,7 @@ async function budgetCommand(
     if (args.switches.has('json')) return json(ledger);
     return { exitCode: 0, stdout: `budget ${ledger.scopeId}: limits=${JSON.stringify(ledger.limits)}` };
   }
-  throw new Error('Usage: nsym budget status|set <dir> ...');
+  throw new Error('Usage: neusym budget status|set <dir> ...');
 }
 
 const BLACKBOARD_NOTE_KINDS: readonly BlackboardNoteKind[] = [
@@ -2134,7 +2134,7 @@ const SAGA_STATUSES: readonly SagaStatus[] = [
 
 const A2A_DIRECTIONS: readonly A2aExchangeDirection[] = ['inbound', 'outbound'];
 
-/** `nsym blackboard leases|contracts|notes <dir> ...` */
+/** `neusym blackboard leases|contracts|notes <dir> ...` */
 async function blackboardCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2216,10 +2216,10 @@ async function blackboardCommand(
           : notes.map((n) => `${n.key}  [${n.kind}]  scope=${n.resourceScope}`).join('\n'),
     };
   }
-  throw new Error('Usage: nsym blackboard leases|contracts|notes <dir> ...');
+  throw new Error('Usage: neusym blackboard leases|contracts|notes <dir> ...');
 }
 
-/** `nsym sagas list|get|compensate <dir> ...` */
+/** `neusym sagas list|get|compensate <dir> ...` */
 async function sagasCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2258,7 +2258,7 @@ async function sagasCommand(
   }
   if (sub === 'get') {
     const [sagaId, ...extra] = args.positionals;
-    if (!sagaId || extra.length > 0) throw new Error('Usage: nsym sagas get <dir> <sagaId> [--json]');
+    if (!sagaId || extra.length > 0) throw new Error('Usage: neusym sagas get <dir> <sagaId> [--json]');
     const detail = await saga.getSaga(ctx, sagaId);
     if (!detail) return { exitCode: 1, stdout: `No saga "${sagaId}".` };
     if (args.switches.has('json')) return json(detail);
@@ -2277,7 +2277,7 @@ async function sagasCommand(
   if (sub === 'compensate') {
     const [sagaId, ...extra] = args.positionals;
     if (!sagaId || extra.length > 0) {
-      throw new Error('Usage: nsym sagas compensate <dir> <sagaId> [--reason text] [--as actorId] [--json]');
+      throw new Error('Usage: neusym sagas compensate <dir> <sagaId> [--reason text] [--as actorId] [--json]');
     }
     const reason = one(args, 'reason')?.trim();
     const result = await saga.compensateSaga(ctx, sagaId, reason ? { reason } : {});
@@ -2305,10 +2305,10 @@ async function sagasCommand(
       stdout: `resume-stalled: scanned=${result.scanned} compensated=${result.compensated} needsReconciliation=${result.needsReconciliation} failed=${result.failed}`,
     };
   }
-  throw new Error('Usage: nsym sagas list|get|compensate|resume-stalled <dir> ...');
+  throw new Error('Usage: neusym sagas list|get|compensate|resume-stalled <dir> ...');
 }
 
-/** `nsym a2a card|exchanges <dir> ...` */
+/** `neusym a2a card|exchanges <dir> ...` */
 async function a2aCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2317,7 +2317,7 @@ async function a2aCommand(
   const a2a = requirePort<A2aPort>(session, A2A_PORT);
   const ctx = session.newContext();
   if (sub === 'card') {
-    if (args.positionals.length > 0) throw new Error('Usage: nsym a2a card <dir> [--json]');
+    if (args.positionals.length > 0) throw new Error('Usage: neusym a2a card <dir> [--json]');
     const card = await a2a.getAgentCard(ctx);
     if (args.switches.has('json')) return json(card);
     return {
@@ -2327,7 +2327,7 @@ async function a2aCommand(
   }
   if (sub === 'exchanges') {
     if (args.positionals.length > 0) {
-      throw new Error('Usage: nsym a2a exchanges <dir> [--direction inbound|outbound] [--json]');
+      throw new Error('Usage: neusym a2a exchanges <dir> [--direction inbound|outbound] [--json]');
     }
     const rawDir = one(args, 'direction')?.trim();
     let direction: A2aExchangeDirection | undefined;
@@ -2352,10 +2352,10 @@ async function a2aCommand(
               .join('\n'),
     };
   }
-  throw new Error('Usage: nsym a2a card|exchanges <dir> ...');
+  throw new Error('Usage: neusym a2a card|exchanges <dir> ...');
 }
 
-/** `nsym goals create|list|get <dir> ...` */
+/** `neusym goals create|list|get <dir> ...` */
 async function goalsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2376,7 +2376,7 @@ async function goalsCommand(
     } else {
       const title = (one(args, 'title') ?? args.positionals.join(' ')).trim();
       if (!title) {
-        throw new Error('Usage: nsym goals create <dir> --title <text> [--kind finite|continuous] [--no-evidence] [--json]');
+        throw new Error('Usage: neusym goals create <dir> --title <text> [--kind finite|continuous] [--no-evidence] [--json]');
       }
       const kind = one(args, 'kind');
       if (kind !== undefined && kind !== 'finite' && kind !== 'continuous') {
@@ -2415,16 +2415,16 @@ async function goalsCommand(
   }
   if (sub === 'get') {
     const [goalId, ...extra] = args.positionals;
-    if (!goalId || extra.length > 0) throw new Error('Usage: nsym goals get <dir> <goalId> [--json]');
+    if (!goalId || extra.length > 0) throw new Error('Usage: neusym goals get <dir> <goalId> [--json]');
     const goal = await goals.getGoal(ctx, goalId);
     if (!goal) return { exitCode: 1, stdout: `No goal "${goalId}".` };
     if (args.switches.has('json')) return json(goal);
     return { exitCode: 0, stdout: `goal ${goal.id} [${goal.status}/${goal.kind}] rev=${goal.revision} "${goal.title}"` };
   }
-  throw new Error('Usage: nsym goals create|list|get <dir> ...');
+  throw new Error('Usage: neusym goals create|list|get <dir> ...');
 }
 
-/** `nsym plans create|list|get|status <dir> ...` */
+/** `neusym plans create|list|get|status <dir> ...` */
 async function plansCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2450,7 +2450,7 @@ async function plansCommand(
     } else {
       const goalId = one(args, 'goal')?.trim();
       if (!goalId) {
-        throw new Error('Usage: nsym plans create <dir> (--file <plan.json|yaml> | --goal <goalId> [--check-interval-ms n]) [--json]');
+        throw new Error('Usage: neusym plans create <dir> (--file <plan.json|yaml> | --goal <goalId> [--check-interval-ms n]) [--json]');
       }
       // Subtask and parallelism limits are planner kit config (maxSubtasksPerGoal, maxParallelSteps),
       // and a plan's id is derived from its goal, so neither is a per-plan flag.
@@ -2489,7 +2489,7 @@ async function plansCommand(
   }
   if (sub === 'get') {
     const [planId, ...extra] = args.positionals;
-    if (!planId || extra.length > 0) throw new Error('Usage: nsym plans get <dir> <planId> [--json]');
+    if (!planId || extra.length > 0) throw new Error('Usage: neusym plans get <dir> <planId> [--json]');
     const plan = await planner.getPlan(ctx, planId);
     if (!plan) return { exitCode: 1, stdout: `No plan "${planId}".` };
     if (args.switches.has('json')) return json(plan);
@@ -2508,21 +2508,21 @@ async function plansCommand(
       (nextStatus !== 'active' && nextStatus !== 'paused' && nextStatus !== 'cancelled') ||
       extra.length > 0
     ) {
-      throw new Error('Usage: nsym plans status <dir> <planId> <active|paused|cancelled> [--as actorId] [--json]');
+      throw new Error('Usage: neusym plans status <dir> <planId> <active|paused|cancelled> [--as actorId] [--json]');
     }
     const plan = await planner.setPlanStatus(ctx, planId, nextStatus);
     await session.flushEvents();
     if (args.switches.has('json')) return json(plan);
     return { exitCode: 0, stdout: `plan ${plan.id}: ${plan.status}` };
   }
-  throw new Error('Usage: nsym plans create|list|get|status <dir> ...');
+  throw new Error('Usage: neusym plans create|list|get|status <dir> ...');
 }
 
 async function cancelTask(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   const [taskId, ...extra] = args.positionals;
   if (!taskId || extra.length > 0) {
-    throw new Error('Usage: nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]');
+    throw new Error('Usage: neusym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]');
   }
   const actorId = one(args, 'as')?.trim() || undefined;
   const reason = one(args, 'reason')?.trim() || undefined;
@@ -2545,7 +2545,7 @@ async function listTasksCommand(session: WorkspaceSession, args: ParsedArgs): Pr
   const tasks = requirePort<TasksPort>(session, TASKS_PORT);
   if (!tasks.listTasks) throw new Error(`This workspace's ${TASKS_PORT} provider does not support listing tasks.`);
   if (args.positionals.length > 0) {
-    throw new Error('Usage: nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]');
+    throw new Error('Usage: neusym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]');
   }
   const status = one(args, 'status')?.trim();
   if (status !== undefined && !isTaskStatus(status)) {
@@ -2579,7 +2579,7 @@ async function listTasksCommand(session: WorkspaceSession, args: ParsedArgs): Pr
   };
 }
 
-/** `nsym reviews list|request|resolve <dir> ...` */
+/** `neusym reviews list|request|resolve <dir> ...` */
 async function reviewsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2615,7 +2615,7 @@ async function reviewsCommand(
       !subjectId
     ) {
       throw new Error(
-        'Usage: nsym reviews request <dir> --subject-kind task|action|artifact --subject-id <id> [--artifact id]... [--evidence id]... [--instructions text] [--reviewers n] [--arbiter actorId] [--as actorId] [--json]'
+        'Usage: neusym reviews request <dir> --subject-kind task|action|artifact --subject-id <id> [--artifact id]... [--evidence id]... [--instructions text] [--reviewers n] [--arbiter actorId] [--as actorId] [--json]'
       );
     }
     const artifactIds = args.values.get('artifact') ?? [];
@@ -2637,7 +2637,7 @@ async function reviewsCommand(
     return { exitCode: 0, stdout: `review ${created.id} [${created.status}] ${created.subjectKind}:${created.subjectId}` };
   }
   if (sub === 'resolve') {
-    const usage = 'Usage: nsym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId> [--note text] [--json]';
+    const usage = 'Usage: neusym reviews resolve <dir> <reviewId> --decision approved|rejected --as <actorId> [--note text] [--json]';
     const [reviewId, ...extra] = args.positionals;
     const decision = one(args, 'decision')?.trim();
     if (!reviewId || extra.length > 0 || (decision !== 'approved' && decision !== 'rejected')) {
@@ -2653,10 +2653,10 @@ async function reviewsCommand(
     if (args.switches.has('json')) return json(resolved);
     return { exitCode: 0, stdout: `review ${resolved.id} [${resolved.status}]` };
   }
-  throw new Error('Usage: nsym reviews list|request|resolve <dir> ...');
+  throw new Error('Usage: neusym reviews list|request|resolve <dir> ...');
 }
 
-/** `nsym constraints list|register|activate <dir> ...` */
+/** `neusym constraints list|register|activate <dir> ...` */
 async function constraintsCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2681,7 +2681,7 @@ async function constraintsCommand(
   if (sub === 'register') {
     const filePath = one(args, 'file')?.trim();
     if (!filePath) {
-      throw new Error('Usage: nsym constraints register <dir> --file <spec.json|yaml> [--name n] [--domain d] [--activate] [--as actorId] [--json]');
+      throw new Error('Usage: neusym constraints register <dir> --file <spec.json|yaml> [--name n] [--domain d] [--activate] [--as actorId] [--json]');
     }
     const raw = readConfigFile<Record<string, unknown>>(resolve(filePath));
     const name = one(args, 'name')?.trim() ?? (typeof raw.name === 'string' ? raw.name.trim() : '');
@@ -2705,7 +2705,7 @@ async function constraintsCommand(
   if (sub === 'activate') {
     const [versionId, ...extra] = args.positionals;
     if (!versionId || extra.length > 0) {
-      throw new Error('Usage: nsym constraints activate <dir> <constraintSetVersionId> [--release id] [--as actorId] [--json]');
+      throw new Error('Usage: neusym constraints activate <dir> <constraintSetVersionId> [--release id] [--as actorId] [--json]');
     }
     const releaseId = one(args, 'release')?.trim();
     const active = await constraints.setActiveConstraintSet(ctx, {
@@ -2716,10 +2716,10 @@ async function constraintsCommand(
     if (args.switches.has('json')) return json(active);
     return { exitCode: 0, stdout: `active constraint-set ${active.name} -> ${active.constraintSetVersionId}` };
   }
-  throw new Error('Usage: nsym constraints list|register|activate <dir> ...');
+  throw new Error('Usage: neusym constraints list|register|activate <dir> ...');
 }
 
-/** `nsym convergence show|reset <dir> <scopeId> ...` */
+/** `neusym convergence show|reset <dir> <scopeId> ...` */
 async function convergenceCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2728,7 +2728,7 @@ async function convergenceCommand(
   const convergence = requirePort<ConvergencePort>(session, CONVERGENCE_PORT);
   const [scopeId, ...extra] = args.positionals;
   if (!scopeId || extra.length > 0) {
-    throw new Error('Usage: nsym convergence show|reset <dir> <scopeId> [--as actorId] [--json]');
+    throw new Error('Usage: neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]');
   }
   const actorId = one(args, 'as')?.trim();
   const ctx = session.newContext(actorId ? { actorId } : {});
@@ -2751,10 +2751,10 @@ async function convergenceCommand(
       stdout: `convergence ${ledger.scopeId} reset [${ledger.status}]`,
     };
   }
-  throw new Error('Usage: nsym convergence show|reset <dir> <scopeId> ...');
+  throw new Error('Usage: neusym convergence show|reset <dir> <scopeId> ...');
 }
 
-/** `nsym reversibility list|upsert <dir> ...` */
+/** `neusym reversibility list|upsert <dir> ...` */
 async function reversibilityCommand(
   session: WorkspaceSession,
   sub: string | undefined,
@@ -2777,7 +2777,7 @@ async function reversibilityCommand(
   if (sub === 'upsert') {
     const filePath = one(args, 'file')?.trim();
     if (!filePath) {
-      throw new Error('Usage: nsym reversibility upsert <dir> --file <policy.json|yaml> [--as actorId] [--json]');
+      throw new Error('Usage: neusym reversibility upsert <dir> --file <policy.json|yaml> [--as actorId] [--json]');
     }
     const raw = readConfigFile<Record<string, unknown>>(resolve(filePath));
     if (typeof raw.name !== 'string' || raw.name.trim().length === 0 || !Array.isArray(raw.rules)) {
@@ -2805,10 +2805,10 @@ async function reversibilityCommand(
     if (args.switches.has('json')) return json(policy);
     return { exitCode: 0, stdout: `reversibility policy ${policy.name} [${policy.active ? 'active' : 'inactive'}] (${policy.rules.length} rules)` };
   }
-  throw new Error('Usage: nsym reversibility list|upsert <dir> ...');
+  throw new Error('Usage: neusym reversibility list|upsert <dir> ...');
 }
 
-/** Commands that take a subcommand before `<dir>` (e.g. `nsym eval run <dir> ...`). */
+/** Commands that take a subcommand before `<dir>` (e.g. `neusym eval run <dir> ...`). */
 export const SUBCOMMAND_COMMANDS: ReadonlySet<string> = new Set([
   'eval',
   'audit',

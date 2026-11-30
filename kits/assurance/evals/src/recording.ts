@@ -8,17 +8,17 @@ import {
   type EvalExpectation,
   type EvalOutcome,
   type RecordedToolCall,
-} from '@nsym/contract-evals';
+} from '@neusym/contract-evals';
 import {
   CONTEXT_KIND_TOOL_OUTPUT,
   POINT_CONTEXT_BUILD,
   toolContextSource,
   type ContextBuildInput,
-} from '@nsym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import type { ActionExecuteInput, ToolInvocationResult } from '@nsym/contract-tools';
-import { captureAllows, captureOf, narrowestCapture, type ContextItem, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import type { ActionExecuteInput, ToolInvocationResult } from '@neusym/contract-tools';
+import { captureAllows, captureOf, narrowestCapture, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import {
   BINDINGS,
   CASE_EXISTS,

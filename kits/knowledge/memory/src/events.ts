@@ -1,7 +1,7 @@
-import { EVENT_DERIVED_INVALIDATED, type DerivedInvalidatedPayload } from '@nsym/contract-lineage';
-import type { MemoryClaimRecord } from '@nsym/contract-memory';
-import { EVENT_SCOPE_REVOKED, type ScopeRevokedPayload } from '@nsym/contract-scopes';
-import type { KitInstance, StoredDoc } from '@nsym/sdk';
+import { EVENT_DERIVED_INVALIDATED, type DerivedInvalidatedPayload } from '@neusym/contract-lineage';
+import type { MemoryClaimRecord } from '@neusym/contract-memory';
+import { EVENT_SCOPE_REVOKED, type ScopeRevokedPayload } from '@neusym/contract-scopes';
+import type { KitInstance, StoredDoc } from '@neusym/sdk';
 import { CLAIMS_COLLECTION } from './constants.js';
 import { invalidateDocs } from './indexing.js';
 import type { MemoryRuntime } from './types.js';

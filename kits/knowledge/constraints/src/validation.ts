@@ -6,8 +6,8 @@ import {
   type ConstraintEntry,
   type ConstraintKind,
   type ConstraintSplitSpec,
-} from '@nsym/contract-constraints';
-import { describeInvalidTaskCriteria } from '@nsym/contract-tasks';
+} from '@neusym/contract-constraints';
+import { describeInvalidTaskCriteria } from '@neusym/contract-tasks';
 import { VALID_KINDS, VALID_SPLIT_STRATEGIES } from './constants.js';
 import { codedError } from './helpers.js';
 

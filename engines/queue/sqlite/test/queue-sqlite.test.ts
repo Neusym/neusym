@@ -2,10 +2,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildQueueContractCases } from '@nsym/contract-queue';
-import type { StoreSlot } from '@nsym/contract-store';
-import { createMemoryStore } from '@nsym/engine-store-memory';
-import { createSqliteStore } from '@nsym/engine-store-sqlite';
+import { buildQueueContractCases } from '@neusym/contract-queue';
+import type { StoreSlot } from '@neusym/contract-store';
+import { createMemoryStore } from '@neusym/engine-store-memory';
+import { createSqliteStore } from '@neusym/engine-store-sqlite';
 import { createSqliteQueue } from '../src/index.js';
 
 function createClock() {
@@ -40,9 +40,9 @@ function withReadHook(store: StoreSlot, beforeRead: () => Promise<void>): StoreS
   });
 }
 
-describe('@nsym/engine-queue-sqlite (queue@1 contract suite on a SQLite store)', () => {
+describe('@neusym/engine-queue-sqlite (queue@1 contract suite on a SQLite store)', () => {
   const cases = buildQueueContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-queue-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-queue-'));
     const path = join(dir, 'state.db');
     const clock = createClock();
     const ids = createIds();
@@ -72,7 +72,7 @@ describe('@nsym/engine-queue-sqlite (queue@1 contract suite on a SQLite store)',
   }
 });
 
-describe('@nsym/engine-queue-sqlite (same contract on the memory store: it needs only store@1)', () => {
+describe('@neusym/engine-queue-sqlite (same contract on the memory store: it needs only store@1)', () => {
   const cases = buildQueueContractCases(() => {
     const clock = createClock();
     const ids = createIds();

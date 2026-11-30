@@ -1,7 +1,7 @@
-import { EVENT_SOURCE_CHANGED, type SourceChangedPayload } from '@nsym/contract-ingestion';
-import { EVENT_DERIVED_INVALIDATED, type DerivedInvalidatedPayload } from '@nsym/contract-lineage';
-import { EVENT_MEMORY_CHANGED, memoryIndexDocId, type MemoryChangedPayload } from '@nsym/contract-memory';
-import type { KitInstance } from '@nsym/sdk';
+import { EVENT_SOURCE_CHANGED, type SourceChangedPayload } from '@neusym/contract-ingestion';
+import { EVENT_DERIVED_INVALIDATED, type DerivedInvalidatedPayload } from '@neusym/contract-lineage';
+import { EVENT_MEMORY_CHANGED, memoryIndexDocId, type MemoryChangedPayload } from '@neusym/contract-memory';
+import type { KitInstance } from '@neusym/sdk';
 import { deleteByIds, deleteBySource, syncFromIndexByIds } from './indexing.js';
 import type { SearchVectorRuntime } from './types.js';
 

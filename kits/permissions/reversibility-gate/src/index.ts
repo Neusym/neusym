@@ -1,17 +1,17 @@
-import { APPROVALS_CONTRACT } from '@nsym/contract-approvals';
-import { ARTIFACTS_CONTRACT } from '@nsym/contract-artifacts';
-import { DIGITAL_TWIN_CONTRACT } from '@nsym/contract-digital-twin';
+import { APPROVALS_CONTRACT } from '@neusym/contract-approvals';
+import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
+import { DIGITAL_TWIN_CONTRACT } from '@neusym/contract-digital-twin';
 import {
   REVERSIBILITY_CONTRACT,
   REVERSIBILITY_EVENTS,
   REVERSIBILITY_PORT,
   type ReversibilityPolicyRecord,
   type UpsertReversibilityPolicyInput,
-} from '@nsym/contract-reversibility';
-import { REVIEW_CONTRACT } from '@nsym/contract-review';
-import { TASKS_CONTRACT, TASKS_POINTS } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT, TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-reversibility';
+import { REVIEW_CONTRACT } from '@neusym/contract-review';
+import { TASKS_CONTRACT, TASKS_POINTS } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { REVERSIBILITY_GATE_KIT } from './constants.js';
 import { createReversibilityGuards } from './guards.js';
 import { createReversibilityPort } from './port.js';

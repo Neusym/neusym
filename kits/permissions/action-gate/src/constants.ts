@@ -1,4 +1,4 @@
-import type { ActionEffectKind, KitManifest } from '@nsym/sdk';
+import type { ActionEffectKind, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const ACTION_GATE_KIT: KitManifest = kitJson as KitManifest;

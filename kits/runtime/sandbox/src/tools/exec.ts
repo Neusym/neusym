@@ -1,6 +1,6 @@
-import { assertSafeImageRef, assertSafeRelativePath, assertSafeWorkspaceName } from '@nsym/contract-runner';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import type { ToolsPort } from '@nsym/contract-tools';
+import { assertSafeImageRef, assertSafeRelativePath, assertSafeWorkspaceName } from '@neusym/contract-runner';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import type { ToolsPort } from '@neusym/contract-tools';
 import { assertZeroSecretSandboxInputs } from '../env-hygiene.js';
 import { truncateUtf8 } from '../helpers.js';
 import type { SandboxRuntime } from '../types.js';

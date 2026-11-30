@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-approvals",
+  "name": "@neusym/contract-approvals",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Human approval inbox bound to exact parameters, goal revision, and target state.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildRulesContractCases, RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { buildRulesContractCases, RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
 function makeEngines(): Map<string, EngineDefinition> {
@@ -15,7 +15,7 @@ function makeEngines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-rules versioning and shadow overrides (R1-5D)', () => {
+describe('@neusym/kit-rules versioning and shadow overrides (R1-5D)', () => {
   for (const c of buildRulesContractCases(async () => {
     const h = await bootKitInIsolation(rulesKit, { engineDefinitions: makeEngines() });
     return {

@@ -5,7 +5,7 @@ import type {
   PortContract,
   RuntimeContext,
   StoredEvent,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const EVENT_ROUTER_PORT = 'event-router@1' as const;

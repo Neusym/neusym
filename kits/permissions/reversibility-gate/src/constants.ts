@@ -1,5 +1,5 @@
-import type { UndoTier } from '@nsym/contract-reversibility';
-import type { ActionEffectKind, KitManifest } from '@nsym/sdk';
+import type { UndoTier } from '@neusym/contract-reversibility';
+import type { ActionEffectKind, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const REVERSIBILITY_GATE_KIT: KitManifest = kitJson as KitManifest;
@@ -7,7 +7,7 @@ export const REVERSIBILITY_GATE_KIT: KitManifest = kitJson as KitManifest;
 export const COLLECTION = 'reversibility_policies' as const;
 export const MAX_CAS_ATTEMPTS = 6;
 export const POLICY_NAME_RE = /^[A-Za-z0-9._-]{1,64}$/;
-export const TREE_DELTA_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+export const TREE_DELTA_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 export const MAX_EVIDENCE_JSON_BYTES = 262_144;
 
 export const DEFAULT_TIER_BY_EFFECT: Readonly<Record<ActionEffectKind, UndoTier>> = {

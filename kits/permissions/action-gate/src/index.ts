@@ -1,8 +1,8 @@
-import { DELEGATION_POINTS } from '@nsym/contract-delegation';
-import { GOALS_CONTRACT, GOALS_EVENTS } from '@nsym/contract-goals';
-import { GRANTS_CONTRACT, GRANTS_EVENTS, GRANTS_PORT } from '@nsym/contract-grants';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { DELEGATION_POINTS } from '@neusym/contract-delegation';
+import { GOALS_CONTRACT, GOALS_EVENTS } from '@neusym/contract-goals';
+import { GRANTS_CONTRACT, GRANTS_EVENTS, GRANTS_PORT } from '@neusym/contract-grants';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { ACTION_GATE_KIT } from './constants.js';
 import { createActionGateEvents } from './events.js';
 import { createActionGateGuards } from './guards.js';

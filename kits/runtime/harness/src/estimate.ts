@@ -1,5 +1,5 @@
-import type { ModelEngine, ModelRequest } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { ModelEngine, ModelRequest } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 
 /**
  * ASCII characters counted as one input token. Tokenizers average about 4 characters a token on

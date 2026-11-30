@@ -1,4 +1,4 @@
-# @nsym/engine-model-scripted
+# @neusym/engine-model-scripted
 
 Deterministic scripted model for contract and acceptance scenarios.
 
@@ -7,7 +7,7 @@ Deterministic scripted model for contract and acceptance scenarios.
 | Field | Value |
 |---|---|
 | **Engine ID** | `model-scripted` |
-| **Package** | `@nsym/engine-model-scripted@0.1.0` |
+| **Package** | `@neusym/engine-model-scripted@0.1.0` |
 | **Port** | `model@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ Deterministic scripted model for contract and acceptance scenarios.
 ```json
 {
   "model": {
-    "driver": "@nsym/engine-model-scripted",
+    "driver": "@neusym/engine-model-scripted",
     "config": {},
     "secrets": {}
   }

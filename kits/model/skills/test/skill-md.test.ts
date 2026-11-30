@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import skillsKit, {
   matchesSkillTriggers,
   parseSkillMarkdown,
@@ -21,7 +21,7 @@ triggers: [anomaly, latency, spike]
 2. Verify whether deployments changed within the window.
 `;
 
-describe('@nsym/kit-skills SKILL.md parser, validator, and trigger matcher module', () => {
+describe('@neusym/kit-skills SKILL.md parser, validator, and trigger matcher module', () => {
   it('parses and validates SKILL.md frontmatter, triggers, and Markdown instructions', () => {
     const parsed = parseSkillMarkdown(SAMPLE_SKILL_MD);
     assert.equal(parsed.id, 'anomaly-triage');

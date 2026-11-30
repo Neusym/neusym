@@ -18,18 +18,18 @@ import {
   type BlackboardChangedPayload,
   type BlackboardContractChangedPayload,
   type BlackboardPort,
-} from '@nsym/contract-blackboard';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import budgetKit from '@nsym/kit-budget';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-blackboard';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import budgetKit from '@neusym/kit-budget';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import blackboardKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -59,7 +59,7 @@ const allowCompleteKit: KitDefinition = {
   create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
 };
 
-describe('@nsym/kit-blackboard (standalone + blackboard@1 contract suite)', () => {
+describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', () => {
   for (const tc of buildBlackboardContractCases(async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',

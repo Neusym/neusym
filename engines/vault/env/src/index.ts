@@ -1,5 +1,5 @@
-import { VAULT_CONTRACT, type SecretLease, type VaultEngine } from '@nsym/contract-vault';
-import { redactSecrets, type Clock, type EngineDefinition, type EngineManifest, type IdGenerator } from '@nsym/sdk';
+import { VAULT_CONTRACT, type SecretLease, type VaultEngine } from '@neusym/contract-vault';
+import { redactSecrets, type Clock, type EngineDefinition, type EngineManifest, type IdGenerator } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const ENV_VAULT_MANIFEST: EngineManifest = engineJson as EngineManifest;

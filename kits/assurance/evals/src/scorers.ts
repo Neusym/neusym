@@ -3,10 +3,10 @@ import type {
   EvalExpectation,
   EvalOutcome,
   EvalScorerResult,
-} from '@nsym/contract-evals';
-import { spentModelUsageOf, stripJsonCodeFence, type ModelEngine } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
-import { validateJsonValue } from '@nsym/sdk';
+} from '@neusym/contract-evals';
+import { spentModelUsageOf, stripJsonCodeFence, type ModelEngine } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
+import { validateJsonValue } from '@neusym/sdk';
 
 const DEFAULT_OVERLAP_THRESHOLD = 0.7;
 const DEFAULT_JUDGE_THRESHOLD = 0.85;

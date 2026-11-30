@@ -4,7 +4,7 @@ import type {
   KitMigration,
   RuntimeContext,
   StoreSlot,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { createKitDataScope, createTenantStoreView, eventRunContextOf } from './tenant-store.js';
 
 export const KIT_SCHEMA_VERSIONS_COLLECTION = '__kit_schema_versions' as const;

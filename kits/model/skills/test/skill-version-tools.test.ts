@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import processRunnerEngine from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import processRunnerEngine from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import skillsKit from '../src/index.js';
 
 const printScript = (label: string) => ({
@@ -43,7 +43,7 @@ interface PlaybookContent {
   readonly toolArgs?: Record<string, unknown>;
 }
 
-describe('@nsym/kit-skills tools for registered skill versions', () => {
+describe('@neusym/kit-skills tools for registered skill versions', () => {
   it('gives an active registered version with a script a runnable tool that runs its own script', () =>
     withSkills([], async (h, skills, tools) => {
       const ctx = h.kernel.createContext({ tenantId: 't1', traceId: 'tr-1', mode: 'live' });

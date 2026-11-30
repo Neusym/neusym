@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import type { TaskRecord, TasksPort } from '@nsym/contract-tasks';
-import type { ContextItem, EventContract, ExtensionPointContract, JsonSchema, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { TaskRecord, TasksPort } from '@neusym/contract-tasks';
+import type { ContextItem, EventContract, ExtensionPointContract, JsonSchema, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const DELEGATION_PORT = 'delegation@1' as const;

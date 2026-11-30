@@ -1,11 +1,11 @@
-import type { ContextBuildInput, HarnessStepInput } from '@nsym/contract-executor';
+import type { ContextBuildInput, HarnessStepInput } from '@neusym/contract-executor';
 import {
   PLAN_INACTIVE,
   PLAN_STALE_GOAL_REVISION,
   type PlannerPort,
   type PlanStepFailure,
-} from '@nsym/contract-planner';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { PLAN_CONTEXT_KIND, PLANNER_KIT, POLICY_SOURCE } from './constants.js';
 import type { PlannerRuntime } from './types.js';
 

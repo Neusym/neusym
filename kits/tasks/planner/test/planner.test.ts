@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { POINT_CONTEXT_BUILD, POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_INVALID_PLAN_CYCLE,
   CODE_INVALID_PLAN_DEPENDENCY,
@@ -25,24 +25,24 @@ import {
   type PlanBudgetExhaustedPayload,
   type PlanRecord,
   type PlannerPort,
-} from '@nsym/contract-planner';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import budgetKit from '@nsym/kit-budget';
-import goalsKit from '@nsym/kit-goals';
-import schedulerKit from '@nsym/kit-scheduler';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type EngineDefinition, type KitDefinition, type StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-planner';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import budgetKit from '@neusym/kit-budget';
+import goalsKit from '@neusym/kit-goals';
+import schedulerKit from '@neusym/kit-scheduler';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type EngineDefinition, type KitDefinition, type StoreSlot } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import plannerKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -72,7 +72,7 @@ const allowCompleteKit: KitDefinition = {
   create: () => ({ guards: { allow: () => ({ decision: 'allow' }) } }),
 };
 
-describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
+describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   for (const tc of buildPlannerContractCases(async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
@@ -1331,7 +1331,7 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
             key: `delta/${task.prompt}`,
             kind: 'data',
             content: JSON.stringify({ worker: task.prompt }),
-            contentType: 'application/vnd.nsym.tree-delta+json',
+            contentType: 'application/vnd.neusym.tree-delta+json',
             taskId: task.id,
           });
         }
@@ -1356,8 +1356,8 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
             dependsOn: ['worker-a', 'worker-b'],
             procedureInput: {
               archiveArtifactIds: [
-                { $fromStep: 'worker-a', select: 'artifactId', contentType: 'application/vnd.nsym.tree-delta+json' },
-                { $fromStep: 'worker-b', select: 'artifactId', contentType: 'application/vnd.nsym.tree-delta+json' },
+                { $fromStep: 'worker-a', select: 'artifactId', contentType: 'application/vnd.neusym.tree-delta+json' },
+                { $fromStep: 'worker-b', select: 'artifactId', contentType: 'application/vnd.neusym.tree-delta+json' },
               ],
             },
           },
@@ -1384,7 +1384,7 @@ describe('@nsym/kit-planner (standalone + planner@1 contract suite)', () => {
   });
 });
 
-describe('@nsym/kit-planner reacts to goal status changes', () => {
+describe('@neusym/kit-planner reacts to goal status changes', () => {
   const boot = () =>
     bootKitInIsolation(plannerKit, {
       level: 'draft',
@@ -1496,7 +1496,7 @@ describe('@nsym/kit-planner reacts to goal status changes', () => {
   });
 });
 
-describe('@nsym/kit-planner one open plan per goal', () => {
+describe('@neusym/kit-planner one open plan per goal', () => {
   it('two concurrent createPlan calls for one goal open one plan; the goal takes a new plan once that one closes', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',

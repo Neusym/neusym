@@ -1,4 +1,4 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_EVAL_TRIAL_NOT_STARTED,
   CODE_EVAL_TRIAL_PARKED,
@@ -7,10 +7,10 @@ import {
   type EvalOutcome,
   type EvalScorerResult,
   type TrialCase,
-} from '@nsym/contract-evals';
-import { MODEL_PORT, type ModelEngine } from '@nsym/contract-model';
-import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-evals';
+import { MODEL_PORT, type ModelEngine } from '@neusym/contract-model';
+import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import { recordedToolCalls, redact, redactOutcome } from './recording.js';
 import { evaluateAnswerScorer } from './scorers.js';
 import { outcomeOf, scoreOutcome } from './scoring.js';

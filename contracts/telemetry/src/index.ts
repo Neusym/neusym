@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { PortContract, RuntimeContext, SpanRecord, TenantBinding } from '@nsym/sdk';
+import type { PortContract, RuntimeContext, SpanRecord, TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const TELEMETRY_PORT = 'telemetry@1' as const;

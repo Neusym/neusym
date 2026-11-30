@@ -6,7 +6,7 @@ import {
   type EventContract,
   type PortContract,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const OPERATIONS_PORT = 'operations@1' as const;

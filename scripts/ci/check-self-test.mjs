@@ -16,22 +16,22 @@ const KNOWN = new Set(['model.called', 'task.changed', 'action.authorize', 'budg
 const kit = {
   pkgRel: 'kits/x/k',
   rule: rules.layers['kits/*/*'],
-  pkgDeps: new Set(['@nsym/sdk', '@nsym/contract-tasks']),
+  pkgDeps: new Set(['@neusym/sdk', '@neusym/contract-tasks']),
   netAllowed: false,
   knownLiterals: KNOWN,
 };
-// review #24: the SDK and kernel load no modules (that is @nsym/loader), so they get the same rule.
+// review #24: the SDK and kernel load no modules (that is @neusym/loader), so they get the same rule.
 const kernel = {
   pkgRel: 'core/kernel',
   rule: rules.layers['core/kernel'],
-  pkgDeps: new Set(['@nsym/sdk']),
+  pkgDeps: new Set(['@neusym/sdk']),
   netAllowed: false,
   knownLiterals: null,
 };
 const contract = {
   pkgRel: 'contracts/c',
   rule: rules.layers['contracts/*'],
-  pkgDeps: new Set(['@nsym/sdk', '@nsym/contract-tasks']),
+  pkgDeps: new Set(['@neusym/sdk', '@neusym/contract-tasks']),
   netAllowed: false,
   knownLiterals: null,
 };
@@ -134,7 +134,7 @@ export const typed = (a: string, b: string): string => a + b;
   {
     name: 'audit evasion file (kits/assurance/observability/src/evade.ts)',
     layer: kit,
-    code: `import { budgetKit } from'@nsym/kit-budget';
+    code: `import { budgetKit } from'@neusym/kit-budget';
 const req = process.getBuiltinModule('module').createRequire(import.meta.url);
 const https = process.getBuiltinModule('https');
 export const stamp = () => new Date;
@@ -144,7 +144,7 @@ export const ping = (url: string) => fetch.call(undefined, url);
 export { budgetKit, req, https };
 `,
     expect: [
-      '1: disallowed import "@nsym/kit-budget"',
+      '1: disallowed import "@neusym/kit-budget"',
       '2: disallowed import "node:module" via process.getBuiltinModule()',
       '2: runtime module loading (process.getBuiltinModule)',
       '2: runtime module loading (createRequire)',
@@ -160,36 +160,36 @@ export { budgetKit, req, https };
   {
     name: 'import spellings',
     layer: kit,
-    code: `import { a } from'@nsym/kit-a';
+    code: `import { a } from'@neusym/kit-a';
 import { b } from"node:module";
-import { c /* it's */ } from '@nsym/kit-c';
+import { c /* it's */ } from '@neusym/kit-c';
 import {
   d, // it's
 } from
-  '@nsym/kit-d';
-import '@nsym/kit-e';
-export * from '@nsym/kit-f';
-export { g } from'@nsym/kit-g';
-import h = require('@nsym/kit-h');
-const i = await import ('@nsym/kit-i');
-const j = await import /* c */ (\`@nsym/kit-j\`);
-import type { T } from '@nsym/contract-tasks';
-import { TASK } from '@nsym/contract-tasks';
-import { sdk } from '@nsym/sdk';
+  '@neusym/kit-d';
+import '@neusym/kit-e';
+export * from '@neusym/kit-f';
+export { g } from'@neusym/kit-g';
+import h = require('@neusym/kit-h');
+const i = await import ('@neusym/kit-i');
+const j = await import /* c */ (\`@neusym/kit-j\`);
+import type { T } from '@neusym/contract-tasks';
+import { TASK } from '@neusym/contract-tasks';
+import { sdk } from '@neusym/sdk';
 `,
     expect: [
-      '1: disallowed import "@nsym/kit-a"',
+      '1: disallowed import "@neusym/kit-a"',
       '2: disallowed import "node:module"',
-      '3: disallowed import "@nsym/kit-c"',
-      '7: disallowed import "@nsym/kit-d"',
-      '8: disallowed import "@nsym/kit-e"',
-      '9: disallowed import "@nsym/kit-f"',
-      '10: disallowed import "@nsym/kit-g"',
-      '11: disallowed import "@nsym/kit-h" via require()',
+      '3: disallowed import "@neusym/kit-c"',
+      '7: disallowed import "@neusym/kit-d"',
+      '8: disallowed import "@neusym/kit-e"',
+      '9: disallowed import "@neusym/kit-f"',
+      '10: disallowed import "@neusym/kit-g"',
+      '11: disallowed import "@neusym/kit-h" via require()',
       '11: runtime module loading (require)',
-      '12: disallowed import "@nsym/kit-i" via import()',
+      '12: disallowed import "@neusym/kit-i" via import()',
       '12: runtime module loading (import())',
-      '13: disallowed import "@nsym/kit-j" via import()',
+      '13: disallowed import "@neusym/kit-j" via import()',
       '13: runtime module loading (import())',
     ],
   },
@@ -313,9 +313,9 @@ const w = a / b / 'task.changed'.length;
     name: 'legitimate kit code reports nothing',
     layer: kit,
     code: `#!/usr/bin/env node
-import { defineKit } from '@nsym/sdk';
-import type { TasksPort } from '@nsym/contract-tasks';
-import { TASK_CHANGED } from '@nsym/contract-tasks';
+import { defineKit } from '@neusym/sdk';
+import type { TasksPort } from '@neusym/contract-tasks';
+import { TASK_CHANGED } from '@neusym/contract-tasks';
 import manifest from '../kit.json' with { type: 'json' };
 import { helper } from './helper.js';
 // fetch(url) Date.now() new Date() import('x') require('y') 'task.changed' \`model.called\`
@@ -355,13 +355,13 @@ import { z } from './inner/z.js';
   {
     name: 'contracts: type-only contract imports, no runtime module loading or network',
     layer: contract,
-    code: `import type { T } from '@nsym/contract-tasks';
-import { V } from '@nsym/contract-tasks';
-const m = await import('@nsym/sdk');
+    code: `import type { T } from '@neusym/contract-tasks';
+import { V } from '@neusym/contract-tasks';
+const m = await import('@neusym/sdk');
 const f = fetch;
 `,
     expect: [
-      '2: disallowed import "@nsym/contract-tasks"',
+      '2: disallowed import "@neusym/contract-tasks"',
       '3: runtime module loading (import())',
       '4: network usage (fetch)',
     ],

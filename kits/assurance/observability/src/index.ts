@@ -1,6 +1,6 @@
-import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS, type ModelCalledPayload } from '@nsym/contract-executor';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryKitPort } from '@nsym/contract-telemetry';
+import { EVENT_MODEL_CALLED, EXECUTOR_EVENTS, type ModelCalledPayload } from '@neusym/contract-executor';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TELEMETRY_CONTRACT, TELEMETRY_PORT, type TelemetryKitPort } from '@neusym/contract-telemetry';
 import {
   captureAllows,
   captureOf,
@@ -9,7 +9,7 @@ import {
   type KitManifest,
   type RuntimeContext,
   type StoredEvent,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const OBSERVABILITY_KIT: KitManifest = kitJson as KitManifest;

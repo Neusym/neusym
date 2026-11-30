@@ -1,9 +1,9 @@
-import type { BudgetPort } from '@nsym/contract-budget';
-import type { GoalsPort } from '@nsym/contract-goals';
-import type { PlanStep, PlanStepFailure, StepContextRef, StepForEachItem } from '@nsym/contract-planner';
-import type { SchedulerPort } from '@nsym/contract-scheduler';
-import type { TasksPort } from '@nsym/contract-tasks';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { BudgetPort } from '@neusym/contract-budget';
+import type { GoalsPort } from '@neusym/contract-goals';
+import type { PlanStep, PlanStepFailure, StepContextRef, StepForEachItem } from '@neusym/contract-planner';
+import type { SchedulerPort } from '@neusym/contract-scheduler';
+import type { TasksPort } from '@neusym/contract-tasks';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface ClaimedTaskSpec {
   readonly taskId: string;

@@ -1,4 +1,4 @@
-# @nsym/kit-evals
+# @neusym/kit-evals
 
 Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shadow playback against recorded tool calls (a call with no recording never reaches the live tool, unless `liveReadsOnMiss` lets a read through, and that includes the calls of a sub-task a replay delegated to, which runs in shadow mode with no recording of its own), Tier 1 deterministic + Tier 2 answer scorers, cost comparisons, session signal scoring, and one-way `heldOut` / `locked` suite governance. Replays can shadow-apply several candidate targets at once (`bundleTargets`, recorded on the run report so a release gate can check the run covered a whole bundle); a `target` or bundle target that no bound provider can apply to a shadow replay (its port is not bound or has no per-trace shadow override) is refused with `EVAL_TARGET_UNSUPPORTED` before anything runs, so no report names a candidate the replay never used; every run report carries `statisticalSignificance` (95% Wilson lower bound on the pass rate and, when cases are paired against a baseline, a McNemar p-value over regressed/fixed cases), and `rotateHeldOutSuite` marks a new (empty or already held-out) suite `heldOut` and locks the previous held-out suite unless `lock: false`.
 
@@ -7,7 +7,7 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 | Field | Value |
 |---|---|
 | **Kit ID** | `evals` |
-| **Package** | `@nsym/kit-evals@0.1.0` |
+| **Package** | `@neusym/kit-evals@0.1.0` |
 | **Section** | `assurance` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -67,5 +67,5 @@ Replay and live metered sandbox trial evaluation kit (`evals@1`) supporting shad
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-evals@0.1.0"
+  - "@neusym/kit-evals@0.1.0"
 ```

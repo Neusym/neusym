@@ -1,4 +1,4 @@
-# @nsym/contract-identity
+# @neusym/contract-identity
 
 Authentication (AuthN): verifies human/service caller identity and webhook signatures.
 
@@ -6,7 +6,7 @@ Authentication (AuthN): verifies human/service caller identity and webhook signa
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-identity@0.1.0` |
+| **Package** | `@neusym/contract-identity@0.1.0` |
 | **Port** | `identity@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

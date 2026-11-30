@@ -4,15 +4,15 @@ import {
   ARTIFACTS_PORT,
   buildArtifactsContractCases,
   type ArtifactsPort,
-} from '@nsym/contract-artifacts';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine, type BlobsKitPort } from '@nsym/contract-blobs';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-artifacts';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine, type BlobsKitPort } from '@neusym/contract-blobs';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import artifactsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -22,7 +22,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['blobs', memoryBlobsEngine],
   ]);
 
-describe('@nsym/kit-artifacts (standalone isolation & artifacts@1 contract)', () => {
+describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', () => {
   for (const tc of buildArtifactsContractCases(async () => {
     const h = await bootKitInIsolation(artifactsKit, { level: 'draft', engineDefinitions: engines() });
     return {

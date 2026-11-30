@@ -1,5 +1,5 @@
-import type { ListTimersFilter, SchedulerPort, ScheduleTimerInput, TimerRecord } from '@nsym/contract-scheduler';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { ListTimersFilter, SchedulerPort, ScheduleTimerInput, TimerRecord } from '@neusym/contract-scheduler';
+import type { RuntimeContext } from '@neusym/sdk';
 import { TIMERS_COLLECTION } from './constants.js';
 import { codedError, isCasConflict, publicTimer } from './helpers.js';
 import { ensureJob } from './jobs.js';

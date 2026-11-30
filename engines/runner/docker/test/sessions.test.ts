@@ -39,8 +39,8 @@ import {
   type RunnerExecResult,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
-} from '@nsym/contract-runner';
-import { sha256Hex } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import { sha256Hex } from '@neusym/sdk';
 import {
   applySessionArchivesToDir,
   applySessionArchiveToDir,
@@ -98,9 +98,9 @@ function symlinkArchive(links: Readonly<Record<string, string>>): RunnerSessionA
 }
 
 const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: DOCKER_PROBE_TIMEOUT_MS }).status === 0;
-if (!dockerAvailable && (process.env.NSYM_REQUIRE_DOCKER === '1' || process.env.NSYM_FAIL_ON_SKIP === '1')) {
+if (!dockerAvailable && (process.env.NEUSYM_REQUIRE_DOCKER === '1' || process.env.NEUSYM_FAIL_ON_SKIP === '1')) {
   throw new Error(
-    'Docker runner@1 session suite is required (NSYM_REQUIRE_DOCKER / NSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
+    'Docker runner@1 session suite is required (NEUSYM_REQUIRE_DOCKER / NEUSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
   );
 }
 
@@ -156,7 +156,7 @@ describe('runner@1 pure tree-digest and archive helpers', () => {
   });
 
   it('session-tree applySessionArchiveToDir rejects escaping symlinks and writes through symlink parents', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-tree-apply-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-tree-apply-'));
     try {
       const baseDigest = computeTreeDigest([]);
       const badTarget = '../../etc/passwd';
@@ -187,7 +187,7 @@ describe('runner@1 pure tree-digest and archive helpers', () => {
       );
 
       // Symlinked parent directory on disk must refuse writes
-      const outside = mkdtempSync(join(tmpdir(), 'nsym-tree-outside-'));
+      const outside = mkdtempSync(join(tmpdir(), 'neusym-tree-outside-'));
       try {
         symlinkSync(outside, join(dir, 'linked-dir'));
         const content = Buffer.from('owned', 'utf8');
@@ -236,7 +236,7 @@ describe('runner sessions: takeover fencing (no Docker needed)', () => {
   });
 
   it('a stale close neither stops the new holder\'s command nor deletes its folder', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-ses-fence-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ses-fence-'));
     try {
       const baseDir = join(root, 'base');
       mkdirSync(baseDir);
@@ -322,7 +322,7 @@ describe('runner sessions: takeover fencing (no Docker needed)', () => {
   });
 
   it('gives openSession refusals codes that say whether a retry can help', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-ses-codes-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ses-codes-'));
     try {
       const baseDir = join(root, 'base');
       const sockDir = join(root, 'relay');
@@ -379,7 +379,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
   });
 
   it('snapshotTree does not copy a link that leaves the tree through another link', () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-snap-chain-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-snap-chain-'));
     try {
       const src = join(root, 'src');
       const dest = join(root, 'dest');
@@ -403,7 +403,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
   });
 
   it('applySessionArchiveToDir refuses links that resolve outside, however they get there', () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-apply-chain-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-apply-chain-'));
     try {
       const dir = join(root, 'dir');
       const outside = join(root, 'outside');
@@ -455,7 +455,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
   });
 
   it('applies a path that changes between file, folder and link, like applyArchiveToTree', () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-apply-kinds-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-apply-kinds-'));
     try {
       const build = (dir: string): void => {
         mkdirSync(join(dir, 'folder-to-file', 'sub'), { recursive: true });
@@ -509,7 +509,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
   });
 
   it('allocates per-session relay sockets via relaySocketProvider with run metadata, validates allowedRelaySocketDirs, and invokes onSessionClosed', async () => {
-    const root = mkdtempSync(join('/tmp', 'nsym-rp-'));
+    const root = mkdtempSync(join('/tmp', 'neusym-rp-'));
     const sockDir = join(root, 'r');
     const outsideDir = join(root, 'o');
     const baseDir = join(root, 'b');
@@ -843,7 +843,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
     }
 
     // 2. Disk-level applySessionArchivesToDir tests
-    const root = mkdtempSync(join(tmpdir(), 'nsym-3way-merge-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-3way-merge-'));
     try {
       const baseDir = join(root, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -944,7 +944,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
   });
 
   it('applySessionArchivesToDir supports ast-merge-3way and optional externalMerger hook', () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-ast-merge-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ast-merge-'));
     try {
       const baseDir = join(root, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -1027,7 +1027,7 @@ describe('runner session trees: symlinks that only resolve outside, and file/fol
 });
 
 describe(
-  '@nsym/engine-runner-docker (persistent sessions on real Docker)',
+  '@neusym/engine-runner-docker (persistent sessions on real Docker)',
   { skip: dockerAvailable ? false : 'no Docker daemon' },
   () => {
     before(
@@ -1040,7 +1040,7 @@ describe(
     );
 
     for (const tc of buildRunnerSessionContractCases(() => {
-      const root = mkdtempSync(join(tmpdir(), 'nsym-docker-ses-'));
+      const root = mkdtempSync(join(tmpdir(), 'neusym-docker-ses-'));
       const baseDir = join(root, 'base');
       const freshCopyDir = join(root, 'fresh');
       const sessionRootDir = join(root, 'sessions');
@@ -1093,7 +1093,7 @@ describe(
     }
 
     it('persists files across commands, survives process restart, and stops container on AbortSignal', async () => {
-      const root = mkdtempSync(join(tmpdir(), 'nsym-docker-ses-persist-'));
+      const root = mkdtempSync(join(tmpdir(), 'neusym-docker-ses-persist-'));
       try {
         const baseDir = join(root, 'base');
         const sessionRootDir = join(root, 'sessions');
@@ -1169,13 +1169,13 @@ describe(
       const start = (epoch: number) =>
         spawnSync(
           'docker',
-          ['run', '-d', '--rm', '--label', `nsym.session=${sessionId}`, '--label', `nsym.epoch=${epoch}`, 'node:22-alpine', 'sleep', '300'],
+          ['run', '-d', '--rm', '--label', `neusym.session=${sessionId}`, '--label', `neusym.epoch=${epoch}`, 'node:22-alpine', 'sleep', '300'],
           { stdio: 'ignore', timeout: 120_000 }
         ).status;
       const runningAt = (epoch: number) =>
         spawnSync(
           'docker',
-          ['ps', '-q', '--filter', `label=nsym.session=${sessionId}`, '--filter', `label=nsym.epoch=${epoch}`],
+          ['ps', '-q', '--filter', `label=neusym.session=${sessionId}`, '--filter', `label=neusym.epoch=${epoch}`],
           { encoding: 'utf8', timeout: 60_000 }
         ).stdout.trim();
       try {
@@ -1187,7 +1187,7 @@ describe(
         await stopDockerSessionContainers(sessionId, 2);
         assert.equal(runningAt(2), '');
       } finally {
-        const left = spawnSync('docker', ['ps', '-aq', '--filter', `label=nsym.session=${sessionId}`], {
+        const left = spawnSync('docker', ['ps', '-aq', '--filter', `label=neusym.session=${sessionId}`], {
           encoding: 'utf8',
         }).stdout.trim();
         if (left) spawnSync('docker', ['rm', '-f', ...left.split(/\s+/)], { stdio: 'ignore' });
@@ -1195,7 +1195,7 @@ describe(
     });
 
     it('enforces relay socket validation, mounts the relay socket read-only, and isolates network', async () => {
-      const root = mkdtempSync(join(tmpdir(), 'nsym-docker-relay-'));
+      const root = mkdtempSync(join(tmpdir(), 'neusym-docker-relay-'));
       const sockDir = join(root, 'relay');
       const baseDir = join(root, 'base');
       const sessionRootDir = join(root, 'sessions');

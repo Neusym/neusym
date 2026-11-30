@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildNotifierContractCases } from '@nsym/contract-notifier';
+import { buildNotifierContractCases } from '@neusym/contract-notifier';
 import { createCliNotifierEngine } from '../src/index.js';
 
-describe('@nsym/engine-notifier-cli (notifier@1 contract)', () => {
+describe('@neusym/engine-notifier-cli (notifier@1 contract)', () => {
   for (const tc of buildNotifierContractCases(() => {
     const notifier = createCliNotifierEngine();
     return { notifier, cleanup: () => notifier.close?.() };

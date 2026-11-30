@@ -1,4 +1,4 @@
-# @nsym/contract-bus
+# @neusym/contract-bus
 
 Event delivery from append-only event log with per-subscriber cursors and boot replay.
 
@@ -6,7 +6,7 @@ Event delivery from append-only event log with per-subscriber cursors and boot r
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-bus@0.1.0` |
+| **Package** | `@neusym/contract-bus@0.1.0` |
 | **Port** | `bus@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `kernel-slot` |

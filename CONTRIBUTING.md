@@ -7,13 +7,13 @@ Thank you for your interest in contributing to **Neusym**, the governed autonomo
 Neusym uses an **Open-Core** model with strict architectural separation (see [docs/guides/open-core-editions.md](./docs/guides/open-core-editions.md)):
 
 - **Open Source Core (`Apache-2.0`, `139` packages, see [LICENSE](./LICENSE)):**
-  - `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`, `@nsym/testkit`)
+  - `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/testkit`)
   - All `60` `contracts/*` packages and `schemas/*`
-  - `apps/cli` (`@nsym/cli`) and headless `apps/server` (`@nsym/server`, `125` closed-policy routes)
+  - `apps/cli` (`@neusym/cli`) and headless `apps/server` (`@neusym/server`, `125` closed-policy routes)
   - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol engines (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
   - `44` core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, reliability (`working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`), and all 5 authority-level safety kits (`empty` → `commit`)
 - **Neusym Enterprise Edition (Commercial, `30` packages, separate distribution):**
-  - Multi-process HA & enterprise self-host infrastructure drivers (`@nsym-ee/profiles`, `postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`, `a2a-transport-http`)
+  - Multi-process HA & enterprise self-host infrastructure drivers (`@neusym-ee/profiles`, `postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`, `a2a-transport-http`)
   - Automated self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`, plus frozen optional scaffolds)
 
 All external packs, connectors, and Enterprise packages interoperate strictly through the open Apache-2.0 `contracts/*` interfaces.
@@ -42,10 +42,10 @@ npm run verify       # Full check + build + test gate
 
 Before opening a PR, please ensure `npm run verify` passes cleanly:
 
-1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@nsym/sdk` and their declared `@nsym/contract-*` packages. Apps never import kits or engines directly.
+1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@neusym/sdk` and their declared `@neusym/contract-*` packages. Apps never import kits or engines directly.
 2. **Determinism:** `core/*`, `contracts/*`, `kits/*/*`, and `examples/**` forbid ambient wall-clock and randomness globals (`Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, etc.). Use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`.
 3. **Domain-free platform (`scripts/ci/domain-free.mjs`):** Keep vertical/product vocabulary out of platform roots; domain logic belongs in external Domain Packs.
-4. **No raw port/point/event literals:** Kit code must import exported constants from `@nsym/contract-*`.
+4. **No raw port/point/event literals:** Kit code must import exported constants from `@neusym/contract-*`.
 5. **Sync generated tables:** If you add or change a manifest (`kit.json`, `engine.json`, `contract.json`), run `npm run sync:docs`.
 6. **Isolation & regression tests:** Every kit must pass standalone isolation tests (`bootKitInIsolation`), and bug fixes should include a regression test.
 7. **Kit source layout:** When a kit's `src/index.ts` grows past 500 lines (or 350 with three or more roles), split it into role modules as described in [kits/README.md](./kits/README.md#source-layout-inside-a-kit).

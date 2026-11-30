@@ -1,5 +1,5 @@
-import { EVENT_BLACKBOARD_CHANGED, type PathLease } from '@nsym/contract-blackboard';
-import type { RuntimeContext, WriteOp } from '@nsym/sdk';
+import { EVENT_BLACKBOARD_CHANGED, type PathLease } from '@neusym/contract-blackboard';
+import type { RuntimeContext, WriteOp } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import { LEASES_COLLECTION, LOCKS_COLLECTION } from './constants.js';
 import { clearWaitEdgesForRun } from './deadlock-and-sync.js';

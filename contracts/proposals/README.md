@@ -1,4 +1,4 @@
-# @nsym/contract-proposals
+# @neusym/contract-proposals
 
 Proposed improvements to agent definitions: turns people's corrections of rated-down runs into a new, inactive definition version, evaluates it as a release candidate on a held-out suite, and keeps the verdict and the instructions diff for the person deciding. Never promotes.
 
@@ -6,7 +6,7 @@ Proposed improvements to agent definitions: turns people's corrections of rated-
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-proposals@0.1.0` |
+| **Package** | `@neusym/contract-proposals@0.1.0` |
 | **Port** | `proposals@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

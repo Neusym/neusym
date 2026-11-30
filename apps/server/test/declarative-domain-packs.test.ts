@@ -3,20 +3,20 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { EVALS_PORT, type EvalsPort } from '@nsym/contract-evals';
-import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@nsym/contract-executor';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
-import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
-import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
-import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { computeWorkspaceDigestLock, type ResolvedDomainSeeds } from '@nsym/loader';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { EVALS_PORT, type EvalsPort } from '@neusym/contract-evals';
+import { EXECUTOR_PORT, POINT_CONTEXT_BUILD, type ExecutorPort } from '@neusym/contract-executor';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
+import { POLICY_PORT, type PolicyPort } from '@neusym/contract-policy';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { computeWorkspaceDigestLock, type ResolvedDomainSeeds } from '@neusym/loader';
 import {
   applyDomainSeeds,
   createOperatorServer,
@@ -28,9 +28,9 @@ import {
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 const hasPolicyEngine = existsSync(join(repoRoot, 'kits/permissions/policy-engine/src'));
 
-describe('@nsym/server declarative YAML domain packs', () => {
+describe('@neusym/server declarative YAML domain packs', () => {
   it('boots a pure-YAML domain workspace with multi-tenant idempotent seeding', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-server-legal-pack-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-server-legal-pack-'));
     try {
       const wsDir = join(tmp, 'legal-server');
       const packDir = join(wsDir, 'packs', 'legal-ops');
@@ -45,17 +45,17 @@ profile: test
 packs:
   - ./packs/legal-ops/pack.yaml
 kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-diagnostics@0.1.0"
-${hasPolicyEngine ? '  - "@nsym/kit-policy-engine@0.1.0"\n' : ''}  - "@nsym/kit-rules@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
+${hasPolicyEngine ? '  - "@neusym/kit-policy-engine@0.1.0"\n' : ''}  - "@neusym/kit-rules@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -255,11 +255,11 @@ Review agreements for material risk.
 
   it('supports POST /goals, POST /tasks routing (workerRole, agentDefId, procedureInput), YAML webhooks, and parseSeedTenants', async () => {
     assert.deepEqual(
-      parseSeedTenants(['--seed-tenant', 't1', '--seed-tenant', 't2'], { NSYM_SEED_TENANTS: 't2, t3' }),
+      parseSeedTenants(['--seed-tenant', 't1', '--seed-tenant', 't2'], { NEUSYM_SEED_TENANTS: 't2, t3' }),
       ['t1', 't2', 't3']
     );
 
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-server-ergonomics-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-server-ergonomics-'));
     try {
       const webhooksYaml = join(tmp, 'webhooks.yaml');
       writeFileSync(
@@ -284,17 +284,17 @@ Review agreements for material risk.
         `level: draft
 profile: test
 kits:
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-goals@0.1.0"
-  - "@nsym/kit-artifacts@0.1.0"
-  - "@nsym/kit-validators@0.1.0"
-  - "@nsym/kit-completion-gate@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-goals@0.1.0"
+  - "@neusym/kit-artifacts@0.1.0"
+  - "@neusym/kit-validators@0.1.0"
+  - "@neusym/kit-completion-gate@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -366,7 +366,7 @@ kitConfigs:
 
   it('seeds versioned skills/rules/routes, budget scopes, standing seals, grants, and actor scopes idempotently and refuses commit seals', async () => {
     const hasModelRouter = existsSync(join(repoRoot, 'kits/model/model-router/src'));
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-f61-seeds-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-f61-seeds-'));
     try {
       // 1. Standing seal with commit effect fails closed during loader validation.
       const badWsDir = join(tmp, 'bad-seal-ws');
@@ -376,9 +376,9 @@ kitConfigs:
         `level: execute
 profile: test
 kits:
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-action-gate@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-action-gate@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -403,9 +403,9 @@ domain:
         `level: execute
 profile: test
 kits:
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-action-gate@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-action-gate@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -472,23 +472,23 @@ Check severity before routing.
         `level: execute
 profile: test
 kits:
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
-${hasModelRouter ? '  - "@nsym/kit-model-router@0.1.0"\n' : ''}  - "@nsym/kit-action-gate@0.1.0"
-  - "@nsym/kit-operation-journal@0.1.0"
-  - "@nsym/kit-audit-ledger@0.1.0"
-  - "@nsym/kit-goals@0.1.0"
-  - "@nsym/kit-artifacts@0.1.0"
-  - "@nsym/kit-validators@0.1.0"
-  - "@nsym/kit-completion-gate@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
+${hasModelRouter ? '  - "@neusym/kit-model-router@0.1.0"\n' : ''}  - "@neusym/kit-action-gate@0.1.0"
+  - "@neusym/kit-operation-journal@0.1.0"
+  - "@neusym/kit-audit-ledger@0.1.0"
+  - "@neusym/kit-goals@0.1.0"
+  - "@neusym/kit-artifacts@0.1.0"
+  - "@neusym/kit-validators@0.1.0"
+  - "@neusym/kit-completion-gate@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -537,9 +537,9 @@ ${
         levelPolicy: PLATFORM_LEVEL_POLICY,
         fallbackDirs: [repoRoot],
       });
-      assert.ok(lock.domainFiles?.['seeds/playbook.md'], 'nsym lock must pin versionedSkillFiles');
-      assert.ok(lock.domainFiles?.['seeds/rules.yaml'], 'nsym lock must pin versionedRuleTableFiles');
-      assert.ok(lock.domainFiles?.['seeds/budgets.yaml'], 'nsym lock must pin budgetScopeFiles');
+      assert.ok(lock.domainFiles?.['seeds/playbook.md'], 'neusym lock must pin versionedSkillFiles');
+      assert.ok(lock.domainFiles?.['seeds/rules.yaml'], 'neusym lock must pin versionedRuleTableFiles');
+      assert.ok(lock.domainFiles?.['seeds/budgets.yaml'], 'neusym lock must pin budgetScopeFiles');
 
       const booted = await openServerWorkspace(wsDir, {
         fallbackRoot: repoRoot,
@@ -605,16 +605,16 @@ ${
   });
 
   it('seeds trial suites and their cases from a pack once, never rewrites a stored case, and leaves a locked suite alone', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-trial-suite-seeds-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-trial-suite-seeds-'));
     const reviewKits = `kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
 `;
     try {
       // 1. Trial suites are applied through evals@1: without a provider, seeding fails closed.
@@ -656,7 +656,7 @@ domain:
 profile: test
 packs:
   - ./packs/env-pack/pack.yaml
-${reviewKits}  - "@nsym/kit-evals@0.1.0"
+${reviewKits}  - "@neusym/kit-evals@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -710,7 +710,7 @@ cases:
       });
       assert.ok(
         lock.domainFiles?.['packs/env-pack/trials/basics.yaml'],
-        'nsym lock must pin trialSuiteFiles'
+        'neusym lock must pin trialSuiteFiles'
       );
 
       const booted = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot, seedTenants: ['tenant-env'] });
@@ -836,7 +836,7 @@ cases:
   });
 
   it('passes kernel ports into pack connectors via openServerWorkspace createConnectorRuntimes', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-server-conn-runtime-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-server-conn-runtime-'));
     try {
       const wsDir = join(tmp, 'ws');
       const connDir = join(wsDir, 'connectors', 'dossier-export');
@@ -895,17 +895,17 @@ export default {
           profile: 'test',
           packs: ['./pack.json'],
           kits: [
-            '@nsym/kit-tenancy@0.1.0',
-            '@nsym/kit-secrets@0.1.0',
-            '@nsym/kit-injection-guard@0.1.0',
-            '@nsym/kit-budget@0.1.0',
-            '@nsym/kit-tasks@0.1.0',
-            '@nsym/kit-goals@0.1.0',
-            '@nsym/kit-artifacts@0.1.0',
-            '@nsym/kit-validators@0.1.0',
-            '@nsym/kit-completion-gate@0.1.0',
-            '@nsym/kit-tool-gateway@0.1.0',
-            '@nsym/kit-harness@0.1.0',
+            '@neusym/kit-tenancy@0.1.0',
+            '@neusym/kit-secrets@0.1.0',
+            '@neusym/kit-injection-guard@0.1.0',
+            '@neusym/kit-budget@0.1.0',
+            '@neusym/kit-tasks@0.1.0',
+            '@neusym/kit-goals@0.1.0',
+            '@neusym/kit-artifacts@0.1.0',
+            '@neusym/kit-validators@0.1.0',
+            '@neusym/kit-completion-gate@0.1.0',
+            '@neusym/kit-tool-gateway@0.1.0',
+            '@neusym/kit-harness@0.1.0',
           ],
           grants: { systemStore: ['tenancy'] },
         }),

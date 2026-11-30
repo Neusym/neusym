@@ -4,42 +4,42 @@ import {
   APPROVALS_CONTRACT,
   APPROVALS_PORT,
   type ApprovalsPort,
-} from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import { CompositionError } from '@nsym/kernel';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import completionGateKit from '@nsym/kit-completion-gate';
-import diagnosticsKit from '@nsym/kit-diagnostics';
-import goalsKit from '@nsym/kit-goals';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import schedulerKit from '@nsym/kit-scheduler';
-import validatorsKit from '@nsym/kit-validators';
+} from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import { CompositionError } from '@neusym/kernel';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import completionGateKit from '@neusym/kit-completion-gate';
+import diagnosticsKit from '@neusym/kit-diagnostics';
+import goalsKit from '@neusym/kit-goals';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import schedulerKit from '@neusym/kit-scheduler';
+import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
-} from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 function createCommitKits(): readonly KitDefinition[] {

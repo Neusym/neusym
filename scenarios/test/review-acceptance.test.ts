@@ -3,40 +3,40 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { DLP_PORT, type DlpPort } from '@nsym/contract-dlp';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { buildTasksContractCases, POINT_OUTPUT_RELEASE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, type ToolDefinition, TOOLS_POINTS, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
-import sqliteStoreEngine from '@nsym/engine-store-sqlite';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@nsym/engine-telemetry-memory';
-import envVaultEngine, { type EnvVault } from '@nsym/engine-vault-env';
-import { createDemoTools } from '@nsym/example-connector-demo';
-import type { IntakeDecision, TriggerInput } from '@nsym/contract-intake';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { bootKernel, CompositionError } from '@nsym/kernel';
+import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { DLP_PORT, type DlpPort } from '@neusym/contract-dlp';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { buildTasksContractCases, POINT_OUTPUT_RELEASE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, type ToolDefinition, TOOLS_POINTS, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import sqliteStoreEngine from '@neusym/engine-store-sqlite';
+import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
+import envVaultEngine, { type EnvVault } from '@neusym/engine-vault-env';
+import { createDemoTools } from '@neusym/example-connector-demo';
+import type { IntakeDecision, TriggerInput } from '@neusym/contract-intake';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { bootKernel, CompositionError } from '@neusym/kernel';
 import {
   loadConnectorDefinition,
   loadEnginesFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
-} from '@nsym/loader';
-import budgetKit from '@nsym/kit-budget';
-import harnessKit, { estimateInputTokens } from '@nsym/kit-harness';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import intakeKit from '@nsym/kit-intake';
-import observabilityKit from '@nsym/kit-observability';
-import secretsKit from '@nsym/kit-secrets';
-import tasksKit from '@nsym/kit-tasks';
-import tenancyKit from '@nsym/kit-tenancy';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
+} from '@neusym/loader';
+import budgetKit from '@neusym/kit-budget';
+import harnessKit, { estimateInputTokens } from '@neusym/kit-harness';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import intakeKit from '@neusym/kit-intake';
+import observabilityKit from '@neusym/kit-observability';
+import secretsKit from '@neusym/kit-secrets';
+import tasksKit from '@neusym/kit-tasks';
+import tenancyKit from '@neusym/kit-tenancy';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
@@ -44,8 +44,8 @@ import {
   type RuntimeContext,
   type RuntimeHandles,
   type StoreSlot,
-} from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { altTasksKit } from './alt-tasks-kit.js';
 
 /** The conversation `harness` keeps in its checkpoint state; only the harness's own format is read. */
@@ -429,7 +429,7 @@ describe('Level `review` (M1): 9 acceptance scenarios (v5)', () => {
   });
 
   it('v5-29: process restart mid-task resumes cleanly from SQLite checkpoint', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-v5-29-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-v5-29-'));
     const dbPath = join(dir, 'restart.db');
     let step1ToolCalls = 0;
     let step2ToolCalls = 0;
@@ -822,7 +822,7 @@ describe('Level `review` (M1): hardening regressions', () => {
   });
 
   it('keeps the cross-tenant output check after a restart', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-dlp-restart-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-dlp-restart-'));
     try {
       const dbPath = join(dir, 'dlp.db');
       const clock1 = new FakeClock();
@@ -1073,7 +1073,7 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
     await noObs.stop();
 
     // 2. Unplug a stateful kit (intake) across boots on SQLite: persisted intake_records are NEVER deleted
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-unplug-data-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-unplug-data-'));
     const dbPath = join(dir, 'unplug.db');
     try {
       const clock1 = new FakeClock();
@@ -1126,7 +1126,7 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
 
   it('Rule 12 (Swap): replaces both tasks and injection-guard with alternative kit ids filling the same sockets', async () => {
     // Replacement tasks kit: `alt-tasks` (./alt-tasks-kit.ts) is a separate implementation of `tasks@1`
-    // that shares no code with `@nsym/kit-tasks`, qualified by the same contract suite below.
+    // that shares no code with `@neusym/kit-tasks`, qualified by the same contract suite below.
 
     // Replacement portless guard kit under a different kit id (`alt-taint-guard`) filling the `taint` phases
     let altGuardChecked = 0;
@@ -1257,7 +1257,7 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
       levelRules: PLATFORM_LEVEL_RULES,
     });
 
-    const connector = await loadConnectorDefinition<ToolDefinition>('@nsym/example-connector-demo', demoDir, [repoRoot]);
+    const connector = await loadConnectorDefinition<ToolDefinition>('@neusym/example-connector-demo', demoDir, [repoRoot]);
     const tools = kernel.requirePort<ToolsPort>(TOOLS_PORT);
     for (const tool of await connector.create({})) tools.registerTool(tool);
 
@@ -1301,8 +1301,8 @@ describe('Level `review` (M1): run integrity, spend and release boundaries', () 
     it(`alt-tasks qualifies as tasks@1: ${tc.name}`, () => tc.run());
   }
 
-  it('alt-tasks takes over a run that @nsym/kit-tasks persisted and finishes it from its checkpoint', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-swap-state-'));
+  it('alt-tasks takes over a run that @neusym/kit-tasks persisted and finishes it from its checkpoint', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-swap-state-'));
     const dbPath = join(dir, 'swap.db');
     let reads = 0;
     const readTool: ToolDefinition = {

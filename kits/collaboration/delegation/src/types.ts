@@ -1,6 +1,6 @@
-import type { DelegationBatchRecord, DelegationRecord, SpawnDelegationInput } from '@nsym/contract-delegation';
-import type { TaskRecord, TasksPort } from '@nsym/contract-tasks';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { DelegationBatchRecord, DelegationRecord, SpawnDelegationInput } from '@neusym/contract-delegation';
+import type { TaskRecord, TasksPort } from '@neusym/contract-tasks';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export type BatchItem = Omit<SpawnDelegationInput, 'parentTaskId' | 'batchKey'>;
 

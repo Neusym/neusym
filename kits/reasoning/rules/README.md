@@ -1,4 +1,4 @@
-# @nsym/kit-rules
+# @neusym/kit-rules
 
 Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admission, action authorization, and completion rules with runtime version management and rollback.
 
@@ -7,7 +7,7 @@ Versioned declarative rule-table kit (`rules@1`) evaluating deny-precedence admi
 | Field | Value |
 |---|---|
 | **Kit ID** | `rules` |
-| **Package** | `@nsym/kit-rules@0.1.0` |
+| **Package** | `@neusym/kit-rules@0.1.0` |
 | **Section** | `reasoning` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -61,5 +61,5 @@ When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `rule
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-rules@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
 ```

@@ -1,15 +1,15 @@
-import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   maxUndoTier,
   type EvaluateReversibilityInput,
   type ReversibilityEvaluation,
   type ReversibilityPolicyRecord,
   type UndoTier,
-} from '@nsym/contract-reversibility';
-import type { ReviewArtifactDigest } from '@nsym/contract-review';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { compareText, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-reversibility';
+import type { ReviewArtifactDigest } from '@neusym/contract-review';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, DEFAULT_TIER_BY_EFFECT, MAX_EVIDENCE_JSON_BYTES, TREE_DELTA_CONTENT_TYPE } from './constants.js';
 import { isJsonContentType } from './helpers.js';
 import { extractArchiveArtifactIds, extractChangeLabels, ruleMatches, verifiedArchiveIds } from './rules.js';

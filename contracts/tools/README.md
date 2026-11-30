@@ -1,4 +1,4 @@
-# @nsym/contract-tools
+# @neusym/contract-tools
 
 Tool registration and mediated execution gateway (J4 tool + J9 effect + R1 data contracts).
 
@@ -6,7 +6,7 @@ Tool registration and mediated execution gateway (J4 tool + J9 effect + R1 data 
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-tools@0.1.0` |
+| **Package** | `@neusym/contract-tools@0.1.0` |
 | **Port** | `tools@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildBlobsContractCases } from '@nsym/contract-blobs';
+import { buildBlobsContractCases } from '@neusym/contract-blobs';
 import { createFsBlobsEngine, fsBlobsTenantDir } from '../src/index.js';
 
 /** Writes a blob the way blobs-fs stored it before review #2: `<rootDir>/<xx>/<sha256>.blob`, no tenant. */
@@ -17,9 +17,9 @@ function writeLegacyBlob(rootDir: string, text: string, contentType: string): st
   return sha256;
 }
 
-describe('@nsym/engine-blobs-fs (blobs@1 contract)', () => {
+describe('@neusym/engine-blobs-fs (blobs@1 contract)', () => {
   for (const tc of buildBlobsContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-blobs-fs-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-'));
     const blobs = createFsBlobsEngine({ rootDir: dir });
     return {
       blobs,
@@ -35,7 +35,7 @@ describe('@nsym/engine-blobs-fs (blobs@1 contract)', () => {
   }
 
   it('persists blobs across engine restart and detects on-disk corruption', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-blobs-fs-durability-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-durability-'));
     try {
       const first = createFsBlobsEngine({ rootDir: dir });
       const put = await first.put('tenant-a', 'durable artifact body', { contentType: 'text/markdown' });
@@ -57,7 +57,7 @@ describe('@nsym/engine-blobs-fs (blobs@1 contract)', () => {
   });
 
   it('review #2: keeps each tenant in its own directory, whatever characters its id holds', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-blobs-fs-tenants-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-tenants-'));
     try {
       const blobs = createFsBlobsEngine({ rootDir: dir });
       // Ids that would traverse, nest, or collide on a case-insensitive filesystem as raw path segments.
@@ -77,7 +77,7 @@ describe('@nsym/engine-blobs-fs (blobs@1 contract)', () => {
   });
 
   it('review #2: refuses to start over unscoped blobs from before tenant scoping, touching nothing', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-blobs-fs-legacy-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-legacy-'));
     try {
       const sha256 = writeLegacyBlob(dir, 'stored before review #2', 'text/markdown');
       assert.throws(
@@ -95,7 +95,7 @@ describe('@nsym/engine-blobs-fs (blobs@1 contract)', () => {
   });
 
   it('review #2: moves unscoped blobs from before tenant scoping to legacyTenantId, readable by that tenant only', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-blobs-fs-legacy-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-blobs-fs-legacy-'));
     try {
       const first = writeLegacyBlob(dir, 'legacy artifact one', 'text/markdown');
       const second = writeLegacyBlob(dir, 'legacy artifact two', 'application/json');

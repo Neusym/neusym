@@ -1,25 +1,25 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EVENT_MODEL_CALLED } from '@nsym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { EVENT_MODEL_CALLED } from '@neusym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TELEMETRY_CONTRACT,
   TELEMETRY_PORT,
   type SpanQuery,
   type TelemetryKitPort,
   type TelemetrySpan,
-} from '@nsym/contract-telemetry';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@nsym/engine-telemetry-memory';
+} from '@neusym/contract-telemetry';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
 import {
   DEFAULT_MAX_DELIVERY_ATTEMPTS,
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
   type RuntimeHandles,
-} from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import observabilityKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -30,7 +30,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-observability (standalone)', () => {
+describe('@neusym/kit-observability (standalone)', () => {
   it("review #2: a kit records and reads only its own tenant's telemetry", async () => {
     let probe!: RuntimeHandles;
     const probeKit: KitDefinition = {

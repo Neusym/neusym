@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
-import type { DeliveryIssue } from '@nsym/kernel';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import type { DeliveryIssue } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   type BusSlot,
@@ -13,7 +13,7 @@ import {
   type RuntimeContext,
   type RuntimeHandles,
   type StoreSlot,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator, type BaseplateHarnessOptions } from '../src/index.js';
 
 const EVENTS = [

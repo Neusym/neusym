@@ -3,8 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { openWorkspace } from '@nsym/cli';
-import type { RuntimeContext } from '@nsym/sdk';
+import { openWorkspace } from '@neusym/cli';
+import type { RuntimeContext } from '@neusym/sdk';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 
@@ -22,9 +22,9 @@ interface UntrustedPort {
 
 describe('WP 5.5: Worker-Thread 3rd-Party Kit Process Isolation & Capability Firewall', () => {
   it('runs untrusted 3rd-party kits in a Worker isolate over RPC while blocking fs/net/fetch/env escapes, guard writes, and tenant forging', async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-isolated-kit-'));
-    const prevSecret = process.env.NSYM_HOST_CANARY_SECRET;
-    process.env.NSYM_HOST_CANARY_SECRET = 'top-secret-host-credential';
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-isolated-kit-'));
+    const prevSecret = process.env.NEUSYM_HOST_CANARY_SECRET;
+    process.env.NEUSYM_HOST_CANARY_SECRET = 'top-secret-host-credential';
 
     try {
       // 1. Write 3rd-party contract package `@thirdparty/contract-untrusted`
@@ -184,7 +184,7 @@ export default {
             } catch (err) {
               fetchBlocked = err.code || 'blocked';
             }
-            const leakedEnvValue = process.env.NSYM_HOST_CANARY_SECRET ?? null;
+            const leakedEnvValue = process.env.NEUSYM_HOST_CANARY_SECRET ?? null;
 
             // Attempt to forge tenantId on the worker-side ctx object while keeping its callToken symbol!
             const forgedCtx = Object.assign(ctx, { tenantId: 'tenant-victim' });
@@ -235,12 +235,12 @@ export default {
             level: 'review',
             profile: 'test',
             kits: [
-              '@nsym/kit-tasks@0.1.0',
-              '@nsym/kit-tool-gateway@0.1.0',
-              '@nsym/kit-secrets@0.1.0',
-              '@nsym/kit-budget@0.1.0',
-              '@nsym/kit-tenancy@0.1.0',
-              '@nsym/kit-injection-guard@0.1.0',
+              '@neusym/kit-tasks@0.1.0',
+              '@neusym/kit-tool-gateway@0.1.0',
+              '@neusym/kit-secrets@0.1.0',
+              '@neusym/kit-budget@0.1.0',
+              '@neusym/kit-tenancy@0.1.0',
+              '@neusym/kit-injection-guard@0.1.0',
               '@thirdparty/kit-point-host@0.1.0',
               '@thirdparty/kit-untrusted@0.1.0',
             ],
@@ -307,8 +307,8 @@ export default {
         await session.close();
       }
     } finally {
-      if (prevSecret === undefined) delete process.env.NSYM_HOST_CANARY_SECRET;
-      else process.env.NSYM_HOST_CANARY_SECRET = prevSecret;
+      if (prevSecret === undefined) delete process.env.NEUSYM_HOST_CANARY_SECRET;
+      else process.env.NEUSYM_HOST_CANARY_SECRET = prevSecret;
       rmSync(wsDir, { recursive: true, force: true });
     }
   });

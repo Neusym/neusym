@@ -1,5 +1,5 @@
-import { PLANNER_CREATE_PLAN_TOOL, PLANNER_REVISE_PLAN_TOOL, type PlannerPort } from '@nsym/contract-planner';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { PLANNER_CREATE_PLAN_TOOL, PLANNER_REVISE_PLAN_TOOL, type PlannerPort } from '@neusym/contract-planner';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { activeIdsOf } from './planning/dag.js';
 import { parseStepsFromToolArg } from './planning/validation.js';
 import type { PlannerRuntime } from './types.js';

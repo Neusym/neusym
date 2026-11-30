@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/contract-budget';
 import {
   buildDelegationContractCases,
   CODE_DELEGATION_NOT_OWNED,
@@ -19,28 +19,28 @@ import {
   HALT_SIBLING_RESOLVED,
   POINT_DELEGATION_SPAWN,
   type DelegationPort,
-} from '@nsym/contract-delegation';
-import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
+} from '@neusym/contract-delegation';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   TASKS_PORT,
   type SignalResolvedPayload,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import budgetKit from '@nsym/kit-budget';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import budgetKit from '@neusym/kit-budget';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
   type StoreSlot,
-} from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import delegationKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -50,7 +50,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-delegation (standalone + delegation@1 contract suite)', () => {
+describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', () => {
   for (const tc of buildDelegationContractCases(async () => {
     const h = await bootKitInIsolation(delegationKit, {
       engineDefinitions: engines(),

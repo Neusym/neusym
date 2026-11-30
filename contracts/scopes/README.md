@@ -1,4 +1,4 @@
-# @nsym/contract-scopes
+# @neusym/contract-scopes
 
 Actor scopes inside one tenant, producer allow-lists, and scope.revoked publication.
 
@@ -6,7 +6,7 @@ Actor scopes inside one tenant, producer allow-lists, and scope.revoked publicat
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-scopes@0.1.0` |
+| **Package** | `@neusym/contract-scopes@0.1.0` |
 | **Port** | `scopes@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

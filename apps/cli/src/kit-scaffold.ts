@@ -9,8 +9,8 @@ import {
   type KitManifest,
   type KitSection,
   type WorkspaceConfig,
-} from '@nsym/sdk';
-import { parseTrustedPublicKeys } from '@nsym/loader';
+} from '@neusym/sdk';
+import { parseTrustedPublicKeys } from '@neusym/loader';
 
 export interface RegistryKitEntry {
   readonly name: string;
@@ -23,7 +23,7 @@ export interface RegistryKitEntry {
 }
 
 export interface SignedKitRegistryIndex {
-  readonly format: 'nsym-kit-registry-v1';
+  readonly format: 'neusym-kit-registry-v1';
   readonly entries: readonly RegistryKitEntry[];
   readonly signature?: {
     readonly keyId: string;
@@ -100,7 +100,7 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
   mkdirSync(join(kitDir, 'src'), { recursive: true });
   mkdirSync(join(kitDir, 'test'), { recursive: true });
 
-  const packageName = `@nsym/kit-${id}`;
+  const packageName = `@neusym/kit-${id}`;
   const manifest: KitManifest = {
     id,
     version: '0.1.0',
@@ -138,12 +138,12 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
           './kit.json': './kit.json',
         },
         dependencies: {
-          '@nsym/sdk': '^0.1.0',
+          '@neusym/sdk': '^0.1.0',
         },
         devDependencies: {
-          '@nsym/engine-bus-inproc': '^0.1.0',
-          '@nsym/engine-store-memory': '^0.1.0',
-          '@nsym/testkit': '^0.1.0',
+          '@neusym/engine-bus-inproc': '^0.1.0',
+          '@neusym/engine-store-memory': '^0.1.0',
+          '@neusym/testkit': '^0.1.0',
         },
         license: 'Apache-2.0',
         files: ['dist/src', 'dist/kit.json', 'kit.json'],
@@ -175,7 +175,7 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
   writeFileSync(
     join(kitDir, 'src', 'index.ts'),
     [
-      `import type { KitDefinition, KitManifest } from '@nsym/sdk';`,
+      `import type { KitDefinition, KitManifest } from '@neusym/sdk';`,
       `import kitJson from '../kit.json' with { type: 'json' };`,
       ``,
       `export const ${id.toUpperCase().replace(/-/g, '_')}_KIT: KitManifest = kitJson as KitManifest;`,
@@ -198,10 +198,10 @@ export function scaffoldKitPackage(spec: string, targetRootDir: string): {
     [
       `import assert from 'node:assert/strict';`,
       `import { describe, it } from 'node:test';`,
-      `import inprocBusEngine from '@nsym/engine-bus-inproc';`,
-      `import memoryStoreEngine from '@nsym/engine-store-memory';`,
-      `import type { EngineDefinition } from '@nsym/sdk';`,
-      `import { bootKitInIsolation } from '@nsym/testkit';`,
+      `import inprocBusEngine from '@neusym/engine-bus-inproc';`,
+      `import memoryStoreEngine from '@neusym/engine-store-memory';`,
+      `import type { EngineDefinition } from '@neusym/sdk';`,
+      `import { bootKitInIsolation } from '@neusym/testkit';`,
       `import ${camel}Kit from '../src/index.js';`,
       ``,
       `describe('${packageName} (standalone isolation)', () => {`,
@@ -251,7 +251,7 @@ export function verifyKitDirectory(kitDir: string): {
   if (!/^[a-z0-9-]+$/.test(manifest.id)) {
     errors.push(`Invalid manifest.id "${String(manifest.id)}"`);
   }
-  if (pkg.name !== `@nsym/kit-${manifest.id}` && !pkg.name?.endsWith(`/kit-${manifest.id}`)) {
+  if (pkg.name !== `@neusym/kit-${manifest.id}` && !pkg.name?.endsWith(`/kit-${manifest.id}`)) {
     errors.push(`package.json name "${String(pkg.name)}" must end with "kit-${manifest.id}"`);
   }
   if (!pkg.exports || !('./kit.json' in pkg.exports)) {
@@ -267,7 +267,7 @@ export function verifyKitDirectory(kitDir: string): {
   errors.push(...defaultErrs);
 
   for (const dep of Object.keys(pkg.dependencies ?? {})) {
-    if (dep !== '@nsym/sdk' && !dep.startsWith('@nsym/contract-')) {
+    if (dep !== '@neusym/sdk' && !dep.startsWith('@neusym/contract-')) {
       errors.push(`Forbidden direct dependency "${dep}" in kit package.json`);
     }
   }
@@ -292,14 +292,14 @@ export async function runKitCliSubcommand(
       else positional.push(args[i]!);
     }
     const spec = positional[0];
-    if (!spec) throw new Error('Usage: nsym kit init <section>/<kit-id> [--dir <rootDir>]');
+    if (!spec) throw new Error('Usage: neusym kit init <section>/<kit-id> [--dir <rootDir>]');
     const created = scaffoldKitPackage(spec, dir);
     return { exitCode: 0, stdout: JSON.stringify(created, null, 2) };
   }
 
   if (sub === 'verify') {
     const kitDir = args[0];
-    if (!kitDir) throw new Error('Usage: nsym kit verify <kitDir>');
+    if (!kitDir) throw new Error('Usage: neusym kit verify <kitDir>');
     const res = verifyKitDirectory(kitDir);
     return { exitCode: res.valid ? 0 : 1, stdout: JSON.stringify(res, null, 2) };
   }
@@ -311,10 +311,10 @@ export async function runKitCliSubcommand(
       if (args[i] === '--registry') registryPath = args[++i];
       else positional.push(args[i]!);
     }
-    if (!registryPath) throw new Error('Usage: nsym kit search <query> --registry <registry-index.json>');
+    if (!registryPath) throw new Error('Usage: neusym kit search <query> --registry <registry-index.json>');
     const query = (positional[0] ?? '').toLowerCase();
     const reg = JSON.parse(readFileSync(resolve(registryPath), 'utf8')) as SignedKitRegistryIndex;
-    await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS));
+    await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS));
     const matches = reg.entries.filter(
       (e) =>
         e.name.toLowerCase().includes(query) ||
@@ -335,13 +335,13 @@ export async function runKitCliSubcommand(
     }
     const pkgSpec = positional[0];
     const wsDir = resolve(positional[1] ?? '.');
-    if (!pkgSpec) throw new Error('Usage: nsym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]');
+    if (!pkgSpec) throw new Error('Usage: neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]');
 
     let resolvedSpec = pkgSpec;
     let kitShortId = pkgSpec.replace(/^@[^/]+\/kit-/, '').split('@')[0]!;
     if (registryPath) {
       const reg = JSON.parse(readFileSync(resolve(registryPath), 'utf8')) as SignedKitRegistryIndex;
-      await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS));
+      await verifyKitRegistrySignature(reg, parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS));
       const baseName = pkgSpec.startsWith('@')
         ? pkgSpec.slice(0, pkgSpec.indexOf('@', 1) > 0 ? pkgSpec.indexOf('@', 1) : pkgSpec.length)
         : pkgSpec.split('@')[0]!;

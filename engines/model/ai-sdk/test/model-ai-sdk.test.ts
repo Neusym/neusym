@@ -6,8 +6,8 @@ import {
   type LanguageModelV4CallOptions,
   type LanguageModelV4GenerateResult,
 } from '@ai-sdk/provider';
-import { buildModelContractCases, isModelError } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { buildModelContractCases, isModelError } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createAiSdkModel, toV4Prompt } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -39,7 +39,7 @@ function mockLanguageModel(
   };
 }
 
-describe('@nsym/engine-model-ai-sdk (Vercel AI SDK LanguageModelV4 engine)', () => {
+describe('@neusym/engine-model-ai-sdk (Vercel AI SDK LanguageModelV4 engine)', () => {
   const contractCases = buildModelContractCases(() => ({
     model: createAiSdkModel({
       defaultModel: 'anthropic/claude-sonnet-4',

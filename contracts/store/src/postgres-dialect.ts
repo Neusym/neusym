@@ -1,4 +1,4 @@
-import type { StoreSlot } from '@nsym/sdk';
+import type { StoreSlot } from '@neusym/sdk';
 
 /** Rows a statement returned, and how many rows it returned or changed. */
 export interface PostgresResult<R = Record<string, unknown>> {
@@ -33,7 +33,7 @@ export interface PostgresTransactionOptions {
  *   serialization failure, `40P01` deadlock). Nothing is retried for the caller.
  * - Run DDL in a `transaction` after `SELECT pg_advisory_xact_lock(<key of your own>)`, so processes
  *   starting at once do not race on `CREATE TABLE IF NOT EXISTS`. The store takes its own advisory
- *   locks in the two-key form under class `1853059437` (`'nsym'`); use another class or the one-key form.
+ *   locks in the two-key form under class `1853059437` (`'neusym'`); use another class or the one-key form.
  * - `bigint` columns come back as strings (the driver's default) and `json`/`jsonb` columns parsed.
  *   Pass JSON as a `JSON.stringify` string parameter cast in SQL (`$1::jsonb`).
  */

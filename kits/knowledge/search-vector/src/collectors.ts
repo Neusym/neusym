@@ -1,5 +1,5 @@
-import type { RetrievalSearchInput } from '@nsym/contract-retrieval';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import type { RetrievalSearchInput } from '@neusym/contract-retrieval';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { executeVectorSearch } from './search.js';
 import type { SearchVectorRuntime } from './types.js';
 

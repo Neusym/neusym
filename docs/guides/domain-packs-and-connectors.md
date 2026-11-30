@@ -1,6 +1,6 @@
 # Domain Packs, MCP Servers & Custom Connectors
 
-Neusym is strictly **domain-free** (`scripts/ci/domain-free.mjs`). Vertical workflows — finance operations, incident remediation, compliance auditing, software delivery, or customer ops — live in **external repositories** that consume `@nsym/*` packages via npm, declare YAML 1.2 Domain Packs, connect MCP servers or custom TypeScript connectors, and lock every asset with `nsym.lock.json`.
+Neusym is strictly **domain-free** (`scripts/ci/domain-free.mjs`). Vertical workflows — finance operations, incident remediation, compliance auditing, software delivery, or customer ops — live in **external repositories** that consume `@neusym/*` packages via npm, declare YAML 1.2 Domain Packs, connect MCP servers or custom TypeScript connectors, and lock every asset with `neusym.lock.json`.
 
 ---
 
@@ -13,18 +13,18 @@ flowchart LR
         PACK["packs/billing-ops/pack.yaml<br/>needsPorts · connectors · domain assets"]
         ASSETS["Declarative YAML / Markdown<br/>ontology · rules · skills · constraints<br/>triggers · eventRoutes · seeds"]
         MCP["MCP Servers (stdio / Streamable HTTP)<br/>schemaSha256 pinned per tool"]
-        CONN["Optional Custom TS Connectors<br/>ConnectorDefinition (@nsym/contract-tools)"]
-        LOCK["nsym.lock.json<br/>SHA-256 of every pkg & domain file"]
+        CONN["Optional Custom TS Connectors<br/>ConnectorDefinition (@neusym/contract-tools)"]
+        LOCK["neusym.lock.json<br/>SHA-256 of every pkg & domain file"]
     end
 
-    subgraph NSYM["Installed @nsym/* Packages (Zero Core Edits)"]
-        LOADER["@nsym/loader (YAML 1.2 + Digest Verifier)"]
-        KERNEL["@nsym/kernel + Selected Kits + Engines"]
-        HOSTS["@nsym/cli · @nsym/server"]
+    subgraph NEUSYM["Installed @neusym/* Packages (Zero Core Edits)"]
+        LOADER["@neusym/loader (YAML 1.2 + Digest Verifier)"]
+        KERNEL["@neusym/kernel + Selected Kits + Engines"]
+        HOSTS["@neusym/cli · @neusym/server"]
     end
 
     WS & PACK & ASSETS --> LOADER
-    LOCK -->|"NSYM_PACKAGE_LOCK"| LOADER
+    LOCK -->|"NEUSYM_PACKAGE_LOCK"| LOADER
     LOADER --> KERNEL
     MCP & CONN --> KERNEL
     HOSTS --> KERNEL
@@ -88,29 +88,29 @@ packs:
   - ./packs/ops-pack/pack.yaml
 
 kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-goals@0.1.0"
-  - "@nsym/kit-artifacts@0.1.0"
-  - "@nsym/kit-validators@0.1.0"
-  - "@nsym/kit-completion-gate@0.1.0"
-  - "@nsym/kit-action-gate@0.1.0"
-  - "@nsym/kit-operation-journal@0.1.0"
-  - "@nsym/kit-audit-ledger@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
-  - "@nsym/kit-ontology@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
-  - "@nsym/kit-constraints@0.1.0"
-  - "@nsym/kit-reversibility-gate@0.1.0"
-  - "@nsym/kit-diagnostics@0.1.0"
-  - "@nsym/kit-observability@0.1.0"
-  - "@nsym/kit-worker-pool@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-goals@0.1.0"
+  - "@neusym/kit-artifacts@0.1.0"
+  - "@neusym/kit-validators@0.1.0"
+  - "@neusym/kit-completion-gate@0.1.0"
+  - "@neusym/kit-action-gate@0.1.0"
+  - "@neusym/kit-operation-journal@0.1.0"
+  - "@neusym/kit-audit-ledger@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
+  - "@neusym/kit-ontology@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
+  - "@neusym/kit-constraints@0.1.0"
+  - "@neusym/kit-reversibility-gate@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
+  - "@neusym/kit-observability@0.1.0"
+  - "@neusym/kit-worker-pool@0.1.0"
 
 grants:
   systemStore: [tenancy]
@@ -123,7 +123,7 @@ observe:
 ```
 
 ### Declarative Bootstrap Seeds (`domain.seeds`)
-`@nsym/operator`'s `applyDomainSeeds` applies all seed classes **idempotently** at startup — never overwriting promoted active versions, never resetting spent budget usage, and never un-revoking revoked seals or actor scopes:
+`@neusym/operator`'s `applyDomainSeeds` applies all seed classes **idempotently** at startup — never overwriting promoted active versions, never resetting spent budget usage, and never un-revoking revoked seals or actor scopes:
 - `agentDefs`, `defectDefinitions`, `policyRules`
 - `versionedSkills`, `versionedRuleTables`, `versionedModelRoutes`, `versionedConstraintSets`
 - `reversibilityPolicies`, `budgetScopes`, `standingSeals` (never `commit`), `grants`, `actorScopes`
@@ -162,7 +162,7 @@ cases:
           expectBaseFail: true      # the check must fail on the untouched world
           archiveArtifactId:
             $fromTrial: artifactId
-            contentType: application/vnd.nsym.tree-delta+json
+            contentType: application/vnd.neusym.tree-delta+json
       evidence:
         - path: passed
           equals: true
@@ -178,13 +178,13 @@ Seeding is idempotent per tenant, like the other seeds:
 - One source declares a suite. The same suite in two packs is refused, because the order of its cases would depend on pack order.
 - A suite that already exists as a `replay` suite is refused (`EVAL_SUITE_NOT_TRIAL`).
 
-Cases keep prompts and expected text, so seeding them needs capture `content`. `evidence` checks need an `artifacts@1` provider. Start a run with `nsym eval trial-start <dir> basics --max-cost <usd>`.
+Cases keep prompts and expected text, so seeding them needs capture `content`. `evidence` checks need an `artifacts@1` provider. Start a run with `neusym eval trial-start <dir> basics --max-cost <usd>`.
 
 ---
 
-## 3. Connecting External MCP Servers (`@nsym/kit-mcp-bridge`)
+## 3. Connecting External MCP Servers (`@neusym/kit-mcp-bridge`)
 
-Neusym connects to local (`@nsym/engine-mcp-transport-stdio`) and remote Streamable HTTP/SSE (`@nsym/engine-mcp-transport-http`) MCP servers with production hardening:
+Neusym connects to local (`@neusym/engine-mcp-transport-stdio`) and remote Streamable HTTP/SSE (`@neusym/engine-mcp-transport-http`) MCP servers with production hardening:
 
 - **Canonical schema pinning (`schemaSha256`):** Before executing a remote write tool, `mcp-bridge` checks the remote server's tool JSON Schema digest against your pinned `schemaSha256` and fails closed on drift (`MCP_SCHEMA_DRIFT`).
 - **Fail-closed `isError: true` handling:** Remote MCP error frames fail with `CODE_MCP_TOOL_ERROR` and transition `operation-journal` writes to `UNKNOWN` (or `REJECTED` when `isErrorOutcome: "rejected"`), never `CONFIRMED`.
@@ -193,12 +193,12 @@ Neusym connects to local (`@nsym/engine-mcp-transport-stdio`) and remote Streama
 ```yaml
 # Example mcp-bridge + http transport wiring in workspace.yaml
 kits:
-  - "@nsym/kit-mcp-bridge@0.1.0"
+  - "@neusym/kit-mcp-bridge@0.1.0"
   # ...other workspace kits
 
 bindingOverrides:
   mcp-transport:
-    driver: "@nsym/engine-mcp-transport-http"
+    driver: "@neusym/engine-mcp-transport-http"
     config:
       servers:
         erp:
@@ -230,7 +230,7 @@ kitConfigs:
 
 ## 4. Writing a Custom TypeScript Connector
 
-When you need custom transport logic, freshness contracts (`dataContract`), or structured evidence extraction, author a standard ESM package implementing `ConnectorDefinition<ToolDefinition>` against `@nsym/sdk` and `@nsym/contract-tools`:
+When you need custom transport logic, freshness contracts (`dataContract`), or structured evidence extraction, author a standard ESM package implementing `ConnectorDefinition<ToolDefinition>` against `@neusym/sdk` and `@neusym/contract-tools`:
 
 ```json
 // connectors/connector-ledger/manifest.json
@@ -250,12 +250,12 @@ When you need custom transport logic, freshness contracts (`dataContract`), or s
 
 ```ts
 // connectors/connector-ledger/src/index.ts
-import type { ToolDefinition } from '@nsym/contract-tools';
+import type { ToolDefinition } from '@neusym/contract-tools';
 import {
   validateConfig,
   type ConnectorDefinition,
   type ConnectorManifest,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import manifestJson from '../manifest.json' with { type: 'json' };
 
 const MANIFEST = manifestJson as ConnectorManifest;
@@ -304,24 +304,24 @@ export default ledgerConnector;
 
 ---
 
-## 5. Supply-Chain Integrity (`nsym.lock.json`)
+## 5. Supply-Chain Integrity (`neusym.lock.json`)
 
 Before shipping a workspace to staging or production, pin the exact SHA-256 digests of every package **and** every declarative domain file:
 
 ```bash
 # 1. Validate manifests, level sockets, schemas, and seeds
-npx nsym plan ./my-workspace
+npx neusym plan ./my-workspace
 
 # 2. Compute and write full-tree SHA-256 digests (refuses symlinks)
-npx nsym lock ./my-workspace --write
+npx neusym lock ./my-workspace --write
 
 # 3. Enforce pre-import verification at runtime in CLI or Server
-export NSYM_PACKAGE_LOCK=./my-workspace/nsym.lock.json
-npx nsym-server ./my-workspace --port 8787 --watch
+export NEUSYM_PACKAGE_LOCK=./my-workspace/neusym.lock.json
+npx neusym-server ./my-workspace --port 8787 --watch
 ```
 
-At boot, `@nsym/loader` verifies:
+At boot, `@neusym/loader` verifies:
 1. Every regular file in every resolved package (skipping only `node_modules` and `.git`), failing closed on symlinks (`PACKAGE_SYMLINK_FORBIDDEN`).
 2. Full `dist` vs. root manifest parity (`PACKAGE_MANIFEST_MISMATCH`).
-3. Every declarative domain asset (`ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, `eventRouteFiles`, and all `seeds.*Files`) against `nsym.lock.json` (`DOMAIN_FILE_DIGEST_MISMATCH`).
-4. Optional Enterprise vetting checks via `@nsym/kit-supply-chain` (`NSYM_SUPPLY_CHAIN_REGISTRY`).
+3. Every declarative domain asset (`ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, `eventRouteFiles`, and all `seeds.*Files`) against `neusym.lock.json` (`DOMAIN_FILE_DIGEST_MISMATCH`).
+4. Optional Enterprise vetting checks via `@neusym/kit-supply-chain` (`NEUSYM_SUPPLY_CHAIN_REGISTRY`).

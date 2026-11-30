@@ -5,12 +5,12 @@ import {
   type EventContract,
   type ExtensionPointContract,
   type PortContract,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { CompositionError } from './planner.js';
 
 /** One place contracts came from: a kit's or engine's bundle, a contract package, or the host. */
 export interface ContractSource {
-  /** Named in conflict messages, for example `kit:tasks` or `@nsym/contract-tools`. */
+  /** Named in conflict messages, for example `kit:tasks` or `@neusym/contract-tools`. */
   readonly source: string;
   readonly bundle: ContractBundle;
 }

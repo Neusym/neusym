@@ -1,8 +1,8 @@
-import type { TriggerAdmitInput } from '@nsym/contract-intake';
-import type { DeclarativeRuleCondition } from '@nsym/contract-rules';
-import type { TaskCompleteInput } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { compareText, readOwnDottedPath, type RuntimeContext } from '@nsym/sdk';
+import type { TriggerAdmitInput } from '@neusym/contract-intake';
+import type { DeclarativeRuleCondition } from '@neusym/contract-rules';
+import type { TaskCompleteInput } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { compareText, readOwnDottedPath, type RuntimeContext } from '@neusym/sdk';
 
 export function matchesActor(when: DeclarativeRuleCondition, ctx: RuntimeContext): boolean {
   if (when.actorId !== undefined && ctx.actorId !== when.actorId) return false;

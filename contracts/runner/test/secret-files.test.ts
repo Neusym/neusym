@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { isExcludedSecretFileName } from '../src/index.js';
 
-describe('@nsym/contract-runner isExcludedSecretFileName (review #16)', () => {
+describe('@neusym/contract-runner isExcludedSecretFileName (review #16)', () => {
   it('skips the credential files of common CLIs and cloud tools', () => {
     for (const path of [
       '.env',

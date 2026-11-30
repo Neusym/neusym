@@ -1,4 +1,4 @@
-import type { ModelMessage } from '@nsym/contract-model';
+import type { ModelMessage } from '@neusym/contract-model';
 import { estimateInputTokens } from './estimate.js';
 
 /** Default maximum length of a previously-seen tool message before it is compacted in outbound prompts. */

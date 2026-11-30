@@ -1,4 +1,4 @@
-# @nsym/contract-dlp
+# @neusym/contract-dlp
 
 Operator-only cross-tenant data-loss markers: strings that belong to one tenant and are blocked from every other tenant's context and output.
 
@@ -6,7 +6,7 @@ Operator-only cross-tenant data-loss markers: strings that belong to one tenant 
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-dlp@0.1.0` |
+| **Package** | `@neusym/contract-dlp@0.1.0` |
 | **Port** | `dlp@1` |
 | **Kind** | `kit` |
 | **Audience** | `host` |

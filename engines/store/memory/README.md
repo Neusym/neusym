@@ -1,4 +1,4 @@
-# @nsym/engine-store-memory
+# @neusym/engine-store-memory
 
 In-memory reference store with CAS, declared indexes, fencing, and recovery mode.
 
@@ -7,7 +7,7 @@ In-memory reference store with CAS, declared indexes, fencing, and recovery mode
 | Field | Value |
 |---|---|
 | **Engine ID** | `store-memory` |
-| **Package** | `@nsym/engine-store-memory@0.1.0` |
+| **Package** | `@neusym/engine-store-memory@0.1.0` |
 | **Port** | `store@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "store": {
-    "driver": "@nsym/engine-store-memory",
+    "driver": "@neusym/engine-store-memory",
     "config": {},
     "secrets": {}
   }

@@ -2,22 +2,22 @@ import {
   EVENT_CONVERGENCE_STALLED,
   HALT_SAME_SAW_REPEATED,
   type ConvergenceStalledPayload,
-} from '@nsym/contract-convergence';
-import type { DefectOwnerLayer, DefectSeverity } from '@nsym/contract-diagnostics';
-import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE, type GuardRefusedPayload } from '@nsym/contract-events';
+} from '@neusym/contract-convergence';
+import type { DefectOwnerLayer, DefectSeverity } from '@neusym/contract-diagnostics';
+import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE, type GuardRefusedPayload } from '@neusym/contract-events';
 import {
   EVENT_AGENT_TOOL_CALLED,
   EVENT_MODEL_CALLED,
   HALT_LOOP_DETECTED,
   type AgentToolCalledPayload,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
-import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, type IntakeRejectedPayload } from '@nsym/contract-intake';
-import { EVENT_REVIEW_COMPLETED, type ReviewCompletedPayload } from '@nsym/contract-review';
-import { EVENT_SAGA_COMPENSATION_FAILED, type SagaCompensationFailedPayload } from '@nsym/contract-saga';
-import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
-import { EVENT_ACTION_COMPLETED, type ActionCompletedPayload } from '@nsym/contract-tools';
-import { captureAllows, captureOf, type KitInstance, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-executor';
+import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, type IntakeRejectedPayload } from '@neusym/contract-intake';
+import { EVENT_REVIEW_COMPLETED, type ReviewCompletedPayload } from '@neusym/contract-review';
+import { EVENT_SAGA_COMPENSATION_FAILED, type SagaCompensationFailedPayload } from '@neusym/contract-saga';
+import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@neusym/contract-tasks';
+import { EVENT_ACTION_COMPLETED, type ActionCompletedPayload } from '@neusym/contract-tools';
+import { captureAllows, captureOf, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import { trackSessionId } from './classification.js';
 import { RUNS, TERMINAL_STATUSES } from './constants.js';
 import { increment, round } from './helpers.js';

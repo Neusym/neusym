@@ -1,4 +1,4 @@
-# @nsym/kit-audit-ledger
+# @neusym/kit-audit-ledger
 
 Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording policy versions, tool executions, approvals, and guard refusals with optional HMAC keying and pullable external anchors. `anchorWitness` publishes the verified chain head as an external witness, written to `blobs@1` (with COMPLIANCE object-lock retention when `witnessRetentionDays` > 0) and/or sent through `notifier@1`; with `witnessEveryNEntries` > 0 the ledger does this automatically every N appended entries. An automatic witness that cannot be published is never dropped: the ledger publishes `audit.witness_failed` (`witnessSeq`, `code`, `reason`), with code `AUDIT_CHAIN_INVALID` when the chain does not verify (a tampered head is never anchored) or the failing call's code when `blobs@1` or `notifier@1` failed; that event is itself audited, and its append never triggers another witness.
 
@@ -7,7 +7,7 @@ Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording p
 | Field | Value |
 |---|---|
 | **Kit ID** | `audit-ledger` |
-| **Package** | `@nsym/kit-audit-ledger@0.1.0` |
+| **Package** | `@neusym/kit-audit-ledger@0.1.0` |
 | **Section** | `assurance` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -44,5 +44,5 @@ Append-only FIPS 180-4 SHA-256 hash-chained audit ledger (`audit@1`) recording p
 ```yaml
 level: execute
 kits:
-  - "@nsym/kit-audit-ledger@0.1.0"
+  - "@neusym/kit-audit-ledger@0.1.0"
 ```

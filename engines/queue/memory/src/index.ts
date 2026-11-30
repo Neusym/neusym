@@ -12,8 +12,8 @@ import {
   type ListJobsFilter,
   type QueueEngine,
   type QueueJob,
-} from '@nsym/contract-queue';
-import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@nsym/sdk';
+} from '@neusym/contract-queue';
+import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const MEMORY_QUEUE_MANIFEST: EngineManifest = engineJson as EngineManifest;

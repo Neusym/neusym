@@ -6,13 +6,13 @@ import {
   EVENT_CONSTRAINTS_CHANGED,
   type ConstraintsChangedPayload,
   type ConstraintsPort,
-} from '@nsym/contract-constraints';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-constraints';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import constraintsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -40,7 +40,7 @@ async function boot(options: { staticSets?: unknown[]; tasks?: readonly StubTask
 
 const ids = (entries: readonly { id: string }[]): string[] => entries.map((e) => e.id);
 
-describe('@nsym/kit-constraints static sets, shadow overrides, trial targets and task scope', () => {
+describe('@neusym/kit-constraints static sets, shadow overrides, trial targets and task scope', () => {
   it('applies static sets without activation, and lets a tenant version of the same name replace one', async () => {
     const h = await boot({
       staticSets: [

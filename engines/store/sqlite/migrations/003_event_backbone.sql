@@ -1,4 +1,4 @@
--- @nsym/engine-store-sqlite schema version 3: the event log as the platform's backbone.
+-- @neusym/engine-store-sqlite schema version 3: the event log as the platform's backbone.
 -- Every event names the actor it was committed for, the event that caused it and its depth in the
 -- chain (stamped by the kernel). Bus consumers are registered once with their start position, and
 -- failed deliveries are counted (retrying) or set aside (dead-lettered). Applied once, in order, by

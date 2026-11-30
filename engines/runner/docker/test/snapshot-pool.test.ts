@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { CODE_RUNNER_VCS_UNAVAILABLE, type RunnerExecResult } from '@nsym/contract-runner';
+import { CODE_RUNNER_VCS_UNAVAILABLE, type RunnerExecResult } from '@neusym/contract-runner';
 import { createDockerRunnerEngine } from '../src/index.js';
 import { createSessionManager, type SessionVcsExecFn } from '../src/sessions.js';
 
@@ -19,7 +19,7 @@ const okResult = (): RunnerExecResult => ({
 
 describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
   it('opens 10 parallel sessions with snapshotStrategy auto, produces identical digests, isolates writes, and invalidates on baseDir change', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-snap-pool-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-snap-pool-'));
     try {
       const baseDir = join(root, 'base');
       const sessionRootDir = join(root, 'sessions');
@@ -95,7 +95,7 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
   });
 
   it('supports vcsMode jj with injected vcsExecFn: initializes colocate repo, excludes .jj from archives, fast-restores on reset, and throws RUNNER_VCS_UNAVAILABLE when missing', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-jj-mode-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-jj-mode-'));
     try {
       const baseDir = join(root, 'base');
       mkdirSync(baseDir, { recursive: true });
@@ -210,7 +210,7 @@ describe('CoW snapshot pool & optional jj workspace mode (PR 3.1)', () => {
   });
 
   it('forwards externalMerger through createSessionManager so custom language mergers work under ast-merge-3way', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-ext-merger-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-ext-merger-'));
     try {
       const baseDir = join(root, 'base');
       const sessionRoot = join(root, 'sessions');

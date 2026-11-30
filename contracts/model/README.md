@@ -1,4 +1,4 @@
-# @nsym/contract-model
+# @neusym/contract-model
 
 LLM proposal interface (structured output + tool-call proposals; applies nothing).
 
@@ -6,7 +6,7 @@ LLM proposal interface (structured output + tool-call proposals; applies nothing
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-model@0.1.0` |
+| **Package** | `@neusym/contract-model@0.1.0` |
 | **Port** | `model@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

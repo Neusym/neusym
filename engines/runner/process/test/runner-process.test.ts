@@ -15,11 +15,11 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@nsym/contract-runner';
-import { applySessionArchiveToDir } from '@nsym/engine-runner-docker';
+import { buildRunnerContractCases, buildRunnerSessionContractCases, CODE_FENCE_STALE } from '@neusym/contract-runner';
+import { applySessionArchiveToDir } from '@neusym/engine-runner-docker';
 import { createProcessRunnerEngine } from '../src/index.js';
 
-describe('@nsym/engine-runner-process (runner@1 contract)', () => {
+describe('@neusym/engine-runner-process (runner@1 contract)', () => {
   for (const tc of buildRunnerContractCases(() => ({
     runner: createProcessRunnerEngine({ testOnly: true }),
   }))) {
@@ -56,7 +56,7 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
   });
 
   it('snapshots named workspaces, excludes secrets, isolates relative RO mounts, diffs patches, and enforces mount checks', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-proc-ws-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-proc-ws-'));
     try {
       const allowedRoot = join(tmpRoot, 'allowed');
       const outsideRoot = join(tmpRoot, 'outside');
@@ -221,9 +221,9 @@ describe('@nsym/engine-runner-process (runner@1 contract)', () => {
   });
 });
 
-describe('@nsym/engine-runner-process (streamed output)', () => {
+describe('@neusym/engine-runner-process (streamed output)', () => {
   it('passes a character split across two output chunks to onStdout whole', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-utf8-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-utf8-'));
     const runner = createProcessRunnerEngine({ testOnly: true, allowedMountRoots: [root], sessionRootDir: join(root, 'sessions') });
     try {
       const baseDir = join(root, 'base');
@@ -253,9 +253,9 @@ describe('@nsym/engine-runner-process (streamed output)', () => {
   });
 });
 
-describe('@nsym/engine-runner-process (session takeover)', () => {
+describe('@neusym/engine-runner-process (session takeover)', () => {
   it('a stale close racing a takeover neither deletes the new holder\'s folder nor breaks its adopt', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-race-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-race-'));
     const runner = createProcessRunnerEngine({
       testOnly: true,
       allowedMountRoots: [root],
@@ -312,7 +312,7 @@ describe('@nsym/engine-runner-process (session takeover)', () => {
   });
 
   it('supports zero-copy read-only link mount strategy preserving internal symlinks without leaking into archives or patches', async () => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-link-mount-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-link-mount-'));
     try {
       const baseDir = join(root, 'base');
       const sharedRefDir = join(root, 'shared-assets');
@@ -411,9 +411,9 @@ describe('@nsym/engine-runner-process (session takeover)', () => {
   });
 });
 
-describe('@nsym/engine-runner-process (sessions contract suite)', () => {
+describe('@neusym/engine-runner-process (sessions contract suite)', () => {
   for (const tc of buildRunnerSessionContractCases(() => {
-    const root = mkdtempSync(join(tmpdir(), 'nsym-proc-ses-'));
+    const root = mkdtempSync(join(tmpdir(), 'neusym-proc-ses-'));
     const baseDir = join(root, 'base');
     const freshCopyDir = join(root, 'fresh');
     const sessionRootDir = join(root, 'sessions');

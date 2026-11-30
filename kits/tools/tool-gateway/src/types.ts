@@ -1,5 +1,5 @@
-import type { ToolDefinition, ToolDescriptor } from '@nsym/contract-tools';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { ToolDefinition, ToolDescriptor } from '@neusym/contract-tools';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 /** A registered tool: the public, frozen description and the implementation only `invoke` calls. */
 export interface RegisteredTool {

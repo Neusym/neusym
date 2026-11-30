@@ -1,9 +1,9 @@
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import { WORKING_STATE_CONTRACT, WORKING_STATE_PORT } from '@nsym/contract-working-state';
-import type { KitDefinition } from '@nsym/sdk';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_EVENTS } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import { WORKING_STATE_CONTRACT, WORKING_STATE_PORT } from '@neusym/contract-working-state';
+import type { KitDefinition } from '@neusym/sdk';
 import { createWorkingStateCollectors } from './collectors.js';
 import { WORKING_STATE_KIT } from './constants.js';
 import { createWorkingStateEvents } from './events.js';

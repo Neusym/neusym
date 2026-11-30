@@ -1,4 +1,4 @@
-# @nsym/kit-injection-guard
+# @neusym/kit-injection-guard
 
 Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger context, blocking writes on tainted runs (`TAINTED_WRITE_BLOCKED`), and respecting explicit schema-validated declassification.
 
@@ -7,7 +7,7 @@ Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger 
 | Field | Value |
 |---|---|
 | **Kit ID** | `injection-guard` |
-| **Package** | `@nsym/kit-injection-guard@0.1.0` |
+| **Package** | `@neusym/kit-injection-guard@0.1.0` |
 | **Section** | `permissions` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -36,5 +36,5 @@ Prompt-injection and untrusted-data boundary kit tagging untrusted tool/trigger 
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
 ```

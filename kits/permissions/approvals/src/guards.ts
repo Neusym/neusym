@@ -1,7 +1,7 @@
-import { approvalParamsHash, type ApprovalRecord } from '@nsym/contract-approvals';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { KitInstance } from '@nsym/sdk';
+import { approvalParamsHash, type ApprovalRecord } from '@neusym/contract-approvals';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import type { KitInstance } from '@neusym/sdk';
 import { APPROVALS_COLLECTION } from './constants.js';
 import type { ApprovalsRuntime } from './types.js';
 

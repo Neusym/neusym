@@ -1,4 +1,4 @@
-# @nsym/contract-executor
+# @neusym/contract-executor
 
 The loop that runs or resumes one task run (model proposals, tool calls, checkpoints, completion).
 
@@ -6,7 +6,7 @@ The loop that runs or resumes one task run (model proposals, tool calls, checkpo
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-executor@0.1.0` |
+| **Package** | `@neusym/contract-executor@0.1.0` |
 | **Port** | `executor@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

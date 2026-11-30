@@ -1,6 +1,6 @@
-import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
-import { MEMORY_POINTS, type MemoryAdmitInput } from '@nsym/contract-memory';
-import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
+import { EXECUTOR_POINTS, type ContextBuildInput } from '@neusym/contract-executor';
+import { MEMORY_POINTS, type MemoryAdmitInput } from '@neusym/contract-memory';
+import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const ONTOLOGY_KIT: KitManifest = kitJson as KitManifest;

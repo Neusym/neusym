@@ -1,4 +1,4 @@
-import type { ExecutorPort, ExecutorStreamEvent } from '@nsym/contract-executor';
+import type { ExecutorPort, ExecutorStreamEvent } from '@neusym/contract-executor';
 import {
   getActiveAgentDef,
   getAgentDef,

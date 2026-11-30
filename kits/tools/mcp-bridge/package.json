@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-mcp-bridge",
+  "name": "@neusym/kit-mcp-bridge",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,25 +12,25 @@
     "./kit.json": "./kit.json"
   },
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-mcp-transport": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-mcp-transport": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/contract-approvals": "^0.1.0",
-    "@nsym/contract-executor": "^0.1.0",
-    "@nsym/contract-grants": "^0.1.0",
-    "@nsym/contract-operations": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-mcp-transport-scripted": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/kit-action-gate": "^0.1.0",
-    "@nsym/kit-approvals": "^0.1.0",
-    "@nsym/kit-injection-guard": "^0.1.0",
-    "@nsym/kit-operation-journal": "^0.1.0",
-    "@nsym/kit-tool-gateway": "^0.1.0",
-    "@nsym/testkit": "^0.1.0"
+    "@neusym/contract-approvals": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
+    "@neusym/contract-grants": "^0.1.0",
+    "@neusym/contract-operations": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-mcp-transport-scripted": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/kit-action-gate": "^0.1.0",
+    "@neusym/kit-approvals": "^0.1.0",
+    "@neusym/kit-injection-guard": "^0.1.0",
+    "@neusym/kit-operation-journal": "^0.1.0",
+    "@neusym/kit-tool-gateway": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

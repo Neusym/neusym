@@ -8,9 +8,9 @@ import {
   type QueueEngine,
   type QueueKitPort,
   type QueuePlatformKitPort,
-} from '@nsym/contract-queue';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+} from '@neusym/contract-queue';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   CODE_WORKER_ROLE_MISMATCH,
   CODE_WORKER_ROLE_NOT_ALLOWED,
@@ -19,19 +19,19 @@ import {
   WORKERS_PORT,
   type TaskJobPayload,
   type WorkersPort,
-} from '@nsym/contract-workers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import tasksKit from '@nsym/kit-tasks';
+} from '@neusym/contract-workers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import tasksKit from '@neusym/kit-tasks';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
-} from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import workerPoolKit, { RETRIES_EXHAUSTED } from '../src/index.js';
 
 const JOB_REQUESTED = 'job.requested';
@@ -208,7 +208,7 @@ function answering(tasks: TasksPort, seen: RuntimeContext[]) {
   });
 }
 
-describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)', () => {
+describe('@neusym/kit-worker-pool (queued tasks run by workers under their origin)', () => {
   it("review #2: a kit reaches only its own tenant's jobs; only a contextIssuer kit gets the cross-tenant members", async () => {
     let tenantKit!: RuntimeHandles;
     let issuerKit!: RuntimeHandles;
@@ -535,7 +535,7 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     for (const maxAttempts of [1, 2]) {
       const { h, tasks, workers, queue } = await boot([], { maxAttempts });
       tasks.registerExecutor(async () => {
-        // What `tasks` throws at this worker once `nsym run --resume` (or another worker) took the run's fence
+        // What `tasks` throws at this worker once `neusym run --resume` (or another worker) took the run's fence
         throw Object.assign(new Error('Stale fence epoch for scope "run:x"'), { code: 'FENCE_STALE' });
       });
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
@@ -578,7 +578,7 @@ describe('@nsym/kit-worker-pool (queued tasks run by workers under their origin)
     await queue.lease(TASK_QUEUE, { workerId: 'sweeper', limit: 1, leaseMs: 1_000 });
     assert.equal((await queue.listJobs(TASK_QUEUE))[0]?.status, 'dead');
 
-    // Meanwhile `nsym run --resume` claims the run again and is still running it.
+    // Meanwhile `neusym run --resume` claims the run again and is still running it.
     h.clock.advance(1_000);
     const resumed = tasks.runTask(ctx, task.id);
     await entered;

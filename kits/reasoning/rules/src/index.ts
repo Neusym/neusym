@@ -1,5 +1,5 @@
-import { APPROVALS_CONTRACT } from '@nsym/contract-approvals';
-import { INTAKE_POINTS } from '@nsym/contract-intake';
+import { APPROVALS_CONTRACT } from '@neusym/contract-approvals';
+import { INTAKE_POINTS } from '@neusym/contract-intake';
 import {
   RULES_CONTRACT,
   RULES_EVENTS,
@@ -7,10 +7,10 @@ import {
   type DeclarativeRule,
   type DeclarativeRuleCondition,
   type DeclarativeRuleTable,
-} from '@nsym/contract-rules';
-import { TASKS_CONTRACT, TASKS_POINTS } from '@nsym/contract-tasks';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-rules';
+import { TASKS_CONTRACT, TASKS_POINTS } from '@neusym/contract-tasks';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { RULES_KIT } from './constants.js';
 import { createRulesGuards } from './guards.js';
 import { createRulesPort } from './port.js';

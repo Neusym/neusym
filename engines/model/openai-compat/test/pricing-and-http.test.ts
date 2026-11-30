@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isModelError } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { isModelError } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   createOpenAiCompatModel,
   estimateTokenCostUsd,
@@ -24,7 +24,7 @@ function makeCtx(): RuntimeContext {
   };
 }
 
-describe('@nsym/engine-model-openai-compat pricing and HTTP classification module', () => {
+describe('@neusym/engine-model-openai-compat pricing and HTTP classification module', () => {
   it('resolves list pricing for versioned and provider-prefixed model ids, with explicit overrides winning', () => {
     const exact = lookupModelPricing('gpt-4o-mini');
     assert.deepEqual(exact, { inputUsdPerMillion: 0.15, outputUsdPerMillion: 0.6 });

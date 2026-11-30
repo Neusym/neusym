@@ -1,4 +1,4 @@
-# @nsym/kit-memory
+# @neusym/kit-memory
 
 Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `preference` claims as candidates via `memory.admit`, enforcing anti-echo checks, two-stage (`retrieval_gate` + `slot_gate`) context gating ranked by verification, relevance, confidence and recency, candidate expiry (`expiresAtMs`) and confidence decay swept by `decaySweep` (`decayHalfLifeDays`, `minDecayConfidence`; invalidated with reason `ttl_decayed`). Reads (`queryClaims`, context) leave out a candidate the sweep would drop at once, and a live `admitClaim` or `queryClaims` sweeps its tenant at most once per `sweepIntervalMs` (default one hour; 0 leaves it to a host calling `decaySweep`), so expired claims also leave `index@1` with no host sweep; shadow and simulation calls never sweep. `queryClaims` fills `limit` after its `statuses`, `kinds` and visibility filters: with a query it asks `index@1` for more hits (up to 2000) until enough match, and without one it pages the narrowest store index in id order, contradiction flagging (`flagContradictions`), Markdown audit export, and `Z14` guard isolation.
 
@@ -7,7 +7,7 @@ Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `pre
 | Field | Value |
 |---|---|
 | **Kit ID** | `memory` |
-| **Package** | `@nsym/kit-memory@0.1.0` |
+| **Package** | `@neusym/kit-memory@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -54,5 +54,5 @@ Grounded operational memory kit (`memory@1`) storing `fact`, `episode`, and `pre
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-memory@0.1.0"
+  - "@neusym/kit-memory@0.1.0"
 ```

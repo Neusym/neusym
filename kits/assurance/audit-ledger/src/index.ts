@@ -14,11 +14,11 @@ import {
   type AuditWitnessRecord,
   type ListAuditEntriesFilter,
   type VerifyChainOptions,
-} from '@nsym/contract-audit';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
-import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import type { KitDefinition, KitManifest, RuntimeContext, StoredEvent } from '@nsym/sdk';
+} from '@neusym/contract-audit';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import type { KitDefinition, KitManifest, RuntimeContext, StoredEvent } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import {
   ENTRIES_COLLECTION,
@@ -228,7 +228,7 @@ export const auditLedgerKit: KitDefinition = {
               ? new Date(ctx.nowMs() + witnessRetentionDays * 86_400_000).toISOString()
               : undefined);
           const stored = await blobs.put(ctx, ctx.tenantId, payload, {
-            contentType: 'application/vnd.nsym.audit-witness+plain',
+            contentType: 'application/vnd.neusym.audit-witness+plain',
             ...(objectLockMode !== undefined ? { objectLockMode } : {}),
             ...(retentionUntilIso !== undefined ? { retentionUntilIso } : {}),
           });

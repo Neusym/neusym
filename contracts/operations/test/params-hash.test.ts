@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { CODE_OPERATION_PARAMS_NOT_JSON, operationParamsHash } from '../src/index.js';
 
-describe('@nsym/contract-operations operationParamsHash (contract review #32)', () => {
+describe('@neusym/contract-operations operationParamsHash (contract review #32)', () => {
   it('digests plain JSON arguments deterministically and tells different ones apart', () => {
     const a = operationParamsHash('crm.update', { id: 'c-1', fields: { tier: 'gold', seats: 3 } });
     assert.equal(a, operationParamsHash('crm.update', { fields: { seats: 3, tier: 'gold' }, id: 'c-1' }));

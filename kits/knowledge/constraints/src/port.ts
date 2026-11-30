@@ -1,4 +1,4 @@
-import type { ConstraintsPort } from '@nsym/contract-constraints';
+import type { ConstraintsPort } from '@neusym/contract-constraints';
 import { shadowKey } from './helpers.js';
 import {
   deactivateConstraintSet,

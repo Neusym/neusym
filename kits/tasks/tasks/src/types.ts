@@ -1,5 +1,5 @@
-import type { TaskExecutorFn, TaskRecord } from '@nsym/contract-tasks';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { TaskExecutorFn, TaskRecord } from '@neusym/contract-tasks';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export type TaskPatch = Partial<
   Pick<

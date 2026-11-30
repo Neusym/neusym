@@ -10,7 +10,7 @@ import {
   type FeedbackRecordedPayload,
   type RunSummary,
   type SessionSummary,
-} from '@nsym/contract-diagnostics';
+} from '@neusym/contract-diagnostics';
 import {
   CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE,
   CODE_EVAL_SUITE_LOCKED,
@@ -18,20 +18,20 @@ import {
   EVENT_EVAL_COMPLETED,
   type EvalCompletedPayload,
   type EvalsPort,
-} from '@nsym/contract-evals';
-import { MODEL_CONTRACT, MODEL_PORT } from '@nsym/contract-model';
+} from '@neusym/contract-evals';
+import { MODEL_CONTRACT, MODEL_PORT } from '@neusym/contract-model';
 import {
   TASKS_PORT,
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { POINT_ACTION_EXECUTE, TOOLS_POINTS } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import { createScriptedModel } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { POINT_ACTION_EXECUTE, TOOLS_POINTS } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import { createScriptedModel } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import evalsKit, {
   compareEvalCosts,
   evaluateAnswerScorer,
@@ -228,7 +228,7 @@ function createStubTasksAndDiagnostics(captureHandles?: (h: RuntimeHandles) => v
   };
 }
 
-describe('@nsym/kit-evals scorers, cost comparison, held-out suites, and session signals', () => {
+describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and session signals', () => {
   it('scores exact, token-overlap, rule, model-judge, and compares candidate costs accurately', async () => {
     assert.equal(scoreExact('Use mTLS certs.', { correction: 'use mtls   certs.' }).passed, true);
     assert.equal(scoreExact('Yes, use mTLS certs.', { correction: 'Use mTLS certs.' }).score, 0.5);

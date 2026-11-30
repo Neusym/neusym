@@ -1,21 +1,21 @@
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { DELEGATION_PORT, type DelegationPort } from '@nsym/contract-delegation';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
+import { DELEGATION_PORT, type DelegationPort } from '@neusym/contract-delegation';
 import {
   DIAGNOSTICS_PORT,
   type DefectSeverity,
   type DiagnosticsPort,
   type RunSummary,
   type SessionSummary,
-} from '@nsym/contract-diagnostics';
-import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@nsym/contract-goals';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { isOpenProposalState, PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
-import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
-import { TASKS_PORT, type RunUsageSummary, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { TELEMETRY_PORT, type TelemetryKitPort, type TelemetrySpan } from '@nsym/contract-telemetry';
+} from '@neusym/contract-diagnostics';
+import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@neusym/contract-goals';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { isOpenProposalState, PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@neusym/contract-proposals';
+import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@neusym/contract-releases';
+import { TASKS_PORT, type RunUsageSummary, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { TELEMETRY_PORT, type TelemetryKitPort, type TelemetrySpan } from '@neusym/contract-telemetry';
 import type {
   PruneActivityResult,
   WorkspaceAuditStatus,
@@ -30,8 +30,8 @@ import type {
   WorkspaceTaskTreeOptions,
   WorkspaceUiPort,
   WorkspaceWaitingView,
-} from '@nsym/contract-workspace-ui';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-workspace-ui';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   ACTIVITY_COLLECTION,
   DEFAULT_TREE_MAX_DEPTH,

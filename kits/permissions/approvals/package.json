@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-approvals",
+  "name": "@neusym/kit-approvals",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,23 +12,23 @@
     "./kit.json": "./kit.json"
   },
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-approvals": "^0.1.0",
-    "@nsym/contract-diagnostics": "^0.1.0",
-    "@nsym/contract-goals": "^0.1.0",
-    "@nsym/contract-grants": "^0.1.0",
-    "@nsym/contract-notifier": "^0.1.0",
-    "@nsym/contract-scheduler": "^0.1.0",
-    "@nsym/contract-scopes": "^0.1.0",
-    "@nsym/contract-secrets": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-approvals": "^0.1.0",
+    "@neusym/contract-diagnostics": "^0.1.0",
+    "@neusym/contract-goals": "^0.1.0",
+    "@neusym/contract-grants": "^0.1.0",
+    "@neusym/contract-notifier": "^0.1.0",
+    "@neusym/contract-scheduler": "^0.1.0",
+    "@neusym/contract-scopes": "^0.1.0",
+    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-notifier-cli": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/testkit": "^0.1.0"
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-notifier-cli": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

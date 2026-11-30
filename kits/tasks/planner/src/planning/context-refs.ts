@@ -1,5 +1,5 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { CONSTRAINTS_PORT, type ConstraintsPort } from '@neusym/contract-constraints';
 import {
   CODE_PLAN_SPLIT_RULE_VIOLATION,
   CODE_STEP_REFERENCE_UNRESOLVED,
@@ -11,9 +11,9 @@ import {
   type PlanStepFailure,
   type StepContextRef,
   type StepForEachItem,
-} from '@nsym/contract-planner';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { captureAllows, compareText, readOwnDottedPath, type ContextItem, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { captureAllows, compareText, readOwnDottedPath, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { MAX_RETRY_ARTIFACT_BYTES, MAX_RETRY_DETAIL_CHARS, MAX_RETRY_REASON_CHARS, PLANNER_KIT } from '../constants.js';
 import { codedError } from '../helpers.js';
 import { mutatePlan } from '../store.js';

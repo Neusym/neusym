@@ -1,6 +1,6 @@
-import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
-import type { GrantsPort } from '@nsym/contract-grants';
-import type { KitInstance } from '@nsym/sdk';
+import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@neusym/contract-goals';
+import type { GrantsPort } from '@neusym/contract-grants';
+import type { KitInstance } from '@neusym/sdk';
 import { revokeGrantInternal } from './port.js';
 import type { ActionGateRuntime } from './types.js';
 

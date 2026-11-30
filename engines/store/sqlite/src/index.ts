@@ -25,8 +25,8 @@ import {
   type StoredDoc,
   type StoredEvent,
   type StoreEngine,
-} from '@nsym/contract-store';
-import { isCaptureLevel } from '@nsym/sdk';
+} from '@neusym/contract-store';
+import { isCaptureLevel } from '@neusym/sdk';
 import type {
   Clock,
   EngineDefinition,
@@ -34,7 +34,7 @@ import type {
   EventRunContext,
   ExecutionMode,
   IdGenerator,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const SQLITE_STORE_MANIFEST: EngineManifest = engineJson as EngineManifest;

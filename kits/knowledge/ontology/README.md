@@ -1,4 +1,4 @@
-# @nsym/kit-ontology
+# @neusym/kit-ontology
 
 Declarative domain vocabulary and schema kit validating structured facts at `memory.admit` and injecting trusted domain glossaries at `context.build`.
 
@@ -7,7 +7,7 @@ Declarative domain vocabulary and schema kit validating structured facts at `mem
 | Field | Value |
 |---|---|
 | **Kit ID** | `ontology` |
-| **Package** | `@nsym/kit-ontology@0.1.0` |
+| **Package** | `@neusym/kit-ontology@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -43,5 +43,5 @@ Declarative domain vocabulary and schema kit validating structured facts at `mem
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-ontology@0.1.0"
+  - "@neusym/kit-ontology@0.1.0"
 ```

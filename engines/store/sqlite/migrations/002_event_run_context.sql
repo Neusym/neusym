@@ -1,4 +1,4 @@
--- @nsym/engine-store-sqlite schema version 2: run context on every event.
+-- @neusym/engine-store-sqlite schema version 2: run context on every event.
 -- The kernel stamps run, task, span and mode from the context that committed the event, so the
 -- event log can be read back per run. Applied once, in order, by the engine (meta.schema_version).
 

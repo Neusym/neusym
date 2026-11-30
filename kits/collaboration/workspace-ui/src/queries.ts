@@ -1,8 +1,8 @@
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import type { WorkspaceTaskActivityRecord, WorkspaceWaitingView } from '@nsym/contract-workspace-ui';
-import type { RuntimeContext } from '@nsym/sdk';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import type { WorkspaceTaskActivityRecord, WorkspaceWaitingView } from '@neusym/contract-workspace-ui';
+import type { RuntimeContext } from '@neusym/sdk';
 import { ACTIVITY_COLLECTION, MAX_WAITING_TASKS, WAITING_TASKS_PAGE } from './constants.js';
 import type { WorkspaceUiRuntime } from './types.js';
 

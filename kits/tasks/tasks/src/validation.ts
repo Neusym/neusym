@@ -11,8 +11,8 @@ import {
   type CreateTaskInput,
   type EvalTrialRef,
   type TaskUrgency,
-} from '@nsym/contract-tasks';
-import { findUnsupportedJsonSchema } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { findUnsupportedJsonSchema } from '@neusym/sdk';
 import { validateProcedureInput } from './helpers.js';
 import type { TasksRuntime } from './types.js';
 

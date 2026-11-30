@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { MEMORY_PORT, type MemoryPort } from '@nsym/contract-memory';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { MEMORY_PORT, type MemoryPort } from '@neusym/contract-memory';
 import { createOperatorServer, openServerWorkspace, signWebhookPayload } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -33,31 +33,31 @@ async function reqJson(
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-describe('@nsym/server extended routes (proposals, releases, evals, diagnostics, memory, budget)', () => {
+describe('@neusym/server extended routes (proposals, releases, evals, diagnostics, memory, budget)', () => {
   it(
     'exposes closed-policy HTTP routes for diagnostics, evals, proposals, releases, memory, and kill-switch with role checks',
     { skip: !hasProposalsAndReleases && 'EE proposals/release-manager kits not present in OSS checkout' },
     async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ext-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-ext-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-evals@0.1.0',
-          '@nsym/kit-release-manager@0.1.0',
-          '@nsym/kit-proposals@0.1.0',
-          '@nsym/kit-memory@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-release-manager@0.1.0',
+          '@neusym/kit-proposals@0.1.0',
+          '@neusym/kit-memory@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -354,21 +354,21 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('returns 503 PORT_UNAVAILABLE for newly wired routes when those optional kits are not loaded', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-unplugged-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-unplugged-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       })
@@ -407,32 +407,32 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('prunes per-tenant tasks, feedback, eval recordings, and events via POST /retention/prune while preserving summaries, audit, and other tenants', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-retention-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-retention-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'commit',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-evals@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
-          '@nsym/kit-approvals@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-approvals@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       })
@@ -516,21 +516,21 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('validates and forwards WebhookSourceConfig workerRole and agentDefId into admitted tasks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-webhook-role-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-webhook-role-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -589,9 +589,9 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-nsym-timestamp': String(nowMs),
-            'x-nsym-event-id': 'evt-role-1',
-            'x-nsym-signature': sig,
+            'x-neusym-timestamp': String(nowMs),
+            'x-neusym-event-id': 'evt-role-1',
+            'x-neusym-signature': sig,
           },
           body: rawBody,
         });
@@ -612,7 +612,7 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('exposes operator-only Step 6.2 trial suite routes and diagnostics includeTrials filter', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-trials-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-srv-trials-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
@@ -620,16 +620,16 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-evals@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -697,7 +697,7 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('R1-4: exposes closed-policy HTTP routes for defect definitions, run defect tags, suite configuration/locking, and blackboard leases with RBAC', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-r14-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-srv-r14-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
@@ -705,17 +705,17 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-evals@0.1.0',
-          '@nsym/kit-blackboard@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
+          '@neusym/kit-blackboard@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -1009,7 +1009,7 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('supports POST /tasks acceptanceCriteria & privileged scopeId, POST /tasks/:id/cancel ownership/RBAC/409, and POST /plans continueOnStepFailure & 400 step-ref errors', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-cancel-plans-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-srv-cancel-plans-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
@@ -1017,20 +1017,20 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
         level: 'draft',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-scheduler@0.1.0',
-          '@nsym/kit-planner@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-scheduler@0.1.0',
+          '@neusym/kit-planner@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
         ],
         grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
         kitConfigs: {
@@ -1166,34 +1166,34 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
   });
 
   it('serves closed-policy routes for working-state, convergence, reviews, reversibility, and constraints with role checks', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-waves-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-waves-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'execute',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
-          '@nsym/kit-working-state@0.1.0',
-          '@nsym/kit-convergence@0.1.0',
-          '@nsym/kit-independent-review@0.1.0',
-          '@nsym/kit-reversibility-gate@0.1.0',
-          '@nsym/kit-constraints@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-working-state@0.1.0',
+          '@neusym/kit-convergence@0.1.0',
+          '@neusym/kit-independent-review@0.1.0',
+          '@neusym/kit-reversibility-gate@0.1.0',
+          '@neusym/kit-constraints@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       })
@@ -1286,30 +1286,30 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     'serves saga@1 routes (GET /sagas, GET /sagas/:id, POST /sagas/:id/compensate) with role enforcement',
     { skip: !hasSagaKit && 'EE saga kit not present in OSS checkout' },
     async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-sagas-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-sagas-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'commit',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
-          '@nsym/kit-approvals@0.1.0',
-          '@nsym/kit-saga@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-approvals@0.1.0',
+          '@neusym/kit-saga@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: { 'action-gate': { standingSealMode: 'off' } },
@@ -1359,22 +1359,22 @@ describe('@nsym/server extended routes (proposals, releases, evals, diagnostics,
     'serves A2A v1.0 routes (GET /.well-known/agent-card.json + POST /a2a/v1/rpc message/send, tasks/get, tasks/cancel)',
     { skip: !hasA2aBridgeKit && 'EE a2a-bridge kit not present in OSS checkout' },
     async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-server-a2a-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-server-a2a-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-a2a-bridge@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-a2a-bridge@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {

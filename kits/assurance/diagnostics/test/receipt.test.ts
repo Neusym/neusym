@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { RunSummary } from '@nsym/contract-diagnostics';
+import type { RunSummary } from '@neusym/contract-diagnostics';
 import { buildRunReceipt, formatRunReceiptLine } from '../src/index.js';
 
 const sampleSummary: RunSummary = {
@@ -29,7 +29,7 @@ const sampleSummary: RunSummary = {
   lastEventAt: '2026-01-01T00:00:01.000Z',
 };
 
-describe('@nsym/kit-diagnostics per-run receipt module', () => {
+describe('@neusym/kit-diagnostics per-run receipt module', () => {
   it('computes estimated vs. charged cost and evaluates the under_budget check', () => {
     const est = buildRunReceipt(sampleSummary);
     assert.equal(est.costSource, 'estimated');

@@ -1,7 +1,7 @@
-import type { EvalAttempt, EvalCase, EvalScorerResult } from '@nsym/contract-evals';
-import { MODEL_PORT, type ModelEngine } from '@nsym/contract-model';
-import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { stableHash, type RuntimeContext } from '@nsym/sdk';
+import type { EvalAttempt, EvalCase, EvalScorerResult } from '@neusym/contract-evals';
+import { MODEL_PORT, type ModelEngine } from '@neusym/contract-model';
+import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import { BINDINGS } from './constants.js';
 import { redact, redactOutcome } from './recording.js';
 import { evaluateAnswerScorer } from './scorers.js';

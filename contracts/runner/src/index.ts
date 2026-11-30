@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, type EngineInstance, type PortContract } from '@nsym/sdk';
+import { sha256Hex, type EngineInstance, type PortContract } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RUNNER_PORT = 'runner@1' as const;
@@ -103,8 +103,8 @@ export interface RunnerExecResult {
   readonly patchesTruncated?: boolean;
 }
 
-export const RUNNER_RELAY_SOCKET_TARGET = '/run/nsym-relay/proxy.sock' as const;
-export const RUNNER_SESSION_ARCHIVE_FORMAT = 'nsym-tree-delta-v1' as const;
+export const RUNNER_RELAY_SOCKET_TARGET = '/run/neusym-relay/proxy.sock' as const;
+export const RUNNER_SESSION_ARCHIVE_FORMAT = 'neusym-tree-delta-v1' as const;
 
 export const CODE_FENCE_STALE = 'FENCE_STALE' as const;
 export const CODE_SESSION_NOT_FOUND = 'SESSION_NOT_FOUND' as const;
@@ -1056,15 +1056,15 @@ export function buildRunnerContractCases(
       name: 'executes command in isolated workspace, scrubs host env, and extracts file patches',
       run: async () => {
         const fixture = await createFixture();
-        const prevHostSecret = process.env.NSYM_TEST_HOST_SECRET;
-        process.env.NSYM_TEST_HOST_SECRET = 'must-never-leak-into-sandbox';
+        const prevHostSecret = process.env.NEUSYM_TEST_HOST_SECRET;
+        process.env.NEUSYM_TEST_HOST_SECRET = 'must-never-leak-into-sandbox';
         try {
           const res = await fixture.runner.exec({
             command: fixture.nodeCommand ?? process.execPath,
             ...(fixture.image !== undefined ? { image: fixture.image } : {}),
             args: [
               '-e',
-              `const fs=require('fs');const s=fs.readFileSync('in.txt','utf8');fs.writeFileSync('out.txt',s.toUpperCase());console.log(JSON.stringify({host:process.env.NSYM_TEST_HOST_SECRET||null,allowed:process.env.ALLOWED_VAR||null}));`,
+              `const fs=require('fs');const s=fs.readFileSync('in.txt','utf8');fs.writeFileSync('out.txt',s.toUpperCase());console.log(JSON.stringify({host:process.env.NEUSYM_TEST_HOST_SECRET||null,allowed:process.env.ALLOWED_VAR||null}));`,
             ],
             files: { 'in.txt': 'hello' },
             env: { ALLOWED_VAR: 'yes' },
@@ -1077,8 +1077,8 @@ export function buildRunnerContractCases(
           assert.equal(parsed.allowed, 'yes');
           assert.ok(res.patches?.some((p) => p.path === 'out.txt' && p.kind === 'added' && p.content === 'HELLO'));
         } finally {
-          if (prevHostSecret === undefined) delete process.env.NSYM_TEST_HOST_SECRET;
-          else process.env.NSYM_TEST_HOST_SECRET = prevHostSecret;
+          if (prevHostSecret === undefined) delete process.env.NEUSYM_TEST_HOST_SECRET;
+          else process.env.NEUSYM_TEST_HOST_SECRET = prevHostSecret;
           await fixture.cleanup?.();
         }
       },

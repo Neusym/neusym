@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-cli-executor",
+  "name": "@neusym/kit-cli-executor",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,27 +13,27 @@
   },
   "description": "Executor kit that runs command-line agents inside persistent runner@1 sessions with watchdog enforcement and archive capture.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-artifacts": "^0.1.0",
-    "@nsym/contract-blackboard": "^0.1.0",
-    "@nsym/contract-budget": "^0.1.0",
-    "@nsym/contract-cli-harness": "^0.1.0",
-    "@nsym/contract-executor": "^0.1.0",
-    "@nsym/contract-runner": "^0.1.0",
-    "@nsym/contract-secrets": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-blackboard": "^0.1.0",
+    "@neusym/contract-budget": "^0.1.0",
+    "@neusym/contract-cli-harness": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0",
+    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-blobs-memory": "^0.1.0",
-    "@nsym/engine-runner-process": "^0.1.0",
-    "@nsym/engine-cli-harness-scripted": "^0.1.0",
-    "@nsym/kit-artifacts": "^0.1.0",
-    "@nsym/kit-blackboard": "^0.1.0",
-    "@nsym/kit-budget": "^0.1.0",
-    "@nsym/kit-tasks": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-blobs-memory": "^0.1.0",
+    "@neusym/engine-runner-process": "^0.1.0",
+    "@neusym/engine-cli-harness-scripted": "^0.1.0",
+    "@neusym/kit-artifacts": "^0.1.0",
+    "@neusym/kit-blackboard": "^0.1.0",
+    "@neusym/kit-budget": "^0.1.0",
+    "@neusym/kit-tasks": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

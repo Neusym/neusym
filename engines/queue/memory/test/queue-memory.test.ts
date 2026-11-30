@@ -1,5 +1,5 @@
 import { describe, it } from 'node:test';
-import { buildQueueContractCases } from '@nsym/contract-queue';
+import { buildQueueContractCases } from '@neusym/contract-queue';
 import { createMemoryQueue } from '../src/index.js';
 
 function createClock() {
@@ -18,7 +18,7 @@ function createIds() {
   return { next: (p = 'id') => `${p}_${String(++n).padStart(4, '0')}` };
 }
 
-describe('@nsym/engine-queue-memory (queue@1 contract suite)', () => {
+describe('@neusym/engine-queue-memory (queue@1 contract suite)', () => {
   const cases = buildQueueContractCases(() => {
     const clock = createClock();
     return { queue: createMemoryQueue({ clock, ids: createIds() }), clock };

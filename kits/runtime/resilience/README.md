@@ -1,4 +1,4 @@
-# @nsym/kit-resilience
+# @neusym/kit-resilience
 
 Transient retry with exponential backoff (reads, plus writes whose tool declares `idempotentByOpKey` and carries an `opKey`), per-tool circuit-breaker (`retry-and-breaker` on `action.execute`, refusing with `CIRCUIT_OPEN` while open), and cross-process run-lease fencing (`run-lease` on `harness.step` denying with `HALT_LEASE_LOST`, code `LEASE_LOST`).
 
@@ -9,7 +9,7 @@ Only a transient error is retried and counted against the breaker. An answer the
 | Field | Value |
 |---|---|
 | **Kit ID** | `resilience` |
-| **Package** | `@nsym/kit-resilience@0.1.0` |
+| **Package** | `@neusym/kit-resilience@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -54,5 +54,5 @@ Only a transient error is retried and counted against the breaker. An answer the
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-resilience@0.1.0"
+  - "@neusym/kit-resilience@0.1.0"
 ```

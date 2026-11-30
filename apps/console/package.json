@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/console",
+  "name": "@neusym/console",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -10,9 +10,9 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Zero-dependency CSP-hardened interactive operator console UI for @nsym/server.",
+  "description": "Zero-dependency CSP-hardened interactive operator console UI for @neusym/server.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

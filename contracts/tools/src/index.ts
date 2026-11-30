@@ -10,7 +10,7 @@ import {
   type JsonSchema,
   type PortContract,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const TOOLS_PORT = 'tools@1' as const;

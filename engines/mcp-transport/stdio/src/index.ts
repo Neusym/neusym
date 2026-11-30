@@ -10,8 +10,8 @@ import {
   type McpListToolsRequest,
   type McpRemoteToolDescriptor,
   type McpTransportEngine,
-} from '@nsym/contract-mcp-transport';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-mcp-transport';
+import type { EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const STDIO_MCP_TRANSPORT_MANIFEST: EngineManifest = engineJson as EngineManifest;

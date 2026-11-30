@@ -3,21 +3,21 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
-describe('@nsym/server GET /workers/queues (per-queue depth)', () => {
+describe('@neusym/server GET /workers/queues (per-queue depth)', () => {
   it("reports the caller tenant's plain and role queues, including roles no workspace serves", async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-queues-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-queues-'));
     writeFileSync(
       join(wsDir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: ['intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard', 'worker-pool'].map(
-          (id) => `@nsym/kit-${id}@0.1.0`
+          (id) => `@neusym/kit-${id}@0.1.0`
         ),
         grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool'] },
         kitConfigs: {

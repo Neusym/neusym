@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-proposals",
+  "name": "@neusym/contract-proposals",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,9 +13,9 @@
   },
   "description": "Proposal loop port contract (proposals@1) and the proposal.changed event: corrections of rated-down runs become a new, inactive agent-definition version evaluated on a held-out suite.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-diagnostics": "^0.1.0",
-    "@nsym/contract-releases": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-diagnostics": "^0.1.0",
+    "@neusym/contract-releases": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

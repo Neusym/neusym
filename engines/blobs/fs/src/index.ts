@@ -18,8 +18,8 @@ import {
   type BlobPutOptions,
   type BlobPutResult,
   type BlobsEngine,
-} from '@nsym/contract-blobs';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-blobs';
+import type { EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const FS_BLOBS_MANIFEST: EngineManifest = engineJson as EngineManifest;

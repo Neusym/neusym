@@ -4,8 +4,8 @@ import type {
   A2aMessage,
   A2aTask,
   A2aTaskState,
-} from '@nsym/contract-a2a-transport';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-a2a-transport';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const A2A_PORT = 'a2a@1' as const;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@nsym/contract-budget';
+import { budgetScopeFor, EVENT_BUDGET_EXCEEDED, EVENT_KILL_SWITCH_CHANGED, HALT_KILL_SWITCH_ACTIVE } from '@neusym/contract-budget';
 import {
   buildTasksContractCases,
   CODE_INVALID_TASK_INPUT,
@@ -9,9 +9,9 @@ import {
   EVENT_TASK_CHANGED,
   TASKS_PORT,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+} from '@neusym/contract-tasks';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
@@ -19,8 +19,8 @@ import {
   type RuntimeContext,
   type RuntimeHandles,
   type StoreSlot,
-} from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import tasksKit, { HALT_BUDGET_EXCEEDED } from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -30,7 +30,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-tasks (standalone + tasks@1 contract suite)', () => {
+describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   for (const tc of buildTasksContractCases(async () => {
     const h = await bootKitInIsolation(tasksKit, {
       engineDefinitions: engines(),
@@ -234,7 +234,7 @@ async function bootWithSignaler(store: EngineDefinition = memoryStoreEngine) {
   return { h, ctx, tasks: h.kernel.requirePort<TasksPort>(TASKS_PORT), publish };
 }
 
-describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent budgets)', () => {
+describe('@neusym/kit-tasks (woken by signals, halted by the kill switch and spent budgets)', () => {
   it('transitionTask changes only haltReason, haltCode and waitingFor', async () => {
     const { h, ctx, tasks } = await bootWithSignaler();
     const task = await tasks.createTask(ctx, { prompt: 'p' });
@@ -622,7 +622,7 @@ describe('@nsym/kit-tasks (woken by signals, halted by the kill switch and spent
   });
 });
 
-describe('@nsym/kit-tasks listTasks cost', () => {
+describe('@neusym/kit-tasks listTasks cost', () => {
   it('reads a page of tasks per call, not every task of the tenant, and pages with afterId', async () => {
     const counter = { docsRead: 0 };
     const countingStore: EngineDefinition = {

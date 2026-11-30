@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
-import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import {
   EVENT_MEMORY_CHANGED,
   MEMORY_POINTS,
@@ -12,14 +12,14 @@ import {
   buildMemoryContractCases,
   type MemoryAdmitInput,
   type MemoryPort,
-} from '@nsym/contract-memory';
-import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
-import { EMPTY_CONFIG_SCHEMA } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-memory';
+import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import memoryKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -58,7 +58,7 @@ function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string):
   };
 }
 
-describe('@nsym/kit-memory (standalone isolation)', () => {
+describe('@neusym/kit-memory (standalone isolation)', () => {
   for (const tc of buildMemoryContractCases(async () => {
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',

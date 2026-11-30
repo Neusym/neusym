@@ -1,4 +1,4 @@
-# @nsym/contract-event-router
+# @neusym/contract-event-router
 
 Port contract (`event-router@1`) and event definitions (`route.decided`, `route.ignored`, `route.escalated`) for hybrid rule-based and governed LLM-checked semantic event routing.
 
@@ -6,7 +6,7 @@ Port contract (`event-router@1`) and event definitions (`route.decided`, `route.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-event-router@0.1.0` |
+| **Package** | `@neusym/contract-event-router@0.1.0` |
 | **Port** | `event-router@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

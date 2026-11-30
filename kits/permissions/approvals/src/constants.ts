@@ -1,5 +1,5 @@
-import type { ApprovalStatus } from '@nsym/contract-approvals';
-import type { KitManifest } from '@nsym/sdk';
+import type { ApprovalStatus } from '@neusym/contract-approvals';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const APPROVALS_KIT: KitManifest = kitJson as KitManifest;

@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
-import { INGESTION_PORT, type IngestionPort } from '@nsym/contract-ingestion';
-import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
-import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
-import { RETRIEVAL_PORT, type RetrievalPort } from '@nsym/contract-retrieval';
-import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import openAiCompatEmbeddingEngine from '@nsym/engine-embedding-openai-compat';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import ingestionKit from '@nsym/kit-ingestion';
-import retrievalKit from '@nsym/kit-retrieval';
-import searchKeywordKit from '@nsym/kit-search-keyword';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { INGESTION_PORT, type IngestionPort } from '@neusym/contract-ingestion';
+import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
+import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
+import { RETRIEVAL_PORT, type RetrievalPort } from '@neusym/contract-retrieval';
+import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import openAiCompatEmbeddingEngine from '@neusym/engine-embedding-openai-compat';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import ingestionKit from '@neusym/kit-ingestion';
+import retrievalKit from '@neusym/kit-retrieval';
+import searchKeywordKit from '@neusym/kit-search-keyword';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import searchVectorKit from '../src/index.js';
 
 /**
@@ -79,7 +79,7 @@ function makeScopesPort(): ScopesPort & { revoke(tenantId: string, scopeId: stri
   };
 }
 
-describe('@nsym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
+describe('@neusym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
   it('retrieves paraphrased documents missed by BM25, fuses hybrid hits with RRF, and enforces Z11-Z12 scopes', async () => {
     const scopes = makeScopesPort();
     const engines = new Map<string, EngineDefinition>([
@@ -223,7 +223,7 @@ describe('@nsym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
   });
 });
 
-describe('@nsym/kit-search-vector query tool', () => {
+describe('@neusym/kit-search-vector query tool', () => {
   it('returns ingested text as untrusted, so the run that reads it is tainted', async () => {
     const registered = new Map<string, ToolDefinition>();
     const tools = {
@@ -264,7 +264,7 @@ describe('@nsym/kit-search-vector query tool', () => {
   });
 });
 
-describe('@nsym/kit-search-vector keeps embeddings current', () => {
+describe('@neusym/kit-search-vector keeps embeddings current', () => {
   const boot = async () => {
     const registered = new Map<string, ToolDefinition>();
     const tools = {
@@ -354,7 +354,7 @@ describe('@nsym/kit-search-vector keeps embeddings current', () => {
   });
 });
 
-describe('@nsym/kit-search-vector scan', () => {
+describe('@neusym/kit-search-vector scan', () => {
   it('scores every stored embedding, however many there are, reading maxScanDocs at a time', async () => {
     const registered = new Map<string, ToolDefinition>();
     const tools = {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
 import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REQUIRED,
@@ -9,20 +9,20 @@ import {
   buildReviewContractCases,
   type ReviewPort,
   type ReviewVerdictOutput,
-} from '@nsym/contract-review';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import completionGateKit from '@nsym/kit-completion-gate';
-import convergenceKit from '@nsym/kit-convergence';
-import goalsKit from '@nsym/kit-goals';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-review';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import completionGateKit from '@neusym/kit-completion-gate';
+import convergenceKit from '@neusym/kit-convergence';
+import goalsKit from '@neusym/kit-goals';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -32,7 +32,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['blobs', memoryBlobsEngine],
   ]);
 
-describe('@nsym/kit-independent-review (contract suite + isolation + completion-gate interop)', () => {
+describe('@neusym/kit-independent-review (contract suite + isolation + completion-gate interop)', () => {
   const cases = buildReviewContractCases(async () => {
     const verdicts = new Map<string, ReviewVerdictOutput>();
     const h = await createBaseplateHarness({

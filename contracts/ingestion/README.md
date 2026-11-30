@@ -1,4 +1,4 @@
-# @nsym/contract-ingestion
+# @neusym/contract-ingestion
 
 Content-addressed source document ingestion, deterministic chunking, and source.changed notifications.
 
@@ -6,7 +6,7 @@ Content-addressed source document ingestion, deterministic chunking, and source.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-ingestion@0.1.0` |
+| **Package** | `@neusym/contract-ingestion@0.1.0` |
 | **Port** | `ingestion@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

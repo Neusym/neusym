@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { Clock, PortContract, RuntimeContext, TenantBinding } from '@nsym/sdk';
+import type { Clock, PortContract, RuntimeContext, TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const QUEUE_PORT = 'queue@1' as const;

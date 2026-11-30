@@ -1,13 +1,13 @@
-import { PLATFORM_CONTEXT_TENANT, type JobLease } from '@nsym/contract-queue';
+import { PLATFORM_CONTEXT_TENANT, type JobLease } from '@neusym/contract-queue';
 import {
   EVENT_SCHEDULE_TICK,
   TIMER_FIRED,
   TIMER_SIGNAL_KIND,
   type ScheduleTickPayload,
-} from '@nsym/contract-scheduler';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { FireDueOptions, FireOutcome, FireReport, TimersPort } from '@nsym/contract-timers';
-import type { EventInput, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-scheduler';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import type { FireDueOptions, FireOutcome, FireReport, TimersPort } from '@neusym/contract-timers';
+import type { EventInput, RuntimeContext } from '@neusym/sdk';
 import { NOT_DUE_YET, SCHEDULER_KIT, TIMER_QUEUE, TIMERS_COLLECTION } from './constants.js';
 import { isCasConflict } from './helpers.js';
 import { reviveOrphanedTimers } from './jobs.js';

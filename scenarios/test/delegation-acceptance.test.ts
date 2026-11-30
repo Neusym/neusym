@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@nsym/contract-budget';
+import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/contract-budget';
 import {
   DELEGATION_AWAIT_TOOL,
   DELEGATION_DELEGATE_TOOL,
@@ -10,23 +10,23 @@ import {
   DISPUTE_SIGNAL_KIND,
   type DelegationPort,
   type DisputeRecord,
-} from '@nsym/contract-delegation';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@nsym/contract-workers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import type { Kernel } from '@nsym/kernel';
-import delegationKit from '@nsym/kit-delegation';
-import { HALT_BUDGET_EXCEEDED } from '@nsym/kit-tasks';
-import workerPoolKit from '@nsym/kit-worker-pool';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-delegation';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import type { Kernel } from '@neusym/kernel';
+import delegationKit from '@neusym/kit-delegation';
+import { HALT_BUDGET_EXCEEDED } from '@neusym/kit-tasks';
+import workerPoolKit from '@neusym/kit-worker-pool';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 async function bootDelegationWorkspace(opts: { turns?: readonly ScriptedTurn[]; kitConfigs?: Readonly<Record<string, Record<string, unknown>>> } = {}) {

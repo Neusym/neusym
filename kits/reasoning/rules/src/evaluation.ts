@@ -1,6 +1,6 @@
-import type { DeclarativeRuleCondition, DeclarativeRuleTable } from '@nsym/contract-rules';
-import { CODE_TRIAL_TARGET_NOT_FOUND } from '@nsym/contract-tasks';
-import type { GuardVote, RuntimeContext } from '@nsym/sdk';
+import type { DeclarativeRuleCondition, DeclarativeRuleTable } from '@neusym/contract-rules';
+import { CODE_TRIAL_TARGET_NOT_FOUND } from '@neusym/contract-tasks';
+import type { GuardVote, RuntimeContext } from '@neusym/sdk';
 import { effectiveTablesFor } from './store.js';
 import type { RulesRuntime } from './types.js';
 

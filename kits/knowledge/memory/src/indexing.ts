@@ -1,7 +1,7 @@
-import { INDEX_PORT, type IndexDocument, type IndexKitPort, type IndexScopeFilter } from '@nsym/contract-index';
-import { EVENT_MEMORY_CHANGED, type MemoryChangedPayload, type MemoryClaimRecord } from '@nsym/contract-memory';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import type { RuntimeContext, StoredDoc, WriteOp } from '@nsym/sdk';
+import { INDEX_PORT, type IndexDocument, type IndexKitPort, type IndexScopeFilter } from '@neusym/contract-index';
+import { EVENT_MEMORY_CHANGED, type MemoryChangedPayload, type MemoryClaimRecord } from '@neusym/contract-memory';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import type { RuntimeContext, StoredDoc, WriteOp } from '@neusym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MEMORY_KIT } from './constants.js';
 import { indexDocId, renderClaimText } from './helpers.js';
 import type { MemoryRuntime } from './types.js';

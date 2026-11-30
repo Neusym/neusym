@@ -4,24 +4,24 @@ import {
   PLATFORM_EVENTS,
   type ResilienceBreakerClosedPayload,
   type ResilienceBreakerOpenedPayload,
-} from '@nsym/contract-events';
+} from '@neusym/contract-events';
 import {
   EXECUTOR_POINTS,
   HALT_LEASE_LOST,
   type HarnessStepInput,
-} from '@nsym/contract-executor';
-import { IDENTITY_CONTRACT } from '@nsym/contract-identity';
-import { QUEUE_CONTRACT, QUEUE_PORT, type QueueKitPort } from '@nsym/contract-queue';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+} from '@neusym/contract-executor';
+import { IDENTITY_CONTRACT } from '@neusym/contract-identity';
+import { QUEUE_CONTRACT, QUEUE_PORT, type QueueKitPort } from '@neusym/contract-queue';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   isActionNotStarted,
   TOOLS_POINTS,
   type ActionExecuteInput,
   type ActionExecuteOutput,
-} from '@nsym/contract-tools';
-import { StoreError, type EventInput, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tools';
+import { StoreError, type EventInput, type KitDefinition, type KitManifest, type RuntimeContext } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RESILIENCE_KIT: KitManifest = kitJson as KitManifest;

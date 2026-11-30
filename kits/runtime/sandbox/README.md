@@ -1,4 +1,4 @@
-# @nsym/kit-sandbox
+# @neusym/kit-sandbox
 
 Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effect) with zero-secret environment hygiene, output secret redaction, `blobs@1` overflow spill, and untrusted taint tagging.
 
@@ -7,7 +7,7 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 | Field | Value |
 |---|---|
 | **Kit ID** | `sandbox` |
-| **Package** | `@nsym/kit-sandbox@0.1.0` |
+| **Package** | `@neusym/kit-sandbox@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -35,7 +35,7 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 
 ### `sandbox.verify_archive`
 
-Applies a `cli-executor` tree-delta archive (`application/vnd.nsym.tree-delta+json`), or several via `archiveArtifactIds` merged with `conflictStrategy` (`fail`, `text-merge-3way`, `ast-merge-3way`), to a fresh offline session (`runner.openSession` with `applyArchive`/`applyArchives`), runs one operator-allowlisted invocation, spills redacted stdout/stderr to `blobs@1` (plus a bounded redacted log `data` artifact, `logArtifactId`), and returns `untrusted: false` scalar metadata only: `passed`, `exitCode`, `timedOut`, `durationMs`, `retryVisible`, `archiveArtifactId`, `archiveTaskId`/`archiveRunId` (the producer, single archive only), base/result digests, the `command`/`args`/`cwd` that ran, and the stdout/stderr blob hashes. With `expectBaseFail: true` it first runs the invocation on the unmodified base and returns `passed: false, baseFailed: false` if the base does not fail. Run through `procedure-executor`, that result is saved as a `trusted: true` evidence artifact that `completion-gate` `requiredEvidenceFields` (for example `{ path: 'passed', equals: true }`) can gate on. The archive is applied to the session source named by `workspace` (default `defaultWorkspace`) or, with `allowBaseDir: true`, `baseDir`, using that source's default exclude settings, so a producer that used custom exclude settings must use the same defaults. Pair it with `cli-executor` lease enforcement so the producing agent cannot edit the files the verification runs.
+Applies a `cli-executor` tree-delta archive (`application/vnd.neusym.tree-delta+json`), or several via `archiveArtifactIds` merged with `conflictStrategy` (`fail`, `text-merge-3way`, `ast-merge-3way`), to a fresh offline session (`runner.openSession` with `applyArchive`/`applyArchives`), runs one operator-allowlisted invocation, spills redacted stdout/stderr to `blobs@1` (plus a bounded redacted log `data` artifact, `logArtifactId`), and returns `untrusted: false` scalar metadata only: `passed`, `exitCode`, `timedOut`, `durationMs`, `retryVisible`, `archiveArtifactId`, `archiveTaskId`/`archiveRunId` (the producer, single archive only), base/result digests, the `command`/`args`/`cwd` that ran, and the stdout/stderr blob hashes. With `expectBaseFail: true` it first runs the invocation on the unmodified base and returns `passed: false, baseFailed: false` if the base does not fail. Run through `procedure-executor`, that result is saved as a `trusted: true` evidence artifact that `completion-gate` `requiredEvidenceFields` (for example `{ path: 'passed', equals: true }`) can gate on. The archive is applied to the session source named by `workspace` (default `defaultWorkspace`) or, with `allowBaseDir: true`, `baseDir`, using that source's default exclude settings, so a producer that used custom exclude settings must use the same defaults. Pair it with `cli-executor` lease enforcement so the producing agent cannot edit the files the verification runs.
 
 `sandbox.integrate_archives` (registered with it) merges several archives (default `ast-merge-3way`), checks cross-archive exported symbol drift (unless `checkSymbolDrift: false`), runs one allowlisted invocation on the merged tree, and saves the merged tree-delta archive (`mergedArchiveArtifactId`) or, on a merge conflict, a conflict bundle artifact (`status: 'conflict'`, `conflictArtifactId`). Whether drift was looked for is evidence of its own: `symbolDriftCheck` is `checked`, `not_needed` (one archive), `off` (the caller passed `checkSymbolDrift: false`) or `unsupported` (the runner has no `readSessionFiles`), and a passing merge that was not checked reports `status: 'integrated_unchecked'`, never `integrated`. With `failOnSymbolDrift: true` (also echoed as evidence), an unchecked merge does not pass. A completion gate can require `{ path: 'status', equals: 'integrated' }` or `{ path: 'symbolDriftCheck', equals: 'checked' }`. Its result is trusted only while it holds kit-computed values: once it carries drift findings or a conflict path (text from the agents' own code), it is marked untrusted and taints the run.
 
@@ -44,5 +44,5 @@ Applies a `cli-executor` tree-delta archive (`application/vnd.nsym.tree-delta+js
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-sandbox@0.1.0"
+  - "@neusym/kit-sandbox@0.1.0"
 ```

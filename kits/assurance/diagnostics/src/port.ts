@@ -20,9 +20,9 @@ import {
   type RunFilter,
   type SessionFilter,
   type TagRunDefectInput,
-} from '@nsym/contract-diagnostics';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { captureAllows, captureOf, narrowestCapture, stableHash, type EventInput, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-diagnostics';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { captureAllows, captureOf, narrowestCapture, stableHash, type EventInput, type WriteOp } from '@neusym/sdk';
 import { toSession, toSummary } from './classification.js';
 import {
   DEFAULT_DEFECT_LIST_LIMIT,

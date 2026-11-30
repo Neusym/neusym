@@ -1,4 +1,4 @@
-# @nsym/contract-operations
+# @neusym/contract-operations
 
 External effect journal (PREPARED..CONFIRMED/REJECTED/UNKNOWN) and outcome reconciliation.
 
@@ -6,7 +6,7 @@ External effect journal (PREPARED..CONFIRMED/REJECTED/UNKNOWN) and outcome recon
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-operations@0.1.0` |
+| **Package** | `@neusym/contract-operations@0.1.0` |
 | **Port** | `operations@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

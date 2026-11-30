@@ -1,4 +1,4 @@
-# @nsym/contract-constraints
+# @neusym/contract-constraints
 
 Contract for `constraints@1`: versioned, scope-matched deterministic constraints (`never`, `always`, `required_check`, `split_rule`) capped at 240 single-line characters per rule, participating in `context.build`, `completion-gate`, `planner`, `evals`, `proposals`, and `release-manager`.
 
@@ -6,7 +6,7 @@ Contract for `constraints@1`: versioned, scope-matched deterministic constraints
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-constraints@0.1.0` |
+| **Package** | `@neusym/contract-constraints@0.1.0` |
 | **Port** | `constraints@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

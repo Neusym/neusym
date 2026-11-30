@@ -1,5 +1,5 @@
-import { isUndoTier, type ReversibilityRule, type UpsertReversibilityPolicyInput } from '@nsym/contract-reversibility';
-import { compareText, readOwnDottedPath, type ActionEffectKind } from '@nsym/sdk';
+import { isUndoTier, type ReversibilityRule, type UpsertReversibilityPolicyInput } from '@neusym/contract-reversibility';
+import { compareText, readOwnDottedPath, type ActionEffectKind } from '@neusym/sdk';
 import { POLICY_NAME_RE } from './constants.js';
 
 export function validatePolicyInput(input: UpsertReversibilityPolicyInput): UpsertReversibilityPolicyInput {

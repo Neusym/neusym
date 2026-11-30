@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-queue-sqlite",
+  "name": "@neusym/engine-queue-sqlite",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,13 +13,13 @@
   },
   "description": "Durable leased work queue kept in the local store's database: jobs are store documents changed by compare-and-set.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-queue": "^0.1.0",
-    "@nsym/contract-store": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-queue": "^0.1.0",
+    "@neusym/contract-store": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/engine-store-sqlite": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0"
+    "@neusym/engine-store-sqlite": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

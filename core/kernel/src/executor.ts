@@ -28,7 +28,7 @@ import {
   type StoreSlot,
   type WorkspaceLevel,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { currentGuardPhase, runInGuardPhase } from './guard-phase.js';
 import {
   CODE_GUARD_TIMEOUT_DENIED,

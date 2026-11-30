@@ -1,5 +1,5 @@
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import {
   CODE_WORKING_STATE_INVALID,
   CODE_WORKING_STATE_SCOPE_FORBIDDEN,
@@ -7,7 +7,7 @@ import {
   WORKING_STATE_UPDATE_TOOL,
   type WorkingAttempt,
   type WorkingStatePort,
-} from '@nsym/contract-working-state';
+} from '@neusym/contract-working-state';
 import { codedError } from './helpers.js';
 import type { WorkingStateRuntime } from './types.js';
 

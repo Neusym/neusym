@@ -11,17 +11,17 @@ import {
   type ListArtifactsFilter,
   type SaveArtifactInput,
   type SaveArtifactResult,
-} from '@nsym/contract-artifacts';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-artifacts';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import {
   StoreError,
   stableHash,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const ARTIFACTS_KIT: KitManifest = kitJson as KitManifest;

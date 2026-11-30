@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { BusSlot, PortContract, StoredEvent, StoreSlot } from '@nsym/sdk';
+import type { BusSlot, PortContract, StoredEvent, StoreSlot } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export type {
@@ -10,7 +10,7 @@ export type {
   BusSubscription,
   BusWatchOptions,
   EventHandler,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 export const BUS_PORT = 'bus@1' as const;
 export type BusEngine = BusSlot;

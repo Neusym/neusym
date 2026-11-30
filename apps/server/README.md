@@ -1,15 +1,15 @@
-# @nsym/server
+# @neusym/server
 
-Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`nsym-server`) for Neusym workspaces.
+Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`neusym-server`) for Neusym workspaces.
 
-> **Status: Complete (`131` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, built-in operator console (`@nsym/console`), HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
+> **Status: Complete (`131` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, built-in operator console (`@neusym/console`), HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
 
 ## Endpoints (`131` Closed-Policy Routes)
 
 ### Health, Console & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
-- `GET /console` · `GET /console/app.js` — public static operator console page and script from `@nsym/console`. The page carries no data: it asks for a Bearer token and calls the routes below with it. The HTML is served under `OPERATOR_CONSOLE_CSP` (`script-src 'self'`, `connect-src 'self'`); `createOperatorServer`'s `consoleTitle` sets its title and `enableConsole: false` turns both routes into `404 NOT_FOUND`
-- `POST /webhooks/:source` — HMAC-SHA256 (`X-Nsym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Nsym-Timestamp`), replay-checked (`X-Nsym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
+- `GET /console` · `GET /console/app.js` — public static operator console page and script from `@neusym/console`. The page carries no data: it asks for a Bearer token and calls the routes below with it. The HTML is served under `OPERATOR_CONSOLE_CSP` (`script-src 'self'`, `connect-src 'self'`); `createOperatorServer`'s `consoleTitle` sets its title and `enableConsole: false` turns both routes into `404 NOT_FOUND`
+- `POST /webhooks/:source` — HMAC-SHA256 (`X-Neusym-Signature: sha256=<hex>`) signed, timestamp-windowed (`X-Neusym-Timestamp`), replay-checked (`X-Neusym-Event-Id`) trigger intake receiver (supports startup-validated `workerRole` and `agentDefId`)
 
 ### Tasks, Workers & Workspace Views
 - `GET /tasks` · `POST /tasks` · `GET /tasks/:id` · `POST /tasks/:id/run` · `POST /tasks/:id/cancel` — bounded task listing (`?status=&goalId=&workerRole=&actorId=&includeTrials=true&limit=&afterId=`, actor-scoped for clients) and task lifecycle with authenticated session-id binding (`403 SESSION_OWNER_MISMATCH`), client ownership checks, optional `acceptanceCriteria`, privileged `scopeId`, and explicit task cancellation (`409 TASK_ALREADY_TERMINAL` on terminal tasks)
@@ -78,14 +78,14 @@ Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server en
 - `GET /.well-known/agent-card.json` · `POST /a2a/v1/rpc` — Bearer-authenticated A2A v1.0 Agent Card discovery (served without a token only when `exposePublicAgentCard: true`) and JSON-RPC 2.0 endpoint (`message/send`, `tasks/get`, `tasks/cancel`; `a2a@1`, Enterprise)
 
 ### Admin
-- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@nsym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `nsym-server` binary configures no reload, so there it answers `501 RELOAD_NOT_CONFIGURED`
+- `POST /admin/reload` — operator-only zero-downtime workspace reload (permission `admin:reload` for scoped tokens). The host passes `reloadWorkspace` (and `getKernel`) to `createOperatorServer`, typically from `@neusym/loader`'s `KernelSupervisor`, which boots a shadow kernel from the current workspace files, swaps it in, then drains (`workers@1` `drain`) and closes the old one. Answers `{ reloaded, generation, level, kits }`; a failed shadow boot is `400 RELOAD_FAILED` and the previous generation keeps serving. The `neusym-server` binary configures no reload, so there it answers `501 RELOAD_NOT_CONFIGURED`
 
 ## Embedding a Worker Host (relay proxy pattern)
 
-The `nsym-server` binary loads no host code. A host that meters commercial model APIs outside the sandbox embeds the server instead:
+The `neusym-server` binary loads no host code. A host that meters commercial model APIs outside the sandbox embeds the server instead:
 
 ```ts
-import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@nsym/server';
+import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '@neusym/server';
 
 const ws = await openServerWorkspace(wsDir, {
   runtimeOverrides: {
@@ -110,7 +110,7 @@ Every response sets strict security headers (`Content-Security-Policy: default-s
 
 **Fine-grained permissions.** A principal may carry `permissions` (a static `tokens` entry, or an `identity@1` principal). Without them, the route's roles alone decide. With them, the caller must pass the role check and also hold the route's permission: `requiredPermissions` from the policy entry (`admin:reload`), else `deriveRoutePermission` (`<domain>:read` for ids ending in `list`/`get`/`content`/`active`/`status`, otherwise `<domain>:<rest of the id>`, e.g. `approvals:decide`, `budget:kill_switch_set`). `*` and `<domain>:*` match too; a miss is `403 INSUFFICIENT_PERMISSIONS`. Permissions never widen roles: a `client` token with `["*"]` still cannot reach operator routes.
 
-An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `nsym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
+An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and the error itself goes to `createOperatorServer`'s `onInternalError(err, { method, path })`. `neusym-server` writes those to stderr with a timestamp and stack, together with failed `--watch` worker ticks (`workerLoop.onError`) and failed automatic event deliveries (`openServerWorkspace`'s `onDeliveryIssue`).
 
 | Code | Status | Typical Cause |
 |---|---|---|
@@ -123,7 +123,7 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 | `ARTIFACT_TOO_LARGE` | 413 | Artifact exceeds `maxArtifactResponseBytes` (default 1 MiB), rejected before reading blob |
 | `RATE_LIMITED` / `STREAM_LIMIT_REACHED` | 429 | Per-IP/principal rate limit or SSE connection limit (`64` global / `8` per tenant) exceeded |
 | `INTERNAL_ERROR` | 500 | Unmapped internal error (raw message never echoed) |
-| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` (always so for the `nsym-server` binary) |
+| `RELOAD_NOT_CONFIGURED` | 501 | `POST /admin/reload` on a server created without `reloadWorkspace` (always so for the `neusym-server` binary) |
 | `PORT_UNAVAILABLE` / `SERVER_OVERLOADED` / `IDENTITY_PROVIDER_UNAVAILABLE` | 503 | Required kit port unloaded, concurrency cap reached, or `identity@1` provider unreachable |
 
 `GET /artifacts/:id/content` answers `text/plain; charset=utf-8` for text, `application/json` for JSON, and `application/octet-stream` otherwise, always as an attachment. Content decoding as UTF-8 is always redacted via warmed `secrets@1`.
@@ -138,19 +138,19 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 
 | Variable | Effect |
 |---|---|
-| `NSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`). Required unless the workspace profile binds an `identity@1` engine. |
-| `LOCAL_API_TOKEN` | Token accepted by `@nsym/engine-identity-local-token`; with that engine, `nsym-server` refuses to start unless this or `NSYM_OPERATOR_TOKEN` is set. |
-| `NSYM_TENANT_ID` | Tenant of the registered operator token and default webhook tenant (default `default`); also default vetting tenant. |
-| `NSYM_SEED_TENANTS` | Comma-separated tenants (added to repeatable `--seed-tenant`) that receive declarative domain seeds and boot-time kit data migrations. |
-| `NSYM_PACKAGE_LOCK` | Path to `nsym.lock.json` verified before importing kits, engines, contracts, connectors, or domain files. |
-| `NSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, boot requires a lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`). |
-| `NSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
-| `NSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
-| `NSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
+| `NEUSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`). Required unless the workspace profile binds an `identity@1` engine. |
+| `LOCAL_API_TOKEN` | Token accepted by `@neusym/engine-identity-local-token`; with that engine, `neusym-server` refuses to start unless this or `NEUSYM_OPERATOR_TOKEN` is set. |
+| `NEUSYM_TENANT_ID` | Tenant of the registered operator token and default webhook tenant (default `default`); also default vetting tenant. |
+| `NEUSYM_SEED_TENANTS` | Comma-separated tenants (added to repeatable `--seed-tenant`) that receive declarative domain seeds and boot-time kit data migrations. |
+| `NEUSYM_PACKAGE_LOCK` | Path to `neusym.lock.json` verified before importing kits, engines, contracts, connectors, or domain files. |
+| `NEUSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, boot requires a lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`). |
+| `NEUSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
+| `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
+| `NEUSYM_WEBHOOKS_JSON` | Inline webhook source config when `--webhooks <file>` is not supplied. |
 
 Programmatic options on `openServerWorkspace(dir, options)` take precedence over environment variables.
 
 ## Boundaries
 
 - License: `Apache-2.0`
-- Per `scripts/boundaries/rules.json`, `@nsym/server` imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`), `@nsym/console`, declared `@nsym/contract-*` packages, and allowed Node built-ins—never kit or engine implementation packages.
+- Per `scripts/boundaries/rules.json`, `@neusym/server` imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`), `@neusym/console`, declared `@neusym/contract-*` packages, and allowed Node built-ins—never kit or engine implementation packages.

@@ -3,31 +3,31 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import fsBlobsEngine from '@nsym/engine-blobs-fs';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import sqliteStoreEngine from '@nsym/engine-store-sqlite';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import { CompositionError } from '@nsym/kernel';
-import artifactsKit from '@nsym/kit-artifacts';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import validatorsKit from '@nsym/kit-validators';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import fsBlobsEngine from '@neusym/engine-blobs-fs';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import sqliteStoreEngine from '@neusym/engine-store-sqlite';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import { CompositionError } from '@neusym/kernel';
+import artifactsKit from '@neusym/kit-artifacts';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
   type KitDefinition,
   type WorkspaceLevel,
-} from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 function createDraftKits(): readonly KitDefinition[] {
@@ -55,10 +55,10 @@ async function bootDraftWorkspace(opts?: {
 
   const bindingOverrides: Record<string, { driver: string; config: Record<string, unknown> }> = {};
   if (opts?.sqlitePath) {
-    bindingOverrides.store = { driver: '@nsym/engine-store-sqlite', config: { path: opts.sqlitePath } };
+    bindingOverrides.store = { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } };
   }
   if (opts?.blobsDir) {
-    bindingOverrides.blobs = { driver: '@nsym/engine-blobs-fs', config: { rootDir: opts.blobsDir } };
+    bindingOverrides.blobs = { driver: '@neusym/engine-blobs-fs', config: { rootDir: opts.blobsDir } };
   }
 
   return createBaseplateHarness({
@@ -260,7 +260,7 @@ describe('M2 Draft Level Acceptance Scenarios (v5-22, v5-26, v5-31) & Proofs', (
   });
 
   it('v5-31: duplicate artifact save deduplicates; edit creates new immutable version (durable with SQLite + fs blobs)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-draft-v5-31-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-draft-v5-31-'));
     const sqlitePath = join(dir, 'state.db');
     const blobsDir = join(dir, 'blobs');
 

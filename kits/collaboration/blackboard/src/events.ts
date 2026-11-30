@@ -1,5 +1,5 @@
-import { EVENT_TASK_CHANGED, isTerminalTaskStatus, type TaskChangedPayload } from '@nsym/contract-tasks';
-import type { KitInstance } from '@nsym/sdk';
+import { EVENT_TASK_CHANGED, isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
+import type { KitInstance } from '@neusym/sdk';
 import { LEASES_COLLECTION } from './constants.js';
 import { clearWaitEdgesForRun } from './deadlock-and-sync.js';
 import { releaseLeaseInternal } from './leases.js';

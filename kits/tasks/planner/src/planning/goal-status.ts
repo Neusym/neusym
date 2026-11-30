@@ -1,6 +1,6 @@
-import type { GoalStatusChangedPayload } from '@nsym/contract-goals';
-import { CODE_PLAN_TRIAL_DENIED, type PlannerPort, type PlanRecord } from '@nsym/contract-planner';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { GoalStatusChangedPayload } from '@neusym/contract-goals';
+import { CODE_PLAN_TRIAL_DENIED, type PlannerPort, type PlanRecord } from '@neusym/contract-planner';
+import type { RuntimeContext } from '@neusym/sdk';
 import { PLANS_COLLECTION } from '../constants.js';
 import { assertNotTrialContext } from '../store.js';
 import type { PlannerRuntime } from '../types.js';

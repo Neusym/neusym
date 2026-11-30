@@ -1,4 +1,4 @@
-import { budgetScopeFor } from '@nsym/contract-budget';
+import { budgetScopeFor } from '@neusym/contract-budget';
 import {
   CODE_PLAN_TRIAL_DENIED,
   EVENT_PLAN_BUDGET_EXHAUSTED,
@@ -11,9 +11,9 @@ import {
   type PlanCompletedPayload,
   type PlanRecord,
   type PlanStepFailedPayload,
-} from '@nsym/contract-planner';
-import { isTerminalTaskStatus } from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { isTerminalTaskStatus } from '@neusym/contract-tasks';
+import type { RuntimeContext } from '@neusym/sdk';
 import { MAX_CAS_RETRIES, PLANNER_KIT, PLANS_COLLECTION } from './constants.js';
 import { codedError, isCasConflict } from './helpers.js';
 import type { PlannerRuntime } from './types.js';

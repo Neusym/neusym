@@ -1,9 +1,9 @@
-import { QUEUE_CONTRACT, QUEUE_PORT, type QueuePlatformKitPort } from '@nsym/contract-queue';
-import { SCHEDULER_CONTRACT, SCHEDULER_EVENTS, SCHEDULER_PORT } from '@nsym/contract-scheduler';
-import { TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TIMERS_CONTRACT, TIMERS_PORT } from '@nsym/contract-timers';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { QUEUE_CONTRACT, QUEUE_PORT, type QueuePlatformKitPort } from '@neusym/contract-queue';
+import { SCHEDULER_CONTRACT, SCHEDULER_EVENTS, SCHEDULER_PORT } from '@neusym/contract-scheduler';
+import { TASKS_EVENTS } from '@neusym/contract-tasks';
+import { TIMERS_CONTRACT, TIMERS_PORT } from '@neusym/contract-timers';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { SCHEDULER_KIT } from './constants.js';
 import { createSchedulerPort } from './scheduler-port.js';
 import { createTimersPort } from './timers-port.js';

@@ -1,19 +1,19 @@
-import { BLOBS_CONTRACT } from '@nsym/contract-blobs';
-import { BUDGET_CONTRACT } from '@nsym/contract-budget';
+import { BLOBS_CONTRACT } from '@neusym/contract-blobs';
+import { BUDGET_CONTRACT } from '@neusym/contract-budget';
 import {
   EXECUTOR_CONTRACT,
   EXECUTOR_EVENTS,
   EXECUTOR_POINTS,
   EXECUTOR_PORT,
   type ExecutorStreamEvent,
-} from '@nsym/contract-executor';
-import { MODEL_CONTRACT } from '@nsym/contract-model';
-import { MODEL_ROUTER_CONTRACT } from '@nsym/contract-model-router';
-import { RELEASES_CONTRACT } from '@nsym/contract-releases';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-executor';
+import { MODEL_CONTRACT } from '@neusym/contract-model';
+import { MODEL_ROUTER_CONTRACT } from '@neusym/contract-model-router';
+import { RELEASES_CONTRACT } from '@neusym/contract-releases';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { HARNESS_KIT } from './constants.js';
 import { estimateInputTokens } from './estimate.js';
 import { createExecutorPort } from './port.js';

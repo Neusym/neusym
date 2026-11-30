@@ -3,13 +3,13 @@ import {
   ARTIFACTS_PORT,
   type ArtifactRecord,
   type ArtifactsPort,
-} from '@nsym/contract-artifacts';
+} from '@neusym/contract-artifacts';
 import {
   CONSTRAINTS_CONTRACT,
   CONSTRAINTS_PORT,
   mergeRequiredChecks,
   type ConstraintsPort,
-} from '@nsym/contract-constraints';
+} from '@neusym/contract-constraints';
 import {
   GOALS_CONTRACT,
   GOALS_PORT,
@@ -17,15 +17,15 @@ import {
   type GoalCriterion,
   type GoalRecord,
   type GoalsPort,
-} from '@nsym/contract-goals';
-import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+} from '@neusym/contract-goals';
+import { OPERATIONS_CONTRACT, OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import {
   COMPLETION_NEEDS_RECONCILIATION,
   TASKS_POINTS,
   type TaskAcceptanceCriterion,
   type TaskCompleteInput,
-} from '@nsym/contract-tasks';
-import { compareText, type KitDefinition, type KitManifest } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { compareText, type KitDefinition, type KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const COMPLETION_GATE_KIT: KitManifest = kitJson as KitManifest;

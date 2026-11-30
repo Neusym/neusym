@@ -1,19 +1,19 @@
-import { EVENT_KILL_SWITCH_CHANGED, type KillSwitchChangedPayload } from '@nsym/contract-budget';
+import { EVENT_KILL_SWITCH_CHANGED, type KillSwitchChangedPayload } from '@neusym/contract-budget';
 import {
   EVENT_GOAL_REVISED,
   EVENT_GOAL_STATUS_CHANGED,
   type GoalRevisedPayload,
   type GoalStatusChangedPayload,
-} from '@nsym/contract-goals';
-import { PLAN_BUDGET_BLOCKED, type PlannerPort, type PlanRecord } from '@nsym/contract-planner';
-import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+} from '@neusym/contract-goals';
+import { PLAN_BUDGET_BLOCKED, type PlannerPort, type PlanRecord } from '@neusym/contract-planner';
+import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   type SignalResolvedPayload,
   type TaskChangedPayload,
-} from '@nsym/contract-tasks';
-import type { KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import type { KitInstance } from '@neusym/sdk';
 import { PLANS_COLLECTION } from './constants.js';
 import { handleTaskCompletedOrEnded } from './planning/advancement.js';
 import { activeIdsOf } from './planning/dag.js';

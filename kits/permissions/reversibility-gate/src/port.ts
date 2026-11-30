@@ -4,8 +4,8 @@ import type {
   ReversibilityPolicyRecord,
   ReversibilityPort,
   UpsertReversibilityPolicyInput,
-} from '@nsym/contract-reversibility';
-import { compareText, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-reversibility';
+import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS } from './constants.js';
 import { collectMutatedPathsAndDigests, evaluateWithPolicies, loadActivePolicies } from './evaluation.js';
 import { isCasConflict } from './helpers.js';

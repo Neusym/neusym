@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildModelContractCases } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { buildModelContractCases } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createScriptedModel } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -16,7 +16,7 @@ function makeCtx(): RuntimeContext {
   };
 }
 
-describe('@nsym/engine-model-scripted (contract suite)', () => {
+describe('@neusym/engine-model-scripted (contract suite)', () => {
   const cases = buildModelContractCases(() => ({
     model: createScriptedModel({
       turns: [{ text: 'Looks clean', toolCalls: [] }],

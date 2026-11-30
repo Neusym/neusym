@@ -5,7 +5,7 @@ import type {
   ExtensionPointContract,
   PortContract,
   RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RETRIEVAL_PORT = 'retrieval@1' as const;

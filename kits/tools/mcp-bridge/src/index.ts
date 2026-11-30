@@ -8,7 +8,7 @@ import {
   MCP_TRANSPORT_PORT,
   type McpSchemaDriftPayload,
   type McpTransportEngine,
-} from '@nsym/contract-mcp-transport';
+} from '@neusym/contract-mcp-transport';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   findUnsafeDeclassificationSchema,
@@ -16,7 +16,7 @@ import {
   TOOLS_PORT,
   type ToolInputSchema,
   type ToolsPort,
-} from '@nsym/contract-tools';
+} from '@neusym/contract-tools';
 import {
   readOwnDottedPath,
   type ActionEffectKind,
@@ -25,7 +25,7 @@ import {
   type KitEnginePort,
   type KitManifest,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const MCP_BRIDGE_KIT: KitManifest = kitJson as KitManifest;

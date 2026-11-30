@@ -10,8 +10,8 @@ import {
   type IssueGrantInput,
   type IssueStandingSealInput,
   type StandingSealRecord,
-} from '@nsym/contract-grants';
-import type { ActionEffectKind, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-grants';
+import type { ActionEffectKind, RuntimeContext } from '@neusym/sdk';
 import {
   ACTION_GATE_KIT,
   DEFAULT_POLICY_VERSION,

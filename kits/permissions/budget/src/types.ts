@@ -1,6 +1,6 @@
-import type { BudgetLimits } from '@nsym/contract-budget';
-import type { HarnessStepInput } from '@nsym/contract-executor';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { BudgetLimits } from '@neusym/contract-budget';
+import type { HarnessStepInput } from '@neusym/contract-executor';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export type ModelPrices = NonNullable<HarnessStepInput['modelPrices']>;
 

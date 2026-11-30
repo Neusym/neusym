@@ -1,4 +1,4 @@
-# @nsym/contract-evals
+# @neusym/contract-evals
 
 Eval cases captured from recorded runs, replayed in shadow mode against recorded tool results, scored against expectations with pass^k, and compared with each case's recorded baseline.
 
@@ -6,7 +6,7 @@ Eval cases captured from recorded runs, replayed in shadow mode against recorded
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-evals@0.1.0` |
+| **Package** | `@neusym/contract-evals@0.1.0` |
 | **Port** | `evals@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

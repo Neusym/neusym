@@ -1,5 +1,5 @@
-import type { RetrievalHit } from '@nsym/contract-retrieval';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { RetrievalHit } from '@neusym/contract-retrieval';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface CacheEntryDoc {
   readonly recordKind: 'cache_entry';

@@ -1,6 +1,6 @@
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { TASKS_CONTRACT, TASKS_POINTS, TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@nsym/contract-tasks';
-import type { GuardVote, KitDefinition, KitManifest } from '@nsym/sdk';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { TASKS_CONTRACT, TASKS_POINTS, TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@neusym/contract-tasks';
+import type { GuardVote, KitDefinition, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 const denied = (code: string, reason: string): GuardVote => ({ decision: 'deny', code, reason });

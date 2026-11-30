@@ -1,4 +1,4 @@
-# @nsym/contract-reasoner
+# @neusym/contract-reasoner
 
 Deterministic stratified Datalog rule chaining producing derived facts and verifiable proof traces.
 
@@ -6,7 +6,7 @@ Deterministic stratified Datalog rule chaining producing derived facts and verif
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-reasoner@0.1.0` |
+| **Package** | `@neusym/contract-reasoner@0.1.0` |
 | **Port** | `reasoner@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

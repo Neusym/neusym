@@ -1,12 +1,12 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CONVERGENCE_FEEDBACK_CONTEXT_KIND,
   HALT_SAME_SAW_REPEATED,
   type ConvergenceLedger,
   type ConvergencePort,
-} from '@nsym/contract-convergence';
-import type { ContextBuildInput, HarnessStepInput } from '@nsym/contract-executor';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-convergence';
+import type { ContextBuildInput, HarnessStepInput } from '@neusym/contract-executor';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, CONVERGENCE_KIT } from './constants.js';
 import type { ConvergenceRuntime } from './types.js';
 

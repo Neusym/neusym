@@ -1,4 +1,4 @@
-import type { PortContract } from '@nsym/sdk';
+import type { PortContract } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const TIMERS_PORT = 'timers@1' as const;

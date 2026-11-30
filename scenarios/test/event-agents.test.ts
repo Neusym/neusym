@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
-import { TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { TASK_QUEUE, WORKERS_PORT, type WorkersPort, type WorkReport } from '@nsym/contract-workers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
-import intakeKit from '@nsym/kit-intake';
-import tasksKit from '@nsym/kit-tasks';
-import workerPoolKit from '@nsym/kit-worker-pool';
-import type { Kernel } from '@nsym/kernel';
+import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { TASK_QUEUE, WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import intakeKit from '@neusym/kit-intake';
+import tasksKit from '@neusym/kit-tasks';
+import workerPoolKit from '@neusym/kit-worker-pool';
+import type { Kernel } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   type EngineDefinition,
@@ -18,8 +18,8 @@ import {
   type RuntimeHandles,
   type StoredEvent,
   type StoreSlot,
-} from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 
 const TICKET_OPENED = 'ticket.opened';
 const TICKET_ESCALATED = 'ticket.escalated';

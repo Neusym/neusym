@@ -1,5 +1,5 @@
-import type { DeclarativeRuleTable, RuleTableVersionRecord } from '@nsym/contract-rules';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { DeclarativeRuleTable, RuleTableVersionRecord } from '@neusym/contract-rules';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredRuleHead {
   readonly kind: 'head';

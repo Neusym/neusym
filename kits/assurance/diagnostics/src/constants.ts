@@ -1,4 +1,4 @@
-import type { KitManifest } from '@nsym/sdk';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const DIAGNOSTICS_KIT: KitManifest = kitJson as KitManifest;
@@ -46,7 +46,7 @@ export const COMPLETION_REFUSALS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Step-guard halt codes of a `budget@1` provider (see `@nsym/contract-budget`): the kill switch, and
+ * Step-guard halt codes of a `budget@1` provider (see `@neusym/contract-budget`): the kill switch, and
  * every exhausted limit (`BUDGET_STEPS_EXCEEDED`, `BUDGET_TOKENS_EXCEEDED`, ...).
  */
 export const KILL_SWITCH_HALT = 'KILL_SWITCH_ACTIVE';

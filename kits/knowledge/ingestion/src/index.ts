@@ -1,4 +1,4 @@
-import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexKitPort } from '@nsym/contract-index';
+import { INDEX_CONTRACT, INDEX_PORT, type IndexDocument, type IndexKitPort } from '@neusym/contract-index';
 import {
   CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
@@ -12,8 +12,8 @@ import {
   type SourceChangedPayload,
   type SourceChunkRecord,
   type SourceDocRecord,
-} from '@nsym/contract-ingestion';
-import { SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
+} from '@neusym/contract-ingestion';
+import { SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import {
   sha256Hex,
   stableJson,
@@ -23,7 +23,7 @@ import {
   type RuntimeContext,
   type StoredDoc,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const INGESTION_KIT: KitManifest = kitJson as KitManifest;

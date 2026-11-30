@@ -1,5 +1,5 @@
-import type { ContextBuildInput } from '@nsym/contract-executor';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import type { ContextBuildInput } from '@neusym/contract-executor';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { SKILL_RUN_TOOL, SKILL_TOOL_PREFIX } from './constants.js';
 import { effectiveSkills } from './resolve.js';
 import { matchesSkillTriggers } from './skill-md.js';

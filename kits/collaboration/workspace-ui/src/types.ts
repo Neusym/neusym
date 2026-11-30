@@ -1,4 +1,4 @@
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface WorkspaceUiRuntime {
   readonly handles: RuntimeHandles;

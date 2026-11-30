@@ -1,4 +1,4 @@
-# @nsym/engine-index-local-fts
+# @neusym/engine-index-local-fts
 
 Durable local full-text index engine backed by node:sqlite WAL inverted index.
 
@@ -7,7 +7,7 @@ Durable local full-text index engine backed by node:sqlite WAL inverted index.
 | Field | Value |
 |---|---|
 | **Engine ID** | `index-local-fts` |
-| **Package** | `@nsym/engine-index-local-fts@0.1.0` |
+| **Package** | `@neusym/engine-index-local-fts@0.1.0` |
 | **Port** | `index@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ Durable local full-text index engine backed by node:sqlite WAL inverted index.
 ```json
 {
   "index": {
-    "driver": "@nsym/engine-index-local-fts",
+    "driver": "@neusym/engine-index-local-fts",
     "config": {},
     "secrets": {}
   }

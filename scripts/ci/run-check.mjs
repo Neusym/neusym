@@ -401,7 +401,7 @@ for (const section of actualSections) {
     const pkgRel = `${kitRel}/package.json`;
     if (!existsSync(join(ROOT, pkgRel))) continue;
     const pkg = readJson(pkgRel);
-    if (pkg.name !== `@nsym/kit-${m.id}`) fail(`${pkgRel} name "${pkg.name}" must be "@nsym/kit-${m.id}"`);
+    if (pkg.name !== `@neusym/kit-${m.id}`) fail(`${pkgRel} name "${pkg.name}" must be "@neusym/kit-${m.id}"`);
     if (!pkg.exports || !pkg.exports['./kit.json']) {
       fail(`${pkgRel}: must export "./kit.json" for package-name loading`);
     }
@@ -477,14 +477,14 @@ for (const [, { manifest: m, rel, pkg, pkgRel }] of kitMap) {
 
   const pkgContracts = new Set(
     Object.keys(pkg.dependencies || {})
-      .filter((d) => d.startsWith('@nsym/contract-'))
-      .map((d) => d.replace('@nsym/contract-', ''))
+      .filter((d) => d.startsWith('@neusym/contract-'))
+      .map((d) => d.replace('@neusym/contract-', ''))
   );
   for (const cn of manifestContractNames) {
-    if (!pkgContracts.has(cn)) fail(`${pkgRel} missing "@nsym/contract-${cn}" required by ${rel}`);
+    if (!pkgContracts.has(cn)) fail(`${pkgRel} missing "@neusym/contract-${cn}" required by ${rel}`);
   }
   for (const cn of pkgContracts) {
-    if (!manifestContractNames.has(cn)) fail(`${pkgRel} has "@nsym/contract-${cn}" not declared in ${rel}`);
+    if (!manifestContractNames.has(cn)) fail(`${pkgRel} has "@neusym/contract-${cn}" not declared in ${rel}`);
   }
 
   // Extension points & named phases (Rules 3 & 6)
@@ -645,41 +645,41 @@ for (const port of ['store', 'bus', 'vault', 'blobs', 'runner', 'queue', 'index'
 for (const [, { rel, pkg }] of allPackages) {
   const deps = Object.keys(pkg.dependencies || {});
   if (rel === 'core/sdk' && deps.length > 0) fail(`core/sdk must have zero dependencies, got: ${deps.join(', ')}`);
-  if (rel === 'core/kernel' && deps.some((d) => d !== '@nsym/sdk')) {
-    fail(`core/kernel may only depend on @nsym/sdk, got: ${deps.join(', ')}`);
+  if (rel === 'core/kernel' && deps.some((d) => d !== '@neusym/sdk')) {
+    fail(`core/kernel may only depend on @neusym/sdk, got: ${deps.join(', ')}`);
   }
-  if (rel === 'core/loader' && deps.some((d) => d !== '@nsym/sdk' && d !== '@nsym/kernel')) {
-    fail(`core/loader may only depend on @nsym/sdk and @nsym/kernel, got: ${deps.join(', ')}`);
+  if (rel === 'core/loader' && deps.some((d) => d !== '@neusym/sdk' && d !== '@neusym/kernel')) {
+    fail(`core/loader may only depend on @neusym/sdk and @neusym/kernel, got: ${deps.join(', ')}`);
   }
   if (
     rel === 'core/operator' &&
-    deps.some((d) => !['@nsym/sdk', '@nsym/kernel', '@nsym/loader'].includes(d) && !d.startsWith('@nsym/contract-'))
+    deps.some((d) => !['@neusym/sdk', '@neusym/kernel', '@neusym/loader'].includes(d) && !d.startsWith('@neusym/contract-'))
   ) {
-    fail(`core/operator may only depend on @nsym/sdk, @nsym/kernel, @nsym/loader and contracts, got: ${deps.join(', ')}`);
+    fail(`core/operator may only depend on @neusym/sdk, @neusym/kernel, @neusym/loader and contracts, got: ${deps.join(', ')}`);
   }
   if (rel.startsWith('contracts/')) {
     for (const d of deps) {
-      if (d !== '@nsym/sdk' && !d.startsWith('@nsym/contract-')) {
-        fail(`${rel} violates allow-list: a contract depends only on @nsym/sdk and other contracts, got "${d}"`);
+      if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
+        fail(`${rel} violates allow-list: a contract depends only on @neusym/sdk and other contracts, got "${d}"`);
       }
     }
   }
   if (rel.startsWith('kits/')) {
     for (const d of deps) {
-      if (d !== '@nsym/sdk' && !d.startsWith('@nsym/contract-')) {
+      if (d !== '@neusym/sdk' && !d.startsWith('@neusym/contract-')) {
         fail(`${rel} violates allow-list: forbidden dependency "${d}"`);
       }
     }
   }
   if (rel.startsWith('apps/')) {
     for (const d of deps) {
-      if (d.startsWith('@nsym/kit-') || d.startsWith('@nsym/engine-')) {
+      if (d.startsWith('@neusym/kit-') || d.startsWith('@neusym/engine-')) {
         fail(`${rel} violates allow-list: app must not depend directly on "${d}"`);
       }
     }
   }
   for (const d of deps) {
-    if (d.startsWith('@nsym/') && !allPackages.has(d)) fail(`${rel} depends on missing workspace package "${d}"`);
+    if (d.startsWith('@neusym/') && !allPackages.has(d)) fail(`${rel} depends on missing workspace package "${d}"`);
   }
 }
 
@@ -762,7 +762,7 @@ for (const [c, cj] of contractMap) {
     const deps = Object.keys(readJson(`contracts/${c}/package.json`).dependencies || {});
     contractDeps.set(
       c,
-      deps.filter((d) => d.startsWith('@nsym/contract-')).map((d) => d.slice('@nsym/contract-'.length))
+      deps.filter((d) => d.startsWith('@neusym/contract-')).map((d) => d.slice('@neusym/contract-'.length))
     );
   }
   const state = new Map();

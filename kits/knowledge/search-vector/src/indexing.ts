@@ -1,4 +1,4 @@
-import { EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@nsym/contract-embedding';
+import { EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@neusym/contract-embedding';
 import {
   INDEX_PORT,
   isDocumentVisibleToScope,
@@ -6,9 +6,9 @@ import {
   type IndexDocument,
   type IndexKitPort,
   type IndexScopeFilter,
-} from '@nsym/contract-index';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { sha256Hex, type RuntimeContext, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-index';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { sha256Hex, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { COLLECTION } from './constants.js';
 import { embeddingInputFor } from './helpers.js';
 import type { SearchVectorRuntime, VectorEmbeddingDoc } from './types.js';

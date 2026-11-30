@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import ontologyKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -14,7 +14,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-ontology (standalone isolation)', () => {
+describe('@neusym/kit-ontology (standalone isolation)', () => {
   it('validates memory claims against declared terms/aliases and collects trusted ontology glossary', async () => {
     const h = await bootKitInIsolation(ontologyKit, {
       level: 'review',

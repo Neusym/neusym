@@ -1,4 +1,4 @@
-import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_EVAL_TRIAL_LEVEL_DENIED,
   EVENT_TASK_CHANGED,
@@ -7,8 +7,8 @@ import {
   type TaskChangedPayload,
   type TaskExecutorFn,
   type TaskRecord,
-} from '@nsym/contract-tasks';
-import { compareWorkspaceLevel, narrowestCapture, type FenceCheck, type RuntimeContext, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { compareWorkspaceLevel, narrowestCapture, type FenceCheck, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { TASK_ACTOR_MISMATCH, TASK_RUN_SPAN, TASKS_KIT } from './constants.js';
 import { keyOf, runFenceScope } from './helpers.js';
 import { applyTransition } from './transitions.js';

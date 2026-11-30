@@ -1,5 +1,5 @@
-import type { ReversibilityPolicyRecord } from '@nsym/contract-reversibility';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { ReversibilityPolicyRecord } from '@neusym/contract-reversibility';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface ReversibilityGateRuntime {
   readonly handles: RuntimeHandles;

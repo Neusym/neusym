@@ -162,7 +162,7 @@ export interface LevelSocketSpec {
  * What each authority level requires of a workspace (Rule 8): ports, authorities and extension-point
  * phases, never kit ids. Requirements are cumulative: reaching `execute` enforces `review`, `draft`
  * and `execute`. The SDK only defines the shape and how it is checked; the platform's own policy is
- * data in `@nsym/contract-levels`, which hosts pass to the planner.
+ * data in `@neusym/contract-levels`, which hosts pass to the planner.
  */
 export type LevelPolicy = Readonly<Record<AuthorityLevel, LevelSocketSpec>>;
 

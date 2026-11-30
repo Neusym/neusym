@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { CompositionPlan, KitManifest } from '@nsym/sdk';
+import type { CompositionPlan, KitManifest } from '@neusym/sdk';
 import { Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX } from '../src/index.js';
 
 function planWith(listens: readonly string[], boundPorts: readonly string[]): CompositionPlan {
@@ -26,7 +26,7 @@ const missing = (plan: CompositionPlan) =>
     .map((d) => /"([a-z.]+)" so/.exec(d.message)?.[1])
     .filter((e) => e !== undefined);
 
-describe('@nsym/contract-retrieval Z11 (review #19)', () => {
+describe('@neusym/contract-retrieval Z11 (review #19)', () => {
   it('requires a listener for every event that can make a cached hit stale', () => {
     assert.deepEqual(missing(planWith(['scope.revoked'], [])), []);
     assert.deepEqual(missing(planWith(['scope.revoked'], ['ingestion@1', 'lineage@1'])), [

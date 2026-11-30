@@ -1,5 +1,5 @@
-import { MIN_DLP_MARKER_LENGTH, type DlpPort } from '@nsym/contract-dlp';
-import { StoreError, type RuntimeContext } from '@nsym/sdk';
+import { MIN_DLP_MARKER_LENGTH, type DlpPort } from '@neusym/contract-dlp';
+import { StoreError, type RuntimeContext } from '@neusym/sdk';
 import {
   MARKERS_COLLECTION,
   MARKERS_KIND,

@@ -1,4 +1,4 @@
-# @nsym/kit-working-state
+# @neusym/kit-working-state
 
 Provides `working-state@1`, storing an external working-state ledger per scope (`known`, `tried`, `next`, `never`, plus operator-pinned `operatorGoalSummary` and `fence`). Injects fresh state into `context.build` at `phase: "plan"` with taint separation between the operator frame and model-written ledger entries.
 
@@ -9,7 +9,7 @@ The ledger is untrusted (`modelWritten`, sticky) once any update touches it that
 | Field | Value |
 |---|---|
 | **Kit ID** | `working-state` |
-| **Package** | `@nsym/kit-working-state@0.1.0` |
+| **Package** | `@neusym/kit-working-state@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -50,5 +50,5 @@ The ledger is untrusted (`modelWritten`, sticky) once any update touches it that
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-working-state@0.1.0"
+  - "@neusym/kit-working-state@0.1.0"
 ```

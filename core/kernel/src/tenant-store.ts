@@ -18,7 +18,7 @@ import {
   type TenantCommitRequest,
   type TenantStoreView,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { currentGuardPhase } from './guard-phase.js';
 
 /**

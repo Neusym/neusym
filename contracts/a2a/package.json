@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-a2a",
+  "name": "@neusym/contract-a2a",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "A2A v1.0 protocol bridge port contract for governed inbound and outbound inter-agent task exchange.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-a2a-transport": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-a2a-transport": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

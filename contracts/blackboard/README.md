@@ -1,4 +1,4 @@
-# @nsym/contract-blackboard
+# @neusym/contract-blackboard
 
 Leased path claims for coordinating concurrent workers on shared resource scopes.
 
@@ -6,7 +6,7 @@ Leased path claims for coordinating concurrent workers on shared resource scopes
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-blackboard@0.1.0` |
+| **Package** | `@neusym/contract-blackboard@0.1.0` |
 | **Port** | `blackboard@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

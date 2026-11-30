@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
-import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
+import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import validatorsKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -15,7 +15,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-validators (standalone isolation)', () => {
+describe('@neusym/kit-validators (standalone isolation)', () => {
   it('enforces action.authorize invariants (args, goalRevision, opKey)', async () => {
     const h = await bootKitInIsolation(validatorsKit, { level: 'draft', engineDefinitions: engines() });
     try {

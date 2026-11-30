@@ -1,4 +1,4 @@
-import { StoreError } from '@nsym/sdk';
+import { StoreError } from '@neusym/sdk';
 
 /**
  * One record per (source, eventId), under an id derived from that pair. The create-only write of

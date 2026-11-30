@@ -1,6 +1,6 @@
-import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { CONSTRAINTS_PORT, mergeRequiredChecks, type ConstraintsPort } from '@nsym/contract-constraints';
-import type { GoalRecord } from '@nsym/contract-goals';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
+import { CONSTRAINTS_PORT, mergeRequiredChecks, type ConstraintsPort } from '@neusym/contract-constraints';
+import type { GoalRecord } from '@neusym/contract-goals';
 import {
   CODE_STEP_REFERENCE_UNRESOLVED,
   PLAN_BUDGET_BLOCKED,
@@ -8,9 +8,9 @@ import {
   PLAN_STEP_FAILED,
   type PlanRecord,
   type PlanStep,
-} from '@nsym/contract-planner';
-import { isTaskCreateRefusal } from '@nsym/contract-tasks';
-import type { ContextItem, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { isTaskCreateRefusal } from '@neusym/contract-tasks';
+import type { ContextItem, RuntimeContext } from '@neusym/sdk';
 import { isCasConflict } from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan } from '../store.js';
 import type { ClaimedTaskSpec, PlannerRuntime } from '../types.js';

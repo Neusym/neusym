@@ -1,10 +1,10 @@
-import { NOTIFIER_CONTRACT } from '@nsym/contract-notifier';
-import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS, OPERATIONS_PORT } from '@nsym/contract-operations';
-import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_EVENTS, TASKS_POINTS } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT, TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
+import { OPERATIONS_CONTRACT, OPERATIONS_EVENTS, OPERATIONS_PORT } from '@neusym/contract-operations';
+import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_EVENTS, TASKS_POINTS } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT, TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT } from './constants.js';
 import { createOperationJournalGuards } from './guards.js';
 import { createOperationJournalIntercepts } from './intercepts.js';

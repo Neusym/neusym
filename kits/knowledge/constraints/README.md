@@ -1,4 +1,4 @@
-# @nsym/kit-constraints
+# @neusym/kit-constraints
 
 Provides `constraints@1`: versioned, scope-matched deterministic constraint sets (`never`, `always`, `required_check`, `split_rule`) capped at 240 single-line characters per rule, with `context.build` injection and shadow/trial isolation.
 
@@ -7,7 +7,7 @@ Provides `constraints@1`: versioned, scope-matched deterministic constraint sets
 | Field | Value |
 |---|---|
 | **Kit ID** | `constraints` |
-| **Package** | `@nsym/kit-constraints@0.1.0` |
+| **Package** | `@neusym/kit-constraints@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -61,5 +61,5 @@ whenever no tenant version of its name is active, and is removed by changing the
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-constraints@0.1.0"
+  - "@neusym/kit-constraints@0.1.0"
 ```

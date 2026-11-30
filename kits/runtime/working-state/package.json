@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-working-state",
+  "name": "@neusym/kit-working-state",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,21 +13,21 @@
   },
   "description": "External working-state ledger kit (working-state@1) with compaction-safe context injection and monotonic dead-end memory.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-working-state": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/contract-executor": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0",
-    "@nsym/contract-secrets": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-working-state": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/contract-secrets": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-model-scripted": "^0.1.0",
-    "@nsym/kit-tasks": "^0.1.0",
-    "@nsym/kit-tool-gateway": "^0.1.0",
-    "@nsym/kit-harness": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-model-scripted": "^0.1.0",
+    "@neusym/kit-tasks": "^0.1.0",
+    "@neusym/kit-tool-gateway": "^0.1.0",
+    "@neusym/kit-harness": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

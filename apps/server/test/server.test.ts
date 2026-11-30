@@ -3,15 +3,15 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
-import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@nsym/contract-supply-chain';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { createLocalTokenIdentityEngine } from '@nsym/engine-identity-local-token';
-import { computePackageDigest } from '@nsym/loader';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { IDENTITY_PORT, type IdentityEngine } from '@neusym/contract-identity';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
+import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply-chain';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { createLocalTokenIdentityEngine } from '@neusym/engine-identity-local-token';
+import { computePackageDigest } from '@neusym/loader';
 import {
   assertServerAuthConfigured,
   createOperatorServer,
@@ -27,7 +27,7 @@ const demoDir = resolve(repoRoot, 'examples/demo-product');
 const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
 
 function createTempCommitWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-server-ws-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-server-ws-'));
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify(
@@ -35,24 +35,24 @@ function createTempCommitWorkspace(): string {
         level: 'commit',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
-          '@nsym/kit-approvals@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-approvals@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       },
@@ -63,7 +63,7 @@ function createTempCommitWorkspace(): string {
   return dir;
 }
 
-describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)', () => {
+describe('@neusym/server (HTTP approval API, session binding, and signed webhooks)', () => {
   it('enforces Bearer auth, authenticated session-id binding, approval API, audit verify, and HMAC replay-checked webhooks', async () => {
     const wsDir = createTempCommitWorkspace();
     let nowMs = 1_750_000_000_000;
@@ -217,9 +217,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(nowMs),
-          'x-nsym-signature': 'sha256=' + '0'.repeat(64),
-          'x-nsym-event-id': 'wh-1',
+          'x-neusym-timestamp': String(nowMs),
+          'x-neusym-signature': 'sha256=' + '0'.repeat(64),
+          'x-neusym-event-id': 'wh-1',
         },
         body: rawWebhook,
       });
@@ -232,9 +232,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(oldTs),
-          'x-nsym-signature': oldSig,
-          'x-nsym-event-id': 'wh-old',
+          'x-neusym-timestamp': String(oldTs),
+          'x-neusym-signature': oldSig,
+          'x-neusym-event-id': 'wh-old',
         },
         body: rawWebhook,
       });
@@ -245,9 +245,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(nowMs),
-          'x-nsym-signature': validSig,
-          'x-nsym-event-id': 'wh-88',
+          'x-neusym-timestamp': String(nowMs),
+          'x-neusym-signature': validSig,
+          'x-neusym-event-id': 'wh-88',
         },
         body: rawWebhook,
       });
@@ -261,9 +261,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(nowMs),
-          'x-nsym-signature': validSig,
-          'x-nsym-event-id': 'wh-88',
+          'x-neusym-timestamp': String(nowMs),
+          'x-neusym-signature': validSig,
+          'x-neusym-event-id': 'wh-88',
         },
         body: rawWebhook,
       });
@@ -276,24 +276,24 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
   it('fires due timers before running pending work, so a task parked on a timer wakes and runs', async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-timers-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-timers-'));
     writeFileSync(
       join(wsDir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-worker-pool@0.1.0',
-          '@nsym/kit-scheduler@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-worker-pool@0.1.0',
+          '@neusym/kit-scheduler@0.1.0',
         ],
         grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool', 'scheduler'] },
       })
@@ -343,7 +343,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
   });
 
   it('applies connectorConfigs and rejects unknown connector ids or invalid connector config on boot', async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-conn-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-conn-'));
     try {
       cpSync(demoDir, wsDir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(wsDir, 'workspace.json');
@@ -387,24 +387,24 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
   });
 
   it('continuous workerLoop fires due timers and executes queued tasks without manual run-pending calls', async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-watch-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-watch-'));
     writeFileSync(
       join(wsDir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-worker-pool@0.1.0',
-          '@nsym/kit-scheduler@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-worker-pool@0.1.0',
+          '@neusym/kit-scheduler@0.1.0',
         ],
         grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool', 'scheduler'] },
       })
@@ -443,7 +443,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     }
   });
 
-  it('authenticates Bearer requests through @nsym/engine-identity-local-token (identity@1)', async () => {
+  it('authenticates Bearer requests through @neusym/engine-identity-local-token (identity@1)', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
     const identity = createLocalTokenIdentityEngine({
@@ -510,7 +510,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       rmSync(wsUnplugged, { recursive: true, force: true });
     }
 
-    const wsWithUi = mkdtempSync(join(tmpdir(), 'nsym-server-ui-'));
+    const wsWithUi = mkdtempSync(join(tmpdir(), 'neusym-server-ui-'));
     writeFileSync(
       join(wsWithUi, 'workspace.json'),
       JSON.stringify(
@@ -518,17 +518,17 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
           level: 'review',
           profile: 'test',
           kits: [
-            '@nsym/kit-intake@0.1.0',
-            '@nsym/kit-tasks@0.1.0',
-            '@nsym/kit-harness@0.1.0',
-            '@nsym/kit-tool-gateway@0.1.0',
-            '@nsym/kit-secrets@0.1.0',
-            '@nsym/kit-budget@0.1.0',
-            '@nsym/kit-tenancy@0.1.0',
-            '@nsym/kit-injection-guard@0.1.0',
-            '@nsym/kit-observability@0.1.0',
-            '@nsym/kit-diagnostics@0.1.0',
-            '@nsym/kit-workspace-ui@0.1.0',
+            '@neusym/kit-intake@0.1.0',
+            '@neusym/kit-tasks@0.1.0',
+            '@neusym/kit-harness@0.1.0',
+            '@neusym/kit-tool-gateway@0.1.0',
+            '@neusym/kit-secrets@0.1.0',
+            '@neusym/kit-budget@0.1.0',
+            '@neusym/kit-tenancy@0.1.0',
+            '@neusym/kit-injection-guard@0.1.0',
+            '@neusym/kit-observability@0.1.0',
+            '@neusym/kit-diagnostics@0.1.0',
+            '@neusym/kit-workspace-ui@0.1.0',
           ],
           grants: { systemStore: ['tenancy'] },
         },
@@ -824,9 +824,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(nowMs),
-          'x-nsym-signature': sig,
-          'x-nsym-event-id': 'evt_1',
+          'x-neusym-timestamp': String(nowMs),
+          'x-neusym-signature': sig,
+          'x-neusym-event-id': 'evt_1',
         },
         body: rawBody,
       });
@@ -836,9 +836,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': String(nowMs),
-          'x-nsym-signature': sig,
-          'x-nsym-event-id': 'evt_1',
+          'x-neusym-timestamp': String(nowMs),
+          'x-neusym-signature': sig,
+          'x-neusym-event-id': 'evt_1',
         },
         body: rawBody,
       });
@@ -974,43 +974,43 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       () =>
         assertServerAuthConfigured({
           identity: dummyIdentity,
-          identityDriver: '@nsym/engine-identity-local-token',
+          identityDriver: '@neusym/engine-identity-local-token',
         }),
-      /NSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN/
+      /NEUSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN/
     );
     assert.doesNotThrow(() =>
       assertServerAuthConfigured({
         identity: dummyIdentity,
-        identityDriver: '@nsym/engine-identity-local-token',
+        identityDriver: '@neusym/engine-identity-local-token',
         localApiToken: 'local-secret',
       })
     );
     assert.doesNotThrow(() =>
       assertServerAuthConfigured({
         identity: dummyIdentity,
-        identityDriver: '@nsym/engine-identity-oidc',
+        identityDriver: '@neusym/engine-identity-oidc',
       })
     );
 
     // 2. CLI webhook JSON parsing + producer registration + operator running client task + rate limiting + prompt cap
     let nowMs = 1_750_000_000_000;
     const fakeClock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-review-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-review-'));
     writeFileSync(
       join(wsDir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       })
@@ -1080,9 +1080,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': ts,
-          'x-nsym-event-id': 'evt-cli-1',
-          'x-nsym-signature': sig,
+          'x-neusym-timestamp': ts,
+          'x-neusym-event-id': 'evt-cli-1',
+          'x-neusym-signature': sig,
         },
         body: rawBody,
       });
@@ -1120,7 +1120,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     'automatically enforces supply-chain@1 vetting before importing pack connectors in openServerWorkspace',
     { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
     async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-sc-'));
     try {
       const markerPath = join(wsDir, 'conn-ran.txt');
       const connDir = join(wsDir, 'custom-conn');
@@ -1162,16 +1162,16 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         level: 'review',
         profile: 'local',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-supply-chain@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-supply-chain@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       };
@@ -1219,7 +1219,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
     'composes host verifyPackage with supply-chain@1 and forwards supplyChainRegistry for allowedRegistries',
     { skip: !hasSupplyChainKit && 'EE kit-supply-chain not present in OSS checkout' },
     async () => {
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-sc-reg-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-sc-reg-'));
     try {
       const { mkdirSync } = await import('node:fs');
       const connDir = join(wsDir, 'reg-conn');
@@ -1257,16 +1257,16 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         level: 'review',
         profile: 'local',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-supply-chain@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-supply-chain@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -1363,22 +1363,22 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
 
     let nowMs = 1_750_000_000_000;
     const fakeClock = { nowMs: () => nowMs, nowIso: () => new Date(nowMs).toISOString() };
-    const wsDir = mkdtempSync(join(tmpdir(), 'nsym-server-wh-role-'));
+    const wsDir = mkdtempSync(join(tmpdir(), 'neusym-server-wh-role-'));
     writeFileSync(
       join(wsDir, 'workspace.json'),
       JSON.stringify({
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: { tasks: { allowedCreateRoles: ['triage'] } },
@@ -1400,9 +1400,9 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-nsym-timestamp': ts,
-          'x-nsym-event-id': 'evt-role-1',
-          'x-nsym-signature': sig,
+          'x-neusym-timestamp': ts,
+          'x-neusym-event-id': 'evt-role-1',
+          'x-neusym-signature': sig,
         },
         body: rawBody,
       });
@@ -1425,7 +1425,7 @@ describe('@nsym/server (HTTP approval API, session binding, and signed webhooks)
       fallbackRoot: repoRoot,
       runtimeOverrides: { model: { turns: [{ text: 'ok' }] }, vault: { env: {} } },
     });
-    const failure = new Error("EIO: i/o error, read '/srv/nsym/state.db'");
+    const failure = new Error("EIO: i/o error, read '/srv/neusym/state.db'");
     const broken: Partial<ApprovalsPort> = {
       listApprovals: async () => {
         throw failure;

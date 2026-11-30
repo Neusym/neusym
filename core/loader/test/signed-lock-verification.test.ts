@@ -21,8 +21,8 @@ describe('WP 3.3: Ed25519 Cryptographic Lockfile Signing & Boot Verification', (
 
     const baseLock: PackageDigestLock = {
       packages: {
-        '@nsym/kit-tasks@0.1.0': 'sha256:' + 'a'.repeat(64),
-        '@nsym/engine-store-memory@0.1.0': 'sha256:' + 'b'.repeat(64),
+        '@neusym/kit-tasks@0.1.0': 'sha256:' + 'a'.repeat(64),
+        '@neusym/engine-store-memory@0.1.0': 'sha256:' + 'b'.repeat(64),
       },
       domainFiles: {
         'workspace.json': 'sha256:' + 'c'.repeat(64),
@@ -55,9 +55,9 @@ describe('WP 3.3: Ed25519 Cryptographic Lockfile Signing & Boot Verification', (
     assert.equal(signed.signature?.keyId, 'prod-release-2026');
     verifyPackageDigestLockSignature(signed, trustedMap);
 
-    const tmpDir = mkdtempSync(join(tmpdir(), 'nsym-signed-lock-'));
+    const tmpDir = mkdtempSync(join(tmpdir(), 'neusym-signed-lock-'));
     try {
-      const lockFile = join(tmpDir, 'nsym.lock.json');
+      const lockFile = join(tmpDir, 'neusym.lock.json');
       writeFileSync(lockFile, JSON.stringify(signed, null, 2), 'utf8');
       const reloaded = readPackageDigestLock(lockFile);
       verifyPackageDigestLockSignature(reloaded, trustedMap);
@@ -70,7 +70,7 @@ describe('WP 3.3: Ed25519 Cryptographic Lockfile Signing & Boot Verification', (
       ...signed,
       packages: {
         ...signed.packages,
-        '@nsym/kit-tasks@0.1.0': 'sha256:' + 'f'.repeat(64),
+        '@neusym/kit-tasks@0.1.0': 'sha256:' + 'f'.repeat(64),
       },
     };
     assert.throws(

@@ -1,4 +1,4 @@
-# @nsym/engine-model-openai-compat
+# @neusym/engine-model-openai-compat
 
 OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama, llama.cpp, vLLM).
 
@@ -7,7 +7,7 @@ OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama,
 | Field | Value |
 |---|---|
 | **Engine ID** | `model-openai-compat` |
-| **Package** | `@nsym/engine-model-openai-compat@0.1.0` |
+| **Package** | `@neusym/engine-model-openai-compat@0.1.0` |
 | **Port** | `model@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -38,7 +38,7 @@ OpenAI-compatible client (OpenAI, OpenRouter, LiteLLM, Portkey, Bifrost, Ollama,
 ```json
 {
   "model": {
-    "driver": "@nsym/engine-model-openai-compat",
+    "driver": "@neusym/engine-model-openai-compat",
     "config": {},
     "secrets": {}
   }

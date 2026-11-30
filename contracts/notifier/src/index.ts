@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { StoreError, type EngineInstance, type KitEnginePort, type PortContract, type TenantBinding } from '@nsym/sdk';
+import { StoreError, type EngineInstance, type KitEnginePort, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const NOTIFIER_PORT = 'notifier@1' as const;

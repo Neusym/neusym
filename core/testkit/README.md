@@ -1,4 +1,4 @@
-# @nsym/testkit
+# @neusym/testkit
 
 Deterministic test runtime and kit-isolation helpers for unit, integration, contract, and hardening tests.
 
@@ -8,7 +8,7 @@ Deterministic test runtime and kit-isolation helpers for unit, integration, cont
 - **`ids.ts`** — `SeqIdGenerator` for reproducible sequential IDs
 - **`faults.ts`** — `FaultInjector` for deterministic failure injection across storage, model, and transport boundaries
 - **`runtime.ts`**:
-  - `createBaseplateHarness` — boots a real `Kernel` with deterministic clock, IDs, and faults from pre-built `engines` or `engineDefinitions` (via `@nsym/loader`), enforcing the platform level policy (`@nsym/contract-levels`) unless custom `levelRules` are provided
+  - `createBaseplateHarness` — boots a real `Kernel` with deterministic clock, IDs, and faults from pre-built `engines` or `engineDefinitions` (via `@neusym/loader`), enforcing the platform level policy (`@neusym/contract-levels`) unless custom `levelRules` are provided
   - `bootKitInIsolation` — boots a single kit alone inside a real `Kernel` with full manifest confinement, own-collection read/write enforcement, `configSchema` validation, synthetic extension-point runners/authorities for points the kit contributes to, and optional `stubPorts`
 
 ## Tests

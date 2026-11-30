@@ -1,4 +1,4 @@
-import { sha256Hex } from '@nsym/sdk';
+import { sha256Hex } from '@neusym/sdk';
 import { mergeText3Way } from './index.js';
 import type {
   ExportedSymbolDescriptor,

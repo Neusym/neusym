@@ -1,4 +1,4 @@
-# @nsym/contract-intake
+# @neusym/contract-intake
 
 Trigger admission, delivery deduplication, and business-intent correlation.
 
@@ -6,7 +6,7 @@ Trigger admission, delivery deduplication, and business-intent correlation.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-intake@0.1.0` |
+| **Package** | `@neusym/contract-intake@0.1.0` |
 | **Port** | `intake@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

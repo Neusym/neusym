@@ -1,6 +1,6 @@
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TOOLS_PORT, type ToolRawResult, type ToolsPort } from '@nsym/contract-tools';
-import type { RuntimeContext } from '@nsym/sdk';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TOOLS_PORT, type ToolRawResult, type ToolsPort } from '@neusym/contract-tools';
+import type { RuntimeContext } from '@neusym/sdk';
 import { SKILL_RUN_TOOL, SKILL_TOOL_PREFIX } from './constants.js';
 import { effectiveSkill } from './resolve.js';
 import type { SkillsRuntime } from './types.js';

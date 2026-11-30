@@ -1,13 +1,13 @@
-import { budgetScopeFor } from '@nsym/contract-budget';
+import { budgetScopeFor } from '@neusym/contract-budget';
 import {
   POINT_DELEGATION_SPAWN,
   type DelegationBatchRecord,
   type DelegationRecord,
   type DelegationSpawnInput,
   type SpawnBatchInput,
-} from '@nsym/contract-delegation';
-import { isTaskCreateRefusal, type CreateTaskInput, type TaskRecord } from '@nsym/contract-tasks';
-import { stableHash, type RuntimeContext, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-delegation';
+import { isTaskCreateRefusal, type CreateTaskInput, type TaskRecord } from '@neusym/contract-tasks';
+import { stableHash, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { BATCHES_COLLECTION, DELEGATION_KIT, DELEGATIONS_COLLECTION, MAX_CAS_RETRIES } from './constants.js';
 import {
   casRetryDelay,

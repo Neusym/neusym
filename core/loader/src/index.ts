@@ -8,7 +8,7 @@ import {
   type BoundEngineEntry,
   type ContractSource,
   type MergedContracts,
-} from '@nsym/kernel';
+} from '@neusym/kernel';
 import {
   compareWorkspaceLevel,
   sha256Hex,
@@ -37,7 +37,7 @@ import {
   type ProfileManifest,
   type WorkspaceConfig,
   type WorkspaceLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import {
   readConfigFile,
   resolveDomainConfig,
@@ -284,7 +284,7 @@ export interface PackageSpec {
 
 /**
  * Splits a scoped or unscoped package specifier into name and requested version:
- * - `@nsym/kit-intake@0.1.0` -> `{ name: '@nsym/kit-intake', version: '0.1.0' }`
+ * - `@neusym/kit-intake@0.1.0` -> `{ name: '@neusym/kit-intake', version: '0.1.0' }`
  * - `@acme/custom-kit@^1.0.0` -> `{ name: '@acme/custom-kit', version: '^1.0.0' }`
  * - `my-kit` -> `{ name: 'my-kit' }`
  */
@@ -354,7 +354,7 @@ export function versionSatisfies(version: string, range: string): boolean {
 
 /**
  * Throws when a spec asks for a version the resolved package does not have. Without this check
- * `@nsym/kit-x@9.0.0` would silently load whatever version is installed.
+ * `@neusym/kit-x@9.0.0` would silently load whatever version is installed.
  */
 export function assertSpecVersion(spec: string, actualVersion: string | undefined, what: string): void {
   const { name, version } = parsePackageSpec(spec);
@@ -386,7 +386,7 @@ export function resolvePackagePath(
 
   for (const dir of searchDirs) {
     try {
-      const req = createRequire(join(dir, '__nsym_resolve__.cjs'));
+      const req = createRequire(join(dir, '__neusym_resolve__.cjs'));
       return req.resolve(request);
     } catch (err) {
       lastErr = err;
@@ -455,12 +455,12 @@ export function loadProfileBySpec(
   }
   try {
     return readJsonFile<ProfileManifest>(
-      resolvePackagePath('@nsym/profiles', profileSpec, fromDir, fallbackDirs)
+      resolvePackagePath('@neusym/profiles', profileSpec, fromDir, fallbackDirs)
     );
   } catch (ossErr) {
     try {
       return readJsonFile<ProfileManifest>(
-        resolvePackagePath('@nsym-ee/profiles', profileSpec, fromDir, fallbackDirs)
+        resolvePackagePath('@neusym-ee/profiles', profileSpec, fromDir, fallbackDirs)
       );
     } catch {
       throw ossErr;
@@ -1164,7 +1164,7 @@ export async function loadConnectorDefinition<TItem = unknown>(
 
 /**
  * Loads a connector's `manifest.json` without importing connector code, supporting both package
- * names (`@nsym/example-connector-demo`) and relative/absolute file paths.
+ * names (`@neusym/example-connector-demo`) and relative/absolute file paths.
  */
 export function loadConnectorManifestByPackage(
   spec: string,

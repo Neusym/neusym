@@ -1,6 +1,6 @@
 # Neusym Engines Catalog
 
-> **Inventory:** **37** built engine drivers across **15** unified engine ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@nsym/profiles` for `test` / `local`, `@nsym-ee/profiles` for `self-host`).
+> **Inventory:** **37** built engine drivers across **15** unified engine ports (**26** `Apache-2.0` · **11** Enterprise). Profiles bind drivers declaratively (`@neusym/profiles` for `test` / `local`, `@neusym-ee/profiles` for `self-host`).
 
 | Port | Driver | Status | Edition | Profile | Network | Capabilities |
 |---|---|---|---|---|---|---|

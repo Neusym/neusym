@@ -8,8 +8,8 @@ import {
   type IdentityPrincipal,
   type WebhookVerifyInput,
   type WebhookVerifyResult,
-} from '@nsym/contract-identity';
-import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-identity';
+import type { Clock, EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const LOCAL_TOKEN_IDENTITY_MANIFEST: EngineManifest = engineJson as EngineManifest;

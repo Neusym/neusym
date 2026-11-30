@@ -1,4 +1,4 @@
-import type { PlanRecord, PlanStep } from '@nsym/contract-planner';
+import type { PlanRecord, PlanStep } from '@neusym/contract-planner';
 
 export function activeIdsOf(plan: Pick<PlanRecord, 'activeTaskId' | 'activeTaskIds'>): readonly string[] {
   if (plan.activeTaskIds !== undefined) return plan.activeTaskIds;

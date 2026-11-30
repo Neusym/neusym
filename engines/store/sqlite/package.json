@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-store-sqlite",
+  "name": "@neusym/engine-store-sqlite",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "Built-in node:sqlite in WAL mode with synchronous=FULL set on connection open.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-store": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-store": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

@@ -1,4 +1,4 @@
-import { EVENT_WILDCARD, type KitInstance } from '@nsym/sdk';
+import { EVENT_WILDCARD, type KitInstance } from '@neusym/sdk';
 import { planTriggerThrottle } from './auth.js';
 import { spannedAdmit } from './port.js';
 import {

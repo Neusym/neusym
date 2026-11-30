@@ -1,4 +1,4 @@
-import { sha256Hex } from '@nsym/sdk';
+import { sha256Hex } from '@neusym/sdk';
 import { mergeText3Way, type TextMergeConflict } from './index.js';
 import {
   BUILTIN_POLYGLOT_DRIVERS,

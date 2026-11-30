@@ -1,6 +1,6 @@
-import type { SkillVersionRecord } from '@nsym/contract-skills';
-import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { SkillVersionRecord } from '@neusym/contract-skills';
+import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import type { RuntimeContext } from '@neusym/sdk';
 import { shadowKey } from './helpers.js';
 import { getActiveSkill, getSkill, listActiveSkills } from './store.js';
 import type { EffectiveSkill, SkillsRuntime } from './types.js';

@@ -1,37 +1,37 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
+import { POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import {
   PLAN_STALE_GOAL_REVISION,
   PLANNER_CREATE_PLAN_TOOL,
   PLANNER_PORT,
   PLANNER_REVISE_PLAN_TOOL,
   type PlannerPort,
-} from '@nsym/contract-planner';
-import { SCHEDULER_PORT, SCHEDULER_WAIT_TOOL, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@nsym/contract-workers';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel } from '@nsym/engine-model-scripted';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import type { Kernel } from '@nsym/kernel';
-import artifactsKit from '@nsym/kit-artifacts';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import plannerKit from '@nsym/kit-planner';
-import schedulerKit from '@nsym/kit-scheduler';
-import validatorsKit from '@nsym/kit-validators';
-import workerPoolKit from '@nsym/kit-worker-pool';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-planner';
+import { SCHEDULER_PORT, SCHEDULER_WAIT_TOOL, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel } from '@neusym/engine-model-scripted';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import type { Kernel } from '@neusym/kernel';
+import artifactsKit from '@neusym/kit-artifacts';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import plannerKit from '@neusym/kit-planner';
+import schedulerKit from '@neusym/kit-scheduler';
+import validatorsKit from '@neusym/kit-validators';
+import workerPoolKit from '@neusym/kit-worker-pool';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 async function workUntilSettled(kernel: Kernel, workers: WorkersPort, tenantId: string, maxRounds = 20): Promise<WorkReport['outcomes']> {

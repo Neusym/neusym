@@ -1,4 +1,4 @@
-# @nsym/contract-approvals
+# @neusym/contract-approvals
 
 Human approval inbox bound to exact parameters, goal revision, and target state.
 
@@ -6,7 +6,7 @@ Human approval inbox bound to exact parameters, goal revision, and target state.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-approvals@0.1.0` |
+| **Package** | `@neusym/contract-approvals@0.1.0` |
 | **Port** | `approvals@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

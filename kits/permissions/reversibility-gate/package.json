@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-reversibility-gate",
+  "name": "@neusym/kit-reversibility-gate",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,19 +13,19 @@
   },
   "description": "Deterministic reversibility-gate kit (reversibility@1) enforcing the 3-tier undo-price authority and evidence ladder.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-reversibility": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/contract-artifacts": "^0.1.0",
-    "@nsym/contract-digital-twin": "^0.1.0",
-    "@nsym/contract-review": "^0.1.0",
-    "@nsym/contract-approvals": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-reversibility": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-digital-twin": "^0.1.0",
+    "@neusym/contract-review": "^0.1.0",
+    "@neusym/contract-approvals": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

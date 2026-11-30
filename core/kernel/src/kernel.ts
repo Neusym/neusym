@@ -11,7 +11,7 @@ import {
   SESSION_ID_PATTERN,
   SPAN_DETAILS,
   StoreError,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import type {
   BusDeadLetteredPayload,
   CaptureLevel,
@@ -54,7 +54,7 @@ import type {
   WorkspaceGrants,
   WorkspaceLevel,
   WorkspaceResilienceConfig,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
 import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
 import { currentGuardPhase } from './guard-phase.js';
@@ -104,7 +104,7 @@ const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
  * object is registered with the kernel that issued it, so a kit cannot mint one: copying a binding
  * onto another object only works for the tenant and actor it was issued for.
  */
-const CONTEXT_BINDING: unique symbol = Symbol('nsym.kernel.context-binding');
+const CONTEXT_BINDING: unique symbol = Symbol('neusym.kernel.context-binding');
 
 /** What the kernel issued a context for. Events are stamped from here, never from the context's fields. */
 interface ContextBinding {
@@ -429,7 +429,7 @@ export interface KernelBootOptions {
   contracts?: ContractBundle;
   /**
    * The level policy's socket rules (`Z5`-`Z8`), normally `PLATFORM_LEVEL_RULES` from
-   * `@nsym/contract-levels`. Required; only an isolated single-kit test passes `[]`.
+   * `@neusym/contract-levels`. Required; only an isolated single-kit test passes `[]`.
    */
   levelRules: readonly CompositionRule[];
   extraRules?: readonly CompositionRule[];
@@ -494,7 +494,7 @@ export interface CreateContextInput {
 }
 
 /**
- * Every contract the engines, kits and host carry, merged by the same rules `nsym plan` uses on the
+ * Every contract the engines, kits and host carry, merged by the same rules `neusym plan` uses on the
  * contract packages: a second, different definition of a port, point or event stops boot.
  */
 function collectContracts(options: KernelBootOptions): MergedContracts {

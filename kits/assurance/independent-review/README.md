@@ -1,4 +1,4 @@
-# @nsym/kit-independent-review
+# @neusym/kit-independent-review
 
 Provides `review@1`: runs 1–5 context-isolated reviewer tasks with zero producer conversation history, cryptographically bound to immutable target artifact digests and action arguments. Under the default `unanimous` quorum, unanimous approval auto-passes, unanimous rejection feeds findings back (and records convergence attempts when `convergence@1` is bound), and disagreement escalates to human arbiters (only the review's arbiter, its `arbiterId` or `defaultArbiterId`, may settle it with `resolveDisagreement`, and a review without one still needs a caller that names its actor; anyone else gets `REVIEW_ARBITER_MISMATCH`); the `majority` and `threshold` (`minApproveCount`) quorum modes settle on vote counts instead. With `reviewTimeoutMs` set and `scheduler@1` bound, a review still pending at its deadline becomes `timed_out` and escalates like a disagreement, and `requireDistinctAgentDefs` refuses requests (`REVIEW_DIVERSITY_UNSATISFIED`) that cannot give each reviewer a distinct agent definition.
 
@@ -9,7 +9,7 @@ The `review.request` tool is how the agent whose work is under review asks for o
 | Field | Value |
 |---|---|
 | **Kit ID** | `independent-review` |
-| **Package** | `@nsym/kit-independent-review@0.1.0` |
+| **Package** | `@neusym/kit-independent-review@0.1.0` |
 | **Section** | `assurance` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -58,5 +58,5 @@ The `review.request` tool is how the agent whose work is under review asks for o
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-independent-review@0.1.0"
+  - "@neusym/kit-independent-review@0.1.0"
 ```

@@ -1,4 +1,4 @@
-# @nsym/contract-vault
+# @neusym/contract-vault
 
 Short-lived scoped credential leases and output/trace secret redaction.
 
@@ -6,7 +6,7 @@ Short-lived scoped credential leases and output/trace secret redaction.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-vault@0.1.0` |
+| **Package** | `@neusym/contract-vault@0.1.0` |
 | **Port** | `vault@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

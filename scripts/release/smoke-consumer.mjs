@@ -21,16 +21,16 @@ if (typeof manifest.commit !== 'string' || !/^[0-9a-f]{40}$/.test(manifest.commi
   console.error('release/manifest.json is missing a valid 40-hex "commit" provenance SHA. Re-run `npm run pack:release`.');
   process.exit(1);
 }
-/** `--require-all` (or NSYM_SMOKE_REQUIRE_ALL=1): fail instead of reporting a package that could not be installed. */
-const requireAll = process.argv.includes('--require-all') || process.env.NSYM_SMOKE_REQUIRE_ALL === '1';
-const workDir = mkdtempSync(join(tmpdir(), 'nsym-smoke-consumer-'));
+/** `--require-all` (or NEUSYM_SMOKE_REQUIRE_ALL=1): fail instead of reporting a package that could not be installed. */
+const requireAll = process.argv.includes('--require-all') || process.env.NEUSYM_SMOKE_REQUIRE_ALL === '1';
+const workDir = mkdtempSync(join(tmpdir(), 'neusym-smoke-consumer-'));
 
 try {
-  // Install all pure-@nsym tarballs from release/tarballs in a clean-room project, offline.
+  // Install all pure-@neusym tarballs from release/tarballs in a clean-room project, offline.
   // Packages with external npm deps (pg, @ai-sdk/*) are installed in a second step that may use the
   // npm cache or the network; each is then digest-verified and imported like the rest. Map every
-  // @nsym/* package via overrides so npm resolves internal deps strictly from local tarballs.
-  const externalDepPackages = new Set(['@nsym/engine-model-ai-sdk', '@nsym/engine-store-postgres']);
+  // @neusym/* package via overrides so npm resolves internal deps strictly from local tarballs.
+  const externalDepPackages = new Set(['@neusym/engine-model-ai-sdk', '@neusym/engine-store-postgres']);
   const dependencies = {};
   const overrides = {};
   for (const entry of manifest.packages) {
@@ -45,7 +45,7 @@ try {
     join(workDir, 'package.json'),
     JSON.stringify(
       {
-        name: 'nsym-smoke-consumer',
+        name: 'neusym-smoke-consumer',
         version: '0.0.1',
         private: true,
         type: 'module',
@@ -99,13 +99,13 @@ try {
         level: 'review',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       },
@@ -131,8 +131,8 @@ try {
           './engine.json': './engine.json',
         },
         dependencies: {
-          '@nsym/contract-model': '^0.1.0',
-          '@nsym/sdk': '^0.1.0',
+          '@neusym/contract-model': '^0.1.0',
+          '@neusym/sdk': '^0.1.0',
         },
       },
       null,
@@ -160,7 +160,7 @@ try {
   writeFileSync(join(consumerEngineDir, 'engine.json'), JSON.stringify(consumerEngineManifest, null, 2) + '\n', 'utf8');
   writeFileSync(
     join(consumerEngineDir, 'dist', 'src', 'index.js'),
-    `import { MODEL_CONTRACT } from '@nsym/contract-model';
+    `import { MODEL_CONTRACT } from '@neusym/contract-model';
 import engineJson from '../../engine.json' with { type: 'json' };
 
 export default {
@@ -295,13 +295,13 @@ export default {
         profile: 'test',
         packs: ['./pack.json'],
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         connectorConfigs: {
@@ -411,15 +411,15 @@ profile: test
 packs:
   - "@consumer/pack-legal@1.0.0"
 kits:
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -438,10 +438,10 @@ domain:
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { TASKS_PORT } from '@nsym/contract-tasks';
-import { TOOLS_PORT } from '@nsym/contract-tools';
-import { bootKernel } from '@nsym/kernel';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { TASKS_PORT } from '@neusym/contract-tasks';
+import { TOOLS_PORT } from '@neusym/contract-tools';
+import { bootKernel } from '@neusym/kernel';
 import {
   CODE_PACKAGE_NOT_IN_LOCK,
   computeWorkspaceDigestLock,
@@ -452,8 +452,8 @@ import {
   loadProfileBySpec,
   loadWorkspaceConfig,
   readPackageDigestLock,
-} from '@nsym/loader';
-import { openServerWorkspace } from '@nsym/server';
+} from '@neusym/loader';
+import { openServerWorkspace } from '@neusym/server';
 
 const wsDir = ${JSON.stringify(wsDir)};
 const consumerWsDir = ${JSON.stringify(consumerWsDir)};
@@ -525,13 +525,13 @@ await assert.rejects(
   (err) => err?.code === CODE_PACKAGE_NOT_IN_LOCK
 );
 
-// Compute consumer workspace digests, confirm every @nsym/* entry matches release/digests.json, and merge.
+// Compute consumer workspace digests, confirm every @neusym/* entry matches release/digests.json, and merge.
 const computed = computeWorkspaceDigestLock({
   workspaceDir: consumerWsDir,
   levelPolicy: PLATFORM_LEVEL_POLICY,
 });
 for (const [pkgKey, digest] of Object.entries(computed.packages)) {
-  if (pkgKey.startsWith('@nsym/')) {
+  if (pkgKey.startsWith('@neusym/')) {
     assert.equal(
       digest,
       lock.packages[pkgKey],
@@ -571,18 +571,18 @@ try {
 }
 
 // Phase 3: pure-YAML workspace + npm-packaged Domain Pack + packaged CLI binary + domainFiles tamper check + real MCP engines.
-const nsymBin = join(workRoot, 'node_modules', '@nsym', 'cli', 'dist', 'src', 'index.js');
-execFileSync(process.execPath, [nsymBin, 'plan', legalYamlWsDir], { cwd: workRoot, stdio: 'pipe' });
-execFileSync(process.execPath, [nsymBin, 'lock', legalYamlWsDir, '--write'], { cwd: workRoot, stdio: 'pipe' });
-const legalLockPath = join(legalYamlWsDir, 'nsym.lock.json');
+const neusymBin = join(workRoot, 'node_modules', '@neusym', 'cli', 'dist', 'src', 'index.js');
+execFileSync(process.execPath, [neusymBin, 'plan', legalYamlWsDir], { cwd: workRoot, stdio: 'pipe' });
+execFileSync(process.execPath, [neusymBin, 'lock', legalYamlWsDir, '--write'], { cwd: workRoot, stdio: 'pipe' });
+const legalLockPath = join(legalYamlWsDir, 'neusym.lock.json');
 const legalLock = JSON.parse(readFileSync(legalLockPath, 'utf8'));
-assert.ok(legalLock.packages['@consumer/pack-legal@1.0.0'], 'npm Domain Pack missing from nsym.lock.json');
-assert.ok(legalLock.domainFiles?.['skills/local-note.md'], 'local domain skill missing from nsym.lock.json domainFiles');
+assert.ok(legalLock.packages['@consumer/pack-legal@1.0.0'], 'npm Domain Pack missing from neusym.lock.json');
+assert.ok(legalLock.domainFiles?.['skills/local-note.md'], 'local domain skill missing from neusym.lock.json domainFiles');
 
 const cliRunOut = execFileSync(
   process.execPath,
   [
-    nsymBin,
+    neusymBin,
     'run',
     legalYamlWsDir,
     'Review this NDA',
@@ -594,7 +594,7 @@ const cliRunOut = execFileSync(
   ],
   {
     cwd: workRoot,
-    env: { ...process.env, NSYM_PACKAGE_LOCK: legalLockPath },
+    env: { ...process.env, NEUSYM_PACKAGE_LOCK: legalLockPath },
     encoding: 'utf8',
   }
 );
@@ -603,20 +603,20 @@ assert.equal(cliRunParsed.task?.status, 'completed');
 assert.equal(cliRunParsed.task?.agentDefId, 'counsel@v1');
 assert.equal(cliRunParsed.task?.output, 'Clean-room YAML legal review passed.');
 
-// Tampering with a locked local domain skill fails closed under NSYM_PACKAGE_LOCK.
+// Tampering with a locked local domain skill fails closed under NEUSYM_PACKAGE_LOCK.
 writeFileSync(join(legalYamlWsDir, 'skills', 'local-note.md'), '---\\nid: nda-local\\n---\\nTAMPERED\\n', 'utf8');
 assert.throws(
   () =>
-    execFileSync(process.execPath, [nsymBin, 'plan', legalYamlWsDir], {
+    execFileSync(process.execPath, [neusymBin, 'plan', legalYamlWsDir], {
       cwd: workRoot,
-      env: { ...process.env, NSYM_PACKAGE_LOCK: legalLockPath },
+      env: { ...process.env, NEUSYM_PACKAGE_LOCK: legalLockPath },
       stdio: 'pipe',
     }),
   /Digest mismatch for domain asset/i
 );
-console.log('PASS smoke-consumer: verified npm-packaged YAML Domain Pack, nsym CLI binary, and domainFiles digest lock');
+console.log('PASS smoke-consumer: verified npm-packaged YAML Domain Pack, neusym CLI binary, and domainFiles digest lock');
 
-for (const mcpDriver of ['@nsym/engine-mcp-transport-stdio', '@nsym/engine-mcp-transport-http']) {
+for (const mcpDriver of ['@neusym/engine-mcp-transport-stdio', '@neusym/engine-mcp-transport-http']) {
   const def = await loadEngineDefinition(mcpDriver, wsDir, [], { verifyPackage, verifiedContracts });
   assert.equal(typeof def.create, 'function');
   console.log('PASS smoke-consumer: verified and imported ' + mcpDriver + ' (' + def.manifest.id + ')');

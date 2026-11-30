@@ -9,7 +9,7 @@ import type {
   StoreError,
   StoredEvent,
   StoreSlot,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export type {
@@ -46,8 +46,8 @@ export type {
   TenantCommitRequest,
   TenantStoreView,
   WriteOp,
-} from '@nsym/sdk';
-export { StoreError } from '@nsym/sdk';
+} from '@neusym/sdk';
+export { StoreError } from '@neusym/sdk';
 export {
   hasPostgresDialect,
   postgresDialectOf,

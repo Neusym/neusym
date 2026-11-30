@@ -1,4 +1,4 @@
-# @nsym/engine-telemetry-jsonl
+# @neusym/engine-telemetry-jsonl
 
 Local JSONL trace writer and per-task cost summary.
 
@@ -7,7 +7,7 @@ Local JSONL trace writer and per-task cost summary.
 | Field | Value |
 |---|---|
 | **Engine ID** | `telemetry-jsonl` |
-| **Package** | `@nsym/engine-telemetry-jsonl@0.1.0` |
+| **Package** | `@neusym/engine-telemetry-jsonl@0.1.0` |
 | **Port** | `telemetry@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ Local JSONL trace writer and per-task cost summary.
 ```json
 {
   "telemetry": {
-    "driver": "@nsym/engine-telemetry-jsonl",
+    "driver": "@neusym/engine-telemetry-jsonl",
     "config": {},
     "secrets": {}
   }

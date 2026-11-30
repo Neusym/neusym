@@ -15,9 +15,9 @@ import {
   type StepContextRef,
   type StepExhaustedAction,
   type StepForEachSpec,
-} from '@nsym/contract-planner';
-import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@nsym/contract-tasks';
-import { EVIDENCE_FIELD_PATH_RE } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { CODE_INVALID_PROCEDURE_INPUT, describeInvalidTaskCriteria } from '@neusym/contract-tasks';
+import { EVIDENCE_FIELD_PATH_RE } from '@neusym/sdk';
 import { MAX_STEP_ATTEMPTS, STEP_OUTPUT_REF_FIELDS, TREE_DELTA_CONTENT_TYPE } from '../constants.js';
 import { codedError } from '../helpers.js';
 import { ancestorIds } from './dag.js';

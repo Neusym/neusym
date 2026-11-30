@@ -1,4 +1,4 @@
-# @nsym/kit-worker-pool
+# @neusym/kit-worker-pool
 
 Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) serving default and per-role queues (`tasks:<role>`), enqueuing at the task's `priority` or its urgency-mapped priority (`priorityByUrgency`), leasing with optional cross-tenant fairness and per-tenant concurrency caps, maintaining heartbeats, re-routing role mismatches, preserving causal event origin across processes (wake origins are stored in `worker_wake_origins`), and supporting graceful `drain`.
 
@@ -7,7 +7,7 @@ Durable queued-task runner (`workers@1`, requiring `contextIssuer` grant) servin
 | Field | Value |
 |---|---|
 | **Kit ID** | `worker-pool` |
-| **Package** | `@nsym/kit-worker-pool@0.1.0` |
+| **Package** | `@neusym/kit-worker-pool@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -56,7 +56,7 @@ A worker that crashes or stalls past its lease on a job's last attempt leaves th
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-worker-pool@0.1.0"
+  - "@neusym/kit-worker-pool@0.1.0"
 grants:
   contextIssuer: ["worker-pool"]
 ```

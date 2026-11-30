@@ -1,6 +1,6 @@
-import { CONSTRAINTS_CONTEXT_KIND, matchesConstraintScope, type ConstraintEntry } from '@nsym/contract-constraints';
-import type { ContextBuildInput } from '@nsym/contract-executor';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import { CONSTRAINTS_CONTEXT_KIND, matchesConstraintScope, type ConstraintEntry } from '@neusym/contract-constraints';
+import type { ContextBuildInput } from '@neusym/contract-executor';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { deriveTaskScope, effectiveSetsFor } from './store.js';
 import type { ConstraintsRuntime } from './types.js';
 

@@ -8,7 +8,7 @@ import { createOperatorServer, openServerWorkspace } from '../src/index.js';
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
 function createTempWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-rbac-console-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-rbac-console-'));
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify(
@@ -16,24 +16,24 @@ function createTempWorkspace(): string {
         level: 'commit',
         profile: 'test',
         kits: [
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-observability@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
-          '@nsym/kit-approvals@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-observability@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-approvals@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
       },

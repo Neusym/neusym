@@ -1,4 +1,4 @@
-# @nsym/kit-harness
+# @neusym/kit-harness
 
 Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_defs` (a live, non-eval task without its own `agentDefId` follows the canary/active routing of an optional `releases@1`), in-flight manifest pinning, multimodal content & streaming, `parallelSafe` read batching, token-budget context compaction, optional max-steps synthesis, and wait/resume parking.
 
@@ -7,7 +7,7 @@ Native multi-step LLM agent executor (`executor@1`) supporting versioned `agent_
 | Field | Value |
 |---|---|
 | **Kit ID** | `harness` |
-| **Package** | `@nsym/kit-harness@0.1.0` |
+| **Package** | `@neusym/kit-harness@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -60,5 +60,5 @@ Every run is pinned to a `run_manifests` record whose `manifestId` hashes everyt
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-harness@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
 ```

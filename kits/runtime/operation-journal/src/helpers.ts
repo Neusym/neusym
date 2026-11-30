@@ -1,6 +1,6 @@
-import type { OperationRecord } from '@nsym/contract-operations';
-import type { ActionAuthorizeInput, ActionExecuteOutput } from '@nsym/contract-tools';
-import { stableHash, StoreError } from '@nsym/sdk';
+import type { OperationRecord } from '@neusym/contract-operations';
+import type { ActionAuthorizeInput, ActionExecuteOutput } from '@neusym/contract-tools';
+import { stableHash, StoreError } from '@neusym/sdk';
 import { ACTION_OUTPUT_ENVELOPE_KEYS } from './constants.js';
 
 export function opDocId(opKey: string): string {

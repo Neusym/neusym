@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-mcp-transport",
+  "name": "@neusym/contract-mcp-transport",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Invokes remote MCP servers to inspect tool schemas and execute pinned remote tools.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

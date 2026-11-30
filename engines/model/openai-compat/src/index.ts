@@ -27,8 +27,8 @@ import {
   type ModelToolCallProposal,
   type ModelUsage,
   type ResolvedModelPricing,
-} from '@nsym/contract-model';
-import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-model';
+import type { EngineDefinition, EngineManifest, RuntimeContext } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export {
@@ -73,8 +73,8 @@ export interface OpenAiCompatModelOptions {
   /** Allow plaintext `http://` to non-loopback model gateways (default false). */
   allowInsecureHttp?: boolean;
   /**
-   * When true, forward run identity headers (`x-nsym-tenant-id`, `x-nsym-task-id`, `x-nsym-run-id`,
-   * `x-nsym-claim-epoch`, `x-nsym-budget-scope`) to an upstream model gateway/proxy.
+   * When true, forward run identity headers (`x-neusym-tenant-id`, `x-neusym-task-id`, `x-neusym-run-id`,
+   * `x-neusym-claim-epoch`, `x-neusym-budget-scope`) to an upstream model gateway/proxy.
    */
   forwardRunIdentity?: boolean;
 }
@@ -394,11 +394,11 @@ export class OpenAiCompatModel implements ModelEngine {
           headers[name] = value;
         }
       };
-      setSafeHeader('x-nsym-tenant-id', ctx.tenantId);
-      setSafeHeader('x-nsym-task-id', ctx.taskId);
-      setSafeHeader('x-nsym-run-id', ctx.runId);
-      setSafeHeader('x-nsym-claim-epoch', request.callerMetadata?.claimEpoch);
-      setSafeHeader('x-nsym-budget-scope', request.callerMetadata?.budgetScopeId);
+      setSafeHeader('x-neusym-tenant-id', ctx.tenantId);
+      setSafeHeader('x-neusym-task-id', ctx.taskId);
+      setSafeHeader('x-neusym-run-id', ctx.runId);
+      setSafeHeader('x-neusym-claim-epoch', request.callerMetadata?.claimEpoch);
+      setSafeHeader('x-neusym-budget-scope', request.callerMetadata?.budgetScopeId);
     }
     if (this.options.apiKey) {
       headers.authorization = `Bearer ${this.options.apiKey}`;

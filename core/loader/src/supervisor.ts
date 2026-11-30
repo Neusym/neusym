@@ -1,4 +1,4 @@
-import type { Kernel } from '@nsym/kernel';
+import type { Kernel } from '@neusym/kernel';
 
 export interface SupervisedWorkspaceHandle {
   readonly kernel: Kernel;

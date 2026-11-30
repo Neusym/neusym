@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, type EngineInstance, type PortContract, type TenantBinding } from '@nsym/sdk';
+import { sha256Hex, type EngineInstance, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const CLI_HARNESS_PORT = 'cli-harness@1' as const;

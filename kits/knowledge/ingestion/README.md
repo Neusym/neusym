@@ -1,4 +1,4 @@
-# @nsym/kit-ingestion
+# @neusym/kit-ingestion
 
 Deterministic source ingestion and chunking kit (`ingestion@1`) with actor/scope read filtering, `indexedContentHash` tracking, `index@1` chunk synchronization, and `source.changed` publication (which `search-vector` consumes to re-embed changed chunks).
 
@@ -7,7 +7,7 @@ Deterministic source ingestion and chunking kit (`ingestion@1`) with actor/scope
 | Field | Value |
 |---|---|
 | **Kit ID** | `ingestion` |
-| **Package** | `@nsym/kit-ingestion@0.1.0` |
+| **Package** | `@neusym/kit-ingestion@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -56,5 +56,5 @@ as for a missing source, and leaves its index entries alone.
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-ingestion@0.1.0"
+  - "@neusym/kit-ingestion@0.1.0"
 ```

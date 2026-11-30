@@ -11,8 +11,8 @@ import {
   type BlackboardNoteKind,
   type BlackboardPort,
   type LeaseMode,
-} from '@nsym/contract-blackboard';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-blackboard';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { MAX_LIST_LIMIT, MIN_LEASE_TTL_MS } from './constants.js';
 import { codedError } from './helpers.js';
 import type { BlackboardRuntime } from './types.js';

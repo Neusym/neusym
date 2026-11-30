@@ -1,10 +1,10 @@
 /**
  * An independent `tasks@1` implementation used to prove that `tasks` can be swapped out. It shares
- * no code with `@nsym/kit-tasks`: only the port contract, the persisted record shapes and the
+ * no code with `@neusym/kit-tasks`: only the port contract, the persisted record shapes and the
  * collection names (so it can take over a store the original kit wrote). It must pass the same
  * `buildTasksContractCases` suite and run the same acceptance flows.
  */
-import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+import { EXECUTOR_CONTRACT, EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_INVALID_PROCEDURE_INPUT,
   CODE_INVALID_TASK_INPUT,
@@ -33,7 +33,7 @@ import {
   type TasksPort,
   type TaskStatus,
   WORKER_ROLE_RE,
-} from '@nsym/contract-tasks';
+} from '@neusym/contract-tasks';
 import {
   EMPTY_CONFIG_SCHEMA,
   findUnsupportedJsonSchema,
@@ -45,7 +45,7 @@ import {
   type RuntimeContext,
   type TenantStoreView,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 /**
  * contract review #21: the moves come from the contract's own table, so this second provider

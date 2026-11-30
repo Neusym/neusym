@@ -1,7 +1,7 @@
-import type { ConvergencePort } from '@nsym/contract-convergence';
-import { EVENT_TASK_CHANGED, TASKS_PORT, type TaskChangedPayload, type TasksPort } from '@nsym/contract-tasks';
-import { EVENT_ACTION_COMPLETED, type ActionCompletedPayload } from '@nsym/contract-tools';
-import type { KitInstance } from '@nsym/sdk';
+import type { ConvergencePort } from '@neusym/contract-convergence';
+import { EVENT_TASK_CHANGED, TASKS_PORT, type TaskChangedPayload, type TasksPort } from '@neusym/contract-tasks';
+import { EVENT_ACTION_COMPLETED, type ActionCompletedPayload } from '@neusym/contract-tools';
+import type { KitInstance } from '@neusym/sdk';
 import type { ConvergenceRuntime } from './types.js';
 
 export function createConvergenceEvents(rt: ConvergenceRuntime, convergencePort: ConvergencePort): NonNullable<KitInstance['events']> {

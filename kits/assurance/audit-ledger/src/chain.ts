@@ -1,5 +1,5 @@
-import type { AuditEntry } from '@nsym/contract-audit';
-import { StoreError, hmacSha256Hex, sha256Hex, stableJson } from '@nsym/sdk';
+import type { AuditEntry } from '@neusym/contract-audit';
+import { StoreError, hmacSha256Hex, sha256Hex, stableJson } from '@neusym/sdk';
 
 export const ENTRIES_COLLECTION = 'audit_entries' as const;
 export const HEAD_COLLECTION = 'audit_head' as const;

@@ -1,4 +1,4 @@
-# @nsym/engine-store-sqlite
+# @neusym/engine-store-sqlite
 
 Built-in node:sqlite in WAL mode with synchronous=FULL set on connection open.
 
@@ -7,7 +7,7 @@ Built-in node:sqlite in WAL mode with synchronous=FULL set on connection open.
 | Field | Value |
 |---|---|
 | **Engine ID** | `store-sqlite` |
-| **Package** | `@nsym/engine-store-sqlite@0.1.0` |
+| **Package** | `@neusym/engine-store-sqlite@0.1.0` |
 | **Port** | `store@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ Built-in node:sqlite in WAL mode with synchronous=FULL set on connection open.
 ```json
 {
   "store": {
-    "driver": "@nsym/engine-store-sqlite",
+    "driver": "@neusym/engine-store-sqlite",
     "config": {},
     "secrets": {}
   }

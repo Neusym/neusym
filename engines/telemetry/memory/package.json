@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-telemetry-memory",
+  "name": "@neusym/engine-telemetry-memory",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "In-memory trace & cost collector for test assertions.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-telemetry": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-telemetry": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

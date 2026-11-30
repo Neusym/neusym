@@ -4,10 +4,10 @@ import {
   type EvalRunReport,
   type EvalRunState,
   type TrialCase,
-} from '@nsym/contract-evals';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-evals';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import type { RuntimeContext } from '@neusym/sdk';
 import { EVALS_KIT, MAX_CAS_ATTEMPTS, RUNS, SUITES, TRIAL_CASES } from './constants.js';
 import { isCasConflict } from './helpers.js';
 import { scoreTrialSlot } from './trial-scoring.js';

@@ -1,4 +1,4 @@
-# @nsym/contract-audit
+# @neusym/contract-audit
 
 Append-only hash-chained decision and action audit ledger.
 
@@ -6,7 +6,7 @@ Append-only hash-chained decision and action audit ledger.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-audit@0.1.0` |
+| **Package** | `@neusym/contract-audit@0.1.0` |
 | **Port** | `audit@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

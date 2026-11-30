@@ -1,4 +1,4 @@
-import { INDEX_PORT, type IndexKitPort } from '@nsym/contract-index';
+import { INDEX_PORT, type IndexKitPort } from '@neusym/contract-index';
 import {
   EVENT_MEMORY_CHANGED,
   POINT_MEMORY_ADMIT,
@@ -11,8 +11,8 @@ import {
   type MemoryClaimStatus,
   type MemoryPort,
   type QueryClaimsInput,
-} from '@nsym/contract-memory';
-import { sha256Hex, stableJson, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-memory';
+import { sha256Hex, stableJson, type RuntimeContext } from '@neusym/sdk';
 import { CLAIMS_COLLECTION, INDEX_KIND_MEMORY_CLAIM, MAX_QUERY_HITS, MEMORY_KIT, WITHHELD_TEXT } from './constants.js';
 import {
   claimNotFound,

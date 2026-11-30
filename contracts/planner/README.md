@@ -1,4 +1,4 @@
-# @nsym/contract-planner
+# @neusym/contract-planner
 
 Multi-step plan decomposition and scheduled continuous-goal continuation.
 
@@ -6,7 +6,7 @@ Multi-step plan decomposition and scheduled continuous-goal continuation.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-planner@0.1.0` |
+| **Package** | `@neusym/contract-planner@0.1.0` |
 | **Port** | `planner@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

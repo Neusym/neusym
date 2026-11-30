@@ -1,4 +1,4 @@
-# @nsym/contract-mcp-transport
+# @neusym/contract-mcp-transport
 
 Invokes remote MCP servers to inspect tool schemas and execute pinned remote tools.
 
@@ -6,7 +6,7 @@ Invokes remote MCP servers to inspect tool schemas and execute pinned remote too
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-mcp-transport@0.1.0` |
+| **Package** | `@neusym/contract-mcp-transport@0.1.0` |
 | **Port** | `mcp-transport@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

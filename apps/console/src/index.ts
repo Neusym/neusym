@@ -108,7 +108,7 @@ export function renderOperatorConsoleJs(): string {
   let killSwitchActive = false;
 
   function getToken() {
-    return window.sessionStorage.getItem('nsym_bearer_token') || '';
+    return window.sessionStorage.getItem('neusym_bearer_token') || '';
   }
 
   function setBanner(msg) {
@@ -328,7 +328,7 @@ export function renderOperatorConsoleJs(): string {
   document.getElementById('btn-connect')?.addEventListener('click', function () {
     const val = (tokenInput && tokenInput.value || '').trim();
     if (val) {
-      window.sessionStorage.setItem('nsym_bearer_token', val);
+      window.sessionStorage.setItem('neusym_bearer_token', val);
       tokenInput.value = '';
       void refreshAll();
     }

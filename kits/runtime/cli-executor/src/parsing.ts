@@ -3,11 +3,11 @@ import {
   normalizeLeasePath,
   normalizeLeaseTarget,
   type LeaseMode,
-} from '@nsym/contract-blackboard';
-import type { ActiveAgentDefPointer, AgentDefRecord } from '@nsym/contract-executor';
-import type { ArchiveConflictStrategy, RunnerArchiveEntry } from '@nsym/contract-runner';
-import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX, type RunCheckpoint } from '@nsym/contract-tasks';
-import type { ContextItem } from '@nsym/sdk';
+} from '@neusym/contract-blackboard';
+import type { ActiveAgentDefPointer, AgentDefRecord } from '@neusym/contract-executor';
+import type { ArchiveConflictStrategy, RunnerArchiveEntry } from '@neusym/contract-runner';
+import { TASK_PROMPT_CONTEXT_KIND, TASK_PROMPT_ITEM_ID_PREFIX, type RunCheckpoint } from '@neusym/contract-tasks';
+import type { ContextItem } from '@neusym/sdk';
 import { DETERMINISTIC_SESSION_CODES, FENCED_BLOCK, STATE_FORMAT } from './constants.js';
 import type {
   CliExecutorState,

@@ -41,7 +41,7 @@ import {
   type RunnerSessionArchive,
   type RunnerTreeEntry,
   type StructuredMerge3WayResult,
-} from '@nsym/contract-runner';
+} from '@neusym/contract-runner';
 
 const HASH_CHUNK_BYTES = 1_048_576;
 

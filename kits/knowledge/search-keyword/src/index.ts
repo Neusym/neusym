@@ -3,15 +3,15 @@ import {
   INDEX_PORT,
   type IndexKitPort,
   type IndexScopeFilter,
-} from '@nsym/contract-index';
+} from '@neusym/contract-index';
 import {
   EVENT_SOURCE_CHANGED,
   INGESTION_EVENTS,
   type SourceChangedPayload,
-} from '@nsym/contract-ingestion';
-import { RETRIEVAL_POINTS, type RetrievalSearchInput } from '@nsym/contract-retrieval';
-import { SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-ingestion';
+import { RETRIEVAL_POINTS, type RetrievalSearchInput } from '@neusym/contract-retrieval';
+import { SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import type { ContextItem, KitDefinition, KitManifest, RuntimeContext } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const SEARCH_KEYWORD_KIT: KitManifest = kitJson as KitManifest;

@@ -1,5 +1,5 @@
-import { ARTIFACTS_CONTRACT } from '@nsym/contract-artifacts';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@nsym/contract-blobs';
+import { ARTIFACTS_CONTRACT } from '@neusym/contract-artifacts';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsKitPort } from '@neusym/contract-blobs';
 import {
   assertSafeMountTarget,
   RUNNER_CONTRACT,
@@ -7,10 +7,10 @@ import {
   type RunnerEngine,
   type RunnerMountSpec,
   type RunnerMountStrategy,
-} from '@nsym/contract-runner';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition, KitEnginePort } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition, KitEnginePort } from '@neusym/sdk';
 import { SANDBOX_KIT } from './constants.js';
 import {
   assertZeroSecretSandboxInputs,

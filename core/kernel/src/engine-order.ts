@@ -1,4 +1,4 @@
-import type { EngineManifest } from '@nsym/sdk';
+import type { EngineManifest } from '@neusym/sdk';
 
 /**
  * Orders engine ports in dependency order (`vault` first when present, then providers before dependents).

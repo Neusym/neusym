@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import type { TaskAcceptanceCriterion } from '@nsym/contract-tasks';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { TaskAcceptanceCriterion } from '@neusym/contract-tasks';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const CONSTRAINTS_PORT = 'constraints@1' as const;

@@ -1,5 +1,5 @@
-import type { ActiveSkillPointer, SkillVersionRecord } from '@nsym/contract-skills';
-import { StoreError, type RuntimeContext } from '@nsym/sdk';
+import type { ActiveSkillPointer, SkillVersionRecord } from '@neusym/contract-skills';
+import { StoreError, type RuntimeContext } from '@neusym/sdk';
 import type { StoredActiveSkillPointer, StoredSkillVersion } from './types.js';
 
 export const headDocId = (name: string): string => `__head__:${name}`;

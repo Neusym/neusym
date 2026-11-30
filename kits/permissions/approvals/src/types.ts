@@ -1,5 +1,5 @@
-import type { ApprovalEscalationStep } from '@nsym/contract-approvals';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { ApprovalEscalationStep } from '@neusym/contract-approvals';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface ApprovalsRuntime {
   readonly handles: RuntimeHandles;

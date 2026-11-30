@@ -1,5 +1,5 @@
-import { findUnsafeDeclassificationSchema, type ToolDefinition } from '@nsym/contract-tools';
-import { findUnsupportedJsonSchema } from '@nsym/sdk';
+import { findUnsafeDeclassificationSchema, type ToolDefinition } from '@neusym/contract-tools';
+import { findUnsupportedJsonSchema } from '@neusym/sdk';
 import { TOOL_EFFECTS } from './constants.js';
 import { isPlainObject } from './helpers.js';
 

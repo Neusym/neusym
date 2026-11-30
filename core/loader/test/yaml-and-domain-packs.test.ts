@@ -19,9 +19,9 @@ import {
   verifyWorkspaceDomainLock,
   verifyWorkspacePackPackages,
 } from '../src/index.js';
-import { PLATFORM_LEVEL_POLICY } from '@nsym/contract-levels';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 
-describe('@nsym/loader YAML parser & declarative Domain Packs', () => {
+describe('@neusym/loader YAML parser & declarative Domain Packs', () => {
   it('parses block mappings, compact sequences, multiline flow collections, block scalars, and colons in values', () => {
     const doc = parseYaml(`
 # Workspace config in YAML
@@ -146,7 +146,7 @@ Review contracts carefully and cite clause numbers.
   });
 
   it('loads workspace.yaml, refuses ambiguous json+yaml directories, and rejects escaping/duplicate/dead domain assets', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-yaml-ws-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-yaml-ws-'));
     try {
       const wsDir = join(tmp, 'ws');
       const packDir = join(wsDir, 'packs', 'legal');
@@ -162,9 +162,9 @@ profile: test
 packs:
   - ./packs/legal/pack.yaml
 kits:
-  - "@nsym/kit-ontology"
-  - "@nsym/kit-rules"
-  - "@nsym/kit-skills"
+  - "@neusym/kit-ontology"
+  - "@neusym/kit-rules"
+  - "@neusym/kit-skills"
 `,
         'utf8'
       );
@@ -291,7 +291,7 @@ Check mutual obligations and survival term.
   });
 
   it('loads npm-packaged Domain Packs, hashes them in digest locks, and refuses tampered local domainFiles', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-npm-domain-pack-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-npm-domain-pack-'));
     try {
       const wsDir = join(tmp, 'ws');
       const pkgDir = join(wsDir, 'node_modules', '@acme', 'pack-compliance');
@@ -439,7 +439,7 @@ TAMPERED INSTRUCTIONS
   });
 
   it('resolves domain.eventRouteFiles and inline domain.eventRoutes into kitConfigs["event-router"].routes and rejects duplicates or unloaded kit', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-event-routes-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-event-routes-'));
     try {
       const wsDir = join(tmp, 'ws');
       mkdirSync(join(wsDir, 'routes'), { recursive: true });
@@ -463,7 +463,7 @@ TAMPERED INSTRUCTIONS
         `level: review
 profile: test
 kits:
-  - "@nsym/kit-event-router"
+  - "@neusym/kit-event-router"
 domain:
   eventRouteFiles:
     - ./routes/ops.yaml
@@ -533,7 +533,7 @@ domain:
   });
 
   it('resolves domain.seeds.trialSuiteFiles and inline trialSuites, pins the file in the lock, and rejects malformed or duplicate suites', () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-trial-suites-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-trial-suites-'));
     try {
       const wsDir = join(tmp, 'ws');
       mkdirSync(join(wsDir, 'trials'), { recursive: true });
@@ -572,7 +572,7 @@ domain:
         `level: review
 profile: test
 kits:
-  - "@nsym/kit-evals"
+  - "@neusym/kit-evals"
 domain:
   seeds:
     trialSuiteFiles:

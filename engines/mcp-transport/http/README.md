@@ -1,4 +1,4 @@
-# @nsym/engine-mcp-transport-http
+# @neusym/engine-mcp-transport-http
 
 Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JSON and SSE response parsing, session handshake, leased auth headers, and pagination).
 
@@ -7,7 +7,7 @@ Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JS
 | Field | Value |
 |---|---|
 | **Engine ID** | `mcp-transport-http` |
-| **Package** | `@nsym/engine-mcp-transport-http@0.1.0` |
+| **Package** | `@neusym/engine-mcp-transport-http@0.1.0` |
 | **Port** | `mcp-transport@1` |
 | **Target Profile** | `by-need` |
 | **Status** | Built |
@@ -29,7 +29,7 @@ Production Streamable HTTP MCP transport driver (JSON-RPC 2.0 over HTTPS with JS
 ```json
 {
   "mcp-transport": {
-    "driver": "@nsym/engine-mcp-transport-http",
+    "driver": "@neusym/engine-mcp-transport-http",
     "config": {},
     "secrets": {}
   }

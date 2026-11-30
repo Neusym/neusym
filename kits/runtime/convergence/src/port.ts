@@ -7,10 +7,10 @@ import {
   type ConvergenceStalledPayload,
   type ConvergenceStatus,
   type RecordConvergenceAttemptInput,
-} from '@nsym/contract-convergence';
-import { NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
-import { WORKING_STATE_PORT, type WorkingStatePort } from '@nsym/contract-working-state';
-import { compareText, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-convergence';
+import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
+import { WORKING_STATE_PORT, type WorkingStatePort } from '@neusym/contract-working-state';
+import { compareText, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, CONVERGENCE_KIT, MAX_CAS_ATTEMPTS } from './constants.js';
 import { isCasConflict } from './helpers.js';
 import { redact } from './redaction.js';

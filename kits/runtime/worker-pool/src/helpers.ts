@@ -1,6 +1,6 @@
-import type { TaskRecord } from '@nsym/contract-tasks';
-import type { TaskOrigin } from '@nsym/contract-workers';
-import { StoreError, type StoredEvent } from '@nsym/sdk';
+import type { TaskRecord } from '@neusym/contract-tasks';
+import type { TaskOrigin } from '@neusym/contract-workers';
+import { StoreError, type StoredEvent } from '@neusym/sdk';
 import type { WorkerPoolRuntime } from './types.js';
 
 export const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));

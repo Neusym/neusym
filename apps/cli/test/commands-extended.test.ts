@@ -3,14 +3,14 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { A2A_PORT, type A2aPort } from '@nsym/contract-a2a';
-import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@nsym/contract-memory';
-import { PROPOSALS_PORT, type ProposalRecord } from '@nsym/contract-proposals';
-import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
-import { SAGA_PORT, type SagaPort } from '@nsym/contract-saga';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { MEMORY_PORT, type MemoryClaimRecord, type MemoryPort } from '@neusym/contract-memory';
+import { PROPOSALS_PORT, type ProposalRecord } from '@neusym/contract-proposals';
+import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@neusym/contract-releases';
+import { SAGA_PORT, type SagaPort } from '@neusym/contract-saga';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { executeCommand, openWorkspace, runCli } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -22,25 +22,25 @@ const hasSagaKit = existsSync(join(repoRoot, 'kits/runtime/saga/src'));
 const hasA2aBridgeKit = existsSync(join(repoRoot, 'kits/collaboration/a2a-bridge/src'));
 
 function createWorkspace(config: Record<string, unknown>): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-ext-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-ext-'));
   writeFileSync(join(dir, 'workspace.json'), JSON.stringify(config, null, 2));
   return dir;
 }
 
-describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch, simulate)', () => {
+describe('@neusym/cli extended commands (proposals, releases, memory, kill-switch, simulate)', () => {
   it('controls tenant kill-switch via status, on, and off', async () => {
     const dir = createWorkspace({
       level: 'review',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -74,20 +74,20 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     }
   });
 
-  it('lists, verifies, exports, and invalidates memory claims via nsym memory', async () => {
+  it('lists, verifies, exports, and invalidates memory claims via neusym memory', async () => {
     const dir = createWorkspace({
       level: 'review',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-memory@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-memory@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -148,18 +148,18 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       level: 'review',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-diagnostics@0.1.0',
-        '@nsym/kit-evals@0.1.0',
-        '@nsym/kit-release-manager@0.1.0',
-        '@nsym/kit-proposals@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-diagnostics@0.1.0',
+        '@neusym/kit-evals@0.1.0',
+        '@neusym/kit-release-manager@0.1.0',
+        '@neusym/kit-proposals@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -302,25 +302,25 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
   });
 
   it(
-    'rejects an open proposal via nsym proposals reject',
+    'rejects an open proposal via neusym proposals reject',
     { skip: !hasProposalsAndReleases && 'EE proposals/release-manager kits not present in OSS checkout' },
     async () => {
     const dir = createWorkspace({
       level: 'review',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-diagnostics@0.1.0',
-        '@nsym/kit-evals@0.1.0',
-        '@nsym/kit-release-manager@0.1.0',
-        '@nsym/kit-proposals@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-diagnostics@0.1.0',
+        '@neusym/kit-evals@0.1.0',
+        '@neusym/kit-release-manager@0.1.0',
+        '@neusym/kit-proposals@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -404,26 +404,26 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
   });
 
   it(
-    'runs dry-run candidate simulation from JSON file and fetches recorded simulation via nsym simulate',
+    'runs dry-run candidate simulation from JSON file and fetches recorded simulation via neusym simulate',
     { skip: !hasSimulationKit && 'EE simulation kit not present in OSS checkout' },
     async () => {
     const dir = createWorkspace({
       level: 'draft',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-simulation@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-simulation@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -471,30 +471,30 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     }
   });
 
-  it('prunes old tasks, feedback, eval recordings, and events per tenant via nsym retention prune while keeping summaries and audit intact', async () => {
+  it('prunes old tasks, feedback, eval recordings, and events per tenant via neusym retention prune while keeping summaries and audit intact', async () => {
     const dir = createWorkspace({
       level: 'commit',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-observability@0.1.0',
-        '@nsym/kit-diagnostics@0.1.0',
-        '@nsym/kit-evals@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-action-gate@0.1.0',
-        '@nsym/kit-operation-journal@0.1.0',
-        '@nsym/kit-audit-ledger@0.1.0',
-        '@nsym/kit-approvals@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-observability@0.1.0',
+        '@neusym/kit-diagnostics@0.1.0',
+        '@neusym/kit-evals@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-action-gate@0.1.0',
+        '@neusym/kit-operation-journal@0.1.0',
+        '@neusym/kit-audit-ledger@0.1.0',
+        '@neusym/kit-approvals@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -572,27 +572,27 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       level: 'execute',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-scheduler@0.1.0',
-        '@nsym/kit-planner@0.1.0',
-        '@nsym/kit-blackboard@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-skills@0.1.0',
-        '@nsym/kit-diagnostics@0.1.0',
-        '@nsym/kit-evals@0.1.0',
-        '@nsym/kit-action-gate@0.1.0',
-        '@nsym/kit-operation-journal@0.1.0',
-        '@nsym/kit-audit-ledger@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-scheduler@0.1.0',
+        '@neusym/kit-planner@0.1.0',
+        '@neusym/kit-blackboard@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-skills@0.1.0',
+        '@neusym/kit-diagnostics@0.1.0',
+        '@neusym/kit-evals@0.1.0',
+        '@neusym/kit-action-gate@0.1.0',
+        '@neusym/kit-operation-journal@0.1.0',
+        '@neusym/kit-audit-ledger@0.1.0',
       ],
       grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
       kitConfigs: {
@@ -628,7 +628,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
     });
 
     try {
-      // 1. nsym run --procedure-input (inline JSON & @path.yaml)
+      // 1. neusym run --procedure-input (inline JSON & @path.yaml)
       const inlineRun = JSON.parse(
         (
           await executeCommand(session, 'run', [
@@ -653,7 +653,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       ) as { task: { procedureInput?: Record<string, unknown> } };
       assert.deepEqual(fileRun.task.procedureInput, { shardId: 's-42', paths: ['src/core'] });
 
-      // 2. nsym defects define | tag | list
+      // 2. neusym defects define | tag | list
       const defRes = JSON.parse(
         (
           await executeCommand(
@@ -688,7 +688,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       ) as { defectId: string }[];
       assert.equal(listedTags.length, 1);
 
-      // 3. nsym grants issue | seal | list | revoke | unseal
+      // 3. neusym grants issue | seal | list | revoke | unseal
       const issuedGrant = JSON.parse(
         (
           await executeCommand(
@@ -723,7 +723,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       await executeCommand(session, 'grants', ['g-cli-1', '--as', 'ops-1'], 'revoke');
       await executeCommand(session, 'grants', ['s-cli-1', '--as', 'ops-1'], 'unseal');
 
-      // 4. nsym budget set | status
+      // 4. neusym budget set | status
       const setLedger = JSON.parse(
         (
           await executeCommand(
@@ -746,13 +746,13 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       ) as { scopeId: string };
       assert.equal(statusLedger.scopeId, 'scope-cli-1');
 
-      // 5. nsym blackboard leases
+      // 5. neusym blackboard leases
       const bbLeases = JSON.parse(
         (await executeCommand(session, 'blackboard', ['--scope', 'ws:main', '--json'], 'leases')).stdout
       ) as unknown[];
       assert.equal(bbLeases.length, 0);
 
-      // 6. nsym goals create | list | get & nsym plans create | list | get | status
+      // 6. neusym goals create | list | get & neusym plans create | list | get | status
       const createdGoal = JSON.parse(
         (
           await executeCommand(
@@ -786,7 +786,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       assert.deepEqual(createdPlan.steps[0]?.procedureInput, { shardId: 's-99' });
       assert.equal(createdPlan.continueOnStepFailure, true);
 
-      // nsym cancel halts an active/queued task with TASK_CANCELLED and refuses already-terminal tasks.
+      // neusym cancel halts an active/queued task with TASK_CANCELLED and refuses already-terminal tasks.
       assert.ok(createdPlan.activeTaskId);
       const cancelledTask = JSON.parse(
         (
@@ -808,7 +808,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
         /already in terminal status/
       );
 
-      // nsym tasks lists tasks filtered by status and goal.
+      // neusym tasks lists tasks filtered by status and goal.
       const listedHalted = JSON.parse(
         (await executeCommand(session, 'tasks', ['--status', 'halted', '--goal', createdGoal.id, '--json'])).stdout
       ) as Array<{ id: string; status: string }>;
@@ -831,7 +831,7 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       ) as { status: string };
       assert.equal(pausedPlan.status, 'paused');
 
-      // 7. nsym eval configure | trial-add | trial-start | trial-status | trial-cancel
+      // 7. neusym eval configure | trial-add | trial-start | trial-status | trial-cancel
       const skillsPort = session.kernel.requirePort<{
         registerSkill: (
           ctx: ReturnType<typeof session.newContext>,
@@ -907,20 +907,20 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
         level: 'draft',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-skills@0.1.0',
-          '@nsym/kit-diagnostics@0.1.0',
-          '@nsym/kit-evals@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-skills@0.1.0',
+          '@neusym/kit-diagnostics@0.1.0',
+          '@neusym/kit-evals@0.1.0',
         ],
         grants: { systemStore: ['tenancy'] },
         kitConfigs: {
@@ -992,28 +992,28 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       level: 'execute',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-observability@0.1.0',
-        '@nsym/kit-diagnostics@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-action-gate@0.1.0',
-        '@nsym/kit-operation-journal@0.1.0',
-        '@nsym/kit-audit-ledger@0.1.0',
-        '@nsym/kit-working-state@0.1.0',
-        '@nsym/kit-convergence@0.1.0',
-        '@nsym/kit-independent-review@0.1.0',
-        '@nsym/kit-reversibility-gate@0.1.0',
-        '@nsym/kit-constraints@0.1.0',
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-observability@0.1.0',
+        '@neusym/kit-diagnostics@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-action-gate@0.1.0',
+        '@neusym/kit-operation-journal@0.1.0',
+        '@neusym/kit-audit-ledger@0.1.0',
+        '@neusym/kit-working-state@0.1.0',
+        '@neusym/kit-convergence@0.1.0',
+        '@neusym/kit-independent-review@0.1.0',
+        '@neusym/kit-reversibility-gate@0.1.0',
+        '@neusym/kit-constraints@0.1.0',
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -1124,23 +1124,23 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
       level: 'execute',
       profile: 'test',
       kits: [
-        '@nsym/kit-tenancy@0.1.0',
-        '@nsym/kit-secrets@0.1.0',
-        '@nsym/kit-injection-guard@0.1.0',
-        '@nsym/kit-budget@0.1.0',
-        '@nsym/kit-tasks@0.1.0',
-        '@nsym/kit-intake@0.1.0',
-        '@nsym/kit-goals@0.1.0',
-        '@nsym/kit-artifacts@0.1.0',
-        '@nsym/kit-validators@0.1.0',
-        '@nsym/kit-completion-gate@0.1.0',
-        '@nsym/kit-blackboard@0.1.0',
-        '@nsym/kit-tool-gateway@0.1.0',
-        '@nsym/kit-harness@0.1.0',
-        '@nsym/kit-action-gate@0.1.0',
-        '@nsym/kit-operation-journal@0.1.0',
-        '@nsym/kit-audit-ledger@0.1.0',
-        ...(hasSagaKit ? ['@nsym/kit-saga@0.1.0'] : []),
+        '@neusym/kit-tenancy@0.1.0',
+        '@neusym/kit-secrets@0.1.0',
+        '@neusym/kit-injection-guard@0.1.0',
+        '@neusym/kit-budget@0.1.0',
+        '@neusym/kit-tasks@0.1.0',
+        '@neusym/kit-intake@0.1.0',
+        '@neusym/kit-goals@0.1.0',
+        '@neusym/kit-artifacts@0.1.0',
+        '@neusym/kit-validators@0.1.0',
+        '@neusym/kit-completion-gate@0.1.0',
+        '@neusym/kit-blackboard@0.1.0',
+        '@neusym/kit-tool-gateway@0.1.0',
+        '@neusym/kit-harness@0.1.0',
+        '@neusym/kit-action-gate@0.1.0',
+        '@neusym/kit-operation-journal@0.1.0',
+        '@neusym/kit-audit-ledger@0.1.0',
+        ...(hasSagaKit ? ['@neusym/kit-saga@0.1.0'] : []),
       ],
       grants: { systemStore: ['tenancy'] },
     });
@@ -1291,18 +1291,18 @@ describe('@nsym/cli extended commands (proposals, releases, memory, kill-switch,
           level: 'review',
           profile: 'test',
           kits: [
-            '@nsym/kit-tenancy@0.1.0',
-            '@nsym/kit-secrets@0.1.0',
-            '@nsym/kit-injection-guard@0.1.0',
-            '@nsym/kit-budget@0.1.0',
-            '@nsym/kit-tasks@0.1.0',
-            '@nsym/kit-intake@0.1.0',
-            '@nsym/kit-tool-gateway@0.1.0',
-            '@nsym/kit-harness@0.1.0',
-            '@nsym/kit-a2a-bridge@0.1.0',
+            '@neusym/kit-tenancy@0.1.0',
+            '@neusym/kit-secrets@0.1.0',
+            '@neusym/kit-injection-guard@0.1.0',
+            '@neusym/kit-budget@0.1.0',
+            '@neusym/kit-tasks@0.1.0',
+            '@neusym/kit-intake@0.1.0',
+            '@neusym/kit-tool-gateway@0.1.0',
+            '@neusym/kit-harness@0.1.0',
+            '@neusym/kit-a2a-bridge@0.1.0',
           ],
           engines: {
-            'a2a-transport': { package: '@nsym/engine-a2a-transport-scripted@0.1.0' },
+            'a2a-transport': { package: '@neusym/engine-a2a-transport-scripted@0.1.0' },
           },
           grants: { systemStore: ['tenancy'] },
           kitConfigs: {

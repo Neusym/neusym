@@ -1,6 +1,6 @@
-import type { EvalExpectation, EvalOutcome, EvalVerdict, RecordedToolCall } from '@nsym/contract-evals';
-import type { RunRecord, TaskRecord } from '@nsym/contract-tasks';
-import type { ContextItem } from '@nsym/sdk';
+import type { EvalExpectation, EvalOutcome, EvalVerdict, RecordedToolCall } from '@neusym/contract-evals';
+import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
+import type { ContextItem } from '@neusym/sdk';
 import { round } from './helpers.js';
 import { checkErrorsHandled, checkGroundedNumbers } from './turn-checks.js';
 

@@ -1,4 +1,4 @@
-# @nsym/engine-queue-memory
+# @neusym/engine-queue-memory
 
 In-memory leased work queue with rising fencing epochs for CI.
 
@@ -7,7 +7,7 @@ In-memory leased work queue with rising fencing epochs for CI.
 | Field | Value |
 |---|---|
 | **Engine ID** | `queue-memory` |
-| **Package** | `@nsym/engine-queue-memory@0.1.0` |
+| **Package** | `@neusym/engine-queue-memory@0.1.0` |
 | **Port** | `queue@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -27,7 +27,7 @@ In-memory leased work queue with rising fencing epochs for CI.
 ```json
 {
   "queue": {
-    "driver": "@nsym/engine-queue-memory",
+    "driver": "@neusym/engine-queue-memory",
     "config": {},
     "secrets": {}
   }

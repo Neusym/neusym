@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import type { EvalCostComparison, EvalStatisticalSignificance } from '@nsym/contract-evals';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EvalCostComparison, EvalStatisticalSignificance } from '@neusym/contract-evals';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RELEASES_PORT = 'releases@1' as const;

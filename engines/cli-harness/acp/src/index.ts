@@ -9,15 +9,15 @@ import {
   type CliHarnessEvent,
   type CliHarnessRunRequest,
   type CliHarnessRunResult,
-} from '@nsym/contract-cli-harness';
+} from '@neusym/contract-cli-harness';
 import {
   CODE_FENCE_STALE,
   CODE_SESSION_EXPIRED,
   CODE_SESSION_NOT_FOUND,
   RUNNER_PORT,
   type RunnerEngine,
-} from '@nsym/contract-runner';
-import { sha256Hex, type EngineDefinition, type EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import { sha256Hex, type EngineDefinition, type EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 import {
   evaluateAcpPermission,

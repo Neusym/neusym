@@ -6,7 +6,7 @@ import {
   renderOperatorConsoleJs,
 } from '../src/index.js';
 
-describe('@nsym/console static operator control plane UI', () => {
+describe('@neusym/console static operator control plane UI', () => {
   it('renders escaped CSP-safe HTML with zero inline scripts and valid app.js client', () => {
     const html = renderOperatorConsoleHtml({ title: 'Prod <Ops> & "Audit"' });
     assert.ok(html.includes('Prod &lt;Ops&gt; &amp; &quot;Audit&quot;'));

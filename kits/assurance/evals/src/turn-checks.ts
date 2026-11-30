@@ -1,5 +1,5 @@
-import type { RecordedToolCall, TurnCheckResult } from '@nsym/contract-evals';
-import type { ContextItem } from '@nsym/sdk';
+import type { RecordedToolCall, TurnCheckResult } from '@neusym/contract-evals';
+import type { ContextItem } from '@neusym/sdk';
 
 const DEFAULT_GROUNDED_NUMBERS_RATIO = 0.9;
 const MAX_JSON_DECODE_DEPTH = 4;

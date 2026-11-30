@@ -1,8 +1,8 @@
-import type { FailureReport, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
-import type { EvalCase, EvalRunReport, EvalSuiteSummary } from '@nsym/contract-evals';
-import type { RunRecord, TaskRecord } from '@nsym/contract-tasks';
-import type { WorkOutcome } from '@nsym/contract-workers';
-import type { BusDeliveryFailure, DeliveryFailureRecord, SpanRecord, StoredEvent } from '@nsym/sdk';
+import type { FailureReport, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
+import type { EvalCase, EvalRunReport, EvalSuiteSummary } from '@neusym/contract-evals';
+import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
+import type { WorkOutcome } from '@neusym/contract-workers';
+import type { BusDeliveryFailure, DeliveryFailureRecord, SpanRecord, StoredEvent } from '@neusym/sdk';
 
 const STAGE_NAME = /^[a-z0-9-]+:[a-z0-9-]+$/;
 
@@ -275,7 +275,7 @@ export function renderDeliveryFailures(failures: readonly BusDeliveryFailure[]):
   if (failures.length === 0) return [];
   return [
     '',
-    `event delivery: ${failures.length} failed (nsym events <dir> --failures lists them)`,
+    `event delivery: ${failures.length} failed (neusym events <dir> --failures lists them)`,
     ...failures.map((f) => {
       const outcome = f.deadLettered
         ? `set aside after ${f.attempts} attempt(s)`

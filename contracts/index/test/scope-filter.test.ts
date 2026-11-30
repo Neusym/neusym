@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   isDocumentVisibleToScope,
   resolveIndexScopeFilter,
@@ -16,7 +16,7 @@ const scopesOf = (records: Record<string, { id: string; revoked: boolean }[]>): 
   },
 });
 
-describe('@nsym/contract-index resolveIndexScopeFilter (review #69)', () => {
+describe('@neusym/contract-index resolveIndexScopeFilter (review #69)', () => {
   const scopes = scopesOf({
     alice: [
       { id: 'sc:eng', revoked: false },

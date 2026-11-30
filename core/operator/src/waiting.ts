@@ -1,7 +1,7 @@
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
-import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
-import type { Kernel } from '@nsym/kernel';
-import type { DeliveryFailureRecord, RuntimeContext } from '@nsym/sdk';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
+import type { Kernel } from '@neusym/kernel';
+import type { DeliveryFailureRecord, RuntimeContext } from '@neusym/sdk';
 
 export interface WaitingSnapshot {
   readonly tenantId: string;

@@ -15,10 +15,10 @@ Every layer in the repository may import **only** what is explicitly permitted i
 ```mermaid
 flowchart TB
     EX["External Product Repos & Examples<br/>workspace.yaml · pack.yaml · connectors/*"]
-    APPS["apps/<br/>@nsym/cli · @nsym/server<br/>(NEVER imports kits or engines directly)"]
-    CORE_OP["core/operator (@nsym/operator)<br/>Shared seeds · retention · waiting snapshot (no I/O)"]
+    APPS["apps/<br/>@neusym/cli · @neusym/server<br/>(NEVER imports kits or engines directly)"]
+    CORE_OP["core/operator (@neusym/operator)<br/>Shared seeds · retention · waiting snapshot (no I/O)"]
     KITS["kits/&lt;section&gt;/&lt;kit-id&gt;/ (62 Kits across 9 Sections)<br/>Deterministic · No network · No cross-kit imports"]
-    PROF["profiles/ & profiles-ee/<br/>@nsym/profiles (test, local) · @nsym-ee/profiles (self-host)"]
+    PROF["profiles/ & profiles-ee/<br/>@neusym/profiles (test, local) · @neusym-ee/profiles (self-host)"]
     ENG["engines/&lt;port&gt;/&lt;driver&gt;/ (37 Built Drivers · 15 Ports)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
     CON["contracts/ (60 Built Packages · Apache-2.0)<br/>Ports · Extension Points · Events · Rules Z1-Z14 · Contract Suites"]
     CORE["core/<br/>sdk (0 deps) · kernel (sdk only, no I/O)<br/>loader (fs/module I/O) · testkit"]
@@ -40,17 +40,17 @@ flowchart TB
     CON --> CORE
 ```
 
-*Solid arrows represent compile-time static imports; dashed arrows represent declarative package references resolved at boot by `@nsym/loader`.*
+*Solid arrows represent compile-time static imports; dashed arrows represent declarative package references resolved at boot by `@neusym/loader`.*
 
 ### Core Packages (`core/`, 5 Packages — All Apache-2.0)
 
 | Package | Dependencies | Responsibility |
 |---|---|---|
-| `@nsym/sdk` | **Zero** | Core types, pure FIPS 180-4 SHA-256 hashing, deterministic canonical JSON (`stableJson`), config schema validation, event predicate evaluator, capture scale (`none`/`metadata`/`content`), trace types. |
-| `@nsym/kernel` | `@nsym/sdk`, `node:async_hooks` | Pure I/O-free composition planner (`planWorkspace`), runtime kernel (`Kernel`), two-phase guard executor, extension-point runner, tenant-bound store/engine facade factory, span tracer, event context stamper. |
-| `@nsym/loader` | `@nsym/sdk`, `@nsym/kernel`, Node fs/module | Only core package touching disk or importing modules: resolves kits/engines/contracts/packs by package name, parses YAML 1.2 without dependencies, merges declarative Domain Packs, enforces `nsym.lock.json` full-file digests (refusing symlinks), and boots/stops engines in topological order. |
-| `@nsym/operator` | `@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, contracts | Shared operator services (`applyDomainSeeds`, `pruneRetention`, `collectWaitingSnapshot`) with zero I/O of its own so CLI and Server never drift. |
-| `@nsym/testkit` | `@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, contracts | Deterministic fake clocks, ID generators, fault injectors, `createBaseplateHarness`, and `bootKitInIsolation`. |
+| `@neusym/sdk` | **Zero** | Core types, pure FIPS 180-4 SHA-256 hashing, deterministic canonical JSON (`stableJson`), config schema validation, event predicate evaluator, capture scale (`none`/`metadata`/`content`), trace types. |
+| `@neusym/kernel` | `@neusym/sdk`, `node:async_hooks` | Pure I/O-free composition planner (`planWorkspace`), runtime kernel (`Kernel`), two-phase guard executor, extension-point runner, tenant-bound store/engine facade factory, span tracer, event context stamper. |
+| `@neusym/loader` | `@neusym/sdk`, `@neusym/kernel`, Node fs/module | Only core package touching disk or importing modules: resolves kits/engines/contracts/packs by package name, parses YAML 1.2 without dependencies, merges declarative Domain Packs, enforces `neusym.lock.json` full-file digests (refusing symlinks), and boots/stops engines in topological order. |
+| `@neusym/operator` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Shared operator services (`applyDomainSeeds`, `pruneRetention`, `collectWaitingSnapshot`) with zero I/O of its own so CLI and Server never drift. |
+| `@neusym/testkit` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Deterministic fake clocks, ID generators, fault injectors, `createBaseplateHarness`, and `bootKitInIsolation`. |
 
 ---
 
@@ -75,7 +75,7 @@ Every high-stakes decision (`action.authorize`, `output.release`, `task.complete
 ```mermaid
 sequenceDiagram
     participant Caller as Runner Kit (e.g. tool-gateway)
-    participant Kernel as @nsym/kernel (Guard Phase ALS)
+    participant Kernel as @neusym/kernel (Guard Phase ALS)
     participant G1 as Guard 1 (e.g. injection-guard)
     participant G2 as Guard 2 (e.g. budget)
     participant Auth as Authority Guard (e.g. action-gate)
@@ -132,8 +132,8 @@ Key guarantees:
 6. **Named phases, not numbers:** Extension-point stages run in deterministic `(phaseIndex, kitId, stage)` order.
 7. **No dead contributions:** Unknown points, kinds, or phases always fail composition.
 8. **Levels check sockets, never kit IDs:** `contracts/levels/contract.json` specifies required ports, authorities, and phases per level (`Z5–Z8`), so any conforming kit can fill a socket.
-9. **Demand-driven engine boot:** `@nsym/loader` selects only needed ports, boots `vault@1` first to resolve `vault:` secrets, constructs engines in dependency order, and flushes/closes them in reverse order.
-10. **Identical plan & boot rules:** Both `nsym plan` and `Kernel` enforce port capabilities and contract rules (`Z9` store, `Z10` scheduler→budget, `Z11–Z12` retrieval scopes, `Z13–Z14` policy & memory guard isolation).
+9. **Demand-driven engine boot:** `@neusym/loader` selects only needed ports, boots `vault@1` first to resolve `vault:` secrets, constructs engines in dependency order, and flushes/closes them in reverse order.
+10. **Identical plan & boot rules:** Both `neusym plan` and `Kernel` enforce port capabilities and contract rules (`Z9` store, `Z10` scheduler→budget, `Z11–Z12` retrieval scopes, `Z13–Z14` policy & memory guard isolation).
 11. **Manifest-owned `configSchema`:** Defaults live exclusively in manifests; unknown keys or invalid types stop boot.
 12. **Standalone proof:** Every built kit passes `bootKitInIsolation`, every built port exports reusable contract test cases (`build*ContractCases`), and unplugging a kit never deletes persisted data.
 
@@ -172,15 +172,15 @@ A custom kit is a standalone ESM package containing `kit.json` and a default-exp
 
 ```ts
 // src/index.ts
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import {
   TASKS_CONTRACT,
   TASKS_POINTS,
   TASKS_PORT,
   type TaskCompleteInput,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import type { GuardVote, KitDefinition, KitManifest } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import type { GuardVote, KitDefinition, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 const deny = (code: string, reason: string): GuardVote => ({ decision: 'deny', code, reason });

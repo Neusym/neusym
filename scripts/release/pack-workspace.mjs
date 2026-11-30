@@ -118,7 +118,7 @@ for (const { dir, rel, raw, pkg, edition } of publishable) {
 
   for (const section of ['dependencies', 'peerDependencies', 'optionalDependencies']) {
     for (const [dep, range] of Object.entries(pkg[section] ?? {})) {
-      if (!dep.startsWith('@nsym/')) continue;
+      if (!dep.startsWith('@neusym/')) continue;
       const inTree = versionByName.get(dep);
       if (!inTree) fail(`${rel} depends on "${dep}", which is not in the workspace tree.`);
       if (!versionSatisfies(inTree, String(range))) {
@@ -165,7 +165,7 @@ async function packOne(entry) {
   let digest;
   if (!dryRun) {
     const tarballPath = join(tarballsDir, info.filename);
-    const extractBase = mkdtempSync(join(tmpdir(), 'nsym-pack-digest-'));
+    const extractBase = mkdtempSync(join(tmpdir(), 'neusym-pack-digest-'));
     try {
       await execFileAsync('tar', ['-xzf', tarballPath, '-C', extractBase]);
       const unpackedDir = join(extractBase, 'package');

@@ -1,4 +1,4 @@
-# @nsym/contract-diagnostics
+# @neusym/contract-diagnostics
 
 Per-run summaries built from run events, a failure taxonomy grouped by cause, tool, run manifest and model, and feedback on runs.
 
@@ -6,7 +6,7 @@ Per-run summaries built from run events, a failure taxonomy grouped by cause, to
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-diagnostics@0.1.0` |
+| **Package** | `@neusym/contract-diagnostics@0.1.0` |
 | **Port** | `diagnostics@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

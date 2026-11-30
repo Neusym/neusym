@@ -1,4 +1,4 @@
-import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { approvalParamsHash, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import {
   EVENT_RULES_CHANGED,
   type ActivateRuleTableInput,
@@ -7,10 +7,10 @@ import {
   type RegisterRuleTableInput,
   type RulesChangedPayload,
   type RuleTableVersionRecord,
-} from '@nsym/contract-rules';
-import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-rules';
+import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS, RULE_TABLE_NAME_RE, RULES_KIT } from './constants.js';
 import { activeDocId, headDocId, isCasConflict, shadowKey, toActiveRulePointer, toRuleTableRecord } from './helpers.js';
 import type { RulesRuntime, StoredActiveRulePointer, StoredRuleHead, StoredRuleTableVersion } from './types.js';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import type { DefectOwnerLayer, FeedbackSource } from '@nsym/contract-diagnostics';
-import type { ReleaseGateVerdict, ReleaseState, ReleaseTargetKind } from '@nsym/contract-releases';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { DefectOwnerLayer, FeedbackSource } from '@neusym/contract-diagnostics';
+import type { ReleaseGateVerdict, ReleaseState, ReleaseTargetKind } from '@neusym/contract-releases';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PROPOSALS_PORT = 'proposals@1' as const;

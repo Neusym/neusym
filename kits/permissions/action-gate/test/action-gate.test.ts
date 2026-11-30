@@ -6,12 +6,12 @@ import {
   EVENT_STANDING_SEAL_CHANGED,
   GRANTS_PORT,
   type GrantsPort,
-} from '@nsym/contract-grants';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-grants';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import actionGateKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -20,7 +20,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-action-gate (standalone isolation & grants@1 contract)', () => {
+describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', () => {
   for (const tc of buildGrantsContractCases(async () => {
     const h = await bootKitInIsolation(actionGateKit, { level: 'execute', engineDefinitions: engines() });
     return {

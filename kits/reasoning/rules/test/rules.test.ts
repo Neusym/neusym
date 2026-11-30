@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
-import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
+import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -15,7 +15,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-rules (standalone isolation)', () => {
+describe('@neusym/kit-rules (standalone isolation)', () => {
   it('evaluates declarative admission, action, and completion rule tables', async () => {
     const h = await bootKitInIsolation(rulesKit, {
       level: 'review',

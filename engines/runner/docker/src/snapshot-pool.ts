@@ -22,8 +22,8 @@ import {
   matchesSimplePattern,
   type RunnerSnapshotStrategy,
   type RunnerTreeEntry,
-} from '@nsym/contract-runner';
-import { computeTreeDigest } from '@nsym/contract-runner';
+} from '@neusym/contract-runner';
+import { computeTreeDigest } from '@neusym/contract-runner';
 import { snapshotTree } from './session-tree.js';
 
 export const CODE_COW_UNSUPPORTED = 'RUNNER_COW_UNSUPPORTED' as const;

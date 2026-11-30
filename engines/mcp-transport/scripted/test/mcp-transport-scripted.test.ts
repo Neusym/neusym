@@ -1,8 +1,8 @@
 import { describe, it } from 'node:test';
-import { buildMcpTransportContractCases } from '@nsym/contract-mcp-transport';
+import { buildMcpTransportContractCases } from '@neusym/contract-mcp-transport';
 import { createScriptedMcpTransportEngine } from '../src/index.js';
 
-describe('@nsym/engine-mcp-transport-scripted (mcp-transport@1 contract suite)', () => {
+describe('@neusym/engine-mcp-transport-scripted (mcp-transport@1 contract suite)', () => {
   const cases = buildMcpTransportContractCases(() => ({
     transport: createScriptedMcpTransportEngine({
       servers: {

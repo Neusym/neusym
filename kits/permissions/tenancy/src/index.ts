@@ -1,10 +1,10 @@
-import { DLP_CONTRACT, DLP_PORT } from '@nsym/contract-dlp';
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { INTAKE_POINTS } from '@nsym/contract-intake';
-import { SCOPES_CONTRACT, SCOPES_EVENTS, SCOPES_PORT } from '@nsym/contract-scopes';
-import { TASKS_POINTS } from '@nsym/contract-tasks';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { DLP_CONTRACT, DLP_PORT } from '@neusym/contract-dlp';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { INTAKE_POINTS } from '@neusym/contract-intake';
+import { SCOPES_CONTRACT, SCOPES_EVENTS, SCOPES_PORT } from '@neusym/contract-scopes';
+import { TASKS_POINTS } from '@neusym/contract-tasks';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { TENANCY_KIT } from './constants.js';
 import { createDlpPort } from './dlp-port.js';
 import { createTenancyExtensions } from './extensions.js';

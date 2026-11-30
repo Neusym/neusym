@@ -4,8 +4,8 @@ import {
   CODE_RESOURCE_LOCK_CONFLICT,
   type AcquireLeaseResult,
   type PathLease,
-} from '@nsym/contract-blackboard';
-import { stableHash, type ContextItem, type KitInstance, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-blackboard';
+import { stableHash, type ContextItem, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import kitManifestJson from '../kit.json' with { type: 'json' };
 import {
   CONTRACTS_COLLECTION,

@@ -1,5 +1,5 @@
-import { EXECUTOR_PORT } from '@nsym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { EXECUTOR_PORT } from '@neusym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   COMPLETION_NEEDS_RECONCILIATION,
   EVENT_TASK_CHANGED,
@@ -18,7 +18,7 @@ import {
   type TaskCompleteInput,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
+} from '@neusym/contract-tasks';
 import {
   compareText,
   narrowestCapture,
@@ -26,7 +26,7 @@ import {
   validateJsonValue,
   type RuntimeContext,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import {
   ACTIVE_STATUSES,
   ALLOWED_TRANSITIONS,

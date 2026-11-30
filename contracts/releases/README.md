@@ -1,4 +1,4 @@
-# @nsym/contract-releases
+# @neusym/contract-releases
 
 Safe rollout lifecycle for versioned agent definitions: held-out eval gating, compatibility guards, shadow-mode side-effect blocking, promotion, and rollback.
 
@@ -6,7 +6,7 @@ Safe rollout lifecycle for versioned agent definitions: held-out eval gating, co
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-releases@0.1.0` |
+| **Package** | `@neusym/contract-releases@0.1.0` |
 | **Port** | `releases@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

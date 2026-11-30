@@ -1,4 +1,4 @@
-import type { RulesPort } from '@nsym/contract-rules';
+import type { RulesPort } from '@neusym/contract-rules';
 import { shadowKey } from './helpers.js';
 import {
   getActiveRuleTable,

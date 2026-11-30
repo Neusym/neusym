@@ -1,38 +1,38 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EVENT_MODEL_CALLED, type ModelCalledPayload } from '@nsym/contract-executor';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { EVENT_MODEL_CALLED, type ModelCalledPayload } from '@neusym/contract-executor';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import {
   EVENT_GUARD_REFUSED,
   KERNEL_EVENT_SOURCE,
   KERNEL_EVENT_TYPES,
   PLATFORM_EVENTS,
   type GuardRefusedPayload,
-} from '@nsym/contract-events';
-import { EVALS_PORT, type EvalsPort, EVENT_EVAL_COMPLETED } from '@nsym/contract-evals';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import type { TelemetrySpan } from '@nsym/contract-telemetry';
-import { type ActionCompletedPayload, EVENT_ACTION_COMPLETED, type ToolDefinition, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import { createDemoTools } from '@nsym/example-connector-demo';
-import budgetKit from '@nsym/kit-budget';
-import diagnosticsKit from '@nsym/kit-diagnostics';
-import evalsKit from '@nsym/kit-evals';
-import harnessKit from '@nsym/kit-harness';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import intakeKit from '@nsym/kit-intake';
-import observabilityKit from '@nsym/kit-observability';
-import secretsKit from '@nsym/kit-secrets';
-import tasksKit from '@nsym/kit-tasks';
-import tenancyKit from '@nsym/kit-tenancy';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import type { EngineDefinition, RuntimeContext } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-events';
+import { EVALS_PORT, type EvalsPort, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import type { TelemetrySpan } from '@neusym/contract-telemetry';
+import { type ActionCompletedPayload, EVENT_ACTION_COMPLETED, type ToolDefinition, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import { createDemoTools } from '@neusym/example-connector-demo';
+import budgetKit from '@neusym/kit-budget';
+import diagnosticsKit from '@neusym/kit-diagnostics';
+import evalsKit from '@neusym/kit-evals';
+import harnessKit from '@neusym/kit-harness';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import intakeKit from '@neusym/kit-intake';
+import observabilityKit from '@neusym/kit-observability';
+import secretsKit from '@neusym/kit-secrets';
+import tasksKit from '@neusym/kit-tasks';
+import tenancyKit from '@neusym/kit-tenancy';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import type { EngineDefinition, RuntimeContext } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 
 const PRODUCER = { id: 'cli', token: 'cli-token' };
 

@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { TASKS_POINTS } from '@nsym/contract-tasks';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { CompositionError, createSystemStoreView, Kernel } from '@nsym/kernel';
-import { instantiateEnginesFromProfile } from '@nsym/loader';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { TASKS_POINTS } from '@neusym/contract-tasks';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { CompositionError, createSystemStoreView, Kernel } from '@neusym/kernel';
+import { instantiateEnginesFromProfile } from '@neusym/loader';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
@@ -24,7 +24,7 @@ import {
   type StoredEvent,
   type StoreError,
   type TenantStoreView,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, FaultInjector, SeqIdGenerator } from '../src/index.js';
 
 function baseEngineDefinitions(): Map<string, EngineDefinition> {
@@ -84,7 +84,7 @@ async function bootTestUnit(
   return { harness, store: harness.store };
 }
 
-describe('M0 Baseplate integration (@nsym/kernel + @nsym/testkit + engine loader)', () => {
+describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine loader)', () => {
   it('binds store access and runners to kernel-issued contexts: no forged context, no swapped tenant', async () => {
     let captured: RuntimeHandles | undefined;
     const kit: KitDefinition = {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_INDEPENDENT_REVIEW_DISAGREED,
   CODE_INDEPENDENT_REVIEW_REJECTED,
@@ -14,19 +14,19 @@ import {
   REVIEW_REQUEST_TOOL,
   type ReviewPort,
   type ReviewVerdictOutput,
-} from '@nsym/contract-review';
-import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-review';
+import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
 // Characterization tests: they pin the current behavior of every port method, both guard stages,
@@ -80,7 +80,7 @@ async function boot(config: Record<string, unknown> = {}, gate: Record<string, u
 const approve: ReviewVerdictOutput = { verdict: 'approve', findings: [] };
 const reject: ReviewVerdictOutput = { verdict: 'reject', findings: [{ severity: 'high', summary: 'Broken' }] };
 
-describe('@nsym/kit-independent-review characterization: port', () => {
+describe('@neusym/kit-independent-review characterization: port', () => {
   it('refuses invalid requests, unknown reviews and settled reviews', async () => {
     const { h, ctx, review } = await boot();
     try {
@@ -152,7 +152,7 @@ describe('@nsym/kit-independent-review characterization: port', () => {
   });
 });
 
-describe('@nsym/kit-independent-review characterization: listener', () => {
+describe('@neusym/kit-independent-review characterization: listener', () => {
   it('settles approved, rejected and disagreed reviews with their events, and human resolution', async () => {
     const { h, ctx, review, settle, eventsOf, tasks } = await boot();
     try {
@@ -203,7 +203,7 @@ describe('@nsym/kit-independent-review characterization: listener', () => {
   });
 });
 
-describe('@nsym/kit-independent-review characterization: guards and tool', () => {
+describe('@neusym/kit-independent-review characterization: guards and tool', () => {
   it('action.authorize: gates only configured tools and maps each review status to a decision', async () => {
     const { h, ctx, review, settle } = await boot({ requireReviewForTools: ['ship.it'] });
     try {
@@ -293,7 +293,7 @@ describe('@nsym/kit-independent-review characterization: guards and tool', () =>
   });
 });
 
-describe('@nsym/kit-independent-review: who may settle a disagreement', () => {
+describe('@neusym/kit-independent-review: who may settle a disagreement', () => {
   const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'REVIEW_ARBITER_MISMATCH';
 
   it("lets only the review's arbiter settle it, and never an anonymous caller", async () => {

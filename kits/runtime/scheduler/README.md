@@ -1,4 +1,4 @@
-# @nsym/kit-scheduler
+# @neusym/kit-scheduler
 
 Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; rule `Z10` requires a `budget@1` provider in any workspace that binds it) driving approval expiries, continuous monitoring plans, and opt-in `scheduler.wait` agent pauses via `queue@1` and `signal.resolved`.
 
@@ -7,7 +7,7 @@ Durable one-shot and repeating timer kit (`scheduler@1`, host-only `timers@1`; r
 | Field | Value |
 |---|---|
 | **Kit ID** | `scheduler` |
-| **Package** | `@nsym/kit-scheduler@0.1.0` |
+| **Package** | `@neusym/kit-scheduler@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -54,7 +54,7 @@ A timer's job is queued before its record is stored, so a refused enqueue stores
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-scheduler@0.1.0"
+  - "@neusym/kit-scheduler@0.1.0"
 grants:
   contextIssuer: ["scheduler"]
 ```

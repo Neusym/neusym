@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-blackboard",
+  "name": "@neusym/contract-blackboard",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Leased path claims for coordinating concurrent workers on shared resource scopes.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

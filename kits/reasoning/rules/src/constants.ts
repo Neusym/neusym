@@ -1,7 +1,7 @@
-import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
-import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import type { KitManifest } from '@nsym/sdk';
+import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
+import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const RULES_KIT: KitManifest = kitJson as KitManifest;

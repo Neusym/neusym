@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { approvalParamsHash, APPROVALS_PORT } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT } from '@nsym/contract-artifacts';
+import { approvalParamsHash, APPROVALS_PORT } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT } from '@neusym/contract-artifacts';
 import {
   CODE_UNDO_TIER_EVIDENCE_REQUIRED,
   CODE_UNDO_TIER_NO_UNDO,
@@ -10,14 +10,14 @@ import {
   EVENT_REVERSIBILITY_EVALUATED,
   REVERSIBILITY_PORT,
   type ReversibilityPort,
-} from '@nsym/contract-reversibility';
-import { REVIEW_PORT } from '@nsym/contract-review';
-import { POINT_TASK_COMPLETE, TASKS_PORT } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-reversibility';
+import { REVIEW_PORT } from '@neusym/contract-review';
+import { POINT_TASK_COMPLETE, TASKS_PORT } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import reversibilityGateKit from '../src/index.js';
 
 // Characterization tests: they pin the current behavior of every port method and every decision
@@ -29,7 +29,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-const TREE_DELTA = 'application/vnd.nsym.tree-delta+json';
+const TREE_DELTA = 'application/vnd.neusym.tree-delta+json';
 
 interface StubArtifact {
   readonly id: string;
@@ -73,7 +73,7 @@ const cleanupPolicy = (extra: Record<string, unknown> = {}) => ({
   ...extra,
 });
 
-describe('@nsym/kit-reversibility-gate characterization: port', () => {
+describe('@neusym/kit-reversibility-gate characterization: port', () => {
   it('upserts, reads, lists, deactivates and refuses invalid or unknown policies', async () => {
     const h = await boot({});
     try {
@@ -215,7 +215,7 @@ describe('@nsym/kit-reversibility-gate characterization: port', () => {
   });
 });
 
-describe('@nsym/kit-reversibility-gate characterization: undo-tier-gate guard', () => {
+describe('@neusym/kit-reversibility-gate characterization: undo-tier-gate guard', () => {
   it('abstains without policies and for reads; records one_click evaluations as an event', async () => {
     const none = await boot({});
     try {

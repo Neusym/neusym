@@ -1,4 +1,4 @@
-# @nsym/contract-levels
+# @neusym/contract-levels
 
 The platform's level policy (Rule 8): the ports, authorities and extension-point phases each authority level requires, cumulative from review to commit. Never names a kit.
 
@@ -6,7 +6,7 @@ The platform's level policy (Rule 8): the ports, authorities and extension-point
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-levels@0.1.0` |
+| **Package** | `@neusym/contract-levels@0.1.0` |
 | **Kind** | `levels` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | `Z5`, `Z6`, `Z7`, `Z8` |

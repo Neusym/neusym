@@ -1,6 +1,6 @@
-import type { ContextBuildInput } from '@nsym/contract-executor';
-import type { RetrievalPort } from '@nsym/contract-retrieval';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+import type { ContextBuildInput } from '@neusym/contract-executor';
+import type { RetrievalPort } from '@neusym/contract-retrieval';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { isCandidateHit } from './helpers.js';
 import type { RetrievalRuntime } from './types.js';
 

@@ -10,9 +10,9 @@ import {
   type DelegationRecord,
   type DelegationStatus,
   type DisputeRecord,
-} from '@nsym/contract-delegation';
-import { EVENT_SIGNAL_RESOLVED, isTerminalTaskStatus, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { EventInput, RuntimeContext, WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-delegation';
+import { EVENT_SIGNAL_RESOLVED, isTerminalTaskStatus, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import type { EventInput, RuntimeContext, WriteOp } from '@neusym/sdk';
 import {
   BARRIERS_COLLECTION,
   DELEGATION_KIT,

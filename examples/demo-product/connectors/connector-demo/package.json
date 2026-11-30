@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/example-connector-demo",
+  "name": "@neusym/example-connector-demo",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "Fixture read/write connector used to test kits without coupling to any real external product.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

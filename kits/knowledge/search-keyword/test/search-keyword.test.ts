@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine } from '@nsym/contract-index';
-import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
-import { POINT_RETRIEVAL_SEARCH } from '@nsym/contract-retrieval';
-import { SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
+import { POINT_RETRIEVAL_SEARCH } from '@neusym/contract-retrieval';
+import { SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import searchKeywordKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -47,7 +47,7 @@ function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string):
   };
 }
 
-describe('@nsym/kit-search-keyword (standalone isolation)', () => {
+describe('@neusym/kit-search-keyword (standalone isolation)', () => {
   it('collects scope-filtered keyword results, blocks revoked actors, and cleans deleted sources', async () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(searchKeywordKit, {

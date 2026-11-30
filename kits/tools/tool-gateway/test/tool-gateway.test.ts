@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   type ActionCompletedPayload,
   buildToolsContractCases,
@@ -13,11 +13,11 @@ import {
   TOOLS_PORT,
   type ToolProbeResult,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import toolGatewayKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -56,7 +56,7 @@ const blocklistKit: KitDefinition = {
   }),
 };
 
-describe('@nsym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
+describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () => {
   for (const tc of buildToolsContractCases(async () => {
     const h = await bootKitInIsolation(toolGatewayKit, {
       level: 'review',

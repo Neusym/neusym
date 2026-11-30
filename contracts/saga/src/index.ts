@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import type { OperationsPort } from '@nsym/contract-operations';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { OperationsPort } from '@neusym/contract-operations';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const SAGA_PORT = 'saga@1' as const;

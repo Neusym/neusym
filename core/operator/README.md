@@ -1,6 +1,6 @@
-# @nsym/operator
+# @neusym/operator
 
-Operator services that both hosts, `@nsym/cli` and `@nsym/server`, run over a booted kernel. Each one lives here once, so the two hosts cannot drift apart. Before this package, retention pruning in the CLI had stopped pruning the activity feed that the server's route pruned.
+Operator services that both hosts, `@neusym/cli` and `@neusym/server`, run over a booted kernel. Each one lives here once, so the two hosts cannot drift apart. Before this package, retention pruning in the CLI had stopped pruning the activity feed that the server's route pruned.
 
 | Module | What it does |
 |---|---|

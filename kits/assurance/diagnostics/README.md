@@ -1,4 +1,4 @@
-# @nsym/kit-diagnostics
+# @neusym/kit-diagnostics
 
 Run and session diagnostics projection (`diagnostics@1`), structured failure/refusal/cost reporting, person/scorer feedback recording, and typed defect taxonomy + run defect tagging. With `autoDefectRules.enabled: true`, it also tags defects on live, non-eval runs automatically: on a configured halt code (`haltCodes`), `convergence.stalled`, a guard refusal code repeated `guardRefusalThreshold` times in one run, a rejected independent review (`onReviewRejected`; the reviewed task's latest run, or for an action or artifact review the requesting task's run, never the reviewer's), and a failed saga compensation (`onSagaCompensationFailed`). A rule defines its defect (id, title, default severity and owner layer) only when no definition with that id exists, so a definition an operator retuned with `registerDefectDefinition` keeps its severity, owner layer, description and remediation target. Every tag publishes `defect.tagged` and `defect.recorded`, the latter with `synthesized: true` for automatic tags. An automatic tag is recorded under source `verifier`, and its stored record (what `listRunDefects` returns) also carries `synthesized: true`, so a reader can tell a heuristic tag from a verified one.
 
@@ -7,7 +7,7 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 | Field | Value |
 |---|---|
 | **Kit ID** | `diagnostics` |
-| **Package** | `@nsym/kit-diagnostics@0.1.0` |
+| **Package** | `@neusym/kit-diagnostics@0.1.0` |
 | **Section** | `assurance` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -46,5 +46,5 @@ Run and session diagnostics projection (`diagnostics@1`), structured failure/ref
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-diagnostics@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
 ```

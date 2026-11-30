@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
-import { POINT_OUTPUT_RELEASE } from '@nsym/contract-tasks';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import { buildDlpContractCases, DLP_PORT, type DlpPort } from '@nsym/contract-dlp';
-import { buildScopesContractCases, SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles, type StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
+import { POINT_OUTPUT_RELEASE } from '@neusym/contract-tasks';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { buildDlpContractCases, DLP_PORT, type DlpPort } from '@neusym/contract-dlp';
+import { buildScopesContractCases, SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles, type StoreSlot } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import tenancyKit, { PLATFORM_TENANT_ID } from '../src/index.js';
 
 /** Tenancy keeps its cross-tenant DLP registry in systemStore, which a workspace must grant. */
@@ -22,7 +22,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', () => {
+describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', () => {
   for (const tc of buildScopesContractCases(async () => {
     const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
     return {

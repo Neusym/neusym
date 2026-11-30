@@ -1,4 +1,4 @@
-import { NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
+import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import {
   EVENT_OPERATION_CHANGED,
   type ListOperationsFilter,
@@ -8,12 +8,12 @@ import {
   type ReconcileOperationInput,
   type SweepUnknownOptions,
   type SweepUnknownResult,
-} from '@nsym/contract-operations';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-operations';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import type { RuntimeContext } from '@neusym/sdk';
 import { OPERATION_JOURNAL_KIT, OPERATION_SIGNAL_KIND, OPERATIONS_COLLECTION } from './constants.js';
 import { isCasConflict, opDocId, untrustedReconciledResult } from './helpers.js';
 import type { OperationJournalRuntime } from './types.js';

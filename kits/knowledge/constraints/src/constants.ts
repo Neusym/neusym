@@ -1,5 +1,5 @@
-import { CONSTRAINT_KINDS } from '@nsym/contract-constraints';
-import type { KitManifest } from '@nsym/sdk';
+import { CONSTRAINT_KINDS } from '@neusym/contract-constraints';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const CONSTRAINTS_KIT: KitManifest = kitJson as KitManifest;

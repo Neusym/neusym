@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-evals",
+  "name": "@neusym/kit-evals",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,27 +12,27 @@
     "./kit.json": "./kit.json"
   },
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-artifacts": "^0.1.0",
-    "@nsym/contract-budget": "^0.1.0",
-    "@nsym/contract-constraints": "^0.1.0",
-    "@nsym/contract-diagnostics": "^0.1.0",
-    "@nsym/contract-evals": "^0.1.0",
-    "@nsym/contract-executor": "^0.1.0",
-    "@nsym/contract-model": "^0.1.0",
-    "@nsym/contract-model-router": "^0.1.0",
-    "@nsym/contract-rules": "^0.1.0",
-    "@nsym/contract-scheduler": "^0.1.0",
-    "@nsym/contract-secrets": "^0.1.0",
-    "@nsym/contract-skills": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-budget": "^0.1.0",
+    "@neusym/contract-constraints": "^0.1.0",
+    "@neusym/contract-diagnostics": "^0.1.0",
+    "@neusym/contract-evals": "^0.1.0",
+    "@neusym/contract-executor": "^0.1.0",
+    "@neusym/contract-model": "^0.1.0",
+    "@neusym/contract-model-router": "^0.1.0",
+    "@neusym/contract-rules": "^0.1.0",
+    "@neusym/contract-scheduler": "^0.1.0",
+    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-skills": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-model-scripted": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-model-scripted": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

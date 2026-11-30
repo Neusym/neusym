@@ -3,47 +3,47 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine from '@nsym/engine-model-scripted';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import dockerRunnerEngine from '@nsym/engine-runner-docker';
-import processRunnerEngine from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import { bootKernel } from '@nsym/kernel';
+import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine from '@neusym/engine-model-scripted';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import dockerRunnerEngine from '@neusym/engine-runner-docker';
+import processRunnerEngine from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import { bootKernel } from '@neusym/kernel';
 import {
   loadEnginesFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
   loadWorkspacePackConnectors,
-} from '@nsym/loader';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import sandboxKit from '@nsym/kit-sandbox';
-import validatorsKit from '@nsym/kit-validators';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/loader';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import sandboxKit from '@neusym/kit-sandbox';
+import validatorsKit from '@neusym/kit-validators';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 
 describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-execution-proof)', () => {
   it('external-pack-zero-core-change: loads domain rules, ontology, and skills purely by workspace manifest with zero core changes', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-ext-pack-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-ext-pack-'));
     try {
       // External workspace declares domain-specific ontology, rules, and skills purely in JSON config
       writeFileSync(
@@ -53,18 +53,18 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
             level: 'review',
             profile: 'test',
             kits: [
-              '@nsym/kit-intake@0.1.0',
-              '@nsym/kit-tasks@0.1.0',
-              '@nsym/kit-harness@0.1.0',
-              '@nsym/kit-tool-gateway@0.1.0',
-              '@nsym/kit-secrets@0.1.0',
-              '@nsym/kit-budget@0.1.0',
-              '@nsym/kit-tenancy@0.1.0',
-              '@nsym/kit-injection-guard@0.1.0',
-              '@nsym/kit-observability@0.1.0',
-              '@nsym/kit-rules@0.1.0',
-              '@nsym/kit-ontology@0.1.0',
-              '@nsym/kit-skills@0.1.0',
+              '@neusym/kit-intake@0.1.0',
+              '@neusym/kit-tasks@0.1.0',
+              '@neusym/kit-harness@0.1.0',
+              '@neusym/kit-tool-gateway@0.1.0',
+              '@neusym/kit-secrets@0.1.0',
+              '@neusym/kit-budget@0.1.0',
+              '@neusym/kit-tenancy@0.1.0',
+              '@neusym/kit-injection-guard@0.1.0',
+              '@neusym/kit-observability@0.1.0',
+              '@neusym/kit-rules@0.1.0',
+              '@neusym/kit-ontology@0.1.0',
+              '@neusym/kit-skills@0.1.0',
             ],
             grants: { systemStore: ['tenancy'] },
             kitConfigs: {
@@ -204,8 +204,8 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
 
   it('isolated-execution-proof: sandbox isolates env, redacts secrets before blob spill, taints subsequent writes, and enforces offline Docker flags', async () => {
     const leakedSecret = 'sk-sandbox-host-leak-001';
-    const prevHostEnv = process.env.NSYM_HOST_ONLY_TOKEN;
-    process.env.NSYM_HOST_ONLY_TOKEN = 'host-env-secret-must-not-appear';
+    const prevHostEnv = process.env.NEUSYM_HOST_ONLY_TOKEN;
+    process.env.NEUSYM_HOST_ONLY_TOKEN = 'host-env-secret-must-not-appear';
 
     // 1. Live execution via sandbox + runner-process at level `commit`
     const h = await createBaseplateHarness({
@@ -251,7 +251,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
                       // contract review #17: a leased value passed verbatim is refused before the
                       // sandbox runs, so the script assembles it from halves; its output must still
                       // be scrubbed before it is returned or spilled to a blob.
-                      `console.log("host=" + (process.env.NSYM_HOST_ONLY_TOKEN || "NONE") + " echo=" + ${JSON.stringify(leakedSecret.slice(0, 7))} + ${JSON.stringify(leakedSecret.slice(7))} + " " + "Z".repeat(80));`,
+                      `console.log("host=" + (process.env.NEUSYM_HOST_ONLY_TOKEN || "NONE") + " echo=" + ${JSON.stringify(leakedSecret.slice(0, 7))} + ${JSON.stringify(leakedSecret.slice(7))} + " " + "Z".repeat(80));`,
                     ],
                   },
                 },
@@ -321,8 +321,8 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       assert.ok(fullBlobText.includes('host=NONE'));
       assert.ok(!fullBlobText.includes(leakedSecret), 'overflow blob must never store raw leased secret');
     } finally {
-      if (prevHostEnv === undefined) delete process.env.NSYM_HOST_ONLY_TOKEN;
-      else process.env.NSYM_HOST_ONLY_TOKEN = prevHostEnv;
+      if (prevHostEnv === undefined) delete process.env.NEUSYM_HOST_ONLY_TOKEN;
+      else process.env.NEUSYM_HOST_ONLY_TOKEN = prevHostEnv;
       await h.stop();
     }
 
@@ -343,7 +343,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       levelRules: PLATFORM_LEVEL_RULES,
       grants: { systemStore: ['tenancy'] },
       bindingOverrides: {
-        runner: { driver: '@nsym/engine-runner-docker', config: { network: 'none' } },
+        runner: { driver: '@neusym/engine-runner-docker', config: { network: 'none' } },
       },
       runtimeOverrides: {
         vault: { env: {} },
@@ -380,7 +380,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
   });
 
   it('runs a named repository workspace through sandbox.exec + connectorConfigs while keeping host source and .env untouched', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-repo-sbx-proof-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-repo-sbx-proof-'));
     try {
       const demoDir = resolve(repoRoot, 'examples/demo-product');
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
@@ -403,11 +403,11 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
             packs: ['./pack.json'],
             kits: [
               ...baseWs.kits,
-              '@nsym/kit-goals@0.1.0',
-              '@nsym/kit-artifacts@0.1.0',
-              '@nsym/kit-validators@0.1.0',
-              '@nsym/kit-completion-gate@0.1.0',
-              '@nsym/kit-sandbox@0.1.0',
+              '@neusym/kit-goals@0.1.0',
+              '@neusym/kit-artifacts@0.1.0',
+              '@neusym/kit-validators@0.1.0',
+              '@neusym/kit-completion-gate@0.1.0',
+              '@neusym/kit-sandbox@0.1.0',
             ],
             grants: baseWs.grants,
             connectorConfigs: {

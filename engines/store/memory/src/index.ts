@@ -21,8 +21,8 @@ import {
   type StoredDoc,
   type StoredEvent,
   type StoreEngine,
-} from '@nsym/contract-store';
-import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@nsym/sdk';
+} from '@neusym/contract-store';
+import type { Clock, EngineDefinition, EngineManifest, IdGenerator } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const MEMORY_STORE_MANIFEST: EngineManifest = engineJson as EngineManifest;

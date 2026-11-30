@@ -3,10 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildIndexContractCases } from '@nsym/contract-index';
+import { buildIndexContractCases } from '@neusym/contract-index';
 import { createLocalFtsIndexEngine } from '../src/index.js';
 
-describe('@nsym/engine-index-local-fts (index@1 contract & durability)', () => {
+describe('@neusym/engine-index-local-fts (index@1 contract & durability)', () => {
   for (const tc of buildIndexContractCases(() => {
     const index = createLocalFtsIndexEngine({ path: ':memory:' });
     return { index, cleanup: () => index.close() };
@@ -17,7 +17,7 @@ describe('@nsym/engine-index-local-fts (index@1 contract & durability)', () => {
   }
 
   it('persists documents, terms, and deletions on disk across close and reopen', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-index-fts-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-index-fts-'));
     const dbPath = join(dir, 'nested', 'index.db');
 
     try {

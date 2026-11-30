@@ -1,5 +1,5 @@
-import type { ScopeRecord } from '@nsym/contract-scopes';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { ScopeRecord } from '@neusym/contract-scopes';
+import type { RuntimeContext } from '@neusym/sdk';
 import { RESERVED_TENANT_IDS } from './constants.js';
 import type { ScopeVerdict, TenantMarkersDoc } from './types.js';
 

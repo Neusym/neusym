@@ -1,4 +1,4 @@
-import { PLATFORM_CONTEXT_TENANT, type JobLease } from '@nsym/contract-queue';
+import { PLATFORM_CONTEXT_TENANT, type JobLease } from '@neusym/contract-queue';
 import {
   CODE_WORKER_ROLE_NOT_ALLOWED,
   taskQueueForRole,
@@ -9,7 +9,7 @@ import {
   type WorkersPort,
   type WorkOutcome,
   type WorkReport,
-} from '@nsym/contract-workers';
+} from '@neusym/contract-workers';
 import { failAbandoned } from './abandoned.js';
 import { DEFAULT_DRAIN_TIMEOUT_MS, REFILL_POLL_MS } from './constants.js';
 import { runJob } from './job-runner.js';

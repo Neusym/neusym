@@ -1,30 +1,30 @@
 # Deterministic Zero-LLM Gate Workspace for the Hybrid Delivery Blueprint
-# Runs `preflight` and `integrator-gate` roles exclusively via `@nsym/kit-procedure-executor`
+# Runs `preflight` and `integrator-gate` roles exclusively via `@neusym/kit-procedure-executor`
 # with zero LLM harness loaded, sharing store/blobs with the agentic worker workspace.
 level: commit
 profile: test
 
 kits:
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-procedure-executor@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-goals@0.1.0"
-  - "@nsym/kit-artifacts@0.1.0"
-  - "@nsym/kit-completion-gate@0.1.0"
-  - "@nsym/kit-validators@0.1.0"
-  - "@nsym/kit-action-gate@0.1.0"
-  - "@nsym/kit-operation-journal@0.1.0"
-  - "@nsym/kit-audit-ledger@0.1.0"
-  - "@nsym/kit-approvals@0.1.0"
-  - "@nsym/kit-sandbox@0.1.0"
-  - "@nsym/kit-observability@0.1.0"
-  - "@nsym/kit-diagnostics@0.1.0"
-  - "@nsym/kit-worker-pool@0.1.0"
-  - "@nsym/kit-blackboard@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-procedure-executor@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-goals@0.1.0"
+  - "@neusym/kit-artifacts@0.1.0"
+  - "@neusym/kit-completion-gate@0.1.0"
+  - "@neusym/kit-validators@0.1.0"
+  - "@neusym/kit-action-gate@0.1.0"
+  - "@neusym/kit-operation-journal@0.1.0"
+  - "@neusym/kit-audit-ledger@0.1.0"
+  - "@neusym/kit-approvals@0.1.0"
+  - "@neusym/kit-sandbox@0.1.0"
+  - "@neusym/kit-observability@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
+  - "@neusym/kit-worker-pool@0.1.0"
+  - "@neusym/kit-blackboard@0.1.0"
 
 grants:
   systemStore:

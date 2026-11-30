@@ -1,4 +1,4 @@
-# @nsym/kit-intake
+# @neusym/kit-intake
 
 Authenticated trigger admission and event-rule router (`intake@1`) enforcing permanent `(source, eventId)` deduplication, trusted producer verification, optional durable per-producer rate limiting and debounce (`producerRateLimit`, rejecting with `RATE_LIMITED` or `DEBOUNCED`), taint stamping, and envelope-only event trigger rules (with per-rule `cooldownMs`, `debounceMs` and `rateLimit` throttles).
 
@@ -7,7 +7,7 @@ Authenticated trigger admission and event-rule router (`intake@1`) enforcing per
 | Field | Value |
 |---|---|
 | **Kit ID** | `intake` |
-| **Package** | `@nsym/kit-intake@0.1.0` |
+| **Package** | `@neusym/kit-intake@0.1.0` |
 | **Section** | `tasks` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -59,5 +59,5 @@ Authenticated trigger admission and event-rule router (`intake@1`) enforcing per
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-intake@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
 ```

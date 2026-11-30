@@ -1,5 +1,5 @@
-import type { ArtifactRecord, ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_HALT_CODE_PREFIX } from '@nsym/contract-budget';
+import type { ArtifactRecord, ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_HALT_CODE_PREFIX } from '@neusym/contract-budget';
 import {
   computePairedMcNemarPValue,
   computeWilsonLowerBound,
@@ -17,14 +17,14 @@ import {
   type TrialArm,
   type TrialCase,
   type TrialVerifySpec,
-} from '@nsym/contract-evals';
-import { WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
+} from '@neusym/contract-evals';
+import { WORKER_ROLE_RE, type TasksPort } from '@neusym/contract-tasks';
 import {
   compareText,
   EVIDENCE_FIELD_PATH_RE,
   readOwnDottedPath,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { compareEvalCosts } from './scorers.js';
 
 /** Maximum trusted JSON evidence artifact size (bytes) inspected for trial checks. */

@@ -1,4 +1,4 @@
-import { assertSafeRelativePath } from '@nsym/contract-runner';
+import { assertSafeRelativePath } from '@neusym/contract-runner';
 import type { VerifyInvocation } from './types.js';
 
 export function decodeBase64Utf8(b64: string): string | undefined {

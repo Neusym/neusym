@@ -7,7 +7,7 @@ import {
   type PortContract,
   type RuntimeContext,
   type ToolObservationRequirement,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export { EVIDENCE_FIELD_PATH_RE, readOwnDottedPath, type EvidenceFieldCheck, type ToolObservationRequirement };

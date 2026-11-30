@@ -1,4 +1,4 @@
-# @nsym/kit-blackboard
+# @neusym/kit-blackboard
 
 Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing overlapping worker edits with `exclusive` / `shared-read` / `symbol-write` lease modes, CAS lock tables, TTL expiry, automatic terminal-task lease cleanup, and `blackboard.*` tools. A conflicting acquire records a wait-for edge; when it closes a wait-for cycle and the requesting run is the cycle's youngest member, it returns `DEADLOCK_YIELD` instead of `RESOURCE_LOCK_CONFLICT` so that run can yield its held leases instead of waiting for TTL expiry (the `blackboard.acquire` tool hands the agent the cycle's run ids and tells it to release its leases and acquire again). The cycle search follows wait edges one waiting run at a time and reads ages (a run's oldest live lease, via `by_run`) only for the runs it meets, so however many other leases and stale edges a tenant holds, they never hide a cycle; a run's wait edges are dropped when it acquires, releases, or its task ends, and expired edges the search meets are deleted. Runs can also publish frozen interface contracts (write leases on their bound paths fail with `CONTRACT_FROZEN`) and shared notes. A freeze is refused with `RESOURCE_LOCK_CONFLICT` while another run holds a live write lease on its bound paths (the publisher's own leases do not count), and freezes and acquires on a scope commit through its lock doc one at a time, so no other run's write lease taken before or racing with a freeze outlives it; the `blackboard-live-sync` `context.build` collector feeds active frozen contracts and other runs' notes on the caller's leased scopes back as `blackboard.live_sync` context items.
 
@@ -7,7 +7,7 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 | Field | Value |
 |---|---|
 | **Kit ID** | `blackboard` |
-| **Package** | `@nsym/kit-blackboard@0.1.0` |
+| **Package** | `@neusym/kit-blackboard@0.1.0` |
 | **Section** | `collaboration` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -52,5 +52,5 @@ Concurrent normalized path-prefix lease coordinator (`blackboard@1`) preventing 
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-blackboard@0.1.0"
+  - "@neusym/kit-blackboard@0.1.0"
 ```

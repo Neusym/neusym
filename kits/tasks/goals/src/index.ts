@@ -1,4 +1,4 @@
-import { EXECUTOR_POINTS, type ContextBuildInput } from '@nsym/contract-executor';
+import { EXECUTOR_POINTS, type ContextBuildInput } from '@neusym/contract-executor';
 import {
   CODE_GOAL_STATUS_TRANSITION_FORBIDDEN,
   EVENT_GOAL_REVISED,
@@ -16,14 +16,14 @@ import {
   type GoalsPort,
   type ReviseGoalInput,
   isAllowedGoalStatusTransition,
-} from '@nsym/contract-goals';
+} from '@neusym/contract-goals';
 import {
   StoreError,
   type ContextItem,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const GOALS_KIT: KitManifest = kitJson as KitManifest;

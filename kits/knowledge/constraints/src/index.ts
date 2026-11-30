@@ -5,10 +5,10 @@ import {
   CONSTRAINTS_PORT,
   type ConstraintSetVersionRecord,
   type RegisterConstraintSetInput,
-} from '@nsym/contract-constraints';
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { TASKS_CONTRACT } from '@nsym/contract-tasks';
-import { stableHash, type KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-constraints';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { TASKS_CONTRACT } from '@neusym/contract-tasks';
+import { stableHash, type KitDefinition } from '@neusym/sdk';
 import { createConstraintsCollectors } from './collectors.js';
 import { CONSTRAINTS_KIT, NAME_RE } from './constants.js';
 import { codedError } from './helpers.js';

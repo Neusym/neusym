@@ -1,6 +1,6 @@
-import type { IndexScopeFilter } from '@nsym/contract-index';
-import { MEMORY_CLAIM_NOT_FOUND, memoryIndexDocId, type MemoryClaimRecord } from '@nsym/contract-memory';
-import { stableJson, type RuntimeContext } from '@nsym/sdk';
+import type { IndexScopeFilter } from '@neusym/contract-index';
+import { MEMORY_CLAIM_NOT_FOUND, memoryIndexDocId, type MemoryClaimRecord } from '@neusym/contract-memory';
+import { stableJson, type RuntimeContext } from '@neusym/sdk';
 
 export const indexDocId = memoryIndexDocId;
 

@@ -41,7 +41,7 @@ function makePlan(overrides: Partial<CompositionPlan>): CompositionPlan {
   };
 }
 
-describe('@nsym/sdk level contracts, config schema & authority ceiling', () => {
+describe('@neusym/sdk level contracts, config schema & authority ceiling', () => {
   it('orders workspace levels strictly: empty < review < draft < execute < commit', () => {
     assert.ok(compareWorkspaceLevel('empty', 'review') < 0);
     assert.ok(compareWorkspaceLevel('review', 'draft') < 0);

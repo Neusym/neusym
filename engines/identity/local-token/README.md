@@ -1,4 +1,4 @@
-# @nsym/engine-identity-local-token
+# @neusym/engine-identity-local-token
 
 Local Bearer token verifier and HMAC webhook signature + replay guard.
 
@@ -7,7 +7,7 @@ Local Bearer token verifier and HMAC webhook signature + replay guard.
 | Field | Value |
 |---|---|
 | **Engine ID** | `identity-local-token` |
-| **Package** | `@nsym/engine-identity-local-token@0.1.0` |
+| **Package** | `@neusym/engine-identity-local-token@0.1.0` |
 | **Port** | `identity@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -31,7 +31,7 @@ Local Bearer token verifier and HMAC webhook signature + replay guard.
 ```json
 {
   "identity": {
-    "driver": "@nsym/engine-identity-local-token",
+    "driver": "@neusym/engine-identity-local-token",
     "config": {},
     "secrets": {}
   }

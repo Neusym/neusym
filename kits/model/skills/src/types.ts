@@ -1,6 +1,6 @@
-import type { RunnerEngine } from '@nsym/contract-runner';
-import type { SkillPackageConfig, SkillVersionRecord } from '@nsym/contract-skills';
-import type { KitEnginePort, RuntimeHandles } from '@nsym/sdk';
+import type { RunnerEngine } from '@neusym/contract-runner';
+import type { SkillPackageConfig, SkillVersionRecord } from '@neusym/contract-skills';
+import type { KitEnginePort, RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredSkillHead {
   readonly kind: 'head';

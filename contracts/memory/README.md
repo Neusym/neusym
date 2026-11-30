@@ -1,4 +1,4 @@
-# @nsym/contract-memory
+# @neusym/contract-memory
 
 Long-term tenant- and actor-scoped memory claims (fact, episode, preference), admitted as candidates through memory.admit (Z14).
 
@@ -6,7 +6,7 @@ Long-term tenant- and actor-scoped memory claims (fact, episode, preference), ad
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-memory@0.1.0` |
+| **Package** | `@neusym/contract-memory@0.1.0` |
 | **Port** | `memory@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

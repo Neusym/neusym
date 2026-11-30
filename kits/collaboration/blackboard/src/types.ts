@@ -1,6 +1,6 @@
-import type { BlackboardContractRecord, BlackboardNoteRecord, PathLease } from '@nsym/contract-blackboard';
-import type { TasksPort } from '@nsym/contract-tasks';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { BlackboardContractRecord, BlackboardNoteRecord, PathLease } from '@neusym/contract-blackboard';
+import type { TasksPort } from '@neusym/contract-tasks';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredLeaseDoc extends PathLease {
   readonly tenantId: string;

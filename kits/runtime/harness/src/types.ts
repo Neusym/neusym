@@ -1,7 +1,7 @@
-import type { AgentDefRecord, ExecutorStreamEvent, RunManifestRecord } from '@nsym/contract-executor';
-import type { ModelMessage, ModelPrices } from '@nsym/contract-model';
-import type { ToolInvocationResult } from '@nsym/contract-tools';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { AgentDefRecord, ExecutorStreamEvent, RunManifestRecord } from '@neusym/contract-executor';
+import type { ModelMessage, ModelPrices } from '@neusym/contract-model';
+import type { ToolInvocationResult } from '@neusym/contract-tools';
+import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
 
 /** What a step's model costs: its prices when known, and whether a model it may call has none (§7 #13). */

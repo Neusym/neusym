@@ -5,8 +5,8 @@ import {
   operationParamsHash,
   OPERATIONS_PORT,
   type OperationsPort,
-} from '@nsym/contract-operations';
-import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
+} from '@neusym/contract-operations';
+import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
 import {
   ACTION_OUTCOME_NOT_STARTED,
   POINT_ACTION_AUTHORIZE,
@@ -17,11 +17,11 @@ import {
   type ActionExecuteOutput,
   type ToolDescriptor,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import operationJournalKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -30,7 +30,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-operation-journal (standalone isolation & operations@1 contract)', () => {
+describe('@neusym/kit-operation-journal (standalone isolation & operations@1 contract)', () => {
   for (const tc of buildOperationsContractCases(async () => {
     const clock = new FakeClock();
     let probeFn:

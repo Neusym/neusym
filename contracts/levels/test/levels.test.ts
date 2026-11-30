@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { phaseSocketKey, type CompositionPlan } from '@nsym/sdk';
+import { phaseSocketKey, type CompositionPlan } from '@neusym/sdk';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '../src/index.js';
 
 function makePlan(overrides: Partial<CompositionPlan>): CompositionPlan {
@@ -26,7 +26,7 @@ function makePlan(overrides: Partial<CompositionPlan>): CompositionPlan {
 
 const check = (plan: Partial<CompositionPlan>) => PLATFORM_LEVEL_RULES.flatMap((r) => r.check(makePlan(plan)));
 
-describe('@nsym/contract-levels (the platform level policy)', () => {
+describe('@neusym/contract-levels (the platform level policy)', () => {
   it('review needs the read-only safety ports and guard phases', () => {
     const missing = check({ level: 'review' });
     assert.ok(missing.some((d) => d.rule === 'Z5' && d.subject === 'secrets@1'));

@@ -1,14 +1,14 @@
-import { isValidSha256 } from '@nsym/contract-blobs';
-import { CONTEXT_KIND_ATTACHMENT, type ActiveAgentDefPointer, type AgentDefRecord } from '@nsym/contract-executor';
-import { modelErrorCodeOf } from '@nsym/contract-model';
+import { isValidSha256 } from '@neusym/contract-blobs';
+import { CONTEXT_KIND_ATTACHMENT, type ActiveAgentDefPointer, type AgentDefRecord } from '@neusym/contract-executor';
+import { modelErrorCodeOf } from '@neusym/contract-model';
 import {
   TASK_PROMPT_CONTEXT_KIND,
   TASK_PROMPT_ITEM_ID_PREFIX,
   type RunCheckpoint,
   type TaskRecord,
   type ToolObservation,
-} from '@nsym/contract-tasks';
-import type { ContextItem } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import type { ContextItem } from '@neusym/sdk';
 import { STATE_FORMAT } from './constants.js';
 import type {
   HarnessState,

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildIdentityContractCases } from '@nsym/contract-identity';
-import { FakeClock, SeqIdGenerator } from '@nsym/testkit';
+import { buildIdentityContractCases } from '@neusym/contract-identity';
+import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import localTokenIdentityEngine, {
   createLocalTokenIdentityEngine,
   signLocalWebhookPayload,
 } from '../src/index.js';
 
-describe('@nsym/engine-identity-local-token (identity@1 contract + secrets wiring)', () => {
+describe('@neusym/engine-identity-local-token (identity@1 contract + secrets wiring)', () => {
   for (const tc of buildIdentityContractCases(() => {
     const clock = new FakeClock(1_700_000_000_000);
     const identity = createLocalTokenIdentityEngine({

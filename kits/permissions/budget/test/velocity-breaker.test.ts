@@ -4,12 +4,12 @@ import {
   BUDGET_PORT,
   HALT_BUDGET_VELOCITY_EXCEEDED,
   type BudgetPort,
-} from '@nsym/contract-budget';
-import { POINT_HARNESS_STEP, type HarnessStepInput } from '@nsym/contract-executor';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-budget';
+import { POINT_HARNESS_STEP, type HarnessStepInput } from '@neusym/contract-executor';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
 
 describe('WP 3.4: Budget Rolling Spend Velocity Circuit-Breaker', () => {

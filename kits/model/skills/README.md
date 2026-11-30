@@ -1,4 +1,4 @@
-# @nsym/kit-skills
+# @neusym/kit-skills
 
 Versioned operational playbook and isolated script kit (`skills@1`) supporting portable `SKILL.md` frontmatter packages, trigger matching, `context.build` playbook injection, and fail-closed sandboxed skill execution.
 
@@ -7,7 +7,7 @@ Versioned operational playbook and isolated script kit (`skills@1`) supporting p
 | Field | Value |
 |---|---|
 | **Kit ID** | `skills` |
-| **Package** | `@nsym/kit-skills@0.1.0` |
+| **Package** | `@neusym/kit-skills@0.1.0` |
 | **Section** | `model` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -52,5 +52,5 @@ When `tasks@1` is bound and a live task carries `evalTrial.target` of kind `skil
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-skills@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
 ```

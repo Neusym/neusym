@@ -1,5 +1,5 @@
-import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { APPROVAL_SIGNAL_KIND, APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
   findDisallowedDeclassifiedContent,
@@ -12,7 +12,7 @@ import {
   type ToolInvocationResult,
   type ToolProbeInput,
   type ToolProbeResult,
-} from '@nsym/contract-tools';
+} from '@neusym/contract-tools';
 import {
   sha256Hex,
   stableJson,
@@ -21,7 +21,7 @@ import {
   type GuardTallyResult,
   type JsonSchema,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { deepFreeze, isPlainObject, notStarted, redactedError } from './helpers.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';
 

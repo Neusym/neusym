@@ -1,4 +1,4 @@
-import { StoreError } from '@nsym/sdk';
+import { StoreError } from '@neusym/sdk';
 
 export function codedError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });

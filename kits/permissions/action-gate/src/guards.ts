@@ -1,8 +1,8 @@
-import type { DelegationSpawnInput } from '@nsym/contract-delegation';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import type { GrantRecord, StandingSealRecord } from '@nsym/contract-grants';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { sha256Hex, stableJson, type KitInstance } from '@nsym/sdk';
+import type { DelegationSpawnInput } from '@neusym/contract-delegation';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import type { GrantRecord, StandingSealRecord } from '@neusym/contract-grants';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
 import { GRANTS_COLLECTION, SEALS_COLLECTION } from './constants.js';
 import { matchesTool } from './helpers.js';
 import type { ActionGateRuntime } from './types.js';

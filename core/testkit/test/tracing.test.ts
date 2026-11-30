@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
@@ -14,7 +14,7 @@ import {
   type RuntimeHandles,
   type SpanRecord,
   type SpanSink,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const TRACE_POINTS = [

@@ -14,15 +14,15 @@ import {
   type IntakeRejectedPayload,
   type TriggerAdmitInput,
   type TriggerInput,
-} from '@nsym/contract-intake';
+} from '@neusym/contract-intake';
 import {
   isTaskCreateRefusal,
   TASKS_PORT,
   type CreateTaskInput,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import type { RuntimeContext } from '@neusym/sdk';
 import { claimRateBucketSlot, stampContextItems, verifyProducerAuth } from './auth.js';
 import { ADMIT_SPAN, INGEST_SPAN, INTAKE_KIT, INTAKE_RECORDS_COLLECTION, MAX_CLAIM_CAS_RETRIES } from './constants.js';
 import { intentHeadWrite, readIntentHead } from './intent.js';

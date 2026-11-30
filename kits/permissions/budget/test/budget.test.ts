@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import { EVENT_MODEL_CALLED, POINT_HARNESS_STEP } from '@nsym/contract-executor';
-import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetPort } from '@nsym/contract-budget';
-import { POINT_DELEGATION_SPAWN } from '@nsym/contract-delegation';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EVENT_TASK_CHANGED, TASKS_PORT, type RunRecord, type TasksPort } from '@nsym/contract-tasks';
-import type { EngineDefinition, StoreSlot } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { EVENT_MODEL_CALLED, POINT_HARNESS_STEP } from '@neusym/contract-executor';
+import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetPort } from '@neusym/contract-budget';
+import { POINT_DELEGATION_SPAWN } from '@neusym/contract-delegation';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EVENT_TASK_CHANGED, TASKS_PORT, type RunRecord, type TasksPort } from '@neusym/contract-tasks';
+import type { EngineDefinition, StoreSlot } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -43,7 +43,7 @@ function hookedStore(
   };
 }
 
-describe('@nsym/kit-budget (standalone + budget@1 contract suite)', () => {
+describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   for (const tc of buildBudgetContractCases(async () => {
     const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
     return {

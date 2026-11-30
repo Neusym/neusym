@@ -21,7 +21,7 @@ Neusym separates live ground truth, semantic lineage, learned episodic memory, a
 
 ## 2. Knowledge Confidentiality & Guard Isolation (`Z11–Z14`)
 
-Four composition rules enforced at both `nsym plan` and kernel boot prevent memory poisoning and authorization leakage:
+Four composition rules enforced at both `neusym plan` and kernel boot prevent memory poisoning and authorization leakage:
 
 ```mermaid
 flowchart LR
@@ -35,7 +35,7 @@ flowchart LR
 ```
 
 - **`Z11` & `Z12` (Fail-Closed Scope Filtering & Intersection):** Every retrieval query filters strictly by the caller's active `scopes@1`. Any merged multi-source summary requires the **intersection** of every constituent source's permissions (`v5-18`), and revoking an actor's scope (`scope.revoked`) invalidates cached results immediately (`v5-02`).
-- **`Z13` & `Z14` (Candidate Memory Never Influences Guards):** Learned `fact`, `episode`, and `preference` claims enter strictly as `candidate` records (`v5-11`). Composition rule `Z14` (enforced on `@nsym/contract-memory` and `@nsym/contract-policy`) **forbids any guard-contributing kit from depending on `memory@1` or enabling `allowCandidateClaims`**. Memory can shape prompts and plans via `context.build` (behind two-stage `retrieval_gate` + `slot_gate` and anti-echo checks) — never relax an authorization guard.
+- **`Z13` & `Z14` (Candidate Memory Never Influences Guards):** Learned `fact`, `episode`, and `preference` claims enter strictly as `candidate` records (`v5-11`). Composition rule `Z14` (enforced on `@neusym/contract-memory` and `@neusym/contract-policy`) **forbids any guard-contributing kit from depending on `memory@1` or enabling `allowCandidateClaims`**. Memory can shape prompts and plans via `context.build` (behind two-stage `retrieval_gate` + `slot_gate` and anti-echo checks) — never relax an authorization guard.
 
 ---
 
@@ -55,18 +55,18 @@ flowchart LR
 
 ### Stage-by-Stage Breakdown
 
-#### Step 1 — Trace & Diagnose (`@nsym/kit-diagnostics`, `@nsym/kit-observability`, OSS)
+#### Step 1 — Trace & Diagnose (`@neusym/kit-diagnostics`, `@neusym/kit-observability`, OSS)
 - Every run produces a single span tree (`intake.admit` → `task.run` → `agent.step` → `model.call` / `tool.call` → guards) and kernel-stamped events (`guard.refused`, `action.completed`, `model.called`).
-- `diagnostics` classifies run outcomes (`loop`, `model_error`, `output_blocked`, `budget`, etc.), supports a structured **defect taxonomy** (`nsym defects define` / `tag` / `list`), and aggregates reports grouped by `category`, `haltCode`, `tool`, `refusal`, `manifest`, `model`, `defect`, or `capability_gap`.
+- `diagnostics` classifies run outcomes (`loop`, `model_error`, `output_blocked`, `budget`, etc.), supports a structured **defect taxonomy** (`neusym defects define` / `tag` / `list`), and aggregates reports grouped by `category`, `haltCode`, `tool`, `refusal`, `manifest`, `model`, `defect`, or `capability_gap`.
 
-#### Step 2 — Locked Held-Out Evals & Live Sandbox Trials (`@nsym/kit-evals`, OSS)
+#### Step 2 — Locked Held-Out Evals & Live Sandbox Trials (`@neusym/kit-evals`, OSS)
 Neusym supports two complementary suite kinds:
-1. **Shadow Replay Suites (`kind: "replay"`):** Capture recorded live runs (`nsym eval capture`) and replay them deterministically against recorded tool outputs in `shadow` mode (zero external side effects). Scores runs with Tier 1 deterministic checks (`grounded_numbers`, `errors_handled`, status/halt codes, cost/token ratios) and Tier 2 answer scorers (`exact`, `token-overlap`, `rule`, `model-judge` with per-case cooldown and USD caps), reporting `pass rate`, `pass^k`, `fixed`, `regressed`, and `costRegressed` (`v5-12`, `v5-35`).
+1. **Shadow Replay Suites (`kind: "replay"`):** Capture recorded live runs (`neusym eval capture`) and replay them deterministically against recorded tool outputs in `shadow` mode (zero external side effects). Scores runs with Tier 1 deterministic checks (`grounded_numbers`, `errors_handled`, status/halt codes, cost/token ratios) and Tier 2 answer scorers (`exact`, `token-overlap`, `rule`, `model-judge` with per-case cooldown and USD caps), reporting `pass rate`, `pass^k`, `fixed`, `regressed`, and `costRegressed` (`v5-12`, `v5-35`).
 2. **Metered Live Sandbox Trial Suites (`kind: "trial"`):** Execute real candidate tasks in an isolated `draft` evaluation workspace (`workerRole: "eval"`) under a mandatory per-run cost cap (`eval:<evalRunId>`, `maxCostUsd` required), checking trusted JSON evidence artifacts and optional paired baseline comparison (`pairWith`). See [sandbox-evaluation.md](../design/sandbox-evaluation.md).
 
 > **Anti-Goodhart Rule:** `heldOut: true` and `locked: true` on eval suites are **one-way** and host-only (`hostMembers`). Once a suite is marked `heldOut` or `locked`, neither agents nor API clients can flip it back or mutate its cases (`EVAL_SUITE_HELD_OUT_IMMUTABLE`, `EVAL_SUITE_LOCKED`). Held-out suites are immune to automatic feedback capture and strictly isolated from proposal drafting inputs.
 
-#### Step 3 — Multi-Target Versioned Proposals (`@nsym/kit-proposals`, Enterprise)
+#### Step 3 — Multi-Target Versioned Proposals (`@neusym/kit-proposals`, Enterprise)
 Turns rated-down runs and structured defects into candidate versioned updates across **five versioned targets**:
 - `agent_def` (`harness` / `cli-executor` instructions, model, `toolAllowlist`, `maxSteps`)
 - `skill` (`skills@1`)
@@ -76,10 +76,10 @@ Turns rated-down runs and structured defects into candidate versioned updates ac
 
 Supports `--auto-route` (layer-routed defect-to-target selection) and opt-in verified-defect learning on tainted runs (forwarding only redacted structured defect metadata — never raw untrusted tool output).
 
-#### Step 4 — Gated Rollouts & Instant Rollback (`@nsym/kit-release-manager`, Enterprise)
+#### Step 4 — Gated Rollouts & Instant Rollback (`@neusym/kit-release-manager`, Enterprise)
 - Evaluates candidate releases against held-out replay or asynchronous live trial suites (`evaluating` → `candidate` | `blocked`, `RELEASE_GATE_BLOCKED`, `v5-27`).
 - Checks compatibility (`release-compat`), blocks unrecorded shadow side effects (`shadow-gate`), and surfaces or blocks same-success cost regressions (`blockOnCostRegression`).
-- **In-flight manifest pinning (`v5-09`):** Runs already in flight finish on their starting `run_manifest` (`rm_<hash>`); only new tasks pick up the promoted version. Any regression rolls back instantly via `nsym releases rollback` or `POST /releases/rollback`.
+- **In-flight manifest pinning (`v5-09`):** Runs already in flight finish on their starting `run_manifest` (`rm_<hash>`); only new tasks pick up the promoted version. Any regression rolls back instantly via `neusym releases rollback` or `POST /releases/rollback`.
 
 ---
 
@@ -87,28 +87,28 @@ Supports `--auto-route` (layer-routed defect-to-target selection) and opt-in ver
 
 ```bash
 # 1. Inspect failures grouped by defect or guard refusal
-nsym report ./ws --by defect
-nsym report ./ws --by refusal
+neusym report ./ws --by defect
+neusym report ./ws --by refusal
 
 # 2. Define a defect taxonomy entry and tag a problematic run
-nsym defects define ./ws missing-freshness --severity high --owner-layer constraint_set \
+neusym defects define ./ws missing-freshness --severity high --owner-layer constraint_set \
   --description "Answer omitted freshness verification"
-nsym defects tag ./ws <runId> missing-freshness --note "Returned cached status without re-check"
+neusym defects tag ./ws <runId> missing-freshness --note "Returned cached status without re-check"
 
 # 3. Configure and lock an operator-authored held-out trial suite
-nsym eval configure ./ws held-gate --kind trial --held-out --lock \
+neusym eval configure ./ws held-gate --kind trial --held-out --lock \
   --description "Immutable operator release gate"
 
 # 4. Run a metered paired live trial comparing candidate vs baseline
-nsym eval trial-start ./ws held-gate \
+neusym eval trial-start ./ws held-gate \
   --max-cost 2.50 --repeats 3 \
   --target-kind constraint_set --target-id core@v2 \
   --pair-with-target-kind constraint_set --pair-with-target-id core@v1
 
 # 5. (Enterprise) Draft a multi-target proposal, evaluate against held-gate, and promote or rollback
-nsym proposals draft ./ws ops-assistant --target-kind constraint_set --target-name core --as ops-1
-nsym releases evaluate ./ws <releaseId> --suite held-gate --repeats 3
-nsym releases promote ./ws <releaseId> --as ops-1
+neusym proposals draft ./ws ops-assistant --target-kind constraint_set --target-name core --as ops-1
+neusym releases evaluate ./ws <releaseId> --suite held-gate --repeats 3
+neusym releases promote ./ws <releaseId> --as ops-1
 # Instant rollback if needed:
-nsym releases rollback ./ws --name core --as ops-1 --reason "Latency regression observed"
+neusym releases rollback ./ws --name core --as ops-1 --reason "Latency regression observed"
 ```

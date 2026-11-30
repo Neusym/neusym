@@ -19,7 +19,7 @@ import {
   type ProfileManifest,
   type WorkspaceGrants,
   type WorkspaceLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 /** Kernel-managed slots that kits reach via handles.storeFor/events, never via requires/optional. */
 const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
@@ -56,7 +56,7 @@ export interface PlanWorkspaceInput {
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   /**
    * The level policy's socket rules (`Z5`-`Z8`), for example `PLATFORM_LEVEL_RULES` from
-   * `@nsym/contract-levels`. Required, so a host can never plan without them by omission; only an
+   * `@neusym/contract-levels`. Required, so a host can never plan without them by omission; only an
    * isolated single-kit test passes `[]`.
    */
   levelRules: readonly CompositionRule[];

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { ResolvedDomainSeeds } from '@nsym/loader';
+import type { ResolvedDomainSeeds } from '@neusym/loader';
 import { assertSeedPortsAvailable, hasDomainSeeds } from '../src/index.js';
 
 const NO_SEEDS: ResolvedDomainSeeds = {
@@ -19,7 +19,7 @@ const NO_SEEDS: ResolvedDomainSeeds = {
   trialSuites: [],
 };
 
-describe('@nsym/operator domain seeds', () => {
+describe('@neusym/operator domain seeds', () => {
   it('counts trial suites as seeds and requires an evals provider for them at plan time', () => {
     const withSuite: ResolvedDomainSeeds = {
       ...NO_SEEDS,

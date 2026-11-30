@@ -5,19 +5,19 @@
     "./pack.json"
   ],
   "kits": [
-    "@nsym/kit-intake@0.1.0",
-    "@nsym/kit-tasks@0.1.0",
-    "@nsym/kit-harness@0.1.0",
-    "@nsym/kit-tool-gateway@0.1.0",
-    "@nsym/kit-secrets@0.1.0",
-    "@nsym/kit-budget@0.1.0",
-    "@nsym/kit-tenancy@0.1.0",
-    "@nsym/kit-injection-guard@0.1.0",
-    "@nsym/kit-observability@0.1.0",
-    "@nsym/kit-diagnostics@0.1.0",
-    "@nsym/kit-evals@0.1.0",
-    "@nsym/kit-worker-pool@0.1.0",
-    "@nsym/kit-scheduler@0.1.0"
+    "@neusym/kit-intake@0.1.0",
+    "@neusym/kit-tasks@0.1.0",
+    "@neusym/kit-harness@0.1.0",
+    "@neusym/kit-tool-gateway@0.1.0",
+    "@neusym/kit-secrets@0.1.0",
+    "@neusym/kit-budget@0.1.0",
+    "@neusym/kit-tenancy@0.1.0",
+    "@neusym/kit-injection-guard@0.1.0",
+    "@neusym/kit-observability@0.1.0",
+    "@neusym/kit-diagnostics@0.1.0",
+    "@neusym/kit-evals@0.1.0",
+    "@neusym/kit-worker-pool@0.1.0",
+    "@neusym/kit-scheduler@0.1.0"
   ],
   "grants": {
     "systemStore": [

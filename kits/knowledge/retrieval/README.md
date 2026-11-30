@@ -1,4 +1,4 @@
-# @nsym/kit-retrieval
+# @neusym/kit-retrieval
 
 Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, graph, and vector collectors with `Z11–Z12` fail-closed permission filtering and automatic cache invalidation on `scope.revoked`, `source.changed`, `derived.invalidated`, and `memory.changed`. Every invalidation first advances the kit's `cache-write` store fence; a search reads the fence before it reads any hit and writes its cache entry under it, so hits read before an invalidation are never cached after it (the search still returns them).
 
@@ -7,7 +7,7 @@ Scope-aware hybrid retrieval orchestrator (`retrieval@1`) combining keyword, gra
 | Field | Value |
 |---|---|
 | **Kit ID** | `retrieval` |
-| **Package** | `@nsym/kit-retrieval@0.1.0` |
+| **Package** | `@neusym/kit-retrieval@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -56,5 +56,5 @@ Cache upkeep reads only the documents of the results involved: a miss reads its 
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-retrieval@0.1.0"
+  - "@neusym/kit-retrieval@0.1.0"
 ```

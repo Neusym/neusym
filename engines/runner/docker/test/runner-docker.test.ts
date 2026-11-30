@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { before, describe, it } from 'node:test';
-import { buildRunnerContractCases } from '@nsym/contract-runner';
+import { buildRunnerContractCases } from '@neusym/contract-runner';
 import {
   assertSafeDockerNetwork,
   buildDockerRunArgs,
@@ -26,15 +26,15 @@ import { DOCKER_PROBE_TIMEOUT_MS, withLoadTolerantTimeouts } from './load-tolera
 
 /** Whether a Docker daemon answers here; the runner@1 suite needs a real one. */
 const dockerAvailable = spawnSync('docker', ['info'], { stdio: 'ignore', timeout: DOCKER_PROBE_TIMEOUT_MS }).status === 0;
-if (!dockerAvailable && (process.env.NSYM_REQUIRE_DOCKER === '1' || process.env.NSYM_FAIL_ON_SKIP === '1')) {
+if (!dockerAvailable && (process.env.NEUSYM_REQUIRE_DOCKER === '1' || process.env.NEUSYM_FAIL_ON_SKIP === '1')) {
   throw new Error(
-    'Docker runner@1 contract suite is required (NSYM_REQUIRE_DOCKER / NSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
+    'Docker runner@1 contract suite is required (NEUSYM_REQUIRE_DOCKER / NEUSYM_FAIL_ON_SKIP), but no Docker daemon is reachable.'
   );
 }
 
 // contract review #27: the docker runner is held to the same runner@1 suite as the process runner,
 // running node inside the image, wherever a Docker daemon is available.
-describe('@nsym/engine-runner-docker (runner@1 contract on a real daemon)', { skip: dockerAvailable ? false : 'no Docker daemon' }, () => {
+describe('@neusym/engine-runner-docker (runner@1 contract on a real daemon)', { skip: dockerAvailable ? false : 'no Docker daemon' }, () => {
   // The cases time their commands; on a daemon that has never pulled the image, the first one would
   // spend its time limit downloading it. Pull it once, outside any case.
   before(() => {
@@ -55,7 +55,7 @@ describe('@nsym/engine-runner-docker (runner@1 contract on a real daemon)', { sk
   }
 });
 
-describe('@nsym/engine-runner-docker (hardened offline container flags & patch extraction)', () => {
+describe('@neusym/engine-runner-docker (hardened offline container flags & patch extraction)', () => {
   it('constructs hardened offline docker run flags with --network=none, --cap-drop=ALL, --read-only, and explicit env only', () => {
     const args = buildDockerRunArgs({
       workDir: '/tmp/ws',
@@ -94,7 +94,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
 
   it('names each container uniquely on a shared daemon, not by pid and counter alone', () => {
     const names = [newContainerName('run'), newContainerName('run'), newContainerName('ses')];
-    for (const name of names) assert.match(name, /^nsym-(run|ses)-\d+-\d+-[0-9a-f]{8}$/);
+    for (const name of names) assert.match(name, /^neusym-(run|ses)-\d+-\d+-[0-9a-f]{8}$/);
     assert.equal(new Set(names).size, 3);
     // Another worker with the same pid and counter still picks a different name.
     const [a, b] = [newContainerName('run'), newContainerName('run')].map((n) => n.split('-').at(-1));
@@ -152,7 +152,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
   });
 
   it('configures custom limits, cwd, mounts, allowedImages, workspace snapshotting, secret exclusion, and patch truncation', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-docker-ws-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-docker-ws-'));
     try {
       const allowedRoot = join(tmpRoot, 'allowed');
       const outsideRoot = join(tmpRoot, 'outside');
@@ -340,7 +340,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
   });
 
   it('review #35: a timed-out run returns only after its container is removed', async () => {
-    const binDir = mkdtempSync(join(tmpdir(), 'nsym-fake-docker-'));
+    const binDir = mkdtempSync(join(tmpdir(), 'neusym-fake-docker-'));
     const marker = join(binDir, 'removed');
     const savedPath = process.env.PATH;
     // `run` hangs until killed; `rm -f` takes a moment, then records that the container is gone.
@@ -398,7 +398,7 @@ describe('@nsym/engine-runner-docker (hardened offline container flags & patch e
 
   it('joins none, bridge, or a user-defined network by name, and refuses host and container networks', () => {
     const base = { workDir: '/tmp/ws', image: 'node:22-alpine', command: 'node', args: [] as string[] };
-    for (const network of ['none', 'bridge', 'nsym-egress', 'agents_internal.1']) {
+    for (const network of ['none', 'bridge', 'neusym-egress', 'agents_internal.1']) {
       const args = buildDockerRunArgs({ ...base, network });
       assert.equal(args[args.indexOf('--network') + 1], network);
     }

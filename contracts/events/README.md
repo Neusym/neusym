@@ -1,4 +1,4 @@
-# @nsym/contract-events
+# @neusym/contract-events
 
 Events no port contract owns: those the kernel publishes itself ("publisher": "kernel"; no kit may publish them), and those whose publishing kit's port contract is not built yet (they move into it once it is).
 
@@ -6,7 +6,7 @@ Events no port contract owns: those the kernel publishes itself ("publisher": "k
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-events@0.1.0` |
+| **Package** | `@neusym/contract-events@0.1.0` |
 | **Kind** | `events` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |

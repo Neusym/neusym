@@ -4,9 +4,9 @@ import type {
   AgentDefRecord,
   RegisterAgentDefInput,
   RunManifestRecord,
-} from '@nsym/contract-executor';
-import type { RunRecord, TaskRecord } from '@nsym/contract-tasks';
-import { compareText, stableHash, StoreError, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-executor';
+import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
+import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
 import {
   ACTIVE_DEFAULT_DOC_ID,
   AGENT_DEF_NAME,

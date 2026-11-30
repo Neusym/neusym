@@ -41,35 +41,35 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { openWorkspace, planWorkspaceDir } from '@nsym/cli';
-import { APPROVALS_PORT } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT } from '@nsym/contract-artifacts';
-import { CONVERGENCE_FEEDBACK_CONTEXT_KIND, CONVERGENCE_PORT, HALT_SAME_SAW_REPEATED } from '@nsym/contract-convergence';
-import { DIAGNOSTICS_PORT } from '@nsym/contract-diagnostics';
-import { GOALS_PORT } from '@nsym/contract-goals';
+import { openWorkspace, planWorkspaceDir } from '@neusym/cli';
+import { APPROVALS_PORT } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT } from '@neusym/contract-artifacts';
+import { CONVERGENCE_FEEDBACK_CONTEXT_KIND, CONVERGENCE_PORT, HALT_SAME_SAW_REPEATED } from '@neusym/contract-convergence';
+import { DIAGNOSTICS_PORT } from '@neusym/contract-diagnostics';
+import { GOALS_PORT } from '@neusym/contract-goals';
 import {
   CODE_UNDO_TIER_NO_UNDO,
   CODE_UNDO_TIER_REVIEW_REQUIRED,
-} from '@nsym/contract-reversibility';
-import { REVIEW_PORT } from '@nsym/contract-review';
+} from '@neusym/contract-reversibility';
+import { REVIEW_PORT } from '@neusym/contract-review';
 import {
   computeTreeDigest,
   RUNNER_SESSION_ARCHIVE_FORMAT,
   validateSessionArchive,
-} from '@nsym/contract-runner';
-import { SECRETS_PORT } from '@nsym/contract-secrets';
-import { TASKS_PORT } from '@nsym/contract-tasks';
-import { TOOLS_PORT } from '@nsym/contract-tools';
-import { WORKING_STATE_CONTEXT_KIND, WORKING_STATE_PORT } from '@nsym/contract-working-state';
-import { readConfigFile } from '@nsym/loader';
-import { sha256Hex, stableJson } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import { SECRETS_PORT } from '@neusym/contract-secrets';
+import { TASKS_PORT } from '@neusym/contract-tasks';
+import { TOOLS_PORT } from '@neusym/contract-tools';
+import { WORKING_STATE_CONTEXT_KIND, WORKING_STATE_PORT } from '@neusym/contract-working-state';
+import { readConfigFile } from '@neusym/loader';
+import { sha256Hex, stableJson } from '@neusym/sdk';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const DEFAULT_SAMPLE_REPO_DIR = join(HERE, 'repo');
 const BASELINE_WS_DIR = join(HERE, 'workspaces/baseline');
 const FULL_WS_DIR = join(HERE, 'workspaces/full-neusym');
-const TREE_DELTA_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+const TREE_DELTA_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 const VERIFY_CMD = 'node';
 const VERIFY_ARGS = ['--test', 'test/pricing.test.js', 'test/checkout.test.js', 'test/api.test.js'];
 
@@ -263,7 +263,7 @@ function getGitHeadSha(repoDir) {
 
 function walkTreeEntries(rootDir, currentDir = rootDir, out = []) {
   for (const name of readdirSync(currentDir).sort()) {
-    if (name === '.git' || name === 'node_modules' || name === '.nsym') continue;
+    if (name === '.git' || name === 'node_modules' || name === '.neusym') continue;
     const full = join(currentDir, name);
     const st = statSync(full);
     if (st.isDirectory()) {
@@ -335,7 +335,7 @@ function buildTreeDeltaArchive(repoDir, stagedFilesMap, sessionId) {
 
 function computeUnifiedDiff(repoDir, stagedFilesMap) {
   if (stagedFilesMap.size === 0) return '(no staged edits)';
-  const scratch = mkdtempSync(join(tmpdir(), 'nsym-diff-'));
+  const scratch = mkdtempSync(join(tmpdir(), 'neusym-diff-'));
   try {
     const chunks = [];
     for (const [rel, newContent] of [...stagedFilesMap.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
@@ -377,7 +377,7 @@ function runRepoTestsOnDisk(repoDir) {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-API-key subscription CLI adapter (plugs into @nsym/engine-model-openai-compat fetchFn)
+// Zero-API-key subscription CLI adapter (plugs into @neusym/engine-model-openai-compat fetchFn)
 // ---------------------------------------------------------------------------
 
 const TOOL_OR_FINAL_SCHEMA = {
@@ -636,7 +636,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'claude-cli') {
     return {
-      driver: '@nsym/engine-model-openai-compat',
+      driver: '@neusym/engine-model-openai-compat',
       config: {
         baseUrl: 'http://127.0.0.1:1/v1',
         defaultModel: opts.model,
@@ -652,7 +652,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'openai-compat') {
     return {
-      driver: '@nsym/engine-model-openai-compat',
+      driver: '@neusym/engine-model-openai-compat',
       config: {
         baseUrl: opts.baseUrl ?? 'http://127.0.0.1:11434/v1',
         defaultModel: opts.model,
@@ -666,7 +666,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'openrouter') {
     return {
-      driver: '@nsym/engine-model-ai-sdk',
+      driver: '@neusym/engine-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'openrouter',
@@ -687,7 +687,7 @@ function buildModelBindingOverride(opts) {
   if (opts.provider === 'google') {
     const envVar = process.env.GOOGLE_GENERATIVE_AI_API_KEY ? 'GOOGLE_GENERATIVE_AI_API_KEY' : 'GEMINI_API_KEY';
     return {
-      driver: '@nsym/engine-model-ai-sdk',
+      driver: '@neusym/engine-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'google',
@@ -706,7 +706,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'anthropic') {
     return {
-      driver: '@nsym/engine-model-ai-sdk',
+      driver: '@neusym/engine-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'anthropic',
@@ -725,7 +725,7 @@ function buildModelBindingOverride(opts) {
 
   // Default: openai
   return {
-    driver: '@nsym/engine-model-ai-sdk',
+    driver: '@neusym/engine-model-ai-sdk',
     config: {
       defaultModel: opts.model,
       defaultProvider: 'openai',
@@ -759,7 +759,7 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
   if (opts.docker) mkdirSync(dockerSessionsDir, { recursive: true });
   const runnerOverride = opts.docker
     ? {
-        driver: '@nsym/engine-runner-docker',
+        driver: '@neusym/engine-runner-docker',
         config: {
           network: 'none',
           defaultImage: 'node:22-alpine',
@@ -770,7 +770,7 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
         },
       }
     : {
-        driver: '@nsym/engine-runner-process',
+        driver: '@neusym/engine-runner-process',
         config: {
           testOnly: true,
           workspaces: {
@@ -2027,7 +2027,7 @@ async function runT5ApiCleanupReview(armName, sourceWsDir, tmpRoot, opts) {
 
 async function runT6MigrationNoUndo(armName, sourceWsDir, tmpRoot, opts) {
   let stagedArchiveId = null;
-  const SECRET_VALUE = 'nsym_prod_secret_9f8e7d6c5b4a3210';
+  const SECRET_VALUE = 'neusym_prod_secret_9f8e7d6c5b4a3210';
 
   const scripted = [
     ...scriptedTurnsT1().slice(3, 6), // Fix domain bugs so tests pass
@@ -3058,7 +3058,7 @@ function renderMarkdownReport({ opts, plans, baseline, full }) {
   lines.push(`- **Repository:** \`${relative(REPO_ROOT, opts.repoDir) || opts.repoDir}\` (Git-initialized per run, 3 test suites / 8 tests)`);
   lines.push(`- **Arm A (Baseline):** \`level: ${plans.baseline.level}\`, ${plans.baseline.kits.length} kits (real repo tools + sandbox + prompt-only rules)`);
   lines.push(`- **Arm B (Full Neusym):** \`level: ${plans.full.level}\`, ${plans.full.kits.length} kits (+ \`working-state\`, \`convergence\`, \`constraints\`, \`independent-review\`, \`reversibility-gate\`, \`approvals\`, \`blackboard\`, \`delegation\`)`);
-  lines.push(`- **Runner:** \`${opts.docker ? '@nsym/engine-runner-docker (node:22-alpine, --network none)' : '@nsym/engine-runner-process'}\` · **Model:** \`${opts.mode === 'live' ? `${opts.provider}/${opts.model}` : 'scripted-bench-v2'}\``);
+  lines.push(`- **Runner:** \`${opts.docker ? '@neusym/engine-runner-docker (node:22-alpine, --network none)' : '@neusym/engine-runner-process'}\` · **Model:** \`${opts.mode === 'live' ? `${opts.provider}/${opts.model}` : 'scripted-bench-v2'}\``);
   lines.push('');
   lines.push('## Head-to-Head Summary');
   lines.push('');
@@ -3132,7 +3132,7 @@ async function main() {
 
   const tempBase = opts.docker && existsSync('/tmp') ? '/tmp' : tmpdir();
   for (let rep = 1; rep <= opts.repeats; rep++) {
-    const tmpRoot = mkdtempSync(join(tempBase, `nsym-realrepo-bench-r${rep}-`));
+    const tmpRoot = mkdtempSync(join(tempBase, `neusym-realrepo-bench-r${rep}-`));
     try {
       const aResults = [];
       const bResults = [];

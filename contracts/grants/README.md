@@ -1,4 +1,4 @@
-# @nsym/contract-grants
+# @neusym/contract-grants
 
 Versioned, revocable action grants and standing-seal policy evaluation.
 
@@ -6,7 +6,7 @@ Versioned, revocable action grants and standing-seal policy evaluation.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-grants@0.1.0` |
+| **Package** | `@neusym/contract-grants@0.1.0` |
 | **Port** | `grants@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

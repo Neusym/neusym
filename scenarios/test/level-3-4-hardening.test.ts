@@ -1,42 +1,42 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_PORT, HALT_BUDGET_DURATION_EXCEEDED, type BudgetPort } from '@nsym/contract-budget';
-import { DELEGATION_AWAIT_TOOL, DELEGATION_PORT, type DelegationPort } from '@nsym/contract-delegation';
-import { HALT_MAX_STEPS_EXCEEDED } from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_PORT, HALT_BUDGET_DURATION_EXCEEDED, type BudgetPort } from '@neusym/contract-budget';
+import { DELEGATION_AWAIT_TOOL, DELEGATION_PORT, type DelegationPort } from '@neusym/contract-delegation';
+import { HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import {
   CODE_PLAN_MANDATORY_STEP_DROPPED,
   PLANNER_PORT,
   PLAN_STEP_CONTEXT_KIND,
   type PlannerPort,
-} from '@nsym/contract-planner';
-import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import budgetKit from '@nsym/kit-budget';
-import completionGateKit from '@nsym/kit-completion-gate';
-import delegationKit from '@nsym/kit-delegation';
-import goalsKit from '@nsym/kit-goals';
-import harnessKit from '@nsym/kit-harness';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import plannerKit from '@nsym/kit-planner';
-import rulesKit from '@nsym/kit-rules';
-import schedulerKit from '@nsym/kit-scheduler';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-planner';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import budgetKit from '@neusym/kit-budget';
+import completionGateKit from '@neusym/kit-completion-gate';
+import delegationKit from '@neusym/kit-delegation';
+import goalsKit from '@neusym/kit-goals';
+import harnessKit from '@neusym/kit-harness';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import plannerKit from '@neusym/kit-planner';
+import rulesKit from '@neusym/kit-rules';
+import schedulerKit from '@neusym/kit-scheduler';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 
 const allowCompleteKit: KitDefinition = {
   manifest: {

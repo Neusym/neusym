@@ -1,4 +1,4 @@
-# @nsym/contract-budget
+# @neusym/contract-budget
 
 Per-scope step, action, token and cost limits, reservations for model calls in flight, and a kill switch.
 
@@ -6,7 +6,7 @@ Per-scope step, action, token and cost limits, reservations for model calls in f
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-budget@0.1.0` |
+| **Package** | `@neusym/contract-budget@0.1.0` |
 | **Port** | `budget@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

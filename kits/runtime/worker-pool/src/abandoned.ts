@@ -1,7 +1,7 @@
-import type { QueueJob } from '@nsym/contract-queue';
-import type { TaskRecord } from '@nsym/contract-tasks';
-import type { TaskJobPayload } from '@nsym/contract-workers';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { QueueJob } from '@neusym/contract-queue';
+import type { TaskRecord } from '@neusym/contract-tasks';
+import type { TaskJobPayload } from '@neusym/contract-workers';
+import type { RuntimeContext } from '@neusym/sdk';
 import { MAX_DEAD_JOBS_PER_SWEEP, REQUEUE_MARKER } from './constants.js';
 import { resolveTaskPriority } from './helpers.js';
 import { contextFor, contextForTask, giveUp, requeueDelay, settled, takeOrigin, tasks } from './job-runner.js';

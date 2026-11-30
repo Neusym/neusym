@@ -1,5 +1,5 @@
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import type { RuntimeContext } from '@nsym/sdk';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import type { RuntimeContext } from '@neusym/sdk';
 import { MIN_LEASE_TTL_MS } from './constants.js';
 import { codedError } from './helpers.js';
 import type { BlackboardRuntime } from './types.js';

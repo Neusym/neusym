@@ -1,4 +1,4 @@
-import { isDocumentVisibleToScope } from '@nsym/contract-index';
+import { isDocumentVisibleToScope } from '@neusym/contract-index';
 import {
   POINT_RETRIEVAL_SEARCH,
   type RetrievalCacheStats,
@@ -6,9 +6,9 @@ import {
   type RetrievalPort,
   type RetrievalSearchInput,
   type RetrievalSearchResult,
-} from '@nsym/contract-retrieval';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-retrieval';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import {
   bumpStats,
   countEntries,

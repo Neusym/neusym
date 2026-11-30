@@ -1,4 +1,4 @@
-# @nsym/kit-procedure-executor
+# @neusym/kit-procedure-executor
 
 Model-free deterministic executor kit (`executor@1`) running one guarded tool per task through `tools@1` with `operation-journal` resume recovery, approval parking, and JSON evidence artifacts (marked trusted only when the tool reports `untrusted: false`).
 
@@ -7,7 +7,7 @@ Model-free deterministic executor kit (`executor@1`) running one guarded tool pe
 | Field | Value |
 |---|---|
 | **Kit ID** | `procedure-executor` |
-| **Package** | `@nsym/kit-procedure-executor@0.1.0` |
+| **Package** | `@neusym/kit-procedure-executor@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -32,5 +32,5 @@ Model-free deterministic executor kit (`executor@1`) running one guarded tool pe
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-procedure-executor@0.1.0"
+  - "@neusym/kit-procedure-executor@0.1.0"
 ```

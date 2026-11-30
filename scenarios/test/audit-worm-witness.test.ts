@@ -3,37 +3,37 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { AUDIT_PORT, parseAuditWitnessPayload, type AuditEntry, type AuditPort } from '@nsym/contract-audit';
-import { BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { NOTIFIER_PORT, type NotifierEngine } from '@nsym/contract-notifier';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine from '@nsym/engine-model-scripted';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import actionGateKit from '@nsym/kit-action-gate';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import budgetKit from '@nsym/kit-budget';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import harnessKit from '@nsym/kit-harness';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import intakeKit from '@nsym/kit-intake';
-import observabilityKit from '@nsym/kit-observability';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import secretsKit from '@nsym/kit-secrets';
-import tasksKit from '@nsym/kit-tasks';
-import tenancyKit from '@nsym/kit-tenancy';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import validatorsKit from '@nsym/kit-validators';
-import { sha256Hex, stableJson, type EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+import { AUDIT_PORT, parseAuditWitnessPayload, type AuditEntry, type AuditPort } from '@neusym/contract-audit';
+import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine from '@neusym/engine-model-scripted';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import actionGateKit from '@neusym/kit-action-gate';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import budgetKit from '@neusym/kit-budget';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import harnessKit from '@neusym/kit-harness';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import intakeKit from '@neusym/kit-intake';
+import observabilityKit from '@neusym/kit-observability';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import secretsKit from '@neusym/kit-secrets';
+import tasksKit from '@neusym/kit-tasks';
+import tenancyKit from '@neusym/kit-tenancy';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import validatorsKit from '@neusym/kit-validators';
+import { sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 
 describe('WP 3.3: External WORM Audit Witness & Full-Store Rewrite Detection', () => {
   it('anchors verified audit heads to external blobs + notifier and detects full-chain + head recomputation attacks', async () => {
@@ -79,7 +79,7 @@ describe('WP 3.3: External WORM Audit Witness & Full-Store Rewrite Detection', (
       runtimeOverrides: { vault: { env: {} }, model: { turns: [] } },
     });
 
-    const tmpDir = mkdtempSync(join(tmpdir(), 'nsym-witness-'));
+    const tmpDir = mkdtempSync(join(tmpdir(), 'neusym-witness-'));
     try {
       const ctx = h.kernel.createContext({ tenantId: 't-audit', actorId: 'ops-1' });
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);

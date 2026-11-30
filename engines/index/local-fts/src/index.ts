@@ -13,8 +13,8 @@ import {
   type IndexEngine,
   type IndexSearchHit,
   type IndexSearchQuery,
-} from '@nsym/contract-index';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-index';
+import type { EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const LOCAL_FTS_INDEX_MANIFEST: EngineManifest = engineJson as EngineManifest;

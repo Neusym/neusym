@@ -1,4 +1,4 @@
-# @nsym/contract-model-router
+# @neusym/contract-model-router
 
 Deterministic model routing policy, fallback chains, cost caps, and per-model cooldown health, with a policy hash pinned on run manifests.
 
@@ -6,7 +6,7 @@ Deterministic model routing policy, fallback chains, cost caps, and per-model co
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-model-router@0.1.0` |
+| **Package** | `@neusym/contract-model-router@0.1.0` |
 | **Port** | `model-router@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

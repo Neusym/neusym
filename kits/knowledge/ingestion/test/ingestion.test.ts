@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
+import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@neusym/contract-index';
 import {
   CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
@@ -8,13 +8,13 @@ import {
   buildIngestionContractCases,
   type IngestionPort,
   type SourceChangedPayload,
-} from '@nsym/contract-ingestion';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-ingestion';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import ingestionKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -40,7 +40,7 @@ const permissiveScopesStub = (): ScopesPort => ({
   },
 });
 
-describe('@nsym/kit-ingestion (standalone isolation)', () => {
+describe('@neusym/kit-ingestion (standalone isolation)', () => {
   for (const tc of buildIngestionContractCases(async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',

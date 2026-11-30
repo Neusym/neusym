@@ -1,4 +1,4 @@
-# @nsym/contract-lineage
+# @neusym/contract-lineage
 
 Provenance graph and transitive derived-fact invalidation (derived.invalidated).
 
@@ -6,7 +6,7 @@ Provenance graph and transitive derived-fact invalidation (derived.invalidated).
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-lineage@0.1.0` |
+| **Package** | `@neusym/contract-lineage@0.1.0` |
 | **Port** | `lineage@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

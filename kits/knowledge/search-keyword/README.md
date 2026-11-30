@@ -1,4 +1,4 @@
-# @nsym/kit-search-keyword
+# @neusym/kit-search-keyword
 
 Full-text BM25 retrieval collector querying `index@1` with fail-closed scope intersection during `retrieval.search`.
 
@@ -7,7 +7,7 @@ Full-text BM25 retrieval collector querying `index@1` with fail-closed scope int
 | Field | Value |
 |---|---|
 | **Kit ID** | `search-keyword` |
-| **Package** | `@nsym/kit-search-keyword@0.1.0` |
+| **Package** | `@neusym/kit-search-keyword@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -36,5 +36,5 @@ No configuration options (`{}`).
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-search-keyword@0.1.0"
+  - "@neusym/kit-search-keyword@0.1.0"
 ```

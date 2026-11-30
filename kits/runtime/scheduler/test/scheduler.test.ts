@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_CONTRACT, BUDGET_PORT } from '@nsym/contract-budget';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+import { BUDGET_CONTRACT, BUDGET_PORT } from '@neusym/contract-budget';
+import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
 import {
   buildSchedulerContractCases,
   EVENT_SCHEDULE_TICK,
@@ -9,15 +9,15 @@ import {
   TIMER_SIGNAL_KIND,
   type ScheduleTickPayload,
   type SchedulerPort,
-} from '@nsym/contract-scheduler';
-import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryQueueEngine from '@nsym/engine-queue-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import tasksKit from '@nsym/kit-tasks';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-scheduler';
+import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryQueueEngine from '@neusym/engine-queue-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import tasksKit from '@neusym/kit-tasks';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import schedulerKit, { TIMER_QUEUE } from '../src/index.js';
 
 /** Provides budget@1 (Z10 needs a provider next to the scheduler); the scheduler never calls it. */
@@ -105,7 +105,7 @@ function faultyQueue(faults: Faults): EngineDefinition<QueueEngine> {
 const ticksOf = async (h: Awaited<ReturnType<typeof boot>>['h'], tenantId: string): Promise<number[]> =>
   (await h.kernel.readEvents(tenantId, { types: [EVENT_SCHEDULE_TICK] })).map((e) => (e.payload as ScheduleTickPayload).tickCount);
 
-describe('@nsym/kit-scheduler', () => {
+describe('@neusym/kit-scheduler', () => {
   for (const tc of buildSchedulerContractCases(async () => {
     const { h, scheduler, timers, signals } = await boot();
     return {

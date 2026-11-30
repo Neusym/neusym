@@ -1,4 +1,4 @@
-# @nsym/kit-search-vector
+# @neusym/kit-search-vector
 
 Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenant-scoped embeddings and enforcing `Z12` scope intersection during hybrid `retrieval.search`. With `tools@1` bound it registers `search_vector.query`, whose hits (ingested document text) are returned untrusted so the reading run is tainted, and `search_vector.sync`.
 
@@ -7,7 +7,7 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 | Field | Value |
 |---|---|
 | **Kit ID** | `search-vector` |
-| **Package** | `@nsym/kit-search-vector@0.1.0` |
+| **Package** | `@neusym/kit-search-vector@0.1.0` |
 | **Section** | `knowledge` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -48,5 +48,5 @@ Semantic dense-vector retrieval collector backed by `embedding@1`, storing tenan
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-search-vector@0.1.0"
+  - "@neusym/kit-search-vector@0.1.0"
 ```

@@ -10,14 +10,14 @@ import {
   type DecideApprovalInput,
   type ListApprovalsFilter,
   type RequestApprovalInput,
-} from '@nsym/contract-approvals';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { IndexScalar, RuntimeContext, StoredDoc } from '@nsym/sdk';
+} from '@neusym/contract-approvals';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import type { IndexScalar, RuntimeContext, StoredDoc } from '@neusym/sdk';
 import { APPROVAL_STATUSES, APPROVALS_COLLECTION, APPROVALS_KIT } from './constants.js';
 import { codedError } from './helpers.js';
 import { buildRequest, expireIfDue, markStale, openRequest } from './requests.js';

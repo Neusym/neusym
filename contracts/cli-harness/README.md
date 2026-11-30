@@ -1,4 +1,4 @@
-# @nsym/contract-cli-harness
+# @neusym/contract-cli-harness
 
 Runs an external command-line agent inside a runner@1 session and reports its events.
 
@@ -6,7 +6,7 @@ Runs an external command-line agent inside a runner@1 session and reports its ev
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-cli-harness@0.1.0` |
+| **Package** | `@neusym/contract-cli-harness@0.1.0` |
 | **Port** | `cli-harness@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

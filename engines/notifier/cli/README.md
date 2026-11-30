@@ -1,4 +1,4 @@
-# @nsym/engine-notifier-cli
+# @neusym/engine-notifier-cli
 
 CLI approval inbox prompt.
 
@@ -7,7 +7,7 @@ CLI approval inbox prompt.
 | Field | Value |
 |---|---|
 | **Engine ID** | `notifier-cli` |
-| **Package** | `@nsym/engine-notifier-cli@0.1.0` |
+| **Package** | `@neusym/engine-notifier-cli@0.1.0` |
 | **Port** | `notifier@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "notifier": {
-    "driver": "@nsym/engine-notifier-cli",
+    "driver": "@neusym/engine-notifier-cli",
     "config": {},
     "secrets": {}
   }

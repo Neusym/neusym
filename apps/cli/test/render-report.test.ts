@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { renderReport } from '../src/render.js';
 
-describe('@nsym/cli renderReport', () => {
+describe('@neusym/cli renderReport', () => {
   it('says when a report counted only the newest records', () => {
     const base = {
       groupBy: 'defect' as const,

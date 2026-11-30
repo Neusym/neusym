@@ -1,9 +1,9 @@
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { INDEX_CONTRACT } from '@nsym/contract-index';
-import { LINEAGE_EVENTS } from '@nsym/contract-lineage';
-import { MEMORY_CONTRACT, MEMORY_EVENTS, MEMORY_POINTS, MEMORY_PORT } from '@nsym/contract-memory';
-import { SCOPES_CONTRACT, SCOPES_EVENTS } from '@nsym/contract-scopes';
-import type { KitDefinition } from '@nsym/sdk';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { INDEX_CONTRACT } from '@neusym/contract-index';
+import { LINEAGE_EVENTS } from '@neusym/contract-lineage';
+import { MEMORY_CONTRACT, MEMORY_EVENTS, MEMORY_POINTS, MEMORY_PORT } from '@neusym/contract-memory';
+import { SCOPES_CONTRACT, SCOPES_EVENTS } from '@neusym/contract-scopes';
+import type { KitDefinition } from '@neusym/sdk';
 import { createMemoryCollectors } from './collectors.js';
 import { MEMORY_KIT } from './constants.js';
 import { createMemoryEvents } from './events.js';

@@ -3,26 +3,26 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { WORKERS_PORT, type WorkersPort } from '@nsym/contract-workers';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine from '@nsym/engine-model-scripted';
-import sqliteQueueEngine from '@nsym/engine-queue-sqlite';
-import sqliteStoreEngine from '@nsym/engine-store-sqlite';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import schedulerKit from '@nsym/kit-scheduler';
-import workerPoolKit from '@nsym/kit-worker-pool';
-import type { EngineDefinition } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine from '@neusym/engine-model-scripted';
+import sqliteQueueEngine from '@neusym/engine-queue-sqlite';
+import sqliteStoreEngine from '@neusym/engine-store-sqlite';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import schedulerKit from '@neusym/kit-scheduler';
+import workerPoolKit from '@neusym/kit-worker-pool';
+import type { EngineDefinition } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 describe('WP 1.1: Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain', () => {
   it('jumps urgent priority-95 tasks ahead of 50 low-priority tasks and isolates noisy tenants', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-wp11-fair-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-wp11-fair-'));
     const dbPath = join(dir, 'state.db');
 
     const h = await createBaseplateHarness({
@@ -99,7 +99,7 @@ describe('WP 1.1: Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin
   });
 
   it('preserves wake origin across separate worker processes sharing SQLite and enforces intake rate/debounce + drain', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-wp11-twin-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-wp11-twin-'));
     const dbPath = join(dir, 'shared.db');
     const sharedClock = new FakeClock();
     const sharedIds = new SeqIdGenerator();

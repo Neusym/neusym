@@ -1,6 +1,6 @@
-import type { QueuePlatformKitPort } from '@nsym/contract-queue';
-import type { TimerRecord } from '@nsym/contract-scheduler';
-import type { IssueContextInput, RuntimeContext, RuntimeHandles } from '@nsym/sdk';
+import type { QueuePlatformKitPort } from '@neusym/contract-queue';
+import type { TimerRecord } from '@neusym/contract-scheduler';
+import type { IssueContextInput, RuntimeContext, RuntimeHandles } from '@neusym/sdk';
 
 /** Where a timer was scheduled, so its firing continues that trace one hop deeper in the event chain. */
 export interface TimerOrigin {

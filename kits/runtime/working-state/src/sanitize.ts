@@ -1,6 +1,6 @@
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { CODE_WORKING_STATE_INVALID } from '@nsym/contract-working-state';
-import type { RuntimeContext } from '@nsym/sdk';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { CODE_WORKING_STATE_INVALID } from '@neusym/contract-working-state';
+import type { RuntimeContext } from '@neusym/sdk';
 import { codedError } from './helpers.js';
 import type { WorkingStateRuntime } from './types.js';
 

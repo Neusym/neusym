@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolDescriptor, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolDescriptor, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import injectionGuardKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -15,7 +15,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-injection-guard (standalone)', () => {
+describe('@neusym/kit-injection-guard (standalone)', () => {
   it('marks untrusted context items tainted and blocks tainted writes at execute level', async () => {
     const h = await bootKitInIsolation(injectionGuardKit, {
       engineDefinitions: engines(),

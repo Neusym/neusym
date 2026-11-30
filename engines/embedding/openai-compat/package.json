@@ -1,13 +1,13 @@
 {
-  "name": "@nsym/engine-embedding-openai-compat",
+  "name": "@neusym/engine-embedding-openai-compat",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "description": "OpenAI/Ollama-compatible embedding engine (used only when search-vector is installed).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-embedding": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-embedding": "^0.1.0"
   },
   "exports": {
     ".": {

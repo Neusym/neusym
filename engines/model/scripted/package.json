@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-model-scripted",
+  "name": "@neusym/engine-model-scripted",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "Deterministic scripted model for contract and acceptance scenarios.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-model": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-model": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

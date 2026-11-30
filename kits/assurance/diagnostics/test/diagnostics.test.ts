@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@nsym/contract-tasks';
-import { EVENT_AGENT_TOOL_CALLED, EVENT_MODEL_CALLED, EXECUTOR_EVENTS } from '@nsym/contract-executor';
-import { EVENT_ACTION_COMPLETED, TOOLS_EVENTS } from '@nsym/contract-tools';
-import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, INTAKE_EVENTS } from '@nsym/contract-intake';
+import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@neusym/contract-tasks';
+import { EVENT_AGENT_TOOL_CALLED, EVENT_MODEL_CALLED, EXECUTOR_EVENTS } from '@neusym/contract-executor';
+import { EVENT_ACTION_COMPLETED, TOOLS_EVENTS } from '@neusym/contract-tools';
+import { EVENT_INTAKE_ACCEPTED, EVENT_INTAKE_REJECTED, INTAKE_EVENTS } from '@neusym/contract-intake';
 import {
   buildDiagnosticsContractCases,
   CODE_DEFECT_NOT_DEFINED,
@@ -12,10 +12,10 @@ import {
   type DiagnosticsTestEvent,
   EVENT_FEEDBACK_RECORDED,
   type FeedbackRecordedPayload,
-} from '@nsym/contract-diagnostics';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@nsym/engine-store-memory';
+} from '@neusym/contract-diagnostics';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   KERNEL_EVENT_SOURCE,
@@ -26,8 +26,8 @@ import {
   type RuntimeContext,
   type RuntimeHandles,
   type StoreSlot,
-} from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import diagnosticsKit, { classifyRun } from '../src/index.js';
 
 /** Publishes the run events diagnostics listens to, the way tasks, harness and tool-gateway would. */
@@ -105,7 +105,7 @@ async function bootDiagnostics(options: { store?: StoreSlot; stubPorts?: Record<
   return { h, publish, diagnostics: h.kernel.requirePort<DiagnosticsPort>(DIAGNOSTICS_PORT) };
 }
 
-describe('@nsym/kit-diagnostics (standalone + diagnostics@1 contract suite)', () => {
+describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', () => {
   for (const tc of buildDiagnosticsContractCases(async () => {
     const { h, publish, diagnostics } = await bootDiagnostics();
     return {

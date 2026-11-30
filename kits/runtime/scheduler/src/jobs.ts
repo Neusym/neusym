@@ -1,6 +1,6 @@
-import type { QueueJob } from '@nsym/contract-queue';
-import type { TimerRecord } from '@nsym/contract-scheduler';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { QueueJob } from '@neusym/contract-queue';
+import type { TimerRecord } from '@neusym/contract-scheduler';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   MAX_DEAD_TIMER_JOBS_PER_SWEEP,
   MAX_REVIVE_WAIT_MS,

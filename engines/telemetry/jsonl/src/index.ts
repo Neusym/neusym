@@ -8,8 +8,8 @@ import {
   type TelemetryEngine,
   type TelemetryEvent,
   type TelemetrySpan,
-} from '@nsym/contract-telemetry';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-telemetry';
+import type { EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const JSONL_TELEMETRY_MANIFEST: EngineManifest = engineJson as EngineManifest;

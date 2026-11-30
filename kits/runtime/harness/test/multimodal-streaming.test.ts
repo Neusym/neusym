@@ -1,19 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
+import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
 import {
   CONTEXT_KIND_ATTACHMENT,
   EXECUTOR_PORT,
   type ExecutorPort,
   type ExecutorStreamEvent,
-} from '@nsym/contract-executor';
+} from '@neusym/contract-executor';
 import {
   CODE_MODEL_ROUTE_REQUIREMENTS_UNMET,
   MODEL_ROUTER_PORT,
   type ModelRouteDecision,
   type ModelRouterPort,
-} from '@nsym/contract-model-router';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+} from '@neusym/contract-model-router';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASKS_PORT,
   type CreateTaskInput,
@@ -21,14 +21,14 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, type BaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import harnessKit from '../src/index.js';
 
 function makeEngines(): Map<string, EngineDefinition> {
@@ -170,7 +170,7 @@ function makeStubs(opts?: { readonly refuseCompletion?: boolean; readonly redact
   };
 }
 
-describe('@nsym/kit-harness multimodal attachments and streaming (R1-5A)', () => {
+describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () => {
   it('stores compact blob references in checkpoints and hydrates file bytes tenant-scoped for model@1', async () => {
     const stubs = makeStubs();
     const turns: ScriptedTurn[] = [{ text: 'Invoice #42 total is $199.' }];

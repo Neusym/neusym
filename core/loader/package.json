@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/loader",
+  "name": "@neusym/loader",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,11 +12,11 @@
   },
   "description": "Host-side package loader: resolves kits, engines, connectors, profiles and contract packages by package name from disk, and builds engines from a profile.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/kernel": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/kernel": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/contract-levels": "^0.1.0"
+    "@neusym/contract-levels": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

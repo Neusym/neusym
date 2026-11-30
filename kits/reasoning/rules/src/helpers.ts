@@ -1,5 +1,5 @@
-import type { ActiveRuleTablePointer, RuleTableVersionRecord } from '@nsym/contract-rules';
-import { StoreError, type RuntimeContext } from '@nsym/sdk';
+import type { ActiveRuleTablePointer, RuleTableVersionRecord } from '@neusym/contract-rules';
+import { StoreError, type RuntimeContext } from '@neusym/sdk';
 import type { StoredActiveRulePointer, StoredRuleTableVersion } from './types.js';
 
 export const headDocId = (name: string): string => `__head__:${name}`;

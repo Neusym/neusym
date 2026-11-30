@@ -1,4 +1,4 @@
-# @nsym/engine-mcp-transport-scripted
+# @neusym/engine-mcp-transport-scripted
 
 Deterministic scripted MCP transport driver for contract and acceptance tests.
 
@@ -7,7 +7,7 @@ Deterministic scripted MCP transport driver for contract and acceptance tests.
 | Field | Value |
 |---|---|
 | **Engine ID** | `mcp-transport-scripted` |
-| **Package** | `@nsym/engine-mcp-transport-scripted@0.1.0` |
+| **Package** | `@neusym/engine-mcp-transport-scripted@0.1.0` |
 | **Port** | `mcp-transport@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "mcp-transport": {
-    "driver": "@nsym/engine-mcp-transport-scripted",
+    "driver": "@neusym/engine-mcp-transport-scripted",
     "config": {},
     "secrets": {}
   }

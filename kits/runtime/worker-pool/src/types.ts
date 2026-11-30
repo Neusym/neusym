@@ -1,7 +1,7 @@
-import type { QueueFairnessMode, QueuePlatformKitPort } from '@nsym/contract-queue';
-import type { TaskUrgency } from '@nsym/contract-tasks';
-import type { TaskOrigin } from '@nsym/contract-workers';
-import type { IssueContextInput, RuntimeContext, RuntimeHandles } from '@nsym/sdk';
+import type { QueueFairnessMode, QueuePlatformKitPort } from '@neusym/contract-queue';
+import type { TaskUrgency } from '@neusym/contract-tasks';
+import type { TaskOrigin } from '@neusym/contract-workers';
+import type { IssueContextInput, RuntimeContext, RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredWakeOrigin {
   readonly id: string;

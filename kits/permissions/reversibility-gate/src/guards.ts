@@ -2,7 +2,7 @@ import {
   DIGITAL_TWIN_PORT,
   type DigitalTwinPort,
   type TwinTransitionOp,
-} from '@nsym/contract-digital-twin';
+} from '@neusym/contract-digital-twin';
 import {
   CODE_UNDO_TIER_EVIDENCE_REQUIRED,
   CODE_UNDO_TIER_NO_UNDO,
@@ -11,11 +11,11 @@ import {
   CODE_UNDO_TIER_TWIN_VIOLATION,
   EVENT_REVERSIBILITY_EVALUATED,
   type ReversibilityEvaluatedPayload,
-} from '@nsym/contract-reversibility';
-import { computeReviewBindingHash, REVIEW_PORT, type ReviewPort } from '@nsym/contract-review';
-import { TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { sha256Hex, stableJson, type KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-reversibility';
+import { computeReviewBindingHash, REVIEW_PORT, type ReviewPort } from '@neusym/contract-review';
+import { TASKS_PORT, type TaskCompleteInput, type TasksPort } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { sha256Hex, stableJson, type KitInstance } from '@neusym/sdk';
 import { REVERSIBILITY_GATE_KIT } from './constants.js';
 import {
   collectMutatedPathsAndDigests,

@@ -6,8 +6,8 @@ import {
   parseLeaseTarget,
   type LeaseMode,
   type PathLease,
-} from '@nsym/contract-blackboard';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-blackboard';
+import type { RuntimeContext } from '@neusym/sdk';
 import { MAX_PATHS_PER_LEASE } from './constants.js';
 import { codedError } from './helpers.js';
 

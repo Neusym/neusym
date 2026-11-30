@@ -1,6 +1,6 @@
-import type { BudgetLedger, BudgetLimits, SpendVelocityBucket } from '@nsym/contract-budget';
-import type { HarnessStepInput } from '@nsym/contract-executor';
-import { stableHash } from '@nsym/sdk';
+import type { BudgetLedger, BudgetLimits, SpendVelocityBucket } from '@neusym/contract-budget';
+import type { HarnessStepInput } from '@neusym/contract-executor';
+import { stableHash } from '@neusym/sdk';
 import type { ModelPrices } from './types.js';
 
 /** The step's estimated input tokens as a whole non-negative count (0 when absent or invalid). */

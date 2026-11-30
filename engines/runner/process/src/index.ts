@@ -39,7 +39,7 @@ import {
   type RunnerMountStrategy,
   type RunnerSnapshotStrategy,
   type RunnerWorkspaceSpec,
-} from '@nsym/contract-runner';
+} from '@neusym/contract-runner';
 import {
   createSessionManager,
   DEFAULT_MAX_SESSION_ARCHIVE_BYTES,
@@ -47,8 +47,8 @@ import {
   DEFAULT_SESSION_TTL_MS,
   snapshotTree,
   type ExternalStructuredMerger,
-} from '@nsym/engine-runner-docker';
-import type { Clock, EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/engine-runner-docker';
+import type { Clock, EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const PROCESS_RUNNER_MANIFEST: EngineManifest = engineJson as EngineManifest;
@@ -343,7 +343,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
 
   const getSessionRoot = (): string => {
     if (options.sessionRootDir !== undefined) return options.sessionRootDir;
-    ephemeralSessionRoot ??= mkdtempSync(join(tmpdir(), 'nsym-proc-sessions-'));
+    ephemeralSessionRoot ??= mkdtempSync(join(tmpdir(), 'neusym-proc-sessions-'));
     return ephemeralSessionRoot;
   };
 
@@ -811,7 +811,7 @@ export function createProcessRunnerEngine(options: ProcessRunnerOptions = {}): R
         Math.min(finiteOr(request.timeoutMs, DEFAULT_TIMEOUT_MS), maxTimeoutMs)
       );
       const maxOutputBytes = Math.max(0, finiteOr(request.maxOutputBytes, DEFAULT_MAX_OUTPUT_BYTES));
-      const workDir = mkdtempSync(join(tmpdir(), 'nsym-proc-run-'));
+      const workDir = mkdtempSync(join(tmpdir(), 'neusym-proc-run-'));
       const startedMs = Date.now();
 
       try {

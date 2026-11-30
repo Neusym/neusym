@@ -1,6 +1,6 @@
-import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
-import type { WorkspaceTaskActivityRecord } from '@nsym/contract-workspace-ui';
-import type { KitInstance, WriteOp } from '@nsym/sdk';
+import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@neusym/contract-tasks';
+import type { WorkspaceTaskActivityRecord } from '@neusym/contract-workspace-ui';
+import type { KitInstance, WriteOp } from '@neusym/sdk';
 import { ACTIVITY_COLLECTION } from './constants.js';
 import type { WorkspaceUiRuntime } from './types.js';
 

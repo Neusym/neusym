@@ -1,4 +1,4 @@
-# @nsym/engine-runner-docker
+# @neusym/engine-runner-docker
 
 Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only rootfs, bounded resources).
 
@@ -7,7 +7,7 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 | Field | Value |
 |---|---|
 | **Engine ID** | `runner-docker` |
-| **Package** | `@nsym/engine-runner-docker@0.1.0` |
+| **Package** | `@neusym/engine-runner-docker@0.1.0` |
 | **Port** | `runner@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -52,7 +52,7 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 ```json
 {
   "runner": {
-    "driver": "@nsym/engine-runner-docker",
+    "driver": "@neusym/engine-runner-docker",
     "config": {},
     "secrets": {}
   }
@@ -64,7 +64,7 @@ Hardened offline Docker container (--network=none, --cap-drop=ALL, read-only roo
 A session's containers have no network. The relay socket is their one way out: a Unix socket on
 the host (a proxy, such as one that forwards the agent's model API calls) that
 `openSession({ relaySocketPath })` bind-mounts read-only into every container of the session at
-`/run/nsym-relay/proxy.sock` (`RUNNER_RELAY_SOCKET_TARGET`). The `cli-executor` kit passes its
+`/run/neusym-relay/proxy.sock` (`RUNNER_RELAY_SOCKET_TARGET`). The `cli-executor` kit passes its
 `relaySocketPath` config and the active run's identity (`runId`, `taskId`, `budgetScopeId`,
 `traceId`) here.
 
@@ -94,7 +94,7 @@ What the driver checks when the session opens:
 
 ### Deployment requirements
 
-The driver only adds `-v <socket>:/run/nsym-relay/proxy.sock:ro`. Whether a process in the
+The driver only adds `-v <socket>:/run/neusym-relay/proxy.sock:ro`. Whether a process in the
 container can then connect depends on the runtime and the host:
 
 - **Linux with the default runtime (runc):** works. This is the only setup the test suite proves
@@ -130,13 +130,13 @@ the socket and the daemon share one Linux file system. From the repository root,
 `npm run build` and `docker pull node:22-alpine`:
 
 ```sh
-docker run -d --privileged --name nsym-linux-relay -v "$PWD":/work:ro docker:28-dind
-docker exec nsym-linux-relay sh -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
-docker exec nsym-linux-relay apk add --no-cache nodejs
-docker save node:22-alpine | docker exec -i nsym-linux-relay docker load
-docker exec -w /work -e NSYM_FAIL_ON_SKIP=1 nsym-linux-relay node --test \
+docker run -d --privileged --name neusym-linux-relay -v "$PWD":/work:ro docker:28-dind
+docker exec neusym-linux-relay sh -c 'until docker info >/dev/null 2>&1; do sleep 1; done'
+docker exec neusym-linux-relay apk add --no-cache nodejs
+docker save node:22-alpine | docker exec -i neusym-linux-relay docker load
+docker exec -w /work -e NEUSYM_FAIL_ON_SKIP=1 neusym-linux-relay node --test \
   engines/runner/docker/dist/test/runner-docker.test.js engines/runner/docker/dist/test/sessions.test.js
-docker rm -f nsym-linux-relay
+docker rm -f neusym-linux-relay
 ```
 
 The relay test then takes its Linux branch: a `--network none` container sends `ping` through the

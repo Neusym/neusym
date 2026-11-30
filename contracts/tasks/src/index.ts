@@ -12,7 +12,7 @@ import {
   type PortContract,
   type RuntimeContext,
   type ToolObservationRequirement,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export type { ToolObservationRequirement };
@@ -420,7 +420,7 @@ export interface TaskRecord {
    */
   actorId?: string;
   /**
-   * JSON Schema (the subset `@nsym/sdk` `validateJsonValue` enforces) the structured output must
+   * JSON Schema (the subset `@neusym/sdk` `validateJsonValue` enforces) the structured output must
    * match. When set, `completeTask` refuses a completion without matching `structuredOutput`.
    */
   outputSchema?: JsonSchema;

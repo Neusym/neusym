@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { INDEX_PORT, isDocumentVisibleToScope, tokenizeIndexText, type IndexEngine, type IndexKitPort } from '@nsym/contract-index';
-import { EVENT_SOURCE_CHANGED } from '@nsym/contract-ingestion';
-import { EVENT_DERIVED_INVALIDATED } from '@nsym/contract-lineage';
-import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@nsym/contract-memory';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { INDEX_PORT, isDocumentVisibleToScope, tokenizeIndexText, type IndexEngine, type IndexKitPort } from '@neusym/contract-index';
+import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
+import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
+import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
 import {
   POINT_RETRIEVAL_SEARCH,
   RETRIEVAL_POINTS,
@@ -14,14 +14,14 @@ import {
   type RetrievalContractFixture,
   type RetrievalPort,
   type RetrievalSearchInput,
-} from '@nsym/contract-retrieval';
-import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@nsym/contract-scopes';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryIndexEngine from '@nsym/engine-index-memory';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { CommitRequest, EngineDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@nsym/sdk';
-import { EMPTY_CONFIG_SCHEMA, StoreError } from '@nsym/sdk';
-import { FakeClock, bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-retrieval';
+import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryIndexEngine from '@neusym/engine-index-memory';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { CommitRequest, EngineDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, StoreError } from '@neusym/sdk';
+import { FakeClock, bootKitInIsolation } from '@neusym/testkit';
 import retrievalKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -217,7 +217,7 @@ async function retrievalContractFixture(retriever: 'keyword' | 'dense'): Promise
   };
 }
 
-describe('@nsym/kit-retrieval (standalone isolation)', () => {
+describe('@neusym/kit-retrieval (standalone isolation)', () => {
   for (const retriever of ['keyword', 'dense'] as const) {
     for (const tc of buildRetrievalContractCases(() => retrievalContractFixture(retriever))) {
       it(`retrieval@1 contract (${retriever} retriever): ${tc.name}`, async () => {

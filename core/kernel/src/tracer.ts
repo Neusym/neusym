@@ -10,7 +10,7 @@ import {
   type SpanDetail,
   type SpanRecord,
   type SpanSink,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 function errorCodeOf(err: unknown): string {
   if (err !== null && typeof err === 'object') {

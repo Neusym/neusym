@@ -1,10 +1,10 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   DIAGNOSTICS_PORT,
   EVENT_FEEDBACK_RECORDED,
   type DiagnosticsPort,
   type FeedbackRecordedPayload,
-} from '@nsym/contract-diagnostics';
+} from '@neusym/contract-diagnostics';
 import {
   CODE_EVAL_SUITE_IS_TRIAL,
   CODE_EVAL_TRIAL_CANCELLED,
@@ -14,8 +14,8 @@ import {
   EVAL_CAPTURE_NOT_ALLOWED,
   EVENT_EVAL_COMPLETED,
   type EvalExpectation,
-} from '@nsym/contract-evals';
-import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+} from '@neusym/contract-evals';
+import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -24,8 +24,8 @@ import {
   type SignalResolvedPayload,
   type TaskChangedPayload,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { captureAllows, captureOf, type KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { captureAllows, captureOf, type KitInstance } from '@neusym/sdk';
 import {
   CASE_EXISTS,
   EVALS_KIT,

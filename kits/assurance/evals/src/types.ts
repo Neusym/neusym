@@ -1,5 +1,5 @@
-import type { EvalScorerResult, EvalSuiteKind, EvalSuiteSummary, RecordedToolCall } from '@nsym/contract-evals';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { EvalScorerResult, EvalSuiteKind, EvalSuiteSummary, RecordedToolCall } from '@neusym/contract-evals';
+import type { RuntimeHandles } from '@neusym/sdk';
 import type { RECORDING_KIND, SUITE_KIND } from './constants.js';
 
 export interface StoredSuite {

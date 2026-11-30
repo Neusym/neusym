@@ -4,8 +4,8 @@ import { createServer as createNetServer, type Server as NetServer } from 'node:
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { DELEGATION_PORT, type DelegationPort } from '@nsym/contract-delegation';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { DELEGATION_PORT, type DelegationPort } from '@neusym/contract-delegation';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { createOperatorServer, openServerWorkspace, runServerWorkerTick } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -29,36 +29,36 @@ async function reqJson(
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
-describe('@nsym/server F6.2 & F6.4 control-plane routes and host relay socket pattern', () => {
+describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket pattern', () => {
   it('serves grants, seals, scopes, budget attempts, plans, delegations, and versioned targets with RBAC enforcement', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-srv-f62-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-srv-f62-'));
     writeFileSync(
       join(dir, 'workspace.json'),
       JSON.stringify({
         level: 'execute',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-intake@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-scheduler@0.1.0',
-          '@nsym/kit-planner@0.1.0',
-          '@nsym/kit-delegation@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-harness@0.1.0',
-          '@nsym/kit-skills@0.1.0',
-          '@nsym/kit-rules@0.1.0',
-          ...(hasModelRouter ? ['@nsym/kit-model-router@0.1.0'] : []),
-          '@nsym/kit-action-gate@0.1.0',
-          '@nsym/kit-operation-journal@0.1.0',
-          '@nsym/kit-audit-ledger@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-intake@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-scheduler@0.1.0',
+          '@neusym/kit-planner@0.1.0',
+          '@neusym/kit-delegation@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-harness@0.1.0',
+          '@neusym/kit-skills@0.1.0',
+          '@neusym/kit-rules@0.1.0',
+          ...(hasModelRouter ? ['@neusym/kit-model-router@0.1.0'] : []),
+          '@neusym/kit-action-gate@0.1.0',
+          '@neusym/kit-operation-journal@0.1.0',
+          '@neusym/kit-audit-ledger@0.1.0',
         ],
         grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
         kitConfigs: {
@@ -446,7 +446,7 @@ describe('@nsym/server F6.2 & F6.4 control-plane routes and host relay socket pa
 
   it('F6.4: wires host relaySocketProvider + onSessionClosed through openServerWorkspace and bills external proxy attempts over HTTP', async () => {
     // Use short tmp path so Unix domain socket paths stay well under macOS 104-byte sun_path limit.
-    const root = mkdtempSync(join('/tmp', 'nsym-f64-'));
+    const root = mkdtempSync(join('/tmp', 'neusym-f64-'));
     const wsDir = join(root, 'ws');
     const baseDir = join(root, 'src');
     const sockDir = join(root, 's');
@@ -461,23 +461,23 @@ describe('@nsym/server F6.2 & F6.4 control-plane routes and host relay socket pa
         level: 'draft',
         profile: 'test',
         kits: [
-          '@nsym/kit-tenancy@0.1.0',
-          '@nsym/kit-secrets@0.1.0',
-          '@nsym/kit-injection-guard@0.1.0',
-          '@nsym/kit-budget@0.1.0',
-          '@nsym/kit-tasks@0.1.0',
-          '@nsym/kit-goals@0.1.0',
-          '@nsym/kit-artifacts@0.1.0',
-          '@nsym/kit-validators@0.1.0',
-          '@nsym/kit-completion-gate@0.1.0',
-          '@nsym/kit-tool-gateway@0.1.0',
-          '@nsym/kit-cli-executor@0.1.0',
-          '@nsym/kit-worker-pool@0.1.0',
+          '@neusym/kit-tenancy@0.1.0',
+          '@neusym/kit-secrets@0.1.0',
+          '@neusym/kit-injection-guard@0.1.0',
+          '@neusym/kit-budget@0.1.0',
+          '@neusym/kit-tasks@0.1.0',
+          '@neusym/kit-goals@0.1.0',
+          '@neusym/kit-artifacts@0.1.0',
+          '@neusym/kit-validators@0.1.0',
+          '@neusym/kit-completion-gate@0.1.0',
+          '@neusym/kit-tool-gateway@0.1.0',
+          '@neusym/kit-cli-executor@0.1.0',
+          '@neusym/kit-worker-pool@0.1.0',
         ],
         grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool'] },
         bindingOverrides: {
           runner: {
-            driver: '@nsym/engine-runner-docker',
+            driver: '@neusym/engine-runner-docker',
             config: {
               network: 'none',
               sessionRootDir: join(root, 'sess'),
@@ -486,7 +486,7 @@ describe('@nsym/server F6.2 & F6.4 control-plane routes and host relay socket pa
             },
           },
           'cli-harness': {
-            driver: '@nsym/engine-cli-harness-scripted',
+            driver: '@neusym/engine-cli-harness-scripted',
             config: {},
           },
         },
@@ -655,9 +655,9 @@ describe('@nsym/server F6.2 & F6.4 control-plane routes and host relay socket pa
       const doneTask = await reqJson(controlPlaneUrl, 'GET', `/tasks/${taskId}`, opToken);
       assert.equal((doneTask.body.task as { status: string }).status, 'completed', JSON.stringify(doneTask.body.task));
 
-      // Verify runner-docker mounted /run/nsym-relay/proxy.sock:ro and invoked onSessionClosed
+      // Verify runner-docker mounted /run/neusym-relay/proxy.sock:ro and invoked onSessionClosed
       assert.ok(
-        seenDockerArgs.some((args) => args.some((a) => a.endsWith(':/run/nsym-relay/proxy.sock:ro'))),
+        seenDockerArgs.some((args) => args.some((a) => a.endsWith(':/run/neusym-relay/proxy.sock:ro'))),
         'runner-docker must bind-mount the per-session relay socket read-only'
       );
       assert.equal(closedEvents.length, 1);

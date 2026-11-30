@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-convergence",
+  "name": "@neusym/contract-convergence",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Stage-aware convergence ledger, structured EXPECTED/SAW/FENCE/DEAD ENDS feedback, and identical-SAW stagnation exit.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
 import {
   CONTEXT_KIND_TOOL_OUTPUT,
   POINT_CONTEXT_BUILD,
   toolContextSource,
   type ContextBuildInput,
-} from '@nsym/contract-executor';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
+} from '@neusym/contract-executor';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import {
   CODE_MCP_SCHEMA_DRIFT,
   CODE_MCP_TOOL_ERROR,
   computeMcpSchemaSha256,
   type McpCallToolRequest,
-} from '@nsym/contract-mcp-transport';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+} from '@neusym/contract-mcp-transport';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import {
   CODE_DECLASSIFICATION_SCHEMA_FAILED,
   isActionNotStarted,
@@ -22,17 +22,17 @@ import {
   TOOLS_POINTS,
   TOOLS_PORT,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedMcpTransportEngine from '@nsym/engine-mcp-transport-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type ContextItem, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedMcpTransportEngine from '@neusym/engine-mcp-transport-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type ContextItem, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 import mcpBridgeKit, { CODE_MCP_DECLASSIFY_EXTRACT_FAILED } from '../src/index.js';
 
 const taskCompleteStubKit: KitDefinition = {
@@ -55,7 +55,7 @@ const taskCompleteStubKit: KitDefinition = {
   create: () => ({ guards: { allow: () => ({ decision: 'allow' as const }) } }),
 };
 
-describe('@nsym/kit-mcp-bridge', () => {
+describe('@neusym/kit-mcp-bridge', () => {
   it('verifies pinned schemaSha256 once, executes remote tool, wraps { content, isError } as untrusted, and enforces level ceiling', async () => {
     const remoteSchema = {
       type: 'object',

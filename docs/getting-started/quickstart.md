@@ -29,7 +29,7 @@ npm run build       # Compiles TypeScript project references (tsc -b)
 
 ## 2. Plan & Digest-Lock a Workspace
 
-Neusym never scans folders at runtime. Instead, `nsym plan` resolves every kit, engine, contract, pack, and declarative domain asset declared in `workspace.yaml` / `workspace.json` and verifies all composition rules (`Z1–Z14`) before executing a single line of agent code.
+Neusym never scans folders at runtime. Instead, `neusym plan` resolves every kit, engine, contract, pack, and declarative domain asset declared in `workspace.yaml` / `workspace.json` and verifies all composition rules (`Z1–Z14`) before executing a single line of agent code.
 
 ```bash
 node apps/cli/dist/src/index.js plan examples/demo-product
@@ -58,13 +58,13 @@ Expected JSON output shows the resolved profile, authority level, kits, engines,
 }
 ```
 
-Next, generate a cryptographic lockfile (`nsym.lock.json`) covering **every file** of every loaded package and declarative domain asset:
+Next, generate a cryptographic lockfile (`neusym.lock.json`) covering **every file** of every loaded package and declarative domain asset:
 
 ```bash
 node apps/cli/dist/src/index.js lock examples/demo-product --write
 ```
 
-When `NSYM_PACKAGE_LOCK` points to this file, `@nsym/loader` refuses to import any modified, unlisted, or symlinked package (`PACKAGE_DIGEST_MISMATCH` / `PACKAGE_SYMLINK_FORBIDDEN`).
+When `NEUSYM_PACKAGE_LOCK` points to this file, `@neusym/loader` refuses to import any modified, unlisted, or symlinked package (`PACKAGE_DIGEST_MISMATCH` / `PACKAGE_SYMLINK_FORBIDDEN`).
 
 ---
 
@@ -73,7 +73,7 @@ When `NSYM_PACKAGE_LOCK` points to this file, `@nsym/loader` refuses to import a
 `examples/demo-product` runs at authority level `review` (read-only: zero external writes are possible by kernel construction). Run it with deterministic scripted model turns:
 
 ```bash
-cat <<'EOF' > /tmp/nsym-turns.json
+cat <<'EOF' > /tmp/neusym-turns.json
 [
   {
     "toolCalls": [
@@ -86,10 +86,10 @@ cat <<'EOF' > /tmp/nsym-turns.json
 ]
 EOF
 
-NSYM_PACKAGE_LOCK=examples/demo-product/nsym.lock.json \
+NEUSYM_PACKAGE_LOCK=examples/demo-product/neusym.lock.json \
   node apps/cli/dist/src/index.js run examples/demo-product \
   "Inspect item-1" \
-  --model-turns /tmp/nsym-turns.json
+  --model-turns /tmp/neusym-turns.json
 ```
 
 Neusym prints:
@@ -123,18 +123,18 @@ level: review
 profile: local
 
 kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-observability@0.1.0"
-  - "@nsym/kit-diagnostics@0.1.0"
-  - "@nsym/kit-evals@0.1.0"
-  - "@nsym/kit-worker-pool@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-observability@0.1.0"
+  - "@neusym/kit-diagnostics@0.1.0"
+  - "@neusym/kit-evals@0.1.0"
+  - "@neusym/kit-worker-pool@0.1.0"
 
 grants:
   systemStore: [tenancy]
@@ -142,7 +142,7 @@ grants:
 
 bindingOverrides:
   model:
-    driver: "@nsym/engine-model-openai-compat"
+    driver: "@neusym/engine-model-openai-compat"
     config:
       baseUrl: "https://api.openai.com/v1"
       defaultModel: "gpt-4o-mini"
@@ -155,15 +155,15 @@ Now run a live task, inspect its event timeline, rate it, and turn it into a det
 ```bash
 export MODEL_API_KEY="sk-..."
 
-nsym run ./my-workspace "Summarize current system health"
-nsym runs ./my-workspace
-nsym events ./my-workspace --run <runId>
-nsym report ./my-workspace --by refusal
+neusym run ./my-workspace "Summarize current system health"
+neusym runs ./my-workspace
+neusym events ./my-workspace --run <runId>
+neusym report ./my-workspace --by refusal
 
 # Rate a bad run and capture it into a replay suite
-nsym feedback ./my-workspace <runId> down --correction "Must include exact item status"
-nsym eval capture ./my-workspace --suite core --run <runId> --expect-includes "healthy"
-nsym eval run ./my-workspace core --repeats 3
+neusym feedback ./my-workspace <runId> down --correction "Must include exact item status"
+neusym eval capture ./my-workspace --suite core --run <runId> --expect-includes "healthy"
+neusym eval run ./my-workspace core --repeats 3
 ```
 
 ---
@@ -190,13 +190,13 @@ OPENAI_API_KEY=... node examples/coding-benchmark/run-benchmark.mjs --model gpt-
 External applications consume Neusym as standard ESM npm packages without touching core code:
 
 ```ts
-import { openWorkspace, executeCommand } from '@nsym/cli';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { openWorkspace, executeCommand } from '@neusym/cli';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 
 const session = await openWorkspace('./my-workspace', {
   tenantId: 'acme-corp',
-  packageLockPath: './my-workspace/nsym.lock.json',
+  packageLockPath: './my-workspace/neusym.lock.json',
 });
 
 try {
@@ -221,7 +221,7 @@ try {
 
 ```bash
 export LOCAL_API_TOKEN="dev-secret-token"
-export NSYM_OPERATOR_TOKEN="dev-secret-token"
+export NEUSYM_OPERATOR_TOKEN="dev-secret-token"
 node apps/server/dist/src/index.js ./my-workspace --port 8787 --watch
 
 # Query health and waiting operator queue

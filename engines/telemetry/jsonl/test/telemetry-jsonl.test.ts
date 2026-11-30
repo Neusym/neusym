@@ -3,12 +3,12 @@ import { appendFileSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildTelemetryContractCases } from '@nsym/contract-telemetry';
+import { buildTelemetryContractCases } from '@neusym/contract-telemetry';
 import { createJsonlTelemetry } from '../src/index.js';
 
-describe('@nsym/engine-telemetry-jsonl (contract suite)', () => {
+describe('@neusym/engine-telemetry-jsonl (contract suite)', () => {
   const cases = buildTelemetryContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-tel-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-tel-'));
     return {
       telemetry: createJsonlTelemetry({ file: join(dir, 'traces.jsonl') }),
       cleanup: () => rmSync(dir, { recursive: true, force: true }),
@@ -20,7 +20,7 @@ describe('@nsym/engine-telemetry-jsonl (contract suite)', () => {
   }
 
   it('writes parseable JSONL lines for spans, events, and costs', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-tel-lines-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-tel-lines-'));
     const file = join(dir, 'traces.jsonl');
     try {
       const tel = createJsonlTelemetry({ file });
@@ -53,7 +53,7 @@ describe('@nsym/engine-telemetry-jsonl (contract suite)', () => {
   });
 
   it('review #42: reads spans back in chunks, keeping lines and multi-byte characters across chunk edges', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-tel-chunks-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-tel-chunks-'));
     const file = join(dir, 'traces.jsonl');
     try {
       const writer = createJsonlTelemetry({ file });

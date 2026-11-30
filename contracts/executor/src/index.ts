@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
-import type { ModelStreamChunk } from '@nsym/contract-model';
-import type { RunCheckpoint, RunRecord, TaskRecord } from '@nsym/contract-tasks';
+import type { DeploymentInfo, EventContract, ExtensionPointContract, PortContract, RuntimeContext } from '@neusym/sdk';
+import type { ModelStreamChunk } from '@neusym/contract-model';
+import type { RunCheckpoint, RunRecord, TaskRecord } from '@neusym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const EXECUTOR_PORT = 'executor@1' as const;

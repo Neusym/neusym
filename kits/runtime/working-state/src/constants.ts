@@ -1,5 +1,5 @@
-import { WORKING_ATTEMPT_OUTCOMES } from '@nsym/contract-working-state';
-import type { KitManifest } from '@nsym/sdk';
+import { WORKING_ATTEMPT_OUTCOMES } from '@neusym/contract-working-state';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const WORKING_STATE_KIT: KitManifest = kitJson as KitManifest;

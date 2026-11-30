@@ -5,15 +5,15 @@ import {
   HALT_KILL_SWITCH_ACTIVE,
   type BudgetExceededPayload,
   type KillSwitchChangedPayload,
-} from '@nsym/contract-budget';
+} from '@neusym/contract-budget';
 import {
   EVENT_OPERATION_CHANGED,
   OPERATIONS_PORT,
   type OperationChangedPayload,
   type OperationsPort,
-} from '@nsym/contract-operations';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload, type TaskRecord } from '@nsym/contract-tasks';
-import { narrowestCapture, type KitInstance, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-operations';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload, type TaskRecord } from '@neusym/contract-tasks';
+import { narrowestCapture, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import { HALT_BUDGET_EXCEEDED, SIGNAL_WAITS, TASK_STATUS_CHANGED } from './constants.js';
 import { retryOnCasConflict, signalWaitId } from './helpers.js';
 import { applyTransition, haltPending } from './transitions.js';

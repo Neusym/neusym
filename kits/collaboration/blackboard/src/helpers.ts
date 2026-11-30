@@ -6,8 +6,8 @@ import type {
   BlackboardContractRecord,
   BlackboardNoteRecord,
   PathLease,
-} from '@nsym/contract-blackboard';
-import { stableHash } from '@nsym/sdk';
+} from '@neusym/contract-blackboard';
+import { stableHash } from '@neusym/sdk';
 import type { StoredContractDoc, StoredLeaseDoc, StoredNoteDoc } from './types.js';
 
 export function isCasConflict(err: unknown): boolean {

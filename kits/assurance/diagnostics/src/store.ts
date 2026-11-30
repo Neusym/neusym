@@ -1,4 +1,4 @@
-import type { FeedbackInput, RunSummary } from '@nsym/contract-diagnostics';
+import type { FeedbackInput, RunSummary } from '@neusym/contract-diagnostics';
 import {
   captureAllows,
   captureOf,
@@ -6,7 +6,7 @@ import {
   type StoredDoc,
   type StoredEvent,
   type WriteOp,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { classifyRun, emptySession, emptySummary, trackSessionId } from './classification.js';
 import { DEDUPE_TTL_MS, MAX_CAS_ATTEMPTS, RUN_KIND, RUNS, SESSIONS } from './constants.js';
 import { addId, isCasConflict, lowerCapture } from './helpers.js';

@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/engine-queue-memory",
+  "name": "@neusym/engine-queue-memory",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,8 +13,8 @@
   },
   "description": "In-memory leased work queue with rising fencing epochs for CI.",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-queue": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-queue": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

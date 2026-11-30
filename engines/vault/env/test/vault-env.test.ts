@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildVaultContractCases } from '@nsym/contract-vault';
+import { buildVaultContractCases } from '@neusym/contract-vault';
 import { createEnvVault } from '../src/index.js';
 
-describe('@nsym/engine-vault-env (contract suite)', () => {
+describe('@neusym/engine-vault-env (contract suite)', () => {
   const cases = buildVaultContractCases(() => ({
     vault: createEnvVault({
       env: { CONNECTOR_API_KEY: 'sk-super-secret-value-999' },

@@ -1,4 +1,4 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   CODE_REVIEW_ALREADY_SETTLED,
   CODE_REVIEW_ARBITER_MISMATCH,
@@ -16,10 +16,10 @@ import {
   type ReviewQuorumMode,
   type ReviewRequestRecord,
   type ReviewStatus,
-} from '@nsym/contract-review';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@nsym/contract-tasks';
-import { compareText, sha256Hex, stableJson, type ContextItem, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-review';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@neusym/contract-tasks';
+import { compareText, sha256Hex, stableJson, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import {
   COLLECTION,
   INDEPENDENT_REVIEW_KIT,

@@ -7,9 +7,9 @@ import {
   DELEGATION_START_MANY_TOOL,
   DELEGATION_START_TOOL,
   type DelegationPort,
-} from '@nsym/contract-delegation';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-delegation';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { spawnBatchInternal } from './batches.js';
 import { SIGNAL_WAITING } from './constants.js';
 import { codedError, formatFinishedDelegation, requireNonEmptyString, validateBatchItem } from './helpers.js';

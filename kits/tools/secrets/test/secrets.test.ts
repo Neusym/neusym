@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_OUTPUT_RELEASE } from '@nsym/contract-tasks';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import type { VaultEngine } from '@nsym/contract-vault';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_OUTPUT_RELEASE } from '@neusym/contract-tasks';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import type { VaultEngine } from '@neusym/contract-vault';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import secretsKit from '../src/index.js';
 
 function engines(): Map<string, EngineDefinition> {
@@ -19,7 +19,7 @@ function engines(): Map<string, EngineDefinition> {
   ]);
 }
 
-describe('@nsym/kit-secrets (standalone + secrets@1 contract suite)', () => {
+describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   for (const tc of buildSecretsContractCases(async () => {
     const h = await bootKitInIsolation(secretsKit, {
       engineDefinitions: engines(),

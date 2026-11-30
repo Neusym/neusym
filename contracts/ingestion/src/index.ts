@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INGESTION_PORT = 'ingestion@1' as const;

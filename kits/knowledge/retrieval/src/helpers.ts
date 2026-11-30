@@ -1,5 +1,5 @@
-import type { RetrievalHit } from '@nsym/contract-retrieval';
-import { StoreError } from '@nsym/sdk';
+import type { RetrievalHit } from '@neusym/contract-retrieval';
+import { StoreError } from '@neusym/sdk';
 
 export function isCasConflict(err: unknown): boolean {
   return err instanceof StoreError && err.code === 'CAS_CONFLICT';

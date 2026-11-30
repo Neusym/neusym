@@ -1,4 +1,4 @@
-# @nsym/kit-validators
+# @neusym/kit-validators
 
 Deterministic structural and invariant validation guards on `action.authorize`, `task.complete`, and optional `memory.admit`.
 
@@ -7,7 +7,7 @@ Deterministic structural and invariant validation guards on `action.authorize`, 
 | Field | Value |
 |---|---|
 | **Kit ID** | `validators` |
-| **Package** | `@nsym/kit-validators@0.1.0` |
+| **Package** | `@neusym/kit-validators@0.1.0` |
 | **Section** | `reasoning` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -33,5 +33,5 @@ No configuration options (`{}`).
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-validators@0.1.0"
+  - "@neusym/kit-validators@0.1.0"
 ```

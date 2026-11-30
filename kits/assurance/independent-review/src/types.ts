@@ -1,5 +1,5 @@
-import type { ReviewQuorumMode } from '@nsym/contract-review';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { ReviewQuorumMode } from '@neusym/contract-review';
+import type { RuntimeHandles } from '@neusym/sdk';
 
 export interface IndependentReviewRuntime {
   readonly handles: RuntimeHandles;

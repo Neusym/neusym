@@ -1,4 +1,4 @@
-import { collectWaitingSnapshot, type WaitingSnapshot } from '@nsym/operator';
+import { collectWaitingSnapshot, type WaitingSnapshot } from '@neusym/operator';
 import type { WorkspaceSession } from './session.js';
 
 export type CliWaitingSnapshot = WaitingSnapshot;
@@ -38,8 +38,8 @@ export function renderWaiting(snapshot: CliWaitingSnapshot): string {
     );
   }
   // What settles each kind of item, for the kinds listed.
-  if (snapshot.counts.approvals > 0) lines.push('decide:     nsym approve|reject <dir> <approvalId> --as <you>');
-  if (snapshot.counts.operations > 0) lines.push('settle:     nsym reconcile <dir> <opKey> confirmed|rejected --as <you>');
-  if (snapshot.counts.deliveryFailures > 0) lines.push('redeliver:  nsym events <dir> --redeliver');
+  if (snapshot.counts.approvals > 0) lines.push('decide:     neusym approve|reject <dir> <approvalId> --as <you>');
+  if (snapshot.counts.operations > 0) lines.push('settle:     neusym reconcile <dir> <opKey> confirmed|rejected --as <you>');
+  if (snapshot.counts.deliveryFailures > 0) lines.push('redeliver:  neusym events <dir> --redeliver');
   return lines.join('\n');
 }

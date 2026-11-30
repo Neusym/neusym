@@ -39,8 +39,8 @@ import {
   type ModelStreamChunk,
   type ModelToolCallProposal,
   type ModelUsage,
-} from '@nsym/contract-model';
-import type { EngineDefinition, EngineManifest, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-model';
+import type { EngineDefinition, EngineManifest, RuntimeContext } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const AI_SDK_MODEL_MANIFEST: EngineManifest = engineJson as EngineManifest;

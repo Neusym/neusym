@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildModelContractCases } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { buildModelContractCases } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createOpenAiCompatModel } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -16,7 +16,7 @@ function makeCtx(): RuntimeContext {
   };
 }
 
-describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', () => {
+describe('@neusym/engine-model-openai-compat (contract suite with stub fetch)', () => {
   const stubFetch: typeof fetch = async () =>
     new Response(
       JSON.stringify({
@@ -328,11 +328,11 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
       fetchFn: headerFetch,
     });
     await modelOff.propose(req, ctx);
-    assert.equal(captured[0]!['x-nsym-tenant-id'], undefined);
-    assert.equal(captured[0]!['x-nsym-task-id'], undefined);
-    assert.equal(captured[0]!['x-nsym-run-id'], undefined);
-    assert.equal(captured[0]!['x-nsym-claim-epoch'], undefined);
-    assert.equal(captured[0]!['x-nsym-budget-scope'], undefined);
+    assert.equal(captured[0]!['x-neusym-tenant-id'], undefined);
+    assert.equal(captured[0]!['x-neusym-task-id'], undefined);
+    assert.equal(captured[0]!['x-neusym-run-id'], undefined);
+    assert.equal(captured[0]!['x-neusym-claim-epoch'], undefined);
+    assert.equal(captured[0]!['x-neusym-budget-scope'], undefined);
 
     // Enabled (true): all 5 headers are forwarded.
     const modelOn = createOpenAiCompatModel({
@@ -342,10 +342,10 @@ describe('@nsym/engine-model-openai-compat (contract suite with stub fetch)', ()
       forwardRunIdentity: true,
     });
     await modelOn.propose(req, ctx);
-    assert.equal(captured[1]!['x-nsym-tenant-id'], 'tenant-x');
-    assert.equal(captured[1]!['x-nsym-task-id'], 'task-9');
-    assert.equal(captured[1]!['x-nsym-run-id'], 'run-42');
-    assert.equal(captured[1]!['x-nsym-claim-epoch'], '4');
-    assert.equal(captured[1]!['x-nsym-budget-scope'], 'goal-7');
+    assert.equal(captured[1]!['x-neusym-tenant-id'], 'tenant-x');
+    assert.equal(captured[1]!['x-neusym-task-id'], 'task-9');
+    assert.equal(captured[1]!['x-neusym-run-id'], 'run-42');
+    assert.equal(captured[1]!['x-neusym-claim-epoch'], '4');
+    assert.equal(captured[1]!['x-neusym-budget-scope'], 'goal-7');
   });
 });

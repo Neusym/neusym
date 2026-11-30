@@ -1,6 +1,6 @@
-import { INTAKE_CONTRACT, INTAKE_EVENTS, INTAKE_POINTS, INTAKE_PORT } from '@nsym/contract-intake';
-import { TASKS_CONTRACT } from '@nsym/contract-tasks';
-import type { KitDefinition } from '@nsym/sdk';
+import { INTAKE_CONTRACT, INTAKE_EVENTS, INTAKE_POINTS, INTAKE_PORT } from '@neusym/contract-intake';
+import { TASKS_CONTRACT } from '@neusym/contract-tasks';
+import type { KitDefinition } from '@neusym/sdk';
 import { INTAKE_KIT } from './constants.js';
 import { createIntakeEvents } from './events.js';
 import { createIntakePort, createSpannedIntakePort } from './port.js';

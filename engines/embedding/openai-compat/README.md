@@ -1,4 +1,4 @@
-# @nsym/engine-embedding-openai-compat
+# @neusym/engine-embedding-openai-compat
 
 OpenAI/Ollama-compatible embedding engine (by-need: used by search-vector, and by memory-consolidation in `llm` synthesis mode to drop near-duplicate entries when `embedding@1` is bound).
 
@@ -7,7 +7,7 @@ OpenAI/Ollama-compatible embedding engine (by-need: used by search-vector, and b
 | Field | Value |
 |---|---|
 | **Engine ID** | `embedding-openai-compat` |
-| **Package** | `@nsym/engine-embedding-openai-compat@0.1.0` |
+| **Package** | `@neusym/engine-embedding-openai-compat@0.1.0` |
 | **Port** | `embedding@1` |
 | **Target Profile** | `by-need` |
 | **Status** | Built |
@@ -34,7 +34,7 @@ OpenAI/Ollama-compatible embedding engine (by-need: used by search-vector, and b
 ```json
 {
   "embedding": {
-    "driver": "@nsym/engine-embedding-openai-compat",
+    "driver": "@neusym/engine-embedding-openai-compat",
     "config": {},
     "secrets": {}
   }

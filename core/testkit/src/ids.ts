@@ -1,4 +1,4 @@
-import type { IdGenerator } from '@nsym/sdk';
+import type { IdGenerator } from '@neusym/sdk';
 
 export interface SeqIdGeneratorOptions {
   /**

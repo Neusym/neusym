@@ -3,13 +3,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { buildCliHarnessContractCases } from '@nsym/contract-cli-harness';
-import { createProcessRunnerEngine } from '@nsym/engine-runner-process';
+import { buildCliHarnessContractCases } from '@neusym/contract-cli-harness';
+import { createProcessRunnerEngine } from '@neusym/engine-runner-process';
 import { createScriptedCliHarness } from '../src/index.js';
 
-describe('@nsym/engine-cli-harness-scripted (contract suite)', () => {
+describe('@neusym/engine-cli-harness-scripted (contract suite)', () => {
   for (const tc of buildCliHarnessContractCases(async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-harness-test-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-harness-test-'));
     const baseDir = path.join(tmpDir, 'base');
     const sessionRootDir = path.join(tmpDir, 'sessions');
     fs.mkdirSync(baseDir, { recursive: true });
@@ -60,7 +60,7 @@ describe('@nsym/engine-cli-harness-scripted (contract suite)', () => {
   }
 
   it('executes commands inside runner sessions and records call history', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-cmd-test-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-cmd-test-'));
     const baseDir = path.join(tmpDir, 'base');
     const sessionRootDir = path.join(tmpDir, 'sessions');
     fs.mkdirSync(baseDir, { recursive: true });
@@ -87,7 +87,7 @@ describe('@nsym/engine-cli-harness-scripted (contract suite)', () => {
           },
         ],
       });
-      const { sha256Hex } = await import('@nsym/sdk');
+      const { sha256Hex } = await import('@neusym/sdk');
       const instructions = 'create b.txt';
       const res = await engine.run({
         tenantId: 't1',
@@ -116,7 +116,7 @@ describe('@nsym/engine-cli-harness-scripted (contract suite)', () => {
   });
 
   it('reports timed_out when the timeout stops the last command and nothing follows it', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nsym-cli-timeout-test-'));
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neusym-cli-timeout-test-'));
     const baseDir = path.join(tmpDir, 'base');
     fs.mkdirSync(baseDir, { recursive: true });
     const runner = createProcessRunnerEngine({
@@ -126,7 +126,7 @@ describe('@nsym/engine-cli-harness-scripted (contract suite)', () => {
     });
     try {
       const session = await runner.openSession!({ tenantId: 't1', sessionKey: 'slow-cmd', claimEpoch: 1, workspace: 'repo' });
-      const { sha256Hex } = await import('@nsym/sdk');
+      const { sha256Hex } = await import('@neusym/sdk');
       const instructions = 'hang';
       const run = (turn: Parameters<typeof engine.enqueue>[0]) => {
         engine.enqueue(turn);

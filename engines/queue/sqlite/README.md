@@ -1,4 +1,4 @@
-# @nsym/engine-queue-sqlite
+# @neusym/engine-queue-sqlite
 
 Durable leased work queue kept in the local store database: jobs are store documents changed by compare-and-set, so workers and processes sharing the file never both hold one job.
 
@@ -7,7 +7,7 @@ Durable leased work queue kept in the local store database: jobs are store docum
 | Field | Value |
 |---|---|
 | **Engine ID** | `queue-sqlite` |
-| **Package** | `@nsym/engine-queue-sqlite@0.1.0` |
+| **Package** | `@neusym/engine-queue-sqlite@0.1.0` |
 | **Port** | `queue@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -28,7 +28,7 @@ Durable leased work queue kept in the local store database: jobs are store docum
 ```json
 {
   "queue": {
-    "driver": "@nsym/engine-queue-sqlite",
+    "driver": "@neusym/engine-queue-sqlite",
     "config": {},
     "secrets": {}
   }

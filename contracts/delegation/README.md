@@ -1,4 +1,4 @@
-# @nsym/contract-delegation
+# @neusym/contract-delegation
 
 Guarded child-task delegation, shared budget scope inheritance, wait/resume wakeups, and named-arbiter dispute resolution.
 
@@ -6,7 +6,7 @@ Guarded child-task delegation, shared budget scope inheritance, wait/resume wake
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-delegation@0.1.0` |
+| **Package** | `@neusym/contract-delegation@0.1.0` |
 | **Port** | `delegation@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

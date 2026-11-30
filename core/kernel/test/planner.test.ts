@@ -10,7 +10,7 @@ import {
   type KitManifest,
   type PortContract,
   type ProfileManifest,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import { CompositionError, mergeContractBundles, orderEnginesByDependencies, planWorkspace } from '../src/index.js';
 
 const TEST_PROFILE: ProfileManifest = {
@@ -95,7 +95,7 @@ function failsWith(rule: string, subject?: string): (err: unknown) => boolean {
     err.diagnostics.some((d) => d.rule === rule && (subject === undefined || d.subject === subject));
 }
 
-describe('@nsym/kernel planner (Rules 1-11) and package manifest loaders', () => {
+describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () => {
   it('plans an empty workspace cleanly at level "empty" and rejects kits at level "empty"', () => {
     const empty = plan([], { level: 'empty' });
     assert.equal(empty.level, 'empty');

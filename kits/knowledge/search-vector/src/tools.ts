@@ -1,4 +1,4 @@
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { resolveScope, syncFromIndexByIds } from './indexing.js';
 import { executeVectorSearch } from './search.js';
 import type { SearchVectorRuntime } from './types.js';

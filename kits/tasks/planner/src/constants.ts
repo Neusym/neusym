@@ -1,5 +1,5 @@
-import { STEP_OUTPUT_REF_KEY, type PlanStatus } from '@nsym/contract-planner';
-import type { KitManifest } from '@nsym/sdk';
+import { STEP_OUTPUT_REF_KEY, type PlanStatus } from '@neusym/contract-planner';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const PLANNER_KIT: KitManifest = kitJson as KitManifest;
@@ -19,7 +19,7 @@ export const MAX_RETRY_REASON_CHARS = 2_000;
 export const MAX_RETRY_DETAIL_CHARS = 4_000;
 /** Largest diagnostic artifact read when building retry context. */
 export const MAX_RETRY_ARTIFACT_BYTES = 262_144;
-export const TREE_DELTA_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+export const TREE_DELTA_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 
 export const VALID_PLAN_STATUSES: readonly PlanStatus[] = ['active', 'completed', 'paused', 'cancelled'];
 export const POLICY_SOURCE = 'policy' as const;

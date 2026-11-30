@@ -1,5 +1,5 @@
-import type { ActiveConstraintSetPointer, ConstraintSetVersionRecord } from '@nsym/contract-constraints';
-import type { RuntimeContext } from '@nsym/sdk';
+import type { ActiveConstraintSetPointer, ConstraintSetVersionRecord } from '@neusym/contract-constraints';
+import type { RuntimeContext } from '@neusym/sdk';
 import type { StoredActivePointer, StoredConstraintSet } from './types.js';
 
 export const headDocIdFor = (name: string): string => `__head__:${name}`;

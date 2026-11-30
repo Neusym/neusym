@@ -1,7 +1,7 @@
-import { APPROVALS_CONTRACT } from '@nsym/contract-approvals';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TOOLS_CONTRACT, TOOLS_EVENTS, TOOLS_POINTS, TOOLS_PORT } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+import { APPROVALS_CONTRACT } from '@neusym/contract-approvals';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TOOLS_CONTRACT, TOOLS_EVENTS, TOOLS_POINTS, TOOLS_PORT } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { TOOL_GATEWAY_KIT } from './constants.js';
 import { createToolsPort } from './port.js';
 import type { RegisteredTool, ToolGatewayRuntime } from './types.js';

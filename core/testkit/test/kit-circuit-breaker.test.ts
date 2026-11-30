@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { bootKernel, type BoundEngineEntry } from '@nsym/kernel';
+import { bootKernel, type BoundEngineEntry } from '@neusym/kernel';
 import type {
   ExtensionPointContract,
   KitDefinition,
   ProfileManifest,
-} from '@nsym/sdk';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+} from '@neusym/sdk';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const TEST_PROFILE: ProfileManifest = {

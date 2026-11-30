@@ -1,4 +1,4 @@
-# @nsym/kit-planner
+# @neusym/kit-planner
 
 Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) supporting step dependencies, bounded parallel dispatch, `forEach` fan-out, step retries with bounded replanning, stale-plan halting on `goal.revised`, and `planner.create_plan` / `planner.revise_plan` tools.
 
@@ -7,7 +7,7 @@ Multi-step finite DAG and continuous monitoring plan coordinator (`planner@1`) s
 | Field | Value |
 |---|---|
 | **Kit ID** | `planner` |
-| **Package** | `@nsym/kit-planner@0.1.0` |
+| **Package** | `@neusym/kit-planner@0.1.0` |
 | **Section** | `tasks` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -53,7 +53,7 @@ A finite plan can run a build → verify → retry loop by itself:
 ```json
 { "id": "verify", "dependsOn": ["build"], "workerRole": "verifier",
   "procedureInput": {
-    "archiveArtifactId": { "$fromStep": "build", "select": "artifactId", "contentType": "application/vnd.nsym.tree-delta+json" },
+    "archiveArtifactId": { "$fromStep": "build", "select": "artifactId", "contentType": "application/vnd.neusym.tree-delta+json" },
     "command": "node", "args": ["--test"] },
   "acceptanceCriteria": [{ "id": "tests-pass", "description": "tests pass", "requiredEvidenceFields": [{ "path": "passed", "equals": true }] }],
   "retry": { "maxAttempts": 3, "rerun": ["build"] } }
@@ -108,5 +108,5 @@ A finite plan can run a build → verify → retry loop by itself:
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-planner@0.1.0"
+  - "@neusym/kit-planner@0.1.0"
 ```

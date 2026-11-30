@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildTelemetryContractCases } from '@nsym/contract-telemetry';
+import { buildTelemetryContractCases } from '@neusym/contract-telemetry';
 import { createMemoryTelemetry } from '../src/index.js';
 
-describe('@nsym/engine-telemetry-memory (contract suite)', () => {
+describe('@neusym/engine-telemetry-memory (contract suite)', () => {
   const cases = buildTelemetryContractCases(() => ({
     telemetry: createMemoryTelemetry(),
   }));

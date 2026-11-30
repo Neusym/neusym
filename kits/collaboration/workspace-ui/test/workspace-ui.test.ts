@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { BLACKBOARD_PORT, type BlackboardPort, type PathLease } from '@nsym/contract-blackboard';
-import { DELEGATION_PORT, type DelegationPort, type DelegationRecord } from '@nsym/contract-delegation';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@nsym/contract-proposals';
-import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@nsym/contract-releases';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactRecord, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { BLACKBOARD_PORT, type BlackboardPort, type PathLease } from '@neusym/contract-blackboard';
+import { DELEGATION_PORT, type DelegationPort, type DelegationRecord } from '@neusym/contract-delegation';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { PROPOSALS_PORT, type ProposalRecord, type ProposalsPort } from '@neusym/contract-proposals';
+import { RELEASES_PORT, type ReleaseRecord, type ReleasesPort } from '@neusym/contract-releases';
 import {
   EVENT_TASK_CHANGED,
   TASKS_EVENTS,
@@ -16,18 +16,18 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TELEMETRY_PORT, type TelemetryEngine } from '@nsym/contract-telemetry';
+} from '@neusym/contract-tasks';
+import { TELEMETRY_PORT, type TelemetryEngine } from '@neusym/contract-telemetry';
 import {
   WORKSPACE_UI_PORT,
   buildWorkspaceUiContractCases,
   type WorkspaceUiPort,
-} from '@nsym/contract-workspace-ui';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import memoryTelemetryEngine from '@nsym/engine-telemetry-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-workspace-ui';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import workspaceUiKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -68,7 +68,7 @@ function stubTasks(records: { tasks: TaskRecord[]; runs: RunRecord[] }): TasksPo
   };
 }
 
-describe('@nsym/kit-workspace-ui (standalone isolation)', () => {
+describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
   for (const tc of buildWorkspaceUiContractCases(async () => {
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',

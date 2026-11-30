@@ -7,7 +7,7 @@ import {
   type JsonSchema,
   type PortContract,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const REVIEW_PORT = 'review@1' as const;

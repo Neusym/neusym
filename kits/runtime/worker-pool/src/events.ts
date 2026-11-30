@@ -1,6 +1,6 @@
-import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@nsym/contract-tasks';
-import { taskQueueForRole, type TaskJobPayload } from '@nsym/contract-workers';
-import type { KitInstance } from '@nsym/sdk';
+import { EVENT_TASK_CHANGED, type TaskChangedPayload } from '@neusym/contract-tasks';
+import { taskQueueForRole, type TaskJobPayload } from '@neusym/contract-workers';
+import type { KitInstance } from '@neusym/sdk';
 import { originOf, resolveTaskPriority } from './helpers.js';
 import { saveWakeOrigin, tasks } from './job-runner.js';
 import type { WorkerPoolRuntime } from './types.js';

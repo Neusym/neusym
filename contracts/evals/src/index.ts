@@ -6,7 +6,7 @@ import type {
   JsonSchema,
   PortContract,
   RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export type { EvidenceFieldCheck };
@@ -33,7 +33,7 @@ export const CODE_EVAL_TARGET_UNSUPPORTED = 'EVAL_TARGET_UNSUPPORTED' as const;
 /**
  * A side-effecting tool call in a shadow replay that has no recording (a sub-task the replayed task
  * delegated to): refused before the live tool. The same code string as releases@1 shadow gate
- * (`CODE_SHADOW_SIDE_EFFECT_BLOCKED` in @nsym/contract-releases), so the refusal reads the same
+ * (`CODE_SHADOW_SIDE_EFFECT_BLOCKED` in @neusym/contract-releases), so the refusal reads the same
  * whichever kit stops the call.
  */
 export const CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED = 'SHADOW_SIDE_EFFECT_BLOCKED' as const;

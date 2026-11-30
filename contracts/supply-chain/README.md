@@ -1,4 +1,4 @@
-# @nsym/contract-supply-chain
+# @neusym/contract-supply-chain
 
 Package provenance & SHA-256 integrity verification (package.install).
 
@@ -6,7 +6,7 @@ Package provenance & SHA-256 integrity verification (package.install).
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-supply-chain@0.1.0` |
+| **Package** | `@neusym/contract-supply-chain@0.1.0` |
 | **Port** | `supply-chain@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

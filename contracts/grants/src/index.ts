@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { ActionEffectKind, EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { ActionEffectKind, EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const GRANTS_PORT = 'grants@1' as const;

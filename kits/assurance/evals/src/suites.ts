@@ -1,4 +1,4 @@
-import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
+import { CONSTRAINTS_PORT, type ConstraintsPort } from '@neusym/contract-constraints';
 import {
   CODE_EVAL_SUITE_LOCKED,
   CODE_EVAL_TARGET_UNSUPPORTED,
@@ -8,11 +8,11 @@ import {
   type PruneRecordingsResult,
   type RotateHeldOutSuiteInput,
   type RotateHeldOutSuiteResult,
-} from '@nsym/contract-evals';
-import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
-import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-evals';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
+import type { RuntimeContext } from '@neusym/sdk';
 import { DAY_MS, MAX_CAS_ATTEMPTS, RECORDING_KIND, RECORDINGS, SUITE_KIND, SUITE_NAME, SUITES } from './constants.js';
 import { codedError, isCasConflict, toSuiteSummary } from './helpers.js';
 import { redactValue } from './recording.js';

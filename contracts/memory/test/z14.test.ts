@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import type { CompositionPlan, KitManifest } from '@nsym/sdk';
+import type { CompositionPlan, KitManifest } from '@neusym/sdk';
 import { Z14_NO_MEMORY_IN_GUARDS } from '../src/index.js';
 
 type Stage = { point: string; kind: 'guard' | 'intercept' | 'filter' | 'collect'; stage: string; phase: string };
@@ -27,7 +27,7 @@ const subjects = (p: CompositionPlan) => [...new Set(Z14_NO_MEMORY_IN_GUARDS.che
 const guard: Stage = { point: 'action.authorize', kind: 'guard', stage: 'g', phase: 'policy' };
 const memoryKit = kit('memory', { provides: ['memory@1'] });
 
-describe('@nsym/contract-memory Z14 (contract review #16)', () => {
+describe('@neusym/contract-memory Z14 (contract review #16)', () => {
   it('flags a guard that reaches memory through a provider that also provides memory@1', () => {
     const facts = kit('facts-and-memory', { provides: ['facts@1', 'memory@1'] });
     const guardKit = kit('fact-guard', { requires: ['facts@1'], contributes: [guard] });

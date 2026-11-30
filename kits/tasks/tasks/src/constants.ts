@@ -1,11 +1,11 @@
-import { BUDGET_HALT_CODE_PREFIX } from '@nsym/contract-budget';
-import { TASK_TRANSITIONS, type TaskStatus } from '@nsym/contract-tasks';
-import type { KitManifest } from '@nsym/sdk';
+import { BUDGET_HALT_CODE_PREFIX } from '@neusym/contract-budget';
+import { TASK_TRANSITIONS, type TaskStatus } from '@neusym/contract-tasks';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const TASKS_KIT: KitManifest = kitJson as KitManifest;
 
-/** The task state machine (`TASK_TRANSITIONS` in `@nsym/contract-tasks`, contract review #21). */
+/** The task state machine (`TASK_TRANSITIONS` in `@neusym/contract-tasks`, contract review #21). */
 export const ALLOWED_TRANSITIONS: Readonly<Record<TaskStatus, readonly TaskStatus[]>> = TASK_TRANSITIONS;
 
 /** Fields only `completeTask` may write: storing them anywhere else would skip the release guards. */

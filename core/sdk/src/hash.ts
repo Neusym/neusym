@@ -117,7 +117,7 @@ const SHA256_K = new Uint32Array([
 
 /**
  * Pure, zero-dependency FIPS 180-4 SHA-256 digest of a UTF-8 string, returned as 64 lowercase hex
- * digits. Keeps `@nsym/sdk` and deterministic kits free of `node:crypto` while producing genuine
+ * digits. Keeps `@neusym/sdk` and deterministic kits free of `node:crypto` while producing genuine
  * cryptographic hash chains (such as the audit ledger).
  */
 export function sha256Hex(text: string): string {
@@ -236,7 +236,7 @@ function decodeBase64Bytes(b64: string): Uint8Array | undefined {
 
 /**
  * Deterministic Ed25519 signature verification via standard WebCrypto (`globalThis.crypto.subtle`),
- * keeping `@nsym/sdk` and deterministic kits free of `node:crypto` imports.
+ * keeping `@neusym/sdk` and deterministic kits free of `node:crypto` imports.
  * Accepts either a PEM SPKI public key (`-----BEGIN PUBLIC KEY-----...`) or raw base64 SPKI DER.
  */
 export async function verifyEd25519Signature(

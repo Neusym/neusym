@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-levels",
+  "name": "@neusym/contract-levels",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "The platform's authority-level policy: sockets each level requires (Z5-Z8).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

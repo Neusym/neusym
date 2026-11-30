@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { PortContract, RuntimeContext } from '@nsym/sdk';
+import type { PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const SKILLS_PORT = 'skills@1' as const;

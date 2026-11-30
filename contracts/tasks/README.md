@@ -1,4 +1,4 @@
-# @nsym/contract-tasks
+# @neusym/contract-tasks
 
 Task & run state machine, checkpoints, and wait/signal wakeups.
 
@@ -6,7 +6,7 @@ Task & run state machine, checkpoints, and wait/signal wakeups.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-tasks@0.1.0` |
+| **Package** | `@neusym/contract-tasks@0.1.0` |
 | **Port** | `tasks@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

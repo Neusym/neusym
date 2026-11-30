@@ -3,11 +3,11 @@ import {
   QUEUE_PORT,
   type QueueFairnessMode,
   type QueuePlatformKitPort,
-} from '@nsym/contract-queue';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_CONTRACT, TASKS_EVENTS, type TaskUrgency } from '@nsym/contract-tasks';
-import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT } from '@nsym/contract-workers';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-queue';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_CONTRACT, TASKS_EVENTS, type TaskUrgency } from '@neusym/contract-tasks';
+import { TASK_QUEUE, taskQueueForRole, WORKERS_CONTRACT, WORKERS_PORT } from '@neusym/contract-workers';
+import type { KitDefinition } from '@neusym/sdk';
 import { DEFAULT_PRIORITY_BY_URGENCY, WORKER_POOL_KIT } from './constants.js';
 import { createWorkerPoolEvents } from './events.js';
 import { createWorkersPort } from './port.js';

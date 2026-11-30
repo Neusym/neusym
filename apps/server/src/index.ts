@@ -2,11 +2,11 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IDENTITY_PORT, type IdentityEngine } from '@nsym/contract-identity';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
-import { WORKER_ROLE_RE } from '@nsym/contract-tasks';
-import type { DeliveryIssue, Kernel } from '@nsym/kernel';
-import { readConfigFile } from '@nsym/loader';
+import { IDENTITY_PORT, type IdentityEngine } from '@neusym/contract-identity';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
+import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
+import type { DeliveryIssue, Kernel } from '@neusym/kernel';
+import { readConfigFile } from '@neusym/loader';
 import {
   createOperatorServer,
   type ServerPrincipal,
@@ -17,7 +17,7 @@ import { openServerWorkspace } from './workspace.js';
 export * from './workspace.js';
 export * from './server.js';
 export * from './route-policy.js';
-// Kept in @nsym/operator, shared with the CLI; re-exported where they were before.
+// Kept in @neusym/operator, shared with the CLI; re-exported where they were before.
 export {
   applyDomainSeeds,
   assertSeedPortsAvailable,
@@ -25,12 +25,12 @@ export {
   hasDomainSeeds,
   type AppliedDomainSeeds,
   type WaitingSnapshot,
-} from '@nsym/operator';
+} from '@neusym/operator';
 
-const LOCAL_TOKEN_DRIVER = '@nsym/engine-identity-local-token';
+const LOCAL_TOKEN_DRIVER = '@neusym/engine-identity-local-token';
 
 /**
- * Verifies that `nsym-server` will actually be able to authenticate at least one Bearer caller.
+ * Verifies that `neusym-server` will actually be able to authenticate at least one Bearer caller.
  * Prevents the silent footgun where `local.profile.json` loads `identity-local-token` with an
  * unset optional `LOCAL_API_TOKEN` and boots with zero valid tokens.
  */
@@ -44,13 +44,13 @@ export function assertServerAuthConfigured(input: {
   if (hasOperatorToken) return;
   if (!input.identity) {
     throw new Error(
-      'NSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start nsym-server.'
+      'NEUSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start neusym-server.'
     );
   }
   const hasLocalToken = typeof input.localApiToken === 'string' && input.localApiToken.trim().length > 0;
   if (input.identityDriver === LOCAL_TOKEN_DRIVER && !hasLocalToken) {
     throw new Error(
-      'NSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN must be set when starting nsym-server with @nsym/engine-identity-local-token.'
+      'NEUSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN must be set when starting neusym-server with @neusym/engine-identity-local-token.'
     );
   }
 }
@@ -157,7 +157,7 @@ export function loadWebhookConfigFile(
   return normalizeWebhookConfig(readConfigFile<unknown>(resolve(filePath)), defaultTenantId);
 }
 
-/** Collects deduplicated tenant ids to seed from repeatable `--seed-tenant` args and `NSYM_SEED_TENANTS`. */
+/** Collects deduplicated tenant ids to seed from repeatable `--seed-tenant` args and `NEUSYM_SEED_TENANTS`. */
 export function parseSeedTenants(
   args: readonly string[],
   env: Readonly<Record<string, string | undefined>> = process.env
@@ -169,7 +169,7 @@ export function parseSeedTenants(
       if (t.length > 0 && !out.includes(t)) out.push(t);
     }
   }
-  const envRaw = env.NSYM_SEED_TENANTS?.trim();
+  const envRaw = env.NEUSYM_SEED_TENANTS?.trim();
   if (envRaw) {
     for (const part of envRaw.split(',')) {
       const t = part.trim();
@@ -219,7 +219,7 @@ async function main(): Promise<void> {
   const wsDir = args[0];
   if (!wsDir) {
     console.error(
-      'Usage: nsym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json|yaml] [--seed-tenant id]...'
+      'Usage: neusym-server <workspace-dir> [--port 3000] [--host 127.0.0.1] [--watch] [--worker-interval-ms 500] [--webhooks path.json|yaml] [--seed-tenant id]...'
     );
     process.exit(1);
   }
@@ -244,7 +244,7 @@ async function main(): Promise<void> {
     onDeliveryIssue: (issue) => logServerError(describeDeliveryIssue(issue), issue.error),
   });
 
-  const token = process.env.NSYM_OPERATOR_TOKEN?.trim();
+  const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
   const identity = ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT);
   try {
     assertServerAuthConfigured({
@@ -259,13 +259,13 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const tenantId = process.env.NSYM_TENANT_ID ?? 'default';
+  const tenantId = process.env.NEUSYM_TENANT_ID ?? 'default';
   const tokens: Record<string, ServerPrincipal> = token
     ? { [token]: { tenantId, actorId: 'operator', roles: ['operator', 'approver', 'client'] } }
     : {};
 
   let webhooks: Readonly<Record<string, WebhookSourceConfig>> | undefined;
-  const envWebhooksJson = process.env.NSYM_WEBHOOKS_JSON?.trim();
+  const envWebhooksJson = process.env.NEUSYM_WEBHOOKS_JSON?.trim();
   if (webhooksFile !== undefined || envWebhooksJson) {
     try {
       webhooks =
@@ -299,7 +299,7 @@ async function main(): Promise<void> {
       : {}),
   });
   const bound = await srv.listen(port, host);
-  console.log(`nsym-server listening on ${bound.url} (level: ${ws.level})`);
+  console.log(`neusym-server listening on ${bound.url} (level: ${ws.level})`);
 
   let shuttingDown = false;
   const shutdown = async () => {

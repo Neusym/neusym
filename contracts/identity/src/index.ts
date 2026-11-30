@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { PortContract } from '@nsym/sdk';
+import type { PortContract } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const IDENTITY_PORT = 'identity@1' as const;

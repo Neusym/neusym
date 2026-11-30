@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { buildStoreContractCases } from '@nsym/contract-store';
+import { buildStoreContractCases } from '@neusym/contract-store';
 import { createSqliteStore } from '../src/index.js';
 
 /** The package root, from `dist/test`. */
@@ -29,9 +29,9 @@ function createIds() {
   return { next: (p = 'id') => `${p}_${++n}` };
 }
 
-describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () => {
+describe('@neusym/engine-store-sqlite (contract suite + durability PRAGMAs)', () => {
   const cases = buildStoreContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-'));
     const clock = createClock();
     const ids = createIds();
     const store = createSqliteStore({ path: join(dir, 'state.db'), clock, ids });
@@ -48,7 +48,7 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
   }
 
   it('enforces WAL + synchronous=FULL + foreign_keys=ON and persists state across reopen', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-dur-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-dur-'));
     const dbPath = join(dir, 'durable.db');
     try {
       const clock = createClock();
@@ -88,7 +88,7 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
   });
 
   it('review #29: reopening with changed or added indexes re-indexes existing documents (no misses, no stale keys)', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-reindex-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-reindex-'));
     const dbPath = join(dir, 'reindex.db');
     try {
       const clock = createClock();
@@ -137,7 +137,7 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
     const { pragmas } = JSON.parse(readFileSync(join(PKG_ROOT, 'connection-pragmas.json'), 'utf8')) as { pragmas: string[] };
     assert.match(pragmas[0] ?? '', /^PRAGMA busy_timeout\s*=\s*\d+$/i, 'busy_timeout must be the first connection PRAGMA');
 
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-busy-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-busy-'));
     const dbPath = join(dir, 'fresh.db');
     // Another connection, on another thread, holds an exclusive lock on a database not yet in WAL mode
     // for a moment, as a second process opening the same new database does while it switches it to WAL
@@ -165,7 +165,7 @@ describe('@nsym/engine-store-sqlite (contract suite + durability PRAGMAs)', () =
   });
 
   it('upgrades a schema v2 database in place: old events and cursors keep working, new events carry actor, cause and depth', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-sqlite-v2-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-sqlite-v2-'));
     const dbPath = join(dir, 'old.db');
     try {
       // A database as schema v2 left it, with one event and one consumer's cursor

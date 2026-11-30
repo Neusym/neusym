@@ -1,4 +1,4 @@
-# @nsym/sdk
+# @neusym/sdk
 
 Zero-dependency, deterministic shared types, schema validators, pure FIPS 180-4 SHA-256 hashing, and level contracts for Neusym.
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import type { ExtensionPointContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { ExtensionPointContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const SUPPLY_CHAIN_PORT = 'supply-chain@1' as const;

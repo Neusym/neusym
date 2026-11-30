@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { isModelError, type ModelStreamChunk } from '@nsym/contract-model';
-import type { RuntimeContext } from '@nsym/sdk';
+import { isModelError, type ModelStreamChunk } from '@neusym/contract-model';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createOpenAiCompatModel } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -32,7 +32,7 @@ function sseResponse(frames: readonly string[], status = 200): Response {
   });
 }
 
-describe('@nsym/engine-model-openai-compat multimodal and streaming (R1-5A)', () => {
+describe('@neusym/engine-model-openai-compat multimodal and streaming (R1-5A)', () => {
   it('encodes multimodal image and PDF file parts and refuses unresolved blob parts', async () => {
     let sentBody: Record<string, unknown> | undefined;
     const model = createOpenAiCompatModel({

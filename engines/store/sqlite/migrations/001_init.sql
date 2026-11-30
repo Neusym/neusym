@@ -1,4 +1,4 @@
--- @nsym/engine-store-sqlite schema (connection PRAGMAs are set in code; see connection-pragmas.json)
+-- @neusym/engine-store-sqlite schema (connection PRAGMAs are set in code; see connection-pragmas.json)
 
 CREATE TABLE IF NOT EXISTS documents (
   tenant_id   TEXT    NOT NULL,

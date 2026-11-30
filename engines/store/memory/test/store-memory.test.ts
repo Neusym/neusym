@@ -1,5 +1,5 @@
 import { describe, it } from 'node:test';
-import { buildStoreContractCases } from '@nsym/contract-store';
+import { buildStoreContractCases } from '@neusym/contract-store';
 import { createMemoryStore } from '../src/index.js';
 
 function createClock() {
@@ -18,7 +18,7 @@ function createIds() {
   return { next: (p = 'id') => `${p}_${++n}` };
 }
 
-describe('@nsym/engine-store-memory (contract suite)', () => {
+describe('@neusym/engine-store-memory (contract suite)', () => {
   const cases = buildStoreContractCases(() => {
     const clock = createClock();
     const ids = createIds();

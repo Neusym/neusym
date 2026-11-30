@@ -1,5 +1,5 @@
-import type { ReviewRequestRecord } from '@nsym/contract-review';
-import { compareText, StoreError } from '@nsym/sdk';
+import type { ReviewRequestRecord } from '@neusym/contract-review';
+import { compareText, StoreError } from '@neusym/sdk';
 
 export function codedError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });

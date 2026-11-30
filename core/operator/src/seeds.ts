@@ -1,31 +1,31 @@
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@nsym/contract-constraints';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@neusym/contract-constraints';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import {
   CODE_EVAL_SUITE_NOT_TRIAL,
   EVALS_PORT,
   type CreateTrialCaseInput,
   type EvalsPort,
-} from '@nsym/contract-evals';
-import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+} from '@neusym/contract-evals';
+import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   CODE_STANDING_SEAL_COMMIT_FORBIDDEN,
   GRANTS_PORT,
   type GrantsPort,
-} from '@nsym/contract-grants';
-import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
-import { POLICY_PORT, type PolicyPort } from '@nsym/contract-policy';
+} from '@neusym/contract-grants';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
+import { POLICY_PORT, type PolicyPort } from '@neusym/contract-policy';
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
   type ReversibilityRule,
-} from '@nsym/contract-reversibility';
-import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import type { Kernel } from '@nsym/kernel';
-import type { ResolvedDomainSeeds } from '@nsym/loader';
-import { stableJson, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-reversibility';
+import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
+import type { Kernel } from '@neusym/kernel';
+import type { ResolvedDomainSeeds } from '@neusym/loader';
+import { stableJson, type RuntimeContext } from '@neusym/sdk';
 
 export interface AppliedDomainSeeds {
   readonly agentDefsRegistered: number;

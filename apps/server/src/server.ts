@@ -1,35 +1,35 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { A2A_PORT, type A2aPort } from '@nsym/contract-a2a';
-import type { A2aMessage } from '@nsym/contract-a2a-transport';
+import { A2A_PORT, type A2aPort } from '@neusym/contract-a2a';
+import type { A2aMessage } from '@neusym/contract-a2a-transport';
 import {
   APPROVALS_PORT,
   type ApprovalStatus,
   type ApprovalsPort,
   type DecideApprovalInput,
-} from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { AUDIT_PORT, type AuditPort } from '@nsym/contract-audit';
-import { BLACKBOARD_PORT, type BlackboardPort } from '@nsym/contract-blackboard';
+} from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactKind, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { AUDIT_PORT, type AuditPort } from '@neusym/contract-audit';
+import { BLACKBOARD_PORT, type BlackboardPort } from '@neusym/contract-blackboard';
 import {
   BUDGET_PORT,
   type BudgetLimits,
   type BudgetPort,
   type ModelUsageRecord,
   type ReserveAttemptInput,
-} from '@nsym/contract-budget';
+} from '@neusym/contract-budget';
 import {
   CONSTRAINTS_PORT,
   type ConstraintEntry,
   type ConstraintsPort,
-} from '@nsym/contract-constraints';
-import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+} from '@neusym/contract-constraints';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
 import {
   DELEGATION_PORT,
   type DelegationPort,
   type DisputeStatus,
   type SpawnBatchInput,
-} from '@nsym/contract-delegation';
+} from '@neusym/contract-delegation';
 import {
   DEFECT_OWNER_LAYERS,
   DEFECT_SEVERITIES,
@@ -45,7 +45,7 @@ import {
   type ReportGrouping,
   type RunCategory,
   type RunDefectSource,
-} from '@nsym/contract-diagnostics';
+} from '@neusym/contract-diagnostics';
 import {
   EVALS_PORT,
   type CreateTrialCaseInput,
@@ -53,47 +53,47 @@ import {
   type EvalTargetRef,
   type EvalsPort,
   type StartTrialRunOptions,
-} from '@nsym/contract-evals';
+} from '@neusym/contract-evals';
 import {
   EVENT_ROUTER_PORT,
   type EventRouteDefinition,
   type EventRouteMode,
   type EventRouterPort,
   type RoutingDecisionStatus,
-} from '@nsym/contract-event-router';
-import { EXECUTOR_PORT, type ExecutorPort } from '@nsym/contract-executor';
+} from '@neusym/contract-event-router';
+import { EXECUTOR_PORT, type ExecutorPort } from '@neusym/contract-executor';
 import {
   GOALS_PORT,
   type GoalCriterion,
   type GoalKind,
   type GoalStatus,
   type GoalsPort,
-} from '@nsym/contract-goals';
+} from '@neusym/contract-goals';
 import {
   GRANTS_PORT,
   type GrantStatus,
   type GrantsPort,
-} from '@nsym/contract-grants';
+} from '@neusym/contract-grants';
 import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
   IDENTITY_PORT,
   type IdentityEngine,
-} from '@nsym/contract-identity';
-import { INTAKE_PORT, type IntakePort } from '@nsym/contract-intake';
+} from '@neusym/contract-identity';
+import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
   MEMORY_PORT,
   type MemoryClaimKind,
   type MemoryClaimStatus,
   type MemoryPort,
-} from '@nsym/contract-memory';
-import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
+} from '@neusym/contract-memory';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
 import {
   OPERATIONS_PORT,
   type OperationStatus,
   type OperationsPort,
   type ReconcileOperationInput,
-} from '@nsym/contract-operations';
+} from '@neusym/contract-operations';
 import {
   PLANNER_PORT,
   type PlanStatus,
@@ -101,41 +101,41 @@ import {
   type PlanStepInput,
   type RevisePlanInput,
   type PlannerPort,
-} from '@nsym/contract-planner';
+} from '@neusym/contract-planner';
 import {
   REVERSIBILITY_PORT,
   type ReversibilityPort,
   type ReversibilityRule,
   type UndoTier,
-} from '@nsym/contract-reversibility';
+} from '@neusym/contract-reversibility';
 import {
   REVIEW_PORT,
   type ReviewPort,
   type ReviewStatus,
   type ReviewSubjectKind,
-} from '@nsym/contract-review';
+} from '@neusym/contract-review';
 import {
   WORKING_STATE_PORT,
   type WorkingStatePort,
-} from '@nsym/contract-working-state';
+} from '@neusym/contract-working-state';
 import {
   PROPOSALS_PORT,
   PROPOSAL_STATES,
   type ProposalState,
   type ProposalsPort,
-} from '@nsym/contract-proposals';
+} from '@neusym/contract-proposals';
 import {
   RELEASES_PORT,
   type ReleaseGateCriteria,
   type ReleaseState,
   type ReleasesPort,
-} from '@nsym/contract-releases';
-import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
-import { SAGA_PORT, type SagaPort, type SagaStatus } from '@nsym/contract-saga';
-import { SCOPES_PORT, type ScopesPort } from '@nsym/contract-scopes';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@nsym/contract-skills';
-import { QUEUE_PORT, type QueueEngine } from '@nsym/contract-queue';
+} from '@neusym/contract-releases';
+import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
+import { SAGA_PORT, type SagaPort, type SagaStatus } from '@neusym/contract-saga';
+import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@neusym/contract-skills';
+import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
 import {
   isTaskStatus,
   isTerminalTaskStatus,
@@ -145,22 +145,22 @@ import {
   type TaskAcceptanceCriterion,
   type TaskStatus,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TIMERS_PORT, type TimersPort } from '@nsym/contract-timers';
-import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@nsym/contract-tools';
+} from '@neusym/contract-tasks';
+import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
+import { TOOLS_PORT, type TargetStateReading, type ToolsPort } from '@neusym/contract-tools';
 import {
   readTaskQueueDepths,
   TASK_QUEUE,
   taskQueueForRole,
   WORKERS_PORT,
   type WorkersPort,
-} from '@nsym/contract-workers';
+} from '@neusym/contract-workers';
 import {
   WORKSPACE_UI_PORT,
   type WorkspaceTaskTreeNode,
   type WorkspaceUiPort,
-} from '@nsym/contract-workspace-ui';
-import type { Kernel } from '@nsym/kernel';
+} from '@neusym/contract-workspace-ui';
+import type { Kernel } from '@neusym/kernel';
 import {
   isValidSessionId,
   readEventPath,
@@ -171,7 +171,7 @@ import {
   type RuntimeContext,
   type StoredEvent,
   isCaptureLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import {
   deriveRoutePermission,
   EVENT_STREAM_FIELDS,
@@ -182,7 +182,7 @@ import {
   OPERATOR_CONSOLE_CSP,
   renderOperatorConsoleHtml,
   renderOperatorConsoleJs,
-} from '@nsym/console';
+} from '@neusym/console';
 import {
   collectWaitingSnapshot,
   isRetentionTarget,
@@ -190,7 +190,7 @@ import {
   RETENTION_TARGETS,
   RetentionTargetUnavailableError,
   type RetentionTarget,
-} from '@nsym/operator';
+} from '@neusym/operator';
 import { createServerIds, serverSystemClock } from './workspace.js';
 
 export type ServerRole = 'operator' | 'approver' | 'client';
@@ -444,7 +444,7 @@ function parseOptionalTargetRef(raw: unknown, errorCode: string, label: string):
     ...(typeof obj.name === 'string' && obj.name.trim().length > 0 ? { name: obj.name.trim() } : {}),
   };
 }
-const RESPONSE_TAKEN = Symbol('nsym.server.response-taken');
+const RESPONSE_TAKEN = Symbol('neusym.server.response-taken');
 
 /**
  * Sent with every response. The CSP lets nothing load or run and nothing frame the page, so an artifact
@@ -469,7 +469,7 @@ function safeStringEqual(a: string, b: string): boolean {
 /**
  * Computes the canonical `sha256=<hex>` HMAC signature header for `POST /webhooks/:source`.
  * Binds `source`, `timestampMs`, `eventId`, and `rawBody` so a signed request cannot be replayed
- * under a different `X-Nsym-Event-Id` or webhook source path.
+ * under a different `X-Neusym-Event-Id` or webhook source path.
  */
 export function signWebhookPayload(
   secret: string,
@@ -1134,26 +1134,26 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${INTAKE_PORT}" is not loaded.`);
     }
 
-    const tsHeader = headerValue(req, 'x-nsym-timestamp');
-    const sigHeader = headerValue(req, 'x-nsym-signature');
-    const eventId = headerValue(req, 'x-nsym-event-id')?.trim();
+    const tsHeader = headerValue(req, 'x-neusym-timestamp');
+    const sigHeader = headerValue(req, 'x-neusym-signature');
+    const eventId = headerValue(req, 'x-neusym-event-id')?.trim();
 
     if (!tsHeader || !/^\d+$/.test(tsHeader)) {
-      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Nsym-Timestamp header.');
+      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Neusym-Timestamp header.');
     }
     const tsMs = Number(tsHeader);
     if (!Number.isSafeInteger(tsMs)) {
-      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Nsym-Timestamp header.');
+      throw new HttpError(401, 'WEBHOOK_TIMESTAMP_INVALID', 'Missing or invalid X-Neusym-Timestamp header.');
     }
     if (!sigHeader || !sigHeader.startsWith('sha256=')) {
-      throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Missing or malformed X-Nsym-Signature header.');
+      throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', 'Missing or malformed X-Neusym-Signature header.');
     }
     if (!eventId) {
-      throw new HttpError(400, 'MISSING_EVENT_ID', 'Missing required X-Nsym-Event-Id header.');
+      throw new HttpError(400, 'MISSING_EVENT_ID', 'Missing required X-Neusym-Event-Id header.');
     }
     // review #37: the signed string joins source, timestamp and event id with "."; none may hold one.
     if (eventId.includes('.') || source.includes('.')) {
-      throw new HttpError(400, 'INVALID_WEBHOOK_EVENT_ID', 'Webhook source and X-Nsym-Event-Id must not contain ".".');
+      throw new HttpError(400, 'INVALID_WEBHOOK_EVENT_ID', 'Webhook source and X-Neusym-Event-Id must not contain ".".');
     }
 
     const rawBody = await readRawBody(req, maxBodyBytes);

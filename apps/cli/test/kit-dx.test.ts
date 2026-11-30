@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { generateEd25519SigningKeyPair } from '@nsym/loader';
+import { generateEd25519SigningKeyPair } from '@neusym/loader';
 import {
   canonicalKitRegistryPayload,
   runCli,
@@ -13,19 +13,19 @@ import {
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
-describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', () => {
-  it('scaffolds and verifies a kit, verifies Ed25519-signed registry search/add with --isolate, and runs nsym migrate --dry-run / --apply', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-kit-dx-'));
+describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & neusym migrate', () => {
+  it('scaffolds and verifies a kit, verifies Ed25519-signed registry search/add with --isolate, and runs neusym migrate --dry-run / --apply', async () => {
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-kit-dx-'));
     try {
-      // 1. `nsym kit init runtime/custom-metrics --dir <tmpRoot>`
+      // 1. `neusym kit init runtime/custom-metrics --dir <tmpRoot>`
       const initRes = await runCli(['kit', 'init', 'runtime/custom-metrics', '--dir', tmpRoot], repoRoot);
       assert.equal(initRes.exitCode, 0);
       const initJson = JSON.parse(initRes.stdout) as { kitDir: string; packageName: string; id: string };
-      assert.equal(initJson.packageName, '@nsym/kit-custom-metrics');
+      assert.equal(initJson.packageName, '@neusym/kit-custom-metrics');
       assert.ok(existsSync(join(initJson.kitDir, 'kit.json')));
       assert.ok(existsSync(join(initJson.kitDir, 'src', 'index.ts')));
 
-      // 2. `nsym kit verify <kitDir>` passes on clean scaffold and fails on forbidden direct kit->kit dependency
+      // 2. `neusym kit verify <kitDir>` passes on clean scaffold and fails on forbidden direct kit->kit dependency
       const verifyClean = await runCli(['kit', 'verify', initJson.kitDir], repoRoot);
       assert.equal(verifyClean.exitCode, 0);
       assert.equal((JSON.parse(verifyClean.stdout) as { valid: boolean }).valid, true);
@@ -33,19 +33,19 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
       const pkgPath = join(initJson.kitDir, 'package.json');
       const origPkg = readFileSync(pkgPath, 'utf8');
       const tamperedPkg = JSON.parse(origPkg) as { dependencies: Record<string, string> };
-      tamperedPkg.dependencies['@nsym/kit-tasks'] = '0.1.0';
+      tamperedPkg.dependencies['@neusym/kit-tasks'] = '0.1.0';
       writeFileSync(pkgPath, JSON.stringify(tamperedPkg, null, 2));
       const verifyBad = await runCli(['kit', 'verify', initJson.kitDir], repoRoot);
       assert.equal(verifyBad.exitCode, 1);
       writeFileSync(pkgPath, origPkg);
 
-      // 3. Signed `registry-index.json` + `nsym kit search` + `nsym kit add --isolate`
+      // 3. Signed `registry-index.json` + `neusym kit search` + `neusym kit add --isolate`
       const kp = generateEd25519SigningKeyPair('official-reg-2026');
       const unsignedIndex: Omit<SignedKitRegistryIndex, 'signature'> = {
-        format: 'nsym-kit-registry-v1',
+        format: 'neusym-kit-registry-v1',
         entries: [
           {
-            name: '@nsym/kit-custom-metrics',
+            name: '@neusym/kit-custom-metrics',
             version: '0.1.0',
             section: 'runtime',
             description: 'Custom runtime metrics collector kit',
@@ -72,7 +72,7 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
       writeFileSync(regFile, JSON.stringify(signedIndex, null, 2));
 
       const envWithKeys = {
-        NSYM_TRUSTED_PUBKEYS: JSON.stringify({ [kp.keyId]: kp.publicKeyPem }),
+        NEUSYM_TRUSTED_PUBKEYS: JSON.stringify({ [kp.keyId]: kp.publicKeyPem }),
       };
 
       const searchRes = await runCli(
@@ -91,7 +91,7 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
           {
             level: 'review',
             profile: 'local',
-            kits: ['@nsym/kit-tasks@0.1.0'],
+            kits: ['@neusym/kit-tasks@0.1.0'],
           },
           null,
           2
@@ -99,7 +99,7 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
       );
 
       const addRes = await runCli(
-        ['kit', 'add', '@nsym/kit-custom-metrics', wsDir, '--registry', regFile, '--isolate'],
+        ['kit', 'add', '@neusym/kit-custom-metrics', wsDir, '--registry', regFile, '--isolate'],
         repoRoot,
         { env: envWithKeys }
       );
@@ -108,7 +108,7 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
         kits: string[];
         isolation?: Record<string, string>;
       };
-      assert.ok(updatedWs.kits.includes('@nsym/kit-custom-metrics@0.1.0'));
+      assert.ok(updatedWs.kits.includes('@neusym/kit-custom-metrics@0.1.0'));
       assert.equal(updatedWs.isolation?.['custom-metrics'], 'worker');
 
       // Tampering with registry index must fail signature verification!
@@ -123,7 +123,7 @@ describe('WP 5.4 & WP 5.1: CLI Kit Scaffold/Verify/Registry DX & nsym migrate', 
         (err: unknown) => (err as { code?: unknown }).code === 'REGISTRY_SIGNATURE_INVALID'
       );
 
-      // 4. `nsym migrate <migWsDir> --dry-run` vs `--apply` on a SQLite-backed `local` workspace
+      // 4. `neusym migrate <migWsDir> --dry-run` vs `--apply` on a SQLite-backed `local` workspace
       const migWsDir = join(tmpRoot, 'mig-ws');
       const localKitDir = join(migWsDir, 'node_modules', '@acme', 'kit-schema-demo');
       mkdirSync(join(localKitDir, 'dist'), { recursive: true });
@@ -186,12 +186,12 @@ export default {
             level: 'review',
             profile: 'local',
             kits: [
-              '@nsym/kit-tasks@0.1.0',
-              '@nsym/kit-tool-gateway@0.1.0',
-              '@nsym/kit-secrets@0.1.0',
-              '@nsym/kit-budget@0.1.0',
-              '@nsym/kit-tenancy@0.1.0',
-              '@nsym/kit-injection-guard@0.1.0',
+              '@neusym/kit-tasks@0.1.0',
+              '@neusym/kit-tool-gateway@0.1.0',
+              '@neusym/kit-secrets@0.1.0',
+              '@neusym/kit-budget@0.1.0',
+              '@neusym/kit-tenancy@0.1.0',
+              '@neusym/kit-injection-guard@0.1.0',
               '@acme/kit-schema-demo@0.2.0',
             ],
             grants: { systemStore: ['tenancy'] },

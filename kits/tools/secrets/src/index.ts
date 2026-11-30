@@ -1,13 +1,13 @@
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import {
   SECRETS_CONTRACT,
   SECRETS_PORT,
   type CredentialRef,
   type LeasedCredential,
   type SecretsPort,
-} from '@nsym/contract-secrets';
-import { TASKS_POINTS, type OutputReleaseInput } from '@nsym/contract-tasks';
-import { VAULT_CONTRACT, VAULT_PORT, type VaultEngine } from '@nsym/contract-vault';
+} from '@neusym/contract-secrets';
+import { TASKS_POINTS, type OutputReleaseInput } from '@neusym/contract-tasks';
+import { VAULT_CONTRACT, VAULT_PORT, type VaultEngine } from '@neusym/contract-vault';
 import {
   collectStrings,
   redactSecrets,
@@ -16,7 +16,7 @@ import {
   type KitEnginePort,
   type KitManifest,
   type RuntimeContext,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 import { parseVaultKeyPatterns, vaultKeyMatches } from './vault-keys.js';
 

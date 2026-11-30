@@ -1,26 +1,26 @@
-# @nsym/cli
+# @neusym/cli
 
-Command-line interface (`nsym` binary) and programmatic workspace runner/planner for Neusym.
+Command-line interface (`neusym` binary) and programmatic workspace runner/planner for Neusym.
 
-> **Status: Complete across all 5 authority levels (`empty` → `commit`), declarative YAML/JSON workspaces & Domain Packs, package/domain digest locking with optional Ed25519 signing (`nsym lock`), kit data schema migrations (`nsym migrate`), kit scaffolding, verification & signed-registry install (`nsym kit`), observation & sessions, human approvals & operation reconciliation, hash-chained audit verification, proposals & releases, memory governance, kill switch, retention pruning, and dry-run simulation.**
+> **Status: Complete across all 5 authority levels (`empty` → `commit`), declarative YAML/JSON workspaces & Domain Packs, package/domain digest locking with optional Ed25519 signing (`neusym lock`), kit data schema migrations (`neusym migrate`), kit scaffolding, verification & signed-registry install (`neusym kit`), observation & sessions, human approvals & operation reconciliation, hash-chained audit verification, proposals & releases, memory governance, kill switch, retention pruning, and dry-run simulation.**
 
 ## Usage
 
-After compiling the monorepo (`npm run build`), or via `npx nsym` when installed as an npm dependency:
+After compiling the monorepo (`npm run build`), or via `npx neusym` when installed as an npm dependency:
 
 ```bash
 node apps/cli/dist/src/index.js plan examples/demo-product
 ```
 
-When `<workspace-dir>` is omitted, `nsym plan` defaults to `.`. Workspaces may use either `workspace.yaml` or `workspace.json`.
+When `<workspace-dir>` is omitted, `neusym plan` defaults to `.`. Workspaces may use either `workspace.yaml` or `workspace.json`.
 
-## What `nsym plan` Checks
+## What `neusym plan` Checks
 
-1. Loads `workspace.yaml` / `workspace.json`, validates `observe` settings, and resolves `profile` (`test`, `local` from `@nsym/profiles`, `self-host` from `@nsym-ee/profiles` when installed, package spec, or relative path).
+1. Loads `workspace.yaml` / `workspace.json`, validates `observe` settings, and resolves `profile` (`test`, `local` from `@neusym/profiles`, `self-host` from `@neusym-ee/profiles` when installed, package spec, or relative path).
 2. Resolves every listed kit package by package name (zero folder scanning), verifies `@version` ranges against `kit.json`, and refuses manifest-only scaffolds lacking a runnable `"."` entry point.
 3. Runs demand-driven engine selection (`selectNeededEnginePorts`), verifies runnable engine entry points, and validates every selected engine's merged config against its `configSchema`.
-4. Loads declared contract dependencies (`@nsym/loader` `loadWorkspaceContracts`, including `CONTRACT_RULES` such as `Z9–Z14`) and runs `@nsym/kernel`'s `planWorkspace` with `@nsym/contract-levels` (`Z5–Z8`).
-5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `nsym.lock.json` when `NSYM_PACKAGE_LOCK` is set (and its Ed25519 signature when `NSYM_TRUSTED_PUBKEYS` is set), and prints a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
+4. Loads declared contract dependencies (`@neusym/loader` `loadWorkspaceContracts`, including `CONTRACT_RULES` such as `Z9–Z14`) and runs `@neusym/kernel`'s `planWorkspace` with `@neusym/contract-levels` (`Z5–Z8`).
+5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `neusym.lock.json` when `NEUSYM_PACKAGE_LOCK` is set (and its Ed25519 signature when `NEUSYM_TRUSTED_PUBKEYS` is set), and prints a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
 
 ## Complete Command Reference
 
@@ -29,95 +29,95 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 ### Workspace Planning, Execution & Workers
 | Command | What it does |
 |---|---|
-| `nsym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
-| `nsym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/nsym.lock.json`. |
-| `nsym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations, then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
-| `nsym kit init <section>/<kit-id> [--dir <rootDir>]` | Scaffolds `<rootDir>/kits/<section>/<kit-id>/` (`kit.json`, `package.json` named `@nsym/kit-<kit-id>`, `tsconfig.json`, `src/index.ts`, and a `bootKitInIsolation` test) and prints `kitDir`, `packageName`, `id` and `section` as JSON. |
-| `nsym kit verify <kitDir>` | Checks a kit package: `kit.json`, `package.json` and `src/index.ts` exist, the package name ends in `kit-<id>` and exports `./kit.json`, `src/index.ts` has a default export and at most 500 lines, `configSchema` defaults validate, and dependencies are only `@nsym/sdk` / `@nsym/contract-*`. Exits 1 with the errors as JSON. |
-| `nsym kit search <query> --registry <registry-index.json>` | Matches a `nsym-kit-registry-v1` index by name, description, or provided port after verifying it: with `NSYM_TRUSTED_PUBKEYS` set the index must carry a valid Ed25519 signature from one of those keys; without it, a signed index is refused (`REGISTRY_SIGNATURE_INVALID`). |
-| `nsym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]` | Appends the kit to `workspace.json` `kits` (with `--registry`, the version comes from the verified index; `KIT_NOT_IN_REGISTRY` otherwise); `--isolate` sets `isolation.<kit-id>: "worker"`. |
-| `nsym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json\|@file>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. `--procedure-input` passes the task's procedure input (inline JSON, or `@path` to a JSON/YAML file). Interrupted runs resume via `--resume`. |
-| `nsym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]` | Halts an open task with `TASK_CANCELLED` (refuses tasks already in a terminal status). |
-| `nsym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]` | Lists tenant tasks with optional status, goal, role, and limit filters. |
-| `nsym work <dir> [--watch] [--interval ms] [--json]` | Fires due timers (`timers@1`) and processes queued tasks across all tenants until quiet (or continuously with `--watch`). |
-| `nsym status <dir> [--role r]... [--json]` | Reports queue depths (`ready`, `leased`, `dead`) for the default `tasks` queue, configured `allowedRoles` / `allowedCreateRoles`, and any `--role`. |
-| `nsym waiting <dir> [--json]` | Lists everything waiting on a person: pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and failed event deliveries, with copy-paste commands to settle each. |
+| `neusym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
+| `neusym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/neusym.lock.json`. |
+| `neusym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations, then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
+| `neusym kit init <section>/<kit-id> [--dir <rootDir>]` | Scaffolds `<rootDir>/kits/<section>/<kit-id>/` (`kit.json`, `package.json` named `@neusym/kit-<kit-id>`, `tsconfig.json`, `src/index.ts`, and a `bootKitInIsolation` test) and prints `kitDir`, `packageName`, `id` and `section` as JSON. |
+| `neusym kit verify <kitDir>` | Checks a kit package: `kit.json`, `package.json` and `src/index.ts` exist, the package name ends in `kit-<id>` and exports `./kit.json`, `src/index.ts` has a default export and at most 500 lines, `configSchema` defaults validate, and dependencies are only `@neusym/sdk` / `@neusym/contract-*`. Exits 1 with the errors as JSON. |
+| `neusym kit search <query> --registry <registry-index.json>` | Matches a `neusym-kit-registry-v1` index by name, description, or provided port after verifying it: with `NEUSYM_TRUSTED_PUBKEYS` set the index must carry a valid Ed25519 signature from one of those keys; without it, a signed index is refused (`REGISTRY_SIGNATURE_INVALID`). |
+| `neusym kit add <pkg[@version]> [workspaceDir] [--registry <file>] [--isolate]` | Appends the kit to `workspace.json` `kits` (with `--registry`, the version comes from the verified index; `KIT_NOT_IN_REGISTRY` otherwise); `--isolate` sets `isolation.<kit-id>: "worker"`. |
+| `neusym run <dir> <prompt...> [--session <id>] [--resume <taskId>] [--agent-def <id>] [--role <r>] [--goal <id>] [--procedure-input <json\|@file>] [--full] [--json]` | Admits and runs a prompt (through `worker-pool` when loaded), printing session id, answer, span tree (`--full` includes every stage), and diagnostics summary. `--procedure-input` passes the task's procedure input (inline JSON, or `@path` to a JSON/YAML file). Interrupted runs resume via `--resume`. |
+| `neusym cancel <dir> <taskId> [--reason text] [--as actorId] [--json]` | Halts an open task with `TASK_CANCELLED` (refuses tasks already in a terminal status). |
+| `neusym tasks <dir> [--status s] [--goal id] [--role r] [--limit n] [--include-trials] [--json]` | Lists tenant tasks with optional status, goal, role, and limit filters. |
+| `neusym work <dir> [--watch] [--interval ms] [--json]` | Fires due timers (`timers@1`) and processes queued tasks across all tenants until quiet (or continuously with `--watch`). |
+| `neusym status <dir> [--role r]... [--json]` | Reports queue depths (`ready`, `leased`, `dead`) for the default `tasks` queue, configured `allowedRoles` / `allowedCreateRoles`, and any `--role`. |
+| `neusym waiting <dir> [--json]` | Lists everything waiting on a person: pending approvals, unresolved `UNKNOWN`/`PREPARED` operations, and failed event deliveries, with copy-paste commands to settle each. |
 
 ### Observation, Sessions, Events & Diagnostics
 | Command | What it does |
 |---|---|
-| `nsym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up\|down] [--limit n] [--shadow] [--json]` | Lists recorded runs most recent first (`--run` prints one summary with feedback and spans). |
-| `nsym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model\|defect\|capability_gap] [--release <id>] [--shadow] [--json]` | Groups failures, refusals, costs, tagged defects, or capability gaps with rates and example run ids. |
-| `nsym feedback <dir> (<runId> \| --task <taskId>) <up\|down> [--comment t] [--correction t] [--label l]... [--source person\|scorer]` | Records redacted feedback in the run's session (triggering auto-capture when configured). |
-| `nsym session <dir> <sessionId> [--limit n] [--full] [--json]` | Shows a session's full diagnostics summary, event timeline, and span trees. |
-| `nsym sessions <dir> [--limit n] [--json]` | Lists recorded sessions, most recent first. |
-| `nsym events <dir> [--run id] [--task id] [--trace id] [--session id] [--cause id] [--type t]... [--after seq] [--limit n] [--json]` | Streams the kernel-stamped event timeline (`--json` includes payloads). |
-| `nsym events <dir> --failures [--json]` | Lists retrying and dead-lettered event deliveries. |
-| `nsym events <dir> --redeliver [--consumer id] [--seq n]... [--json]` | Re-delivers dead-lettered events once their underlying cause is resolved. |
+| `neusym runs <dir> [--run <id>] [--status s] [--category c] [--feedback up\|down] [--limit n] [--shadow] [--json]` | Lists recorded runs most recent first (`--run` prints one summary with feedback and spans). |
+| `neusym report <dir> [--by category\|haltCode\|tool\|refusal\|manifest\|model\|defect\|capability_gap] [--release <id>] [--shadow] [--json]` | Groups failures, refusals, costs, tagged defects, or capability gaps with rates and example run ids. |
+| `neusym feedback <dir> (<runId> \| --task <taskId>) <up\|down> [--comment t] [--correction t] [--label l]... [--source person\|scorer]` | Records redacted feedback in the run's session (triggering auto-capture when configured). |
+| `neusym session <dir> <sessionId> [--limit n] [--full] [--json]` | Shows a session's full diagnostics summary, event timeline, and span trees. |
+| `neusym sessions <dir> [--limit n] [--json]` | Lists recorded sessions, most recent first. |
+| `neusym events <dir> [--run id] [--task id] [--trace id] [--session id] [--cause id] [--type t]... [--after seq] [--limit n] [--json]` | Streams the kernel-stamped event timeline (`--json` includes payloads). |
+| `neusym events <dir> --failures [--json]` | Lists retrying and dead-lettered event deliveries. |
+| `neusym events <dir> --redeliver [--consumer id] [--seq n]... [--json]` | Re-delivers dead-lettered events once their underlying cause is resolved. |
 
 ### Approvals, Operations & Audit
 | Command | What it does |
 |---|---|
-| `nsym approve <dir> <approvalId> --as <actorId> [--reason t] [--target-state hash] [--json]` | Approves a pending bound request (self-approval refused), issuing a single-use grant and waking the waiting task. Prompts with current live state and hash if target-state binding is required. |
-| `nsym reject <dir> <approvalId> --as <actorId> [--reason t] [--json]` | Rejects a pending request (recording rejection reason as feedback) and wakes the task with a refusal. |
-| `nsym reconcile <dir> <opKey> <confirmed\|rejected> --as <actorId> [--note t] [--error-code c] [--json]` | Settles an `UNKNOWN` or stuck `PREPARED` operation after checking the external system, returning `reconciling` tasks to `queued`. |
-| `nsym audit anchor <dir> [--json]` | Verifies the tenant audit chain and prints its `<seq>:<hash>` head anchor for external witness storage. |
-| `nsym audit witness <dir> [--out <file>] [--json]` | Anchors the verified chain head outside the store (`audit@1` `anchorWitness`, to `blobs@1` and/or `notifier@1`) and prints the `<tenantId>:<seq>:<hash>:<timestamp>` witness; `--out` writes it to a file. |
-| `nsym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]` | Verifies the FIPS 180-4 SHA-256 audit chain and checks every supplied external anchor and witness file (canonical text or JSON record). |
+| `neusym approve <dir> <approvalId> --as <actorId> [--reason t] [--target-state hash] [--json]` | Approves a pending bound request (self-approval refused), issuing a single-use grant and waking the waiting task. Prompts with current live state and hash if target-state binding is required. |
+| `neusym reject <dir> <approvalId> --as <actorId> [--reason t] [--json]` | Rejects a pending request (recording rejection reason as feedback) and wakes the task with a refusal. |
+| `neusym reconcile <dir> <opKey> <confirmed\|rejected> --as <actorId> [--note t] [--error-code c] [--json]` | Settles an `UNKNOWN` or stuck `PREPARED` operation after checking the external system, returning `reconciling` tasks to `queued`. |
+| `neusym audit anchor <dir> [--json]` | Verifies the tenant audit chain and prints its `<seq>:<hash>` head anchor for external witness storage. |
+| `neusym audit witness <dir> [--out <file>] [--json]` | Anchors the verified chain head outside the store (`audit@1` `anchorWitness`, to `blobs@1` and/or `notifier@1`) and prints the `<tenantId>:<seq>:<hash>:<timestamp>` witness; `--out` writes it to a file. |
+| `neusym audit verify <dir> [--anchor <seq>:<hash>]... [--witness <file>]... [--json]` | Verifies the FIPS 180-4 SHA-256 audit chain and checks every supplied external anchor and witness file (canonical text or JSON record). |
 
 ### Evals, Proposals, Releases & Simulation
 | Command | What it does |
 |---|---|
-| `nsym eval capture <dir> --suite s (--run r \| --task t) [--expect-includes t]... [--expect-excludes t]... [--expect-status s] [--max-steps n]` | Captures a recorded live run into a replay eval suite. |
-| `nsym eval run <dir> <suite> [--repeats k] [--session id] [--json]` | Replays a suite in shadow mode (`pass rate`, `pass^k`, fixed/regressed cases, cost comparison). |
-| `nsym eval list <dir> [suite] [--json]` | Lists suites with their latest run, or cases within one suite. |
-| `nsym eval prune <dir> [--days n] [--json]` | Deletes old live tool recordings while preserving captured suite cases. |
-| `nsym eval configure <dir> <suite> [--kind replay\|trial] [--held-out] [--lock] [--description t] [--json]` | Sets a suite's kind and its one-way `heldOut` / `locked` flags. |
-| `nsym eval trial-add <dir> --suite s (--file case.json\|yaml \| --name n --prompt p (--expect-status s \| --expect-includes t \| --expect-excludes t)...) [--json]` | Adds a live trial case (at least one expectation is required). |
-| `nsym eval trial-start <dir> <suite> --max-cost usd [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id \| --pair-with-target-kind k --pair-with-target-id id] [--json]` | Starts a metered live trial run, pinning a candidate agent definition or skill/rule-table/model-route version on the trial tasks. |
-| `nsym eval trial-status\|trial-cancel <dir> <evalRunId> [--json]` | Reads or cancels a trial run. |
-| `nsym defects define\|tag\|list <dir> ...` | Manages the defect taxonomy and tags runs with defects. |
-| `nsym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind agent_def\|skill\|rule_table\|model_route\|constraint_set`, `--target-name`, `--auto-route`, `--trial-max-cost`), or rejects versioned proposals. |
-| `nsym releases list\|get\|evaluate\|promote\|rollback\|revoke <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases. |
-| `nsym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] \| --get <id>) [--as actorId] [--json]` | Runs dry-run candidate trajectory simulations without live writes, approvals, or live budget consumption. |
+| `neusym eval capture <dir> --suite s (--run r \| --task t) [--expect-includes t]... [--expect-excludes t]... [--expect-status s] [--max-steps n]` | Captures a recorded live run into a replay eval suite. |
+| `neusym eval run <dir> <suite> [--repeats k] [--session id] [--json]` | Replays a suite in shadow mode (`pass rate`, `pass^k`, fixed/regressed cases, cost comparison). |
+| `neusym eval list <dir> [suite] [--json]` | Lists suites with their latest run, or cases within one suite. |
+| `neusym eval prune <dir> [--days n] [--json]` | Deletes old live tool recordings while preserving captured suite cases. |
+| `neusym eval configure <dir> <suite> [--kind replay\|trial] [--held-out] [--lock] [--description t] [--json]` | Sets a suite's kind and its one-way `heldOut` / `locked` flags. |
+| `neusym eval trial-add <dir> --suite s (--file case.json\|yaml \| --name n --prompt p (--expect-status s \| --expect-includes t \| --expect-excludes t)...) [--json]` | Adds a live trial case (at least one expectation is required). |
+| `neusym eval trial-start <dir> <suite> --max-cost usd [--repeats k] [--agent-def id] [--target-kind k --target-id id] [--pair-with id \| --pair-with-target-kind k --pair-with-target-id id] [--json]` | Starts a metered live trial run, pinning a candidate agent definition or skill/rule-table/model-route version on the trial tasks. |
+| `neusym eval trial-status\|trial-cancel <dir> <evalRunId> [--json]` | Reads or cancels a trial run. |
+| `neusym defects define\|tag\|list <dir> ...` | Manages the defect taxonomy and tags runs with defects. |
+| `neusym proposals list\|get\|draft\|reject <dir> ...` | Lists, inspects diffs of, drafts (from corrections and/or defects; `--target-kind agent_def\|skill\|rule_table\|model_route\|constraint_set`, `--target-name`, `--auto-route`, `--trial-max-cost`), or rejects versioned proposals. |
+| `neusym releases list\|get\|evaluate\|promote\|rollback\|revoke <dir> ...` | Manages release candidates, evaluates against held-out replay/trial suites, and promotes (`--allow-cost-increase`, `--bootstrap`), rolls back, or revokes releases. |
+| `neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] \| --get <id>) [--as actorId] [--json]` | Runs dry-run candidate trajectory simulations without live writes, approvals, or live budget consumption. |
 
 ### Memory Governance, Kill Switch & Retention
 | Command | What it does |
 |---|---|
-| `nsym memory claims\|verify\|invalidate\|export <dir> ...` | Queries `fact`/`episode`/`preference` claims, verifies or invalidates candidates (`Z14`), or exports the audit Markdown mirror. |
-| `nsym kill-switch status\|on\|off <dir> [--as actorId] [--reason text] [--json]` | Inspects or toggles the tenant emergency kill switch. |
-| `nsym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
-| `nsym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
-| `nsym blackboard leases\|contracts\|notes <dir> ...` | Lists active path/symbol leases, frozen contracts, and shared discovery notes (`symbol_map`, `constraint`, `interface_spec`, `discovery`). |
-| `nsym sagas list\|get\|compensate\|resume-stalled <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas; `resume-stalled [--limit n]` takes over `compensating` sagas whose lease expired (`saga@1`, Enterprise). |
-| `nsym a2a card\|exchanges <dir> ...` | Inspects the local A2A v1.0 Agent Card and inbound/outbound peer exchanges (`a2a@1`, Enterprise). |
-| `nsym reviews list\|request\|resolve <dir> ...` | Lists, initiates, or resolves context-isolated independent reviews (`review@1`). |
-| `nsym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). |
-| `nsym convergence show\|reset <dir> <scopeId> [--as actorId]` | Inspects or resets stage-aware convergence stagnation state (`convergence@1`). |
-| `nsym reversibility list\|upsert <dir> ...` | Lists or upserts 3-tier undo-price reversibility policies (`reversibility@1`). |
-| `nsym goals create\|list\|get <dir> ...` · `nsym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
-| `nsym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
+| `neusym memory claims\|verify\|invalidate\|export <dir> ...` | Queries `fact`/`episode`/`preference` claims, verifies or invalidates candidates (`Z14`), or exports the audit Markdown mirror. |
+| `neusym kill-switch status\|on\|off <dir> [--as actorId] [--reason text] [--json]` | Inspects or toggles the tenant emergency kill switch. |
+| `neusym budget status\|set <dir> --scope <id> [--max-cost usd] [--max-tokens n] [--max-steps n] [--max-actions n] [--max-duration-ms ms]` | Reads a scope ledger, or sets its limits (at least one; setting replaces all limits). |
+| `neusym grants list\|issue\|revoke\|seal\|unseal <dir> ...` | Lists, issues and revokes execution grants and standing seals (seals never cover `commit`). |
+| `neusym blackboard leases\|contracts\|notes <dir> ...` | Lists active path/symbol leases, frozen contracts, and shared discovery notes (`symbol_map`, `constraint`, `interface_spec`, `discovery`). |
+| `neusym sagas list\|get\|compensate\|resume-stalled <dir> ...` | Lists, inspects, or triggers reverse-order compensation on durable sagas; `resume-stalled [--limit n]` takes over `compensating` sagas whose lease expired (`saga@1`, Enterprise). |
+| `neusym a2a card\|exchanges <dir> ...` | Inspects the local A2A v1.0 Agent Card and inbound/outbound peer exchanges (`a2a@1`, Enterprise). |
+| `neusym reviews list\|request\|resolve <dir> ...` | Lists, initiates, or resolves context-isolated independent reviews (`review@1`). |
+| `neusym constraints list\|register\|activate <dir> ...` | Lists, registers, and activates versioned deterministic constraint sets (`constraints@1`). |
+| `neusym convergence show\|reset <dir> <scopeId> [--as actorId]` | Inspects or resets stage-aware convergence stagnation state (`convergence@1`). |
+| `neusym reversibility list\|upsert <dir> ...` | Lists or upserts 3-tier undo-price reversibility policies (`reversibility@1`). |
+| `neusym goals create\|list\|get <dir> ...` · `neusym plans create\|list\|get\|status <dir> ...` | Creates and inspects goals and their plans (`plans create --file [--continue-on-step-failure]` takes steps with `procedureInput`). |
+| `neusym retention prune <dir> (--days <n> \| --before <iso>) [--target tasks\|feedback\|evals\|events]... [--json]` | Prunes old terminal tasks, raw feedback, recordings, and events per tenant while preserving summaries and `audit-ledger`. |
 
 **Global Options (all commands except `plan`, `lock` and `kit`; `migrate` ignores `--model-turns`):**
 - `--tenant <id>` (default `default`)
 - `--capture none|metadata|content` (only lowers the workspace/tenant ceiling)
 - `--model-turns <file.json|yaml>` (scripted model turns for offline runs and demos)
 
-## Package Verification (`nsym lock`)
+## Package Verification (`neusym lock`)
 
-`nsym lock <dir> [--write]` hashes every regular file of each loaded kit, engine, contract dependency, connector, and declarative domain asset without importing any package code. `--sign-key <pemPath|env:VAR>` signs the lock with an Ed25519 private key.
+`neusym lock <dir> [--write]` hashes every regular file of each loaded kit, engine, contract dependency, connector, and declarative domain asset without importing any package code. `--sign-key <pemPath|env:VAR>` signs the lock with an Ed25519 private key.
 
 | Environment variable | Effect |
 |---|---|
-| `NSYM_PACKAGE_LOCK` | Path to `nsym.lock.json`. Refuses unlisted (`PACKAGE_NOT_IN_LOCK`) or modified (`PACKAGE_DIGEST_MISMATCH` / `DOMAIN_FILE_DIGEST_MISMATCH`) packages and assets before import. |
-| `NSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, `plan` and every workspace command require a `NSYM_PACKAGE_LOCK` lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`); `nsym kit search\|add --registry` verify the registry index against them. |
-| `NSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
-| `NSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `default`). |
+| `NEUSYM_PACKAGE_LOCK` | Path to `neusym.lock.json`. Refuses unlisted (`PACKAGE_NOT_IN_LOCK`) or modified (`PACKAGE_DIGEST_MISMATCH` / `DOMAIN_FILE_DIGEST_MISMATCH`) packages and assets before import. |
+| `NEUSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, `plan` and every workspace command require a `NEUSYM_PACKAGE_LOCK` lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`); `neusym kit search\|add --registry` verify the registry index against them. |
+| `NEUSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
+| `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `default`). |
 
 Programmatic options (`packageLockPath`, `trustedPublicKeys`, `supplyChainRegistry`, `supplyChainTenantId`) on `openWorkspace` take precedence over environment variables.
 
 ## Exports & Boundaries
 
 - License: `Apache-2.0`
-- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `nsym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
-- Imports only `core/*` (`@nsym/sdk`, `@nsym/kernel`, `@nsym/loader`, `@nsym/operator`) and `contracts/*`—never kit or engine implementation packages.
+- Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `neusym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
+- Imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`) and `contracts/*`—never kit or engine implementation packages.

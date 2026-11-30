@@ -15,9 +15,9 @@ import {
   type SpawnBatchInput,
   type SpawnDelegationInput,
   type SpawnDelegationResult,
-} from '@nsym/contract-delegation';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import { compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-delegation';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { finishDispatchingBatchesForParent, loadDelegationsInOrder, spawnBatchInternal } from './batches.js';
 import {
   BARRIER_TIMER_PREFIX,

@@ -46,8 +46,8 @@ import {
   type RunnerTreeEntry,
   type RunnerVcsMode,
   type RunnerWorkspaceSpec,
-} from '@nsym/contract-runner';
-import type { Clock } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import type { Clock } from '@neusym/sdk';
 import {
   applySessionArchivesToDir,
   diffTrees,

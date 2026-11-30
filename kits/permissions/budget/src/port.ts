@@ -12,9 +12,9 @@ import {
   type KillSwitchChangedPayload,
   type ReserveAttemptInput,
   type ReserveAttemptResult,
-} from '@nsym/contract-budget';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { StoreError } from '@nsym/sdk';
+} from '@neusym/contract-budget';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { StoreError } from '@neusym/sdk';
 import { BUDGET_KIT, KILL_SWITCH_DOC_ID, MAX_LEDGER_WRITE_ATTEMPTS } from './constants.js';
 import { casRetryDelay, isDurationExceeded, isVelocityExceeded } from './helpers.js';
 import {

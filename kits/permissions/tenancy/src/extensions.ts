@@ -1,7 +1,7 @@
-import type { TriggerAdmitInput } from '@nsym/contract-intake';
-import type { OutputReleaseInput } from '@nsym/contract-tasks';
-import type { ActionAuthorizeInput } from '@nsym/contract-tools';
-import { collectStrings, type ContextItem, type KitInstance, type RuntimeContext } from '@nsym/sdk';
+import type { TriggerAdmitInput } from '@neusym/contract-intake';
+import type { OutputReleaseInput } from '@neusym/contract-tasks';
+import type { ActionAuthorizeInput } from '@neusym/contract-tools';
+import { collectStrings, type ContextItem, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import { RESERVED_TENANT_IDS } from './constants.js';
 import { foreignMarkerMatcher } from './dlp-port.js';
 import { containsForeignMarker, scopeVerdict } from './helpers.js';

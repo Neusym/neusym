@@ -1,5 +1,5 @@
-import { CODE_WORKING_STATE_INVALID } from '@nsym/contract-working-state';
-import { StoreError } from '@nsym/sdk';
+import { CODE_WORKING_STATE_INVALID } from '@neusym/contract-working-state';
+import { StoreError } from '@neusym/sdk';
 
 export function codedError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });

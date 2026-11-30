@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import {
   EVENT_MODEL_CALLED,
   EXECUTOR_PORT,
@@ -8,8 +8,8 @@ import {
   type ExecutorPort,
   type HarnessStepInput,
   type ModelCalledPayload,
-} from '@nsym/contract-executor';
-import { MODEL_CONTRACT, type ModelEngine, type ModelMessage, type ModelRequest, type ModelResponse } from '@nsym/contract-model';
+} from '@neusym/contract-executor';
+import { MODEL_CONTRACT, type ModelEngine, type ModelMessage, type ModelRequest, type ModelResponse } from '@neusym/contract-model';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -18,12 +18,12 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type RuntimeContext } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type RuntimeContext } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import harnessKit, {
   buildSynthesisMessages,
   compactMessagesForBudget,
@@ -167,7 +167,7 @@ function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationRes
   };
 }
 
-describe('@nsym/kit-harness trim and max-steps synthesis modules', () => {
+describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
   it('trimSeenToolMessages trims earlier oversized tool outputs while preserving the latest turn intact', () => {
     const big1 = 'A'.repeat(600);
     const big2 = 'B'.repeat(600);

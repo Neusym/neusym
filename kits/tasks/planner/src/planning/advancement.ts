@@ -1,4 +1,4 @@
-import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
 import {
   MAX_PLAN_REPLANS,
   PLAN_BUDGET_LIMIT_EXCEEDED,
@@ -10,10 +10,10 @@ import {
   type PlanStatus,
   type PlanStep,
   type PlanStepFailure,
-} from '@nsym/contract-planner';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { isTerminalTaskStatus, type TaskChangedPayload } from '@nsym/contract-tasks';
-import { sha256Hex, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
+import { sha256Hex, type RuntimeContext } from '@neusym/sdk';
 import { MAX_CAS_RETRIES, MAX_RETRY_REASON_CHARS, PLANNER_KIT, PLANS_COLLECTION } from '../constants.js';
 import { isCasConflict } from '../helpers.js';
 import { hasBudgetCapacity, mutatePlan, planTransitionEvents } from '../store.js';

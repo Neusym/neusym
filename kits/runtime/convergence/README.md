@@ -1,4 +1,4 @@
-# @nsym/kit-convergence
+# @neusym/kit-convergence
 
 Provides `convergence@1`, tracking stage-aware attempt fingerprints (`computeSawHash`), injecting structured `EXPECTED / SAW / FENCE / DEAD ENDS` context into `context.build`, and enforcing identical-`SAW` stagnation exit on `harness.step` (and optionally via `planner@1`).
 
@@ -7,7 +7,7 @@ Provides `convergence@1`, tracking stage-aware attempt fingerprints (`computeSaw
 | Field | Value |
 |---|---|
 | **Kit ID** | `convergence` |
-| **Package** | `@nsym/kit-convergence@0.1.0` |
+| **Package** | `@neusym/kit-convergence@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -51,5 +51,5 @@ Provides `convergence@1`, tracking stage-aware attempt fingerprints (`computeSaw
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-convergence@0.1.0"
+  - "@neusym/kit-convergence@0.1.0"
 ```

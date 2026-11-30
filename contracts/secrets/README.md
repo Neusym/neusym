@@ -1,4 +1,4 @@
-# @nsym/contract-secrets
+# @neusym/contract-secrets
 
 Scoped credential leasing, secret reference resolution, and context/trace redaction.
 
@@ -6,7 +6,7 @@ Scoped credential leasing, secret reference resolution, and context/trace redact
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-secrets@0.1.0` |
+| **Package** | `@neusym/contract-secrets@0.1.0` |
 | **Port** | `secrets@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

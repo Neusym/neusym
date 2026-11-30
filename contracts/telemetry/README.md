@@ -1,4 +1,4 @@
-# @nsym/contract-telemetry
+# @neusym/contract-telemetry
 
 Diagnostic trace, span, and per-task cost export sink; engines with the `read` capability also read spans back by trace, run or session.
 
@@ -6,7 +6,7 @@ Diagnostic trace, span, and per-task cost export sink; engines with the `read` c
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-telemetry@0.1.0` |
+| **Package** | `@neusym/contract-telemetry@0.1.0` |
 | **Port** | `telemetry@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

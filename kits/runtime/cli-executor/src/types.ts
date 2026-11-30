@@ -1,6 +1,6 @@
-import type { AgentDefRecord } from '@nsym/contract-executor';
-import type { ArchiveConflictStrategy } from '@nsym/contract-runner';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { AgentDefRecord } from '@neusym/contract-executor';
+import type { ArchiveConflictStrategy } from '@neusym/contract-runner';
+import type { RuntimeHandles } from '@neusym/sdk';
 import type { STATE_FORMAT } from './constants.js';
 
 export interface SessionRefusal {

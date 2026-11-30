@@ -1,4 +1,4 @@
-# @nsym/engine-model-ai-sdk
+# @neusym/engine-model-ai-sdk
 
 Multi-provider proposal-only model engine backed by Vercel AI SDK providers (OpenAI, Anthropic, Google, OpenAI-compatible).
 
@@ -7,7 +7,7 @@ Multi-provider proposal-only model engine backed by Vercel AI SDK providers (Ope
 | Field | Value |
 |---|---|
 | **Engine ID** | `model-ai-sdk` |
-| **Package** | `@nsym/engine-model-ai-sdk@0.1.0` |
+| **Package** | `@neusym/engine-model-ai-sdk@0.1.0` |
 | **Port** | `model@1` |
 | **Target Profile** | `by-need` |
 | **Status** | Built |
@@ -31,7 +31,7 @@ Multi-provider proposal-only model engine backed by Vercel AI SDK providers (Ope
 ```json
 {
   "model": {
-    "driver": "@nsym/engine-model-ai-sdk",
+    "driver": "@neusym/engine-model-ai-sdk",
     "config": {},
     "secrets": {}
   }

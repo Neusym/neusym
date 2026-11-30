@@ -11,8 +11,8 @@ import {
   type A2aSendTaskRequest,
   type A2aTask,
   type A2aTransportEngine,
-} from '@nsym/contract-a2a-transport';
-import type { EngineDefinition, EngineManifest } from '@nsym/sdk';
+} from '@neusym/contract-a2a-transport';
+import type { EngineDefinition, EngineManifest } from '@neusym/sdk';
 import engineJson from '../engine.json' with { type: 'json' };
 
 export const SCRIPTED_A2A_TRANSPORT_MANIFEST: EngineManifest = engineJson as EngineManifest;

@@ -45,7 +45,7 @@ Confidence scores may steer retries or model-tier escalation within an existing 
 
 ## 3. Write-Ahead Operation Journal & `UNKNOWN` Reconciliation
 
-Network timeouts during external side effects are the #1 cause of duplicate payments and corrupted external state. At level `execute` and above, `@nsym/kit-operation-journal` wraps `action.execute` with a strict write-ahead state machine:
+Network timeouts during external side effects are the #1 cause of duplicate payments and corrupted external state. At level `execute` and above, `@neusym/kit-operation-journal` wraps `action.execute` with a strict write-ahead state machine:
 
 ```mermaid
 stateDiagram-v2
@@ -60,7 +60,7 @@ stateDiagram-v2
 Key invariants (proven by catalog scenarios `v5-05`, `v5-14`, `v5-15`, `v5-16`, `v5-21`):
 - **Cross-run idempotency:** Re-invoking a confirmed `opKey` with identical parameters returns the cached confirmation without re-calling the external API.
 - **Parameter tampering protection:** Reusing an `opKey` with different arguments fails closed with `ACTION_ARGS_CHANGED`.
-- **Fail-closed `UNKNOWN` lock:** If an external call times out or an MCP server returns `isError: true`, the operation transitions to `UNKNOWN` and the task cannot claim completion (`task.complete` precheck blocks it) until an operator inspects the external system and settles it via `nsym reconcile <dir> <opKey> confirmed|rejected --as ops-1` (or `POST /operations/:opKey/reconcile`).
+- **Fail-closed `UNKNOWN` lock:** If an external call times out or an MCP server returns `isError: true`, the operation transitions to `UNKNOWN` and the task cannot claim completion (`task.complete` precheck blocks it) until an operator inspects the external system and settles it via `neusym reconcile <dir> <opKey> confirmed|rejected --as ops-1` (or `POST /operations/:opKey/reconcile`).
 - **Restore-mode write lock:** After a database backup restore, enabling restore mode blocks all new writes until in-flight operations are reconciled.
 - **Deterministic business `opKey`:** For cross-agent at-most-once guarantees across parallel workers, supply a deterministic business key (e.g., `refund:<invoiceId>:<reason>`) rather than relying on the per-run fallback key, and set `idempotentByOpKey: true` only when the connector forwards `opKey` to a remotely idempotent endpoint.
 
@@ -68,16 +68,16 @@ Key invariants (proven by catalog scenarios `v5-05`, `v5-14`, `v5-15`, `v5-16`, 
 
 ## 4. Grants, Standing Seals & Bound Human Approvals
 
-### Execution Grants & Standing Seals (`@nsym/kit-action-gate`)
+### Execution Grants & Standing Seals (`@neusym/kit-action-gate`)
 - Every `execute` or `commit` call requires an active grant from `grants@1` (versioned, revocable mid-run, optionally bound to `goalId` and `goalRevision`, with `maxUses` and `expiresAt`).
 - **Standing seals** authorize recurring `execute` work kinds without per-action grants — and **are forbidden on `commit` tools** (`STANDING_SEAL_COMMIT_FORBIDDEN`).
 - When a goal changes (`goal.revised`), stale grants and pending approvals tied to the previous revision are invalidated automatically (`v5-03`).
 
-### Bound Approvals (`@nsym/kit-approvals`)
+### Bound Approvals (`@neusym/kit-approvals`)
 When a `commit` action runs in live mode without a single-use approval grant:
 1. `tool-gateway` computes the canonical parameter hash (and invokes `readTargetState` if declared on the tool to hash live external state) and opens a pending request via `approvals@1`.
 2. The task parks cleanly in `waiting` state (zero compute burned while waiting) and `notifier@1` dispatches an operator notice.
-3. A **different actor** (`allowSelfApprove: false` enforces separation of duties) inspects the live target state (`GET /approvals/:id/target-state` or `nsym approve`) and approves or rejects.
+3. A **different actor** (`allowSelfApprove: false` enforces separation of duties) inspects the live target state (`GET /approvals/:id/target-state` or `neusym approve`) and approves or rejects.
 4. On approval, `approvals` issues a **single-use (`maxUses: 1`) bound grant** matching the exact tool, parameters, goal revision, and `targetStateHash`, and emits `signal.resolved` to wake the task.
 5. Before executing, `tool-gateway` re-reads `readTargetState`: if the external object changed while waiting, the approval is invalidated and a fresh approval is requested. If the `scheduler` expiry timer fires first, the request expires (`APPROVAL_EXPIRED`).
 
@@ -87,16 +87,16 @@ When a `commit` action runs in live mode without a single-use approval grant:
 
 Two Apache-2.0 kits layer deterministic risk classification and isolated peer verification directly onto the authority pipeline:
 
-### Reversibility Gate (`@nsym/kit-reversibility-gate`)
+### Reversibility Gate (`@neusym/kit-reversibility-gate`)
 Classifies actions deterministically into three undo-price tiers (with monotonic label escalation — an agent can never downgrade a higher tier by spoofing metadata):
 
 | Undo Tier | Meaning | Enforced Ladder |
 |---|---|---|
 | `one_click` | Cheaply reversible (e.g., draft/edit in isolated overlay) | Standard authority & optional evidence |
-| `cleanup` | Reversing requires cleanup or affects public interfaces | Requires trusted evidence artifacts, required trace tools (e.g., test execution), and/or `@nsym/kit-independent-review` quorum (`UNDO_TIER_REVIEW_REQUIRED`) |
+| `cleanup` | Reversing requires cleanup or affects public interfaces | Requires trusted evidence artifacts, required trace tools (e.g., test execution), and/or `@neusym/kit-independent-review` quorum (`UNDO_TIER_REVIEW_REQUIRED`) |
 | `no_undo` | Irreversible mutation (e.g., destructive migration, external funds transfer) | Escalates directly to wakeable human approval via `approvals@1` (`UNDO_TIER_NO_UNDO`) |
 
-### Independent Review (`@nsym/kit-independent-review`)
+### Independent Review (`@neusym/kit-independent-review`)
 Runs **1–5 context-isolated reviewer tasks** with zero producer conversation history, cryptographically bound to immutable artifact digests and action arguments:
 - **Unanimous approve:** Unlocks the gated action automatically.
 - **Unanimous reject:** Returns structured findings to the producer (and records a convergence attempt when `convergence@1` is bound).
@@ -186,9 +186,9 @@ const extractInvoiceTool: ToolDefinition = {
 
 ## 7. Secret Redaction, Tenant DLP, Audit Anchoring & Capture Ceilings
 
-- **Secrets & Redaction (`@nsym/kit-secrets` + `vault@1`):** Secret values are leased into process memory only (never persisted to the database), scrubbed from every model context, tool output, span, artifact download, and feedback string (including object keys and numeric values, longest match first), and dynamically revoked on lease expiry (`vault-openbao`).
-- **Cross-Tenant DLP (`@nsym/kit-tenancy` + `dlp@1`):** Host-only `dlp@1` registers per-tenant canary/confidential markers under `__platform__`. `tenancy` blocks any `context.build` or `output.release` containing another tenant's marker without revealing the marker or owning tenant (`v5-24`).
-- **Hash-Chained Audit Ledger & Pullable Anchors (`@nsym/kit-audit-ledger`):** Appends every authorized action, policy version, approval, and declassification into a FIPS 180-4 SHA-256 (or opt-in HMAC) hash chain. Operators pull `<seq>:<hash>` anchors (`nsym audit anchor` / `GET /audit/anchor`) into an external witness store and verify end-to-end integrity anytime (`nsym audit verify --anchor <seq>:<hash>`).
+- **Secrets & Redaction (`@neusym/kit-secrets` + `vault@1`):** Secret values are leased into process memory only (never persisted to the database), scrubbed from every model context, tool output, span, artifact download, and feedback string (including object keys and numeric values, longest match first), and dynamically revoked on lease expiry (`vault-openbao`).
+- **Cross-Tenant DLP (`@neusym/kit-tenancy` + `dlp@1`):** Host-only `dlp@1` registers per-tenant canary/confidential markers under `__platform__`. `tenancy` blocks any `context.build` or `output.release` containing another tenant's marker without revealing the marker or owning tenant (`v5-24`).
+- **Hash-Chained Audit Ledger & Pullable Anchors (`@neusym/kit-audit-ledger`):** Appends every authorized action, policy version, approval, and declassification into a FIPS 180-4 SHA-256 (or opt-in HMAC) hash chain. Operators pull `<seq>:<hash>` anchors (`neusym audit anchor` / `GET /audit/anchor`) into an external witness store and verify end-to-end integrity anytime (`neusym audit verify --anchor <seq>:<hash>`).
 - **One-Way Privacy Capture Ceilings (`workspace.yaml` `observe`):**
   - `content` — Full redacted prompts, tool results, answers, feedback, and spans.
   - `metadata` — IDs, statuses, codes, counts, timings, and costs only; zero prompts or payloads stored.

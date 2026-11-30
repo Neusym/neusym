@@ -3,17 +3,17 @@ import {
   APPROVALS_EVENTS,
   APPROVALS_PORT,
   type ApprovalEscalationStep,
-} from '@nsym/contract-approvals';
-import { DIAGNOSTICS_CONTRACT } from '@nsym/contract-diagnostics';
-import { GOALS_CONTRACT, GOALS_EVENTS } from '@nsym/contract-goals';
-import { GRANTS_CONTRACT } from '@nsym/contract-grants';
-import { NOTIFIER_CONTRACT } from '@nsym/contract-notifier';
-import { SCHEDULER_CONTRACT } from '@nsym/contract-scheduler';
-import { SCOPES_CONTRACT } from '@nsym/contract-scopes';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TOOLS_POINTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-approvals';
+import { DIAGNOSTICS_CONTRACT } from '@neusym/contract-diagnostics';
+import { GOALS_CONTRACT, GOALS_EVENTS } from '@neusym/contract-goals';
+import { GRANTS_CONTRACT } from '@neusym/contract-grants';
+import { NOTIFIER_CONTRACT } from '@neusym/contract-notifier';
+import { SCHEDULER_CONTRACT } from '@neusym/contract-scheduler';
+import { SCOPES_CONTRACT } from '@neusym/contract-scopes';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_EVENTS } from '@neusym/contract-tasks';
+import { TOOLS_POINTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { APPROVALS_KIT } from './constants.js';
 import { createApprovalsEvents } from './events.js';
 import { createApprovalsGuards } from './guards.js';

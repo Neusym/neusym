@@ -1331,7 +1331,7 @@ export const SERVER_ROUTES: readonly ServerRoutePolicy[] = Object.freeze([
   },
 ]);
 
-/** Closed set of HTTP/domain error codes emitted by `@nsym/server`. */
+/** Closed set of HTTP/domain error codes emitted by `@neusym/server`. */
 export const SERVER_ERROR_CODES: ReadonlySet<string> = new Set([
   'A2A_BUDGET_BLOCKED',
   'A2A_CARD_HASH_MISMATCH',

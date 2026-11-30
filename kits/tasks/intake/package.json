@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-intake",
+  "name": "@neusym/kit-intake",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,14 +12,14 @@
     "./kit.json": "./kit.json"
   },
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-intake": "^0.1.0",
-    "@nsym/contract-tasks": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-intake": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

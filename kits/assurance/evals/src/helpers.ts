@@ -1,5 +1,5 @@
-import type { EvalSuiteKind, EvalSuiteSummary } from '@nsym/contract-evals';
-import { StoreError } from '@nsym/sdk';
+import type { EvalSuiteKind, EvalSuiteSummary } from '@neusym/contract-evals';
+import { StoreError } from '@neusym/sdk';
 import type { StoredSuite } from './types.js';
 
 export function resolvedSuiteKind(suite: StoredSuite | undefined): EvalSuiteKind {

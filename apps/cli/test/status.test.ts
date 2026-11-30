@@ -3,16 +3,16 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { executeCommand, openWorkspace } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
-describe('@nsym/cli status (per-queue depth)', () => {
+describe('@neusym/cli status (per-queue depth)', () => {
   it('shows the depth of the plain queue and every configured or named role queue, served or not', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-status-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-status-'));
     const kits = ['intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard', 'worker-pool'].map(
-      (id) => `@nsym/kit-${id}@0.1.0`
+      (id) => `@neusym/kit-${id}@0.1.0`
     );
     writeFileSync(
       join(dir, 'workspace.json'),

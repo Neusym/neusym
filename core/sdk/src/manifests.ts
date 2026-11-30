@@ -158,7 +158,7 @@ export interface EngineManifest {
 }
 
 export interface ProfileBinding {
-  /** Package name of the engine driver (e.g. `"@nsym/engine-store-memory"`). */
+  /** Package name of the engine driver (e.g. `"@neusym/engine-store-memory"`). */
   driver: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;
@@ -233,7 +233,7 @@ export interface WorkspaceConfig {
   /** Profile name (`test`, `local`, `self-host`), package specifier, or relative JSON/YAML file path. */
   profile: string;
   packs?: readonly string[];
-  /** The kits this workspace loads, by package name (`@nsym/kit-intake`, `@nsym/kit-intake@0.1.0`). */
+  /** The kits this workspace loads, by package name (`@neusym/kit-intake`, `@neusym/kit-intake@0.1.0`). */
   kits: readonly string[];
   grants?: WorkspaceGrants;
   /** Per-kit config overrides keyed by kit id. Unknown kit ids or unknown keys stop boot. */

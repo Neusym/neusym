@@ -4,8 +4,8 @@ import type {
   RegisterSkillInput,
   SkillPackageConfig,
   SkillVersionRecord,
-} from '@nsym/contract-skills';
-import { compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-skills';
+import { compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, MAX_CAS_ATTEMPTS } from './constants.js';
 import { activeDocId, headDocId, isCasConflict, toActivePointer, toSkillRecord } from './helpers.js';
 import { validateSkillPackage } from './skill-md.js';

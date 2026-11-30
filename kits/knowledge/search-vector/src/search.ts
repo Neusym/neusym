@@ -1,6 +1,6 @@
-import { cosineSimilarity, EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@nsym/contract-embedding';
-import { isDocumentVisibleToScope } from '@nsym/contract-index';
-import { compareText, type ContextItem, type RuntimeContext } from '@nsym/sdk';
+import { cosineSimilarity, EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@neusym/contract-embedding';
+import { isDocumentVisibleToScope } from '@neusym/contract-index';
+import { compareText, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, DEFAULT_LIMIT, SEARCH_VECTOR_KIT } from './constants.js';
 import { resolveScope } from './indexing.js';
 import type { SearchVectorRuntime, VectorEmbeddingDoc } from './types.js';

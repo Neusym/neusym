@@ -1,4 +1,4 @@
-# @nsym/engine-bus-inproc
+# @neusym/engine-bus-inproc
 
 In-process delivery over the store event log: per-subscriber cursors, boot replay, delivery until quiet, one delivery per tenant at a time, block or dead-letter on handler failure.
 
@@ -7,7 +7,7 @@ In-process delivery over the store event log: per-subscriber cursors, boot repla
 | Field | Value |
 |---|---|
 | **Engine ID** | `bus-inproc` |
-| **Package** | `@nsym/engine-bus-inproc@0.1.0` |
+| **Package** | `@neusym/engine-bus-inproc@0.1.0` |
 | **Port** | `bus@1` |
 | **Target Profile** | `local` |
 | **Status** | Built |
@@ -28,7 +28,7 @@ In-process delivery over the store event log: per-subscriber cursors, boot repla
 ```json
 {
   "bus": {
-    "driver": "@nsym/engine-bus-inproc",
+    "driver": "@neusym/engine-bus-inproc",
     "config": {},
     "secrets": {}
   }

@@ -1,4 +1,4 @@
-import type { ModelMessage } from '@nsym/contract-model';
+import type { ModelMessage } from '@neusym/contract-model';
 import { compactMessagesForBudget, type ContextCompactionOptions } from './trim.js';
 
 /** Instruction appended when `synthesizeOnMaxSteps` triggers a final tools-off synthesis pass. */

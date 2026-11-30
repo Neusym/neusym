@@ -1,5 +1,5 @@
-import { CODE_TRIGGER_COOLDOWN, TRIGGER_CONTEXT_SOURCE_PREFIX, type TriggerInput } from '@nsym/contract-intake';
-import type { ContextItem, RuntimeContext, StoredEvent, WriteOp } from '@nsym/sdk';
+import { CODE_TRIGGER_COOLDOWN, TRIGGER_CONTEXT_SOURCE_PREFIX, type TriggerInput } from '@neusym/contract-intake';
+import type { ContextItem, RuntimeContext, StoredEvent, WriteOp } from '@neusym/sdk';
 import {
   INTAKE_RATE_BUCKETS_COLLECTION,
   MAX_THROTTLE_CAS_RETRIES,

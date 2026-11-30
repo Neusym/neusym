@@ -1,5 +1,5 @@
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import type { RuntimeContext } from '@nsym/sdk';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import type { RuntimeContext } from '@neusym/sdk';
 import type { ConvergenceRuntime } from './types.js';
 
 export const redact = (rt: ConvergenceRuntime, ctx: RuntimeContext, text: string): string => {

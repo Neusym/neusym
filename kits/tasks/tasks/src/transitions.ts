@@ -6,8 +6,8 @@ import {
   type TaskChangedPayload,
   type TaskRecord,
   type TaskStatus,
-} from '@nsym/contract-tasks';
-import { narrowestCapture, type FenceCheck, type RuntimeContext, type WriteOp } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { narrowestCapture, type FenceCheck, type RuntimeContext, type WriteOp } from '@neusym/sdk';
 import { ALLOWED_TRANSITIONS, PENDING_STATUSES, SIGNAL_WAITS, TASK_STATUS_CHANGED, TASKS_KIT } from './constants.js';
 import { isCasConflict, isUnconsumed, keyOf, runFenceScope, signalWaitId } from './helpers.js';
 import type { SignalWait, TaskPatch, TasksRuntime } from './types.js';

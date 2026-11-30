@@ -1,4 +1,4 @@
-# @nsym/contract-browser-agent
+# @neusym/contract-browser-agent
 
 Domain-allowlisted headless browser automation inside runner@1 producing untrusted page snapshots: a DOM blob and an optional screenshot blob.
 
@@ -6,7 +6,7 @@ Domain-allowlisted headless browser automation inside runner@1 producing untrust
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-browser-agent@0.1.0` |
+| **Package** | `@neusym/contract-browser-agent@0.1.0` |
 | **Port** | `browser-agent@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-scheduler",
+  "name": "@neusym/contract-scheduler",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "Durable one-shot timers: a timer that comes due fires once, as a signal.resolved of kind timer (Z10: a workspace that binds it binds budget@1).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

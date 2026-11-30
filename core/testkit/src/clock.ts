@@ -1,4 +1,4 @@
-import type { Clock } from '@nsym/sdk';
+import type { Clock } from '@neusym/sdk';
 
 const DEFAULT_START_MS = 1_767_225_600_000; // 2026-01-01T00:00:00.000Z
 

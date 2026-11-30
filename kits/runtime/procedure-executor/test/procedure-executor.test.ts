@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalsPort } from '@nsym/contract-approvals';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
+import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
 import {
   buildExecutorContractCases,
   EXECUTOR_PORT,
   GUARD_COMMIT_CONFLICT,
   POINT_HARNESS_STEP,
   type ExecutorPort,
-} from '@nsym/contract-executor';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { GRANTS_PORT, type GrantsPort } from '@nsym/contract-grants';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
+} from '@neusym/contract-executor';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -21,29 +21,29 @@ import {
   type RunRecord,
   type TaskRecord,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import cliNotifierEngine from '@nsym/engine-notifier-cli';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import envVaultEngine from '@nsym/engine-vault-env';
-import actionGateKit from '@nsym/kit-action-gate';
-import approvalsKit from '@nsym/kit-approvals';
-import artifactsKit from '@nsym/kit-artifacts';
-import auditLedgerKit from '@nsym/kit-audit-ledger';
-import budgetKit from '@nsym/kit-budget';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import injectionGuardKit from '@nsym/kit-injection-guard';
-import operationJournalKit from '@nsym/kit-operation-journal';
-import secretsKit from '@nsym/kit-secrets';
-import tasksKit from '@nsym/kit-tasks';
-import tenancyKit from '@nsym/kit-tenancy';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import validatorsKit from '@nsym/kit-validators';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type WorkspaceLevel } from '@nsym/sdk';
-import { createBaseplateHarness, FakeClock } from '@nsym/testkit';
+} from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import cliNotifierEngine from '@neusym/engine-notifier-cli';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import envVaultEngine from '@neusym/engine-vault-env';
+import actionGateKit from '@neusym/kit-action-gate';
+import approvalsKit from '@neusym/kit-approvals';
+import artifactsKit from '@neusym/kit-artifacts';
+import auditLedgerKit from '@neusym/kit-audit-ledger';
+import budgetKit from '@neusym/kit-budget';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import injectionGuardKit from '@neusym/kit-injection-guard';
+import operationJournalKit from '@neusym/kit-operation-journal';
+import secretsKit from '@neusym/kit-secrets';
+import tasksKit from '@neusym/kit-tasks';
+import tenancyKit from '@neusym/kit-tenancy';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import validatorsKit from '@neusym/kit-validators';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type WorkspaceLevel } from '@neusym/sdk';
+import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 import procedureExecutorKit, { CODE_PROCEDURE_NOT_CONFIGURED } from '../src/index.js';
 
 /** Note: ZERO model engine bound in any of these tests. */
@@ -76,7 +76,7 @@ function makeFullCommitKits(level: WorkspaceLevel): KitDefinition[] {
   return base;
 }
 
-describe('@nsym/kit-procedure-executor (executor@1 contract suite + model-free execution)', () => {
+describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free execution)', () => {
   for (const tc of buildExecutorContractCases(async () => {
     let refuseCode: string | undefined;
     let shouldFail = false;
@@ -778,14 +778,14 @@ describe('@nsym/kit-procedure-executor (executor@1 contract suite + model-free e
     const crashingStoreDef: EngineDefinition = {
       ...memoryStoreEngine,
       async create(env, cfg) {
-        const inner = (await memoryStoreEngine.create(env, cfg)) as import('@nsym/sdk').StoreSlot;
+        const inner = (await memoryStoreEngine.create(env, cfg)) as import('@neusym/sdk').StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const val = Reflect.get(target, prop, receiver) as unknown;
             if (typeof val !== 'function') return val;
             const bound = (val as (...a: unknown[]) => unknown).bind(target);
             if (prop !== 'commit') return bound;
-            return async (batch: Parameters<import('@nsym/sdk').StoreSlot['commit']>[0]) => {
+            return async (batch: Parameters<import('@neusym/sdk').StoreSlot['commit']>[0]) => {
               if (
                 crashNextRunCheckpoint &&
                 batch.writes?.some(

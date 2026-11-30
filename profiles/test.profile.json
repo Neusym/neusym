@@ -4,74 +4,74 @@
   "description": "Deterministic in-memory CI profile covering every kit (including knowledge via index-memory).",
   "bindings": {
     "store": {
-      "driver": "@nsym/engine-store-memory",
+      "driver": "@neusym/engine-store-memory",
       "config": {},
       "secrets": {}
     },
     "bus": {
-      "driver": "@nsym/engine-bus-inproc",
+      "driver": "@neusym/engine-bus-inproc",
       "config": {},
       "secrets": {}
     },
     "vault": {
-      "driver": "@nsym/engine-vault-env",
+      "driver": "@neusym/engine-vault-env",
       "config": {},
       "secrets": {}
     },
     "blobs": {
-      "driver": "@nsym/engine-blobs-memory",
+      "driver": "@neusym/engine-blobs-memory",
       "config": {},
       "secrets": {}
     },
     "runner": {
-      "driver": "@nsym/engine-runner-process",
+      "driver": "@neusym/engine-runner-process",
       "config": {
         "testOnly": true
       },
       "secrets": {}
     },
     "queue": {
-      "driver": "@nsym/engine-queue-memory",
+      "driver": "@neusym/engine-queue-memory",
       "config": {},
       "secrets": {}
     },
     "index": {
-      "driver": "@nsym/engine-index-memory",
+      "driver": "@neusym/engine-index-memory",
       "config": {},
       "secrets": {}
     },
     "model": {
-      "driver": "@nsym/engine-model-scripted",
+      "driver": "@neusym/engine-model-scripted",
       "config": {},
       "secrets": {}
     },
     "telemetry": {
-      "driver": "@nsym/engine-telemetry-memory",
+      "driver": "@neusym/engine-telemetry-memory",
       "config": {},
       "secrets": {}
     },
     "identity": {
-      "driver": "@nsym/engine-identity-local-token",
+      "driver": "@neusym/engine-identity-local-token",
       "config": {},
       "secrets": {}
     },
     "notifier": {
-      "driver": "@nsym/engine-notifier-cli",
+      "driver": "@neusym/engine-notifier-cli",
       "config": {},
       "secrets": {}
     },
     "cli-harness": {
-      "driver": "@nsym/engine-cli-harness-scripted",
+      "driver": "@neusym/engine-cli-harness-scripted",
       "config": {},
       "secrets": {}
     },
     "mcp-transport": {
-      "driver": "@nsym/engine-mcp-transport-scripted",
+      "driver": "@neusym/engine-mcp-transport-scripted",
       "config": {},
       "secrets": {}
     },
     "a2a-transport": {
-      "driver": "@nsym/engine-a2a-transport-scripted",
+      "driver": "@neusym/engine-a2a-transport-scripted",
       "config": {},
       "secrets": {}
     }

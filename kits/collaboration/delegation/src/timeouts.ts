@@ -5,9 +5,9 @@ import {
   HALT_DELEGATION_WAIT_TIMED_OUT,
   type DelegationBarrierRecord,
   type DelegationBarrierTimedOutPayload,
-} from '@nsym/contract-delegation';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-delegation';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import type { RuntimeContext } from '@neusym/sdk';
 import { loadDelegationsInOrder } from './batches.js';
 import { BARRIERS_COLLECTION, DELEGATION_KIT, MAX_CAS_RETRIES } from './constants.js';
 import { casRetryDelay, codedError, isCasConflict } from './helpers.js';

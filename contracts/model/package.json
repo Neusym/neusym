@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/contract-model",
+  "name": "@neusym/contract-model",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -13,7 +13,7 @@
   },
   "description": "LLM proposal interface (structured output + tool-call proposals; applies nothing).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

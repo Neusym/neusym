@@ -8,7 +8,7 @@ import {
   CODE_MCP_SERVER_UNKNOWN,
   CODE_MCP_TOOL_NOT_FOUND,
   computeMcpSchemaSha256,
-} from '@nsym/contract-mcp-transport';
+} from '@neusym/contract-mcp-transport';
 import {
   CODE_MCP_RESPONSE_TOO_LARGE,
   CODE_MCP_TIMEOUT,
@@ -128,9 +128,9 @@ rl.on('line', (line) => {
   return scriptPath;
 }
 
-describe('@nsym/engine-mcp-transport-stdio (mcp-transport@1 contract & live process)', () => {
+describe('@neusym/engine-mcp-transport-stdio (mcp-transport@1 contract & live process)', () => {
   for (const tc of buildMcpTransportContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-mcp-stdio-contract-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-contract-'));
     const serverScript = writeFakeMcpStdioServer(dir);
     const transport = createStdioMcpTransportEngine({
       servers: {
@@ -153,7 +153,7 @@ describe('@nsym/engine-mcp-transport-stdio (mcp-transport@1 contract & live proc
   }
 
   it('paginates tools/list, scrubs host env, forwards secretEnv, and enforces timeout & maxResponseBytes', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-mcp-stdio-live-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-mcp-stdio-live-'));
     const serverScript = writeFakeMcpStdioServer(dir);
     const transport = createStdioMcpTransportEngine({
       hostEnv: {

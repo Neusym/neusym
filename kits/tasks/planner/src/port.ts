@@ -10,8 +10,8 @@ import {
   type PlanStatus,
   type PlanStep,
   type RevisePlanInput,
-} from '@nsym/contract-planner';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-planner';
+import type { RuntimeContext } from '@neusym/sdk';
 import { PLAN_GOAL_CLAIMS_COLLECTION, PLANS_COLLECTION, VALID_PLAN_STATUSES } from './constants.js';
 import { codedError, isCasConflict } from './helpers.js';
 import { checkStepsCreatable } from './planning/context-refs.js';

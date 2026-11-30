@@ -4,9 +4,9 @@ import {
   type ReportGrouping,
   type ReportOptions,
   type ReportRow,
-} from '@nsym/contract-diagnostics';
-import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@nsym/contract-executor';
-import type { RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-diagnostics';
+import { HALT_LOOP_DETECTED, HALT_MAX_STEPS_EXCEEDED } from '@neusym/contract-executor';
+import type { RuntimeContext } from '@neusym/sdk';
 import {
   DEFECT_REPORT_PAGE,
   MAX_DEFECT_REPORT_SCAN,

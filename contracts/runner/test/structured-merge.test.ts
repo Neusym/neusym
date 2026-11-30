@@ -8,7 +8,7 @@ import {
   mergeText3Way,
 } from '../src/index.js';
 
-describe('@nsym/contract-runner structured 3-way merge & exported symbol extractor', () => {
+describe('@neusym/contract-runner structured 3-way merge & exported symbol extractor', () => {
   it('merges parallel JSON object key additions and disjoint primitive array additions cleanly', () => {
     const base = JSON.stringify(
       {

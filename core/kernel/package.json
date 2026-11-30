@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kernel",
+  "name": "@neusym/kernel",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -10,9 +10,9 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Domain-agnostic runtime: port & ownership planner (Z1-Z4), contract merge, level & port rule runner, 2-phase guard & intercept executor, tenant store view. No file or module I/O (see @nsym/loader).",
+  "description": "Domain-agnostic runtime: port & ownership planner (Z1-Z4), contract merge, level & port rule runner, 2-phase guard & intercept executor, tenant store view. No file or module I/O (see @neusym/loader).",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0"
+    "@neusym/sdk": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

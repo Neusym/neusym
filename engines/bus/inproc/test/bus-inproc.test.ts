@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { buildBusContractCases } from '@nsym/contract-bus';
-import { createMemoryStore } from '@nsym/engine-store-memory';
-import { createSqliteStore, type SqliteStore } from '@nsym/engine-store-sqlite';
+import { buildBusContractCases } from '@neusym/contract-bus';
+import { createMemoryStore } from '@neusym/engine-store-memory';
+import { createSqliteStore, type SqliteStore } from '@neusym/engine-store-sqlite';
 import { createInprocBus, DELIVERY_FENCE_SCOPE, type InprocBus } from '../src/index.js';
 
 function createClock() {
@@ -21,7 +21,7 @@ function createIds() {
   return { next: (p = 'id') => `${p}_${++n}` };
 }
 
-describe('@nsym/engine-bus-inproc (contract suite)', () => {
+describe('@neusym/engine-bus-inproc (contract suite)', () => {
   const cases = buildBusContractCases(() => {
     const clock = createClock();
     const ids = createIds();
@@ -39,9 +39,9 @@ describe('@nsym/engine-bus-inproc (contract suite)', () => {
   }
 });
 
-describe('@nsym/engine-bus-inproc (contract suite on a SQLite file; a recreated bus opens its own connection, like another process)', () => {
+describe('@neusym/engine-bus-inproc (contract suite on a SQLite file; a recreated bus opens its own connection, like another process)', () => {
   const cases = buildBusContractCases(() => {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-bus-'));
     const path = join(dir, 'state.db');
     const clock = createClock();
     const ids = createIds();
@@ -67,12 +67,12 @@ describe('@nsym/engine-bus-inproc (contract suite on a SQLite file; a recreated 
   }
 });
 
-describe('@nsym/engine-bus-inproc (two processes on one SQLite file)', () => {
-  /** Two connections to one file, each with its own bus: `nsym work --watch` beside `nsym run`. */
+describe('@neusym/engine-bus-inproc (two processes on one SQLite file)', () => {
+  /** Two connections to one file, each with its own bus: `neusym work --watch` beside `neusym run`. */
   async function withTwoProcesses(
     body: (p: { stores: [SqliteStore, SqliteStore]; buses: (fail: boolean) => [InprocBus, InprocBus]; calls: string[] }) => Promise<void>
   ): Promise<void> {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-2p-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-bus-2p-'));
     const path = join(dir, 'state.db');
     const clock = createClock();
     const ids = createIds();
@@ -142,7 +142,7 @@ describe('@nsym/engine-bus-inproc (two processes on one SQLite file)', () => {
     subscribe: (bus: InprocBus, who: 'P1' | 'P2') => void,
     body: (p: { stores: [SqliteStore, SqliteStore]; b1: InprocBus; b2: InprocBus }) => Promise<void>
   ): Promise<void> {
-    const dir = mkdtempSync(join(tmpdir(), 'nsym-bus-30-'));
+    const dir = mkdtempSync(join(tmpdir(), 'neusym-bus-30-'));
     const path = join(dir, 'state.db');
     const clock = createClock();
     const ids = createIds();

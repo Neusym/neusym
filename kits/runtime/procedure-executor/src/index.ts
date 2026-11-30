@@ -1,4 +1,4 @@
-import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
+import { ARTIFACTS_CONTRACT, ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import {
   EXECUTOR_CONTRACT,
   EXECUTOR_POINTS,
@@ -8,14 +8,14 @@ import {
   POINT_HARNESS_STEP,
   type ExecutorPort,
   type HarnessStepInput,
-} from '@nsym/contract-executor';
+} from '@neusym/contract-executor';
 import {
   OPERATIONS_CONTRACT,
   OPERATIONS_PORT,
   type OperationRecord,
   type OperationsPort,
-} from '@nsym/contract-operations';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+} from '@neusym/contract-operations';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   TASKS_CONTRACT,
   TASKS_PORT,
@@ -25,9 +25,9 @@ import {
   type TaskRecord,
   type TasksPort,
   type ToolObservation,
-} from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import { stableHash, stableJson, type KitDefinition, type KitManifest, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import { stableHash, stableJson, type KitDefinition, type KitManifest, type RuntimeContext } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const PROCEDURE_EXECUTOR_KIT: KitManifest = kitJson as KitManifest;

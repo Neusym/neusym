@@ -7,7 +7,7 @@ import {
   evaluateApprovalTtl,
 } from '../src/index.js';
 
-describe('@nsym/kit-approvals TTL lifecycle and audience write-rule module', () => {
+describe('@neusym/kit-approvals TTL lifecycle and audience write-rule module', () => {
   it('evaluates pending approval states across active, 48h reminder, and 72h expiry windows', () => {
     const baseMs = Date.parse('2026-01-01T00:00:00.000Z');
     const record = {

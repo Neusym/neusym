@@ -5,25 +5,25 @@ import {
   CONVERGENCE_PORT,
   HALT_SAME_SAW_REPEATED,
   type ConvergencePort,
-} from '@nsym/contract-convergence';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
+} from '@neusym/contract-convergence';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import {
   WORKING_STATE_CONTEXT_KIND,
   WORKING_STATE_PORT,
   type WorkingStatePort,
-} from '@nsym/contract-working-state';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import convergenceKit from '@nsym/kit-convergence';
-import goalsKit from '@nsym/kit-goals';
-import harnessKit from '@nsym/kit-harness';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import workingStateKit from '@nsym/kit-working-state';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-working-state';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import convergenceKit from '@neusym/kit-convergence';
+import goalsKit from '@neusym/kit-goals';
+import harnessKit from '@neusym/kit-harness';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import workingStateKit from '@neusym/kit-working-state';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { createBaseplateHarness } from '@neusym/testkit';
 
 const allowCompleteKit: KitDefinition = {
   manifest: {

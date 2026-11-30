@@ -1,6 +1,6 @@
 # Neusym Documentation Hub
 
-**Neusym (`nsym`)** is a modular runtime for building **safe, reliable autonomous AI agents**.
+**Neusym (`neusym`)** is a modular runtime for building **safe, reliable autonomous AI agents**.
 
 In one sentence: **AI models suggest what to do; simple plug-in kits written in deterministic code check permissions, guard secrets, log receipts, pause for humans, and verify results before anything happens.**
 
@@ -23,8 +23,8 @@ flowchart LR
 | **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **65** | 0 |
 | **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (61 built + 1 shelved) | **44** | **18** |
 | **Swappable Engines (`engines/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
-| **Apps & Profiles** | `@nsym/cli`, `@nsym/server` (131 routes), `@nsym/console`, `test`/`local` vs `self-host` | **4** | **1** |
-| **Total Publishable Packages** | *(includes 1 example connector, `@nsym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
+| **Apps & Profiles** | `@neusym/cli`, `@neusym/server` (131 routes), `@neusym/console`, `test`/`local` vs `self-host` | **4** | **1** |
+| **Total Publishable Packages** | *(includes 1 example connector, `@neusym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
 
 ---
 
@@ -43,7 +43,7 @@ flowchart LR
 
 ### 3. Build & Operate
 - **[Domain Packs, MCP Servers & Connectors](./guides/domain-packs-and-connectors.md)** — Build your own product cleanly using YAML packs, MCP servers, or TypeScript connectors.
-- **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@nsym/server`.
+- **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@neusym/server`.
 
 ### 4. Interactive Reference & Specs
 - **Catalogs:** [Kits Catalog](../kits/README.md) · [Engines Catalog](../engines/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)

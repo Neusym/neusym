@@ -1,15 +1,15 @@
-# @nsym/console
+# @neusym/console
 
-Static operator console page (HTML plus a browser script) that `@nsym/server` serves at `GET /console` and `GET /console/app.js`.
+Static operator console page (HTML plus a browser script) that `@neusym/server` serves at `GET /console` and `GET /console/app.js`.
 
-> **Status: Served by `@nsym/server` (`GET /console`, `GET /console/app.js`); five panels over the server's Bearer API (tasks, approvals, `UNKNOWN` operations, releases, audit & kill switch); no inline script (`script-src 'self'`); the token stays in `sessionStorage`.**
+> **Status: Served by `@neusym/server` (`GET /console`, `GET /console/app.js`); five panels over the server's Bearer API (tasks, approvals, `UNKNOWN` operations, releases, audit & kill switch); no inline script (`script-src 'self'`); the token stays in `sessionStorage`.**
 
 ## Usage
 
-`@nsym/server` serves the console by default; `createOperatorServer`'s `consoleTitle` sets the page title and `enableConsole: false` turns both routes into `404`. A host serving the page itself uses the same three exports:
+`@neusym/server` serves the console by default; `createOperatorServer`'s `consoleTitle` sets the page title and `enableConsole: false` turns both routes into `404`. A host serving the page itself uses the same three exports:
 
 ```ts
-import { OPERATOR_CONSOLE_CSP, renderOperatorConsoleHtml, renderOperatorConsoleJs } from '@nsym/console';
+import { OPERATOR_CONSOLE_CSP, renderOperatorConsoleHtml, renderOperatorConsoleJs } from '@neusym/console';
 
 const html = renderOperatorConsoleHtml({ title: 'Acme Ops' }); // serve with Content-Security-Policy: OPERATOR_CONSOLE_CSP
 const js = renderOperatorConsoleJs(); // serve at /console/app.js (the page loads it from that fixed path)
@@ -26,7 +26,7 @@ const js = renderOperatorConsoleJs(); // serve at /console/app.js (the page load
 
 ## What the Page Does
 
-The page holds no data of its own. The operator pastes a Bearer token into a password field; the script keeps it in `sessionStorage` (`nsym_bearer_token`) and sends it as `Authorization: Bearer` on every call. Data loads on **Connect**, on **Refresh All**, and after each action; there is no polling. A panel whose route the token cannot reach shows `Unavailable: <message>`, and a refused action shows the server's message in the status banner.
+The page holds no data of its own. The operator pastes a Bearer token into a password field; the script keeps it in `sessionStorage` (`neusym_bearer_token`) and sends it as `Authorization: Bearer` on every call. Data loads on **Connect**, on **Refresh All**, and after each action; there is no polling. A panel whose route the token cannot reach shows `Unavailable: <message>`, and a refused action shows the server's message in the status banner.
 
 | Panel | Reads | Actions |
 |---|---|---|
@@ -41,5 +41,5 @@ The server's route roles apply: an `approver` token sees every panel except the 
 ## Boundaries
 
 - License: `Apache-2.0`
-- `src/index.ts` has no imports; it returns strings. `@nsym/server` is the only package that imports it (allowed for `apps/*` in `scripts/boundaries/rules.json`).
+- `src/index.ts` has no imports; it returns strings. `@neusym/server` is the only package that imports it (allowed for `apps/*` in `scripts/boundaries/rules.json`).
 - `test/console-ui.test.ts` checks title escaping, the absence of inline handlers, the CSP, and the routes the script calls.

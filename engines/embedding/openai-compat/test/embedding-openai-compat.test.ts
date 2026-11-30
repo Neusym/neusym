@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { buildEmbeddingContractCases } from '@nsym/contract-embedding';
-import type { RuntimeContext } from '@nsym/sdk';
+import { buildEmbeddingContractCases } from '@neusym/contract-embedding';
+import type { RuntimeContext } from '@neusym/sdk';
 import { createOpenAiCompatEmbedding } from '../src/index.js';
 
 function makeCtx(): RuntimeContext {
@@ -45,7 +45,7 @@ function stubFetch(): typeof fetch {
   };
 }
 
-describe('@nsym/engine-embedding-openai-compat', () => {
+describe('@neusym/engine-embedding-openai-compat', () => {
   const contractCases = buildEmbeddingContractCases(() => ({
     embedding: createOpenAiCompatEmbedding({
       baseUrl: 'https://embeddings.example.test/v1',

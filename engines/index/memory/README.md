@@ -1,4 +1,4 @@
-# @nsym/engine-index-memory
+# @neusym/engine-index-memory
 
 In-memory keyword & scope-filtered index so every kit runs in CI.
 
@@ -7,7 +7,7 @@ In-memory keyword & scope-filtered index so every kit runs in CI.
 | Field | Value |
 |---|---|
 | **Engine ID** | `index-memory` |
-| **Package** | `@nsym/engine-index-memory@0.1.0` |
+| **Package** | `@neusym/engine-index-memory@0.1.0` |
 | **Port** | `index@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "index": {
-    "driver": "@nsym/engine-index-memory",
+    "driver": "@neusym/engine-index-memory",
     "config": {},
     "secrets": {}
   }

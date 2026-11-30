@@ -1,7 +1,7 @@
-import { MEMORY_POINTS, type MemoryAdmitInput } from '@nsym/contract-memory';
-import { TASKS_POINTS, type TaskCompleteInput } from '@nsym/contract-tasks';
-import { TOOLS_POINTS, type ActionAuthorizeInput } from '@nsym/contract-tools';
-import type { KitDefinition, KitManifest } from '@nsym/sdk';
+import { MEMORY_POINTS, type MemoryAdmitInput } from '@neusym/contract-memory';
+import { TASKS_POINTS, type TaskCompleteInput } from '@neusym/contract-tasks';
+import { TOOLS_POINTS, type ActionAuthorizeInput } from '@neusym/contract-tools';
+import type { KitDefinition, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const VALIDATORS_KIT: KitManifest = kitJson as KitManifest;

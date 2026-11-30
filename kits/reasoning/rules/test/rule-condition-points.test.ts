@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_TRIGGER_ADMIT } from '@nsym/contract-intake';
-import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@nsym/contract-rules';
-import { POINT_TASK_COMPLETE } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
+import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
+import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -19,7 +19,7 @@ const engines = (): Map<string, EngineDefinition> =>
 const rule = (point: string, when: Record<string, unknown>): DeclarativeRule =>
   ({ id: 'r1', point, decision: 'deny', code: 'RULE_X', reason: 'Because.', when }) as unknown as DeclarativeRule;
 
-describe('@nsym/kit-rules condition keys per point', () => {
+describe('@neusym/kit-rules condition keys per point', () => {
   it('refuses a registered rule whose condition names a key its point never checks', async () => {
     const h = await bootKitInIsolation(rulesKit, { level: 'review', engineDefinitions: engines() });
     try {

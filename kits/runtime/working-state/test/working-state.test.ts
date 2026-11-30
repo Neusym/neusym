@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import {
   WORKING_STATE_CONTEXT_KIND,
   WORKING_STATE_FRAME_CONTEXT_KIND,
@@ -10,15 +10,15 @@ import {
   WORKING_STATE_UPDATE_TOOL,
   buildWorkingStateContractCases,
   type WorkingStatePort,
-} from '@nsym/contract-working-state';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@nsym/engine-model-scripted';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import harnessKit from '@nsym/kit-harness';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness } from '@nsym/testkit';
+} from '@neusym/contract-working-state';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import harnessKit from '@neusym/kit-harness';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import workingStateKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -51,7 +51,7 @@ const allowCompleteKit: KitDefinition = {
   },
 };
 
-describe('@nsym/kit-working-state (contract suite + isolation + compaction survival)', () => {
+describe('@neusym/kit-working-state (contract suite + isolation + compaction survival)', () => {
   const cases = buildWorkingStateContractCases(async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'review',

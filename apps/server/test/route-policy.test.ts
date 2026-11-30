@@ -2,10 +2,10 @@ import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
-import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@nsym/contract-operations';
-import type { Kernel } from '@nsym/kernel';
-import type { DeliveryFailureRecord, RuntimeContext } from '@nsym/sdk';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
+import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
+import type { Kernel } from '@neusym/kernel';
+import type { DeliveryFailureRecord, RuntimeContext } from '@neusym/sdk';
 import {
   collectWaitingSnapshot,
   EVENT_STREAM_FIELDS,
@@ -18,7 +18,7 @@ import {
 const serverSrcDir = resolve(import.meta.dirname, '../../src');
 const contractsRootDir = resolve(import.meta.dirname, '../../../../contracts');
 
-describe('@nsym/server closed-table route & error-code policy', () => {
+describe('@neusym/server closed-table route & error-code policy', () => {
   it('routes every declared policy entry unambiguously and rejects unknown paths/methods', () => {
     const seenKeys = new Set<string>();
     for (const route of SERVER_ROUTES) {
@@ -188,12 +188,12 @@ describe('@nsym/server closed-table route & error-code policy', () => {
   });
 
   it('review #26: unknown error codes become a generic 500 that never echoes the message', () => {
-    const fsError = Object.assign(new Error("ENOENT: no such file or directory, open '/srv/nsym/tenants/t1/state.db'"), {
+    const fsError = Object.assign(new Error("ENOENT: no such file or directory, open '/srv/neusym/tenants/t1/state.db'"), {
       code: 'ENOENT',
     });
     const mapped = mapDomainError(fsError);
     assert.deepEqual([mapped.status, mapped.code], [500, 'INTERNAL_ERROR']);
-    assert.ok(!mapped.message.includes('/srv/nsym'), 'path leaked to the client');
+    assert.ok(!mapped.message.includes('/srv/neusym'), 'path leaked to the client');
     const sqlite = mapDomainError(Object.assign(new Error('SQLITE_ERROR: no such table: docs'), { code: 'ERR_SQLITE_ERROR' }));
     assert.deepEqual([sqlite.status, sqlite.message], [500, 'Internal server error.']);
     // Known domain codes keep their status and message.

@@ -1,29 +1,29 @@
 {
-  "name": "@nsym/kit-search-vector",
+  "name": "@neusym/kit-search-vector",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-embedding": "^0.1.0",
-    "@nsym/contract-index": "^0.1.0",
-    "@nsym/contract-ingestion": "^0.1.0",
-    "@nsym/contract-lineage": "^0.1.0",
-    "@nsym/contract-memory": "^0.1.0",
-    "@nsym/contract-retrieval": "^0.1.0",
-    "@nsym/contract-scopes": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-embedding": "^0.1.0",
+    "@neusym/contract-index": "^0.1.0",
+    "@neusym/contract-ingestion": "^0.1.0",
+    "@neusym/contract-lineage": "^0.1.0",
+    "@neusym/contract-memory": "^0.1.0",
+    "@neusym/contract-retrieval": "^0.1.0",
+    "@neusym/contract-scopes": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/testkit": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-index-memory": "^0.1.0",
-    "@nsym/engine-embedding-openai-compat": "^0.1.0",
-    "@nsym/kit-ingestion": "^0.1.0",
-    "@nsym/kit-retrieval": "^0.1.0",
-    "@nsym/kit-search-keyword": "^0.1.0"
+    "@neusym/testkit": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-index-memory": "^0.1.0",
+    "@neusym/engine-embedding-openai-compat": "^0.1.0",
+    "@neusym/kit-ingestion": "^0.1.0",
+    "@neusym/kit-retrieval": "^0.1.0",
+    "@neusym/kit-search-keyword": "^0.1.0"
   },
   "exports": {
     ".": {

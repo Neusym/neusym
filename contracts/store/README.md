@@ -1,4 +1,4 @@
-# @nsym/contract-store
+# @neusym/contract-store
 
 Atomic store.commit(), declared indexes, tenant-scoped views, fencing epochs, recovery mode.
 
@@ -6,7 +6,7 @@ Atomic store.commit(), declared indexes, tenant-scoped views, fencing epochs, re
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-store@0.1.0` |
+| **Package** | `@neusym/contract-store@0.1.0` |
 | **Port** | `store@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `kernel-slot` |

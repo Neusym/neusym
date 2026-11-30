@@ -1,15 +1,15 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@nsym/contract-tools';
-import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@nsym/contract-diagnostics';
-import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@nsym/contract-evals';
-import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@nsym/contract-tasks';
-import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@nsym/contract-evals';
-import { SKILLS_PORT } from '@nsym/contract-skills';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+import { POINT_ACTION_EXECUTE, TOOLS_POINTS, type ToolRawResult } from '@neusym/contract-tools';
+import { DIAGNOSTICS_EVENTS, EVENT_FEEDBACK_RECORDED, type FeedbackRecordedPayload } from '@neusym/contract-diagnostics';
+import { buildEvalsContractCases, EVAL_CAPTURE_NOT_ALLOWED, type EvalCompletedPayload, EVALS_PORT, type EvalsPort, type EvalsScriptTurn, EVENT_EVAL_COMPLETED } from '@neusym/contract-evals';
+import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
+import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
+import { SKILLS_PORT } from '@neusym/contract-skills';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import {
   collectStrings,
   EMPTY_CONFIG_SCHEMA,
@@ -19,8 +19,8 @@ import {
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
-} from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import evalsKit, { scoreOutcome } from '../src/index.js';
 
 /** Runs `action.execute` the way the tool gateway does, and publishes feedback like diagnostics. */
@@ -274,7 +274,7 @@ async function bootEvals(
   return { h, world, record, evals: h.kernel.requirePort<EvalsPort>(EVALS_PORT) };
 }
 
-describe('@nsym/kit-evals (standalone + evals@1 contract suite)', () => {
+describe('@neusym/kit-evals (standalone + evals@1 contract suite)', () => {
   for (const tc of buildEvalsContractCases(async () => {
     const { h, world, record, evals } = await bootEvals();
     return {

@@ -1,6 +1,6 @@
 # Evaluation in a sandbox: trial runs
 
-Status: **implemented** (contracts in `@nsym/contract-{evals,tasks,goals,diagnostics}`, runtime in `@nsym/kit-{evals,tasks,completion-gate,diagnostics,proposals,release-manager}`, and acceptance tests in `scenarios/test/sandbox-trials.test.ts`). Line references below were to the tree at design time.
+Status: **implemented** (contracts in `@neusym/contract-{evals,tasks,goals,diagnostics}`, runtime in `@neusym/kit-{evals,tasks,completion-gate,diagnostics,proposals,release-manager}`, and acceptance tests in `scenarios/test/sandbox-trials.test.ts`). Line references below were to the tree at design time.
 
 ## Problem
 

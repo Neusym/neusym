@@ -1,4 +1,4 @@
-# @nsym/kit-budget
+# @neusym/kit-budget
 
 Spend, token, step, and action governor (`budget@1`) with tenant kill switch, per-run and per-attempt reservations (`external-proxy` delegated billing), unpriced-model protection (`BUDGET_COST_UNPRICED`), a rolling spend-velocity circuit breaker (`maxSpendPerWindowUsd` over `velocityWindowMs`, default 60 s; `BUDGET_VELOCITY_EXCEEDED`), and read-only enforcement in `shadow`/`simulation` modes.
 
@@ -7,7 +7,7 @@ Spend, token, step, and action governor (`budget@1`) with tenant kill switch, pe
 | Field | Value |
 |---|---|
 | **Kit ID** | `budget` |
-| **Package** | `@nsym/kit-budget@0.1.0` |
+| **Package** | `@neusym/kit-budget@0.1.0` |
 | **Section** | `permissions` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -55,5 +55,5 @@ Spend, token, step, and action governor (`budget@1`) with tenant kill switch, pe
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-budget@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
 ```

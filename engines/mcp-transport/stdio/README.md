@@ -1,4 +1,4 @@
-# @nsym/engine-mcp-transport-stdio
+# @neusym/engine-mcp-transport-stdio
 
 Production stdio MCP transport driver (JSON-RPC 2.0 over newline-delimited child-process stdio with scrubbed environment, bounded buffers, and pagination).
 
@@ -7,7 +7,7 @@ Production stdio MCP transport driver (JSON-RPC 2.0 over newline-delimited child
 | Field | Value |
 |---|---|
 | **Engine ID** | `mcp-transport-stdio` |
-| **Package** | `@nsym/engine-mcp-transport-stdio@0.1.0` |
+| **Package** | `@neusym/engine-mcp-transport-stdio@0.1.0` |
 | **Port** | `mcp-transport@1` |
 | **Target Profile** | `by-need` |
 | **Status** | Built |
@@ -29,7 +29,7 @@ Production stdio MCP transport driver (JSON-RPC 2.0 over newline-delimited child
 ```json
 {
   "mcp-transport": {
-    "driver": "@nsym/engine-mcp-transport-stdio",
+    "driver": "@neusym/engine-mcp-transport-stdio",
     "config": {},
     "secrets": {}
   }

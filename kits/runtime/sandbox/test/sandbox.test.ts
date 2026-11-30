@@ -3,27 +3,27 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BLOBS_PORT, type BlobsEngine } from '@nsym/contract-blobs';
-import { GOALS_PORT, type GoalsPort } from '@nsym/contract-goals';
-import { RUNNER_CONTRACT, type RunnerEngine, type RunnerExecRequest } from '@nsym/contract-runner';
-import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolsPort } from '@nsym/contract-tools';
-import memoryBlobsEngine from '@nsym/engine-blobs-memory';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import scriptedCliHarnessEngine from '@nsym/engine-cli-harness-scripted';
-import processRunnerEngine from '@nsym/engine-runner-process';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import artifactsKit from '@nsym/kit-artifacts';
-import cliExecutorKit from '@nsym/kit-cli-executor';
-import completionGateKit from '@nsym/kit-completion-gate';
-import goalsKit from '@nsym/kit-goals';
-import procedureExecutorKit from '@nsym/kit-procedure-executor';
-import tasksKit from '@nsym/kit-tasks';
-import toolGatewayKit from '@nsym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@nsym/sdk';
-import { bootKitInIsolation, createBaseplateHarness, SeqIdGenerator } from '@nsym/testkit';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
+import { RUNNER_CONTRACT, type RunnerEngine, type RunnerExecRequest } from '@neusym/contract-runner';
+import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
+import memoryBlobsEngine from '@neusym/engine-blobs-memory';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import scriptedCliHarnessEngine from '@neusym/engine-cli-harness-scripted';
+import processRunnerEngine from '@neusym/engine-runner-process';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import artifactsKit from '@neusym/kit-artifacts';
+import cliExecutorKit from '@neusym/kit-cli-executor';
+import completionGateKit from '@neusym/kit-completion-gate';
+import goalsKit from '@neusym/kit-goals';
+import procedureExecutorKit from '@neusym/kit-procedure-executor';
+import tasksKit from '@neusym/kit-tasks';
+import toolGatewayKit from '@neusym/kit-tool-gateway';
+import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { bootKitInIsolation, createBaseplateHarness, SeqIdGenerator } from '@neusym/testkit';
 import sandboxKit, {
   CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED,
   SANDBOX_INTEGRATE_ARCHIVES_TOOL,
@@ -38,7 +38,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['runner', processRunnerEngine],
   ]);
 
-describe('@nsym/kit-sandbox (standalone isolation)', () => {
+describe('@neusym/kit-sandbox (standalone isolation)', () => {
   it('bounds inline stdout to maxExecInlineBytes, stores overflow & patches in blobs@1, and enforces allowedCommands', async () => {
     const h = await bootKitInIsolation(sandboxKit, {
       level: 'draft',
@@ -90,7 +90,7 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
   });
 
   it('enforces allowedWorkspaces, defaultWorkspace, cwd safety, fail-closed allowedImages, maxTimeoutMs, and patchesTruncated', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-ws-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-ws-'));
     try {
       const wsOne = join(tmpRoot, 'ws-one');
       const wsTwo = join(tmpRoot, 'ws-two');
@@ -248,7 +248,7 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
       /allowedVerifyCommands/
     );
 
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-verify-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-verify-'));
     try {
       const baseDir = join(tmpRoot, 'repo');
       const sessionRootDir = join(tmpRoot, 'sessions');
@@ -351,7 +351,7 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
         assert.equal(buildDone.status, 'completed');
 
         const list = await bArtifacts.listArtifacts(bCtx, { taskId: buildTask.id });
-        const archiveArt = list.find((a) => a.contentType === 'application/vnd.nsym.tree-delta+json');
+        const archiveArt = list.find((a) => a.contentType === 'application/vnd.neusym.tree-delta+json');
         assert.ok(archiveArt);
         assert.notEqual(archiveArt.trusted, true, 'cli-executor archive starts untrusted');
         archiveArtifactId = archiveArt.id;
@@ -497,7 +497,7 @@ describe('@nsym/kit-sandbox (standalone isolation)', () => {
   });
 
   it('supports dynamic baseDir (gated by allowBaseDir), archiveArtifactIds fan-in, and redacted untrusted verify log artifacts respecting capture', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sandbox-multi-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sandbox-multi-'));
     const dossierDir = join(tmpRoot, 'dossier');
     const sessionRootA = join(tmpRoot, 'sessions-a');
     const sessionRootV = join(tmpRoot, 'sessions-v');
@@ -812,7 +812,7 @@ console.log('ext mounted check passed');
   });
 
   it('sandbox.integrate_archives handles disjoint fan-in, ast-merge-3way same-file additions, conflict bundles, and cross-archive symbol drift', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-integrate-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-integrate-'));
     try {
       const repoDir = join(tmpRoot, 'repo');
       const sessionRoot = join(tmpRoot, 'sessions');
@@ -921,7 +921,7 @@ console.log('ext mounted check passed');
             key: `arch/${key}`,
             kind: 'data',
             content: JSON.stringify(arch),
-            contentType: 'application/vnd.nsym.tree-delta+json',
+            contentType: 'application/vnd.neusym.tree-delta+json',
           });
           return saved.artifact.id;
         };
@@ -1008,7 +1008,7 @@ console.log('ext mounted check passed');
         const conflictArtId = resConflict.data?.conflictArtifactId as string;
         assert.equal(typeof conflictArtId, 'string');
         const conflictBundle = await artifacts.getArtifactContent(ctx, conflictArtId);
-        assert.equal(conflictBundle?.artifact.contentType, 'application/vnd.nsym.merge-conflict+json');
+        assert.equal(conflictBundle?.artifact.contentType, 'application/vnd.neusym.merge-conflict+json');
         const parsedBundle = JSON.parse(conflictBundle!.text!) as { conflictPath: string; conflicts: unknown[] };
         assert.equal(parsedBundle.conflictPath, 'src/service.mjs');
         assert.ok(parsedBundle.conflicts.length >= 1);
@@ -1066,7 +1066,7 @@ console.log('ext mounted check passed');
   });
 
   it('sandbox.integrate_archives records whether the symbol drift check ran, and never reports an unchecked merge as integrated', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-drift-check-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-drift-check-'));
     try {
       const repoDir = join(tmpRoot, 'repo');
       mkdirSync(repoDir, { recursive: true });
@@ -1119,7 +1119,7 @@ console.log('ext mounted check passed');
             key: `arch/${key}`,
             kind: 'data',
             content: JSON.stringify(arch),
-            contentType: 'application/vnd.nsym.tree-delta+json',
+            contentType: 'application/vnd.neusym.tree-delta+json',
           });
           return saved.artifact.id;
         };
@@ -1183,7 +1183,7 @@ console.log('ext mounted check passed');
   });
 
   it('sandbox.verify_archive with expectBaseFail runs the base first and passes only a change that fixes a failing base', async () => {
-    const tmpRoot = mkdtempSync(join(tmpdir(), 'nsym-sbx-base-fail-'));
+    const tmpRoot = mkdtempSync(join(tmpdir(), 'neusym-sbx-base-fail-'));
     try {
       const repoDir = join(tmpRoot, 'repo');
       mkdirSync(repoDir, { recursive: true });
@@ -1264,7 +1264,7 @@ console.log('ext mounted check passed');
             key: 'arch/fix',
             kind: 'data',
             content: JSON.stringify(archive),
-            contentType: 'application/vnd.nsym.tree-delta+json',
+            contentType: 'application/vnd.neusym.tree-delta+json',
           })
         ).artifact.id;
         opened.length = 0;

@@ -1,4 +1,4 @@
-# @nsym/contract-digital-twin
+# @neusym/contract-digital-twin
 
 Mirrored system entity graph with staleness tracking, invariant validation, and in-memory blast-radius simulation.
 
@@ -6,7 +6,7 @@ Mirrored system entity graph with staleness tracking, invariant validation, and 
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-digital-twin@0.1.0` |
+| **Package** | `@neusym/contract-digital-twin@0.1.0` |
 | **Port** | `digital-twin@1` |
 | **Kind** | `kit` |
 | **Edition** | Open Source (`Apache-2.0`) |

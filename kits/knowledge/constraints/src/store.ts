@@ -9,9 +9,9 @@ import {
   type ConstraintsChangedPayload,
   type ConstraintSetVersionRecord,
   type RegisterConstraintSetInput,
-} from '@nsym/contract-constraints';
-import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { compareText, stableHash, StoreError, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-constraints';
+import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, CONSTRAINTS_KIT, MAX_CAS_ATTEMPTS, NAME_RE } from './constants.js';
 import { activeDocIdFor, codedError, headDocIdFor, shadowKey, toPointer, toRecord } from './helpers.js';
 import type { ConstraintsRuntime, StoredActivePointer, StoredConstraintSet, StoredHead } from './types.js';

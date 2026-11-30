@@ -1,5 +1,5 @@
-import type { CaptureLevel, PortContract } from '@nsym/sdk';
-import type { TaskStatus } from '@nsym/contract-tasks';
+import type { CaptureLevel, PortContract } from '@neusym/sdk';
+import type { TaskStatus } from '@neusym/contract-tasks';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const WORKERS_PORT = 'workers@1' as const;
@@ -50,7 +50,7 @@ export interface TaskQueueJobLister {
 /**
  * Reads the depth of the plain `tasks` queue and of each role's queue for one tenant (per-role
  * queues, Step 1.3). A task whose role no workspace serves waits on its queue for good; hosts show
- * these depths (`nsym status`, the server's status route) so that is seen. Roles are read in the
+ * these depths (`neusym status`, the server's status route) so that is seen. Roles are read in the
  * order given, duplicates once.
  */
 export async function readTaskQueueDepths(

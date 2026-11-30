@@ -1,4 +1,4 @@
-# @nsym/kit-outbox
+# @neusym/kit-outbox
 
 Shelved outbox scaffold superseded by atomic `store@1` transactional event appends, `bus@1` per-subscriber cursors, and `operation-journal`.
 
@@ -9,7 +9,7 @@ Shelved outbox scaffold superseded by atomic `store@1` transactional event appen
 | Field | Value |
 |---|---|
 | **Kit ID** | `outbox` |
-| **Package** | `@nsym/kit-outbox@0.1.0` |
+| **Package** | `@neusym/kit-outbox@0.1.0` |
 | **Section** | `runtime` |
 | **Status** | Shelved Scaffold |
 | **Edition** | Open Source (`Apache-2.0`) |

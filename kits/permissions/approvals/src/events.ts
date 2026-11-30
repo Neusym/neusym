@@ -1,8 +1,8 @@
-import type { ApprovalsPort } from '@nsym/contract-approvals';
-import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@nsym/contract-goals';
-import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
-import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@nsym/contract-tasks';
-import type { KitInstance } from '@nsym/sdk';
+import type { ApprovalsPort } from '@neusym/contract-approvals';
+import { EVENT_GOAL_REVISED, type GoalRevisedPayload } from '@neusym/contract-goals';
+import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
+import { EVENT_SIGNAL_RESOLVED, type SignalResolvedPayload } from '@neusym/contract-tasks';
+import type { KitInstance } from '@neusym/sdk';
 import { APPROVAL_ESCALATE_TIMER_PREFIX, APPROVAL_EXPIRY_TIMER_PREFIX } from './constants.js';
 import { escalateIfDue, expireIfDue, markStale } from './requests.js';
 import type { ApprovalsRuntime } from './types.js';

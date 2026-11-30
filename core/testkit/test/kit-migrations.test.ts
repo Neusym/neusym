@@ -5,10 +5,10 @@ import {
   CODE_KIT_MIGRATION_MISSING,
   CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN,
   type BoundEngineEntry,
-} from '@nsym/kernel';
-import type { KitDefinition, PortContract, ProfileManifest, RuntimeContext } from '@nsym/sdk';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
+} from '@neusym/kernel';
+import type { KitDefinition, PortContract, ProfileManifest, RuntimeContext } from '@neusym/sdk';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const PROFILE: ProfileManifest = {

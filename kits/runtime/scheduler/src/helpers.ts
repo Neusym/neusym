@@ -1,5 +1,5 @@
-import type { TimerRecord } from '@nsym/contract-scheduler';
-import { StoreError } from '@nsym/sdk';
+import type { TimerRecord } from '@neusym/contract-scheduler';
+import { StoreError } from '@neusym/sdk';
 import type { StoredTimer } from './types.js';
 
 /**

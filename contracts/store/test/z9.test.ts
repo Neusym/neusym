@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { EMPTY_CONFIG_SCHEMA, type CompositionPlan } from '@nsym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type CompositionPlan } from '@neusym/sdk';
 import { Z9_STORE_RULE } from '../src/index.js';
 
 function basePlan(): CompositionPlan {
@@ -56,7 +56,7 @@ function basePlan(): CompositionPlan {
   };
 }
 
-describe('@nsym/contract-store Z9 rule', () => {
+describe('@neusym/contract-store Z9 rule', () => {
   it('fails when a kit requires a store capability missing from the bound store engine', () => {
     const diags = Z9_STORE_RULE.check(basePlan());
     assert.equal(diags.length, 1);

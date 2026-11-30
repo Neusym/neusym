@@ -1,5 +1,5 @@
 {
-  "name": "@nsym/kit-artifacts",
+  "name": "@neusym/kit-artifacts",
   "version": "0.1.0",
   "type": "module",
   "main": "./dist/src/index.js",
@@ -12,17 +12,17 @@
     "./kit.json": "./kit.json"
   },
   "dependencies": {
-    "@nsym/sdk": "^0.1.0",
-    "@nsym/contract-artifacts": "^0.1.0",
-    "@nsym/contract-blobs": "^0.1.0",
-    "@nsym/contract-secrets": "^0.1.0",
-    "@nsym/contract-tools": "^0.1.0"
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-blobs": "^0.1.0",
+    "@neusym/contract-secrets": "^0.1.0",
+    "@neusym/contract-tools": "^0.1.0"
   },
   "devDependencies": {
-    "@nsym/engine-blobs-memory": "^0.1.0",
-    "@nsym/engine-bus-inproc": "^0.1.0",
-    "@nsym/engine-store-memory": "^0.1.0",
-    "@nsym/testkit": "^0.1.0"
+    "@neusym/engine-blobs-memory": "^0.1.0",
+    "@neusym/engine-bus-inproc": "^0.1.0",
+    "@neusym/engine-store-memory": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

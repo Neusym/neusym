@@ -1,4 +1,4 @@
-# @nsym/kit-secrets
+# @neusym/kit-secrets
 
 Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `vault@1`, revoking dynamic leases on call settlement (`releaseLease`), enforcing `allowedVaultKeys` (per tenant with `{tenantId}`, for example `tenants/{tenantId}/*`), scrubbing leased values (plus built-in and `redactPatterns` secret formats) across strings and nested structures, and blocking `output.release` of any output carrying one (`SECRET_LEAK_BLOCKED`, or `SECRETS_NOT_WARMED` while the tenant's static secrets are not warmed on this process).
 
@@ -7,7 +7,7 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 | Field | Value |
 |---|---|
 | **Kit ID** | `secrets` |
-| **Package** | `@nsym/kit-secrets@0.1.0` |
+| **Package** | `@neusym/kit-secrets@0.1.0` |
 | **Section** | `tools` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -46,5 +46,5 @@ Scoped secret leasing and redaction kit (`secrets@1`) warming tenant refs from `
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-secrets@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
 ```

@@ -1,4 +1,4 @@
-# @nsym/contract-blobs
+# @neusym/contract-blobs
 
 Content-addressed (SHA-256) immutable binary/text storage.
 
@@ -6,7 +6,7 @@ Content-addressed (SHA-256) immutable binary/text storage.
 
 | Field | Value |
 |---|---|
-| **Package** | `@nsym/contract-blobs@0.1.0` |
+| **Package** | `@neusym/contract-blobs@0.1.0` |
 | **Port** | `blobs@1` |
 | **Kind** | `engine` |
 | **Slot Kind** | `service-port` |

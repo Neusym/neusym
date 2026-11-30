@@ -1,5 +1,5 @@
-import type { DefectDefinition, RunDefectRecord, RunSummary, SessionSummary } from '@nsym/contract-diagnostics';
-import type { RuntimeHandles } from '@nsym/sdk';
+import type { DefectDefinition, RunDefectRecord, RunSummary, SessionSummary } from '@neusym/contract-diagnostics';
+import type { RuntimeHandles } from '@neusym/sdk';
 import type { DEFECT_DEF_KIND, RUN_DEFECT_KEY_KIND, RUN_DEFECT_KIND, RUN_KIND, SESSION_KIND } from './constants.js';
 
 export interface StoredDefectDefinition extends DefectDefinition {

@@ -1,4 +1,4 @@
-# @nsym/kit-tasks
+# @neusym/kit-tasks
 
 Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownership, single `output.release` + `task.complete` release gate, `evalTrial` level ceilings (`EVAL_TRIAL_LEVEL_DENIED`), role-creation allowlists (`allowedCreateRoles`), `signal.resolved` wakeups, and retention pruning.
 
@@ -7,7 +7,7 @@ Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownersh
 | Field | Value |
 |---|---|
 | **Kit ID** | `tasks` |
-| **Package** | `@nsym/kit-tasks@0.1.0` |
+| **Package** | `@neusym/kit-tasks@0.1.0` |
 | **Section** | `tasks` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -49,5 +49,5 @@ Core task and run state machine (`tasks@1`) enforcing run fencing, actor ownersh
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-tasks@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
 ```

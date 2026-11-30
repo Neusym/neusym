@@ -1,10 +1,10 @@
-import type { ContextBuildInput } from '@nsym/contract-executor';
+import type { ContextBuildInput } from '@neusym/contract-executor';
 import {
   WORKING_STATE_CONTEXT_KIND,
   WORKING_STATE_FRAME_CONTEXT_KIND,
   type WorkingStatePort,
-} from '@nsym/contract-working-state';
-import type { ContextItem, KitInstance, RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-working-state';
+import type { ContextItem, KitInstance, RuntimeContext } from '@neusym/sdk';
 import { LEDGER_SOURCE, POLICY_SOURCE } from './constants.js';
 import type { WorkingStateRuntime } from './types.js';
 

@@ -1,4 +1,4 @@
-import { ACTION_OUTCOME_NOT_STARTED, type ToolDefinition, type ToolDescriptor } from '@nsym/contract-tools';
+import { ACTION_OUTCOME_NOT_STARTED, type ToolDefinition, type ToolDescriptor } from '@neusym/contract-tools';
 
 /**
  * A refusal raised before the tool was called: nothing happened, so a stage before this one (a

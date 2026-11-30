@@ -1,4 +1,4 @@
-# @nsym/engine-a2a-transport-scripted
+# @neusym/engine-a2a-transport-scripted
 
 Deterministic offline scripted A2A v1.0 transport engine driver (`a2a-transport@1`) for unit, contract, and acceptance testing.
 
@@ -7,7 +7,7 @@ Deterministic offline scripted A2A v1.0 transport engine driver (`a2a-transport@
 | Field | Value |
 |---|---|
 | **Engine ID** | `a2a-transport-scripted` |
-| **Package** | `@nsym/engine-a2a-transport-scripted@0.1.0` |
+| **Package** | `@neusym/engine-a2a-transport-scripted@0.1.0` |
 | **Port** | `a2a-transport@1` |
 | **Target Profile** | `test` |
 | **Status** | Built |
@@ -25,7 +25,7 @@ No configuration options (`{}`).
 ```json
 {
   "a2a-transport": {
-    "driver": "@nsym/engine-a2a-transport-scripted",
+    "driver": "@neusym/engine-a2a-transport-scripted",
     "config": {},
     "secrets": {}
   }

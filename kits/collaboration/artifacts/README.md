@@ -1,4 +1,4 @@
-# @nsym/kit-artifacts
+# @neusym/kit-artifacts
 
 Immutable, versioned deliverable storage (`artifacts@1`) backed by SHA-256 content-addressed `blobs@1` with trust declarations (`trusted: true`) and optional `artifacts.save` / `artifacts.read` agent tools.
 
@@ -7,7 +7,7 @@ Immutable, versioned deliverable storage (`artifacts@1`) backed by SHA-256 conte
 | Field | Value |
 |---|---|
 | **Kit ID** | `artifacts` |
-| **Package** | `@nsym/kit-artifacts@0.1.0` |
+| **Package** | `@neusym/kit-artifacts@0.1.0` |
 | **Section** | `collaboration` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -39,5 +39,5 @@ No configuration options (`{}`).
 ```yaml
 level: draft
 kits:
-  - "@nsym/kit-artifacts@0.1.0"
+  - "@neusym/kit-artifacts@0.1.0"
 ```

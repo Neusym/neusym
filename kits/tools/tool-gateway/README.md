@@ -1,4 +1,4 @@
-# @nsym/kit-tool-gateway
+# @neusym/kit-tool-gateway
 
 Mediated tool registration and invocation gateway (`tools@1`) validating schemas, running `action.authorize` guards and `action.execute` intercepts, enforcing freshness `dataContract`s, opening commit approvals, executing allowlisted structured taint declassification, redacting outputs, and running a tool's read-only `probeOperation` hook (live mode only, with credential leasing, redaction, and optional `probeDeclassifies`) so `operation-journal` can settle `UNKNOWN` operations.
 
@@ -9,7 +9,7 @@ A commit or execute tool that can read its target (`readTargetState`) has that l
 | Field | Value |
 |---|---|
 | **Kit ID** | `tool-gateway` |
-| **Package** | `@nsym/kit-tool-gateway@0.1.0` |
+| **Package** | `@neusym/kit-tool-gateway@0.1.0` |
 | **Section** | `tools` |
 | **Status** | Built |
 | **Edition** | Open Source (`Apache-2.0`) |
@@ -42,5 +42,5 @@ A commit or execute tool that can read its target (`readTargetState`) has that l
 ```yaml
 level: review
 kits:
-  - "@nsym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
 ```

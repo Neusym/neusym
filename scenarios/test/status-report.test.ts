@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { TASKS_PORT, type TasksPort } from '@nsym/contract-tasks';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import { createDemoTools } from '@nsym/example-connector-demo';
-import { bootKernel } from '@nsym/kernel';
-import { loadEnginesFromProfile, loadKitDefinition, loadProfileBySpec, loadWorkspaceConfig } from '@nsym/loader';
-import { FakeClock, SeqIdGenerator } from '@nsym/testkit';
-import type { ScriptedTurn } from '@nsym/engine-model-scripted';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import { createDemoTools } from '@neusym/example-connector-demo';
+import { bootKernel } from '@neusym/kernel';
+import { loadEnginesFromProfile, loadKitDefinition, loadProfileBySpec, loadWorkspaceConfig } from '@neusym/loader';
+import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
+import type { ScriptedTurn } from '@neusym/engine-model-scripted';
 import { altTasksKit } from './alt-tasks-kit.js';
 
 const dir = resolve(import.meta.dirname, '../../../examples/demo-product/status-report');
@@ -34,7 +34,7 @@ async function report(options: {
     profile, level: workspace.level, levelPolicy: PLATFORM_LEVEL_POLICY, fromDir: dir,
     kits: installed.map((kit) => kit.manifest), clock, ids,
     ...(options.fetchFn ? { bindingOverrides: { model: {
-      driver: '@nsym/engine-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' },
+      driver: '@neusym/engine-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' },
     } } } : {}),
     runtimeOverrides: { model: options.fetchFn ? { fetchFn: options.fetchFn } : { turns: options.turns }, vault: { env: {} } },
   });

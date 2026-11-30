@@ -7,7 +7,7 @@
     "executor@1"
   ],
   "connectors": {
-    "connector-demo": "@nsym/example-connector-demo"
+    "connector-demo": "@neusym/example-connector-demo"
   },
   "line": [
     "inspect",

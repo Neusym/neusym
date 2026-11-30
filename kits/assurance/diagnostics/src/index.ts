@@ -1,19 +1,19 @@
-import { CONVERGENCE_EVENTS, HALT_SAME_SAW_REPEATED } from '@nsym/contract-convergence';
+import { CONVERGENCE_EVENTS, HALT_SAME_SAW_REPEATED } from '@neusym/contract-convergence';
 import {
   DIAGNOSTICS_CONTRACT,
   DIAGNOSTICS_EVENTS,
   DIAGNOSTICS_PORT,
   type AutoDefectRulesConfig,
-} from '@nsym/contract-diagnostics';
-import { PLATFORM_EVENTS } from '@nsym/contract-events';
-import { EXECUTOR_EVENTS, HALT_LOOP_DETECTED } from '@nsym/contract-executor';
-import { INTAKE_EVENTS } from '@nsym/contract-intake';
-import { REVIEW_EVENTS } from '@nsym/contract-review';
-import { SAGA_EVENTS } from '@nsym/contract-saga';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { TASKS_EVENTS } from '@nsym/contract-tasks';
-import { TOOLS_EVENTS } from '@nsym/contract-tools';
-import type { KitDefinition } from '@nsym/sdk';
+} from '@neusym/contract-diagnostics';
+import { PLATFORM_EVENTS } from '@neusym/contract-events';
+import { EXECUTOR_EVENTS, HALT_LOOP_DETECTED } from '@neusym/contract-executor';
+import { INTAKE_EVENTS } from '@neusym/contract-intake';
+import { REVIEW_EVENTS } from '@neusym/contract-review';
+import { SAGA_EVENTS } from '@neusym/contract-saga';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { TASKS_EVENTS } from '@neusym/contract-tasks';
+import { TOOLS_EVENTS } from '@neusym/contract-tools';
+import type { KitDefinition } from '@neusym/sdk';
 import { DIAGNOSTICS_KIT } from './constants.js';
 import { createDiagnosticsEvents } from './events.js';
 import { createDiagnosticsPort } from './port.js';

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import type { GoalKind, GoalsPort } from '@nsym/contract-goals';
-import type { TaskAcceptanceCriterion, TasksPort } from '@nsym/contract-tasks';
-import type { EventContract, PortContract, RuntimeContext } from '@nsym/sdk';
+import type { GoalKind, GoalsPort } from '@neusym/contract-goals';
+import type { TaskAcceptanceCriterion, TasksPort } from '@neusym/contract-tasks';
+import type { EventContract, PortContract, RuntimeContext } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const PLANNER_PORT = 'planner@1' as const;

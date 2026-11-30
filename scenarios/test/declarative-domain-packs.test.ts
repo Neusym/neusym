@@ -3,13 +3,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { POINT_CONTEXT_BUILD } from '@nsym/contract-executor';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
-import { POINT_MEMORY_ADMIT } from '@nsym/contract-memory';
-import { POINT_ACTION_AUTHORIZE } from '@nsym/contract-tools';
-import { createProcessRunnerEngine } from '@nsym/engine-runner-process';
-import { bootKernel } from '@nsym/kernel';
-import { checkGroundedNumbers } from '@nsym/kit-evals';
+import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
+import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
+import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
+import { createProcessRunnerEngine } from '@neusym/engine-runner-process';
+import { bootKernel } from '@neusym/kernel';
+import { checkGroundedNumbers } from '@neusym/kit-evals';
 import {
   computeWorkspaceDigestLock,
   loadEnginesFromProfile,
@@ -18,14 +18,14 @@ import {
   loadWorkspaceConfig,
   loadWorkspacePackManifests,
   resolveWorkspaceDomain,
-} from '@nsym/loader';
-import { FakeClock, SeqIdGenerator } from '@nsym/testkit';
+} from '@neusym/loader';
+import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
 
 const REPO_ROOT = resolve(import.meta.dirname, '../../..');
 
 describe('Declarative multi-domain YAML packs & domain-neutral runtime', () => {
-  it('loads and boots a pure-YAML Legal Contract Review workspace directly via @nsym/loader + @nsym/kernel', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-legal-scenario-'));
+  it('loads and boots a pure-YAML Legal Contract Review workspace directly via @neusym/loader + @neusym/kernel', async () => {
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-legal-scenario-'));
     try {
       const wsDir = join(tmp, 'legal-workspace');
       const packDir = join(wsDir, 'packs', 'legal-review');
@@ -39,17 +39,17 @@ profile: test
 packs:
   - ./packs/legal-review/pack.yaml
 kits:
-  - "@nsym/kit-intake@0.1.0"
-  - "@nsym/kit-tasks@0.1.0"
-  - "@nsym/kit-harness@0.1.0"
-  - "@nsym/kit-tool-gateway@0.1.0"
-  - "@nsym/kit-secrets@0.1.0"
-  - "@nsym/kit-budget@0.1.0"
-  - "@nsym/kit-tenancy@0.1.0"
-  - "@nsym/kit-injection-guard@0.1.0"
-  - "@nsym/kit-ontology@0.1.0"
-  - "@nsym/kit-rules@0.1.0"
-  - "@nsym/kit-skills@0.1.0"
+  - "@neusym/kit-intake@0.1.0"
+  - "@neusym/kit-tasks@0.1.0"
+  - "@neusym/kit-harness@0.1.0"
+  - "@neusym/kit-tool-gateway@0.1.0"
+  - "@neusym/kit-secrets@0.1.0"
+  - "@neusym/kit-budget@0.1.0"
+  - "@neusym/kit-tenancy@0.1.0"
+  - "@neusym/kit-injection-guard@0.1.0"
+  - "@neusym/kit-ontology@0.1.0"
+  - "@neusym/kit-rules@0.1.0"
+  - "@neusym/kit-skills@0.1.0"
 grants:
   systemStore:
     - tenancy
@@ -157,7 +157,7 @@ Preserve all custodian communications immediately.
         levelPolicy: PLATFORM_LEVEL_POLICY,
         fallbackDirs: [REPO_ROOT],
       });
-      assert.ok(Object.keys(lock.packages).some((k) => k.startsWith('@nsym/kit-ontology@')));
+      assert.ok(Object.keys(lock.packages).some((k) => k.startsWith('@neusym/kit-ontology@')));
 
       const workspace = loadWorkspaceConfig(wsDir);
       const profile = loadProfileBySpec(workspace.profile, wsDir, [REPO_ROOT]);
@@ -255,7 +255,7 @@ Preserve all custodian communications immediately.
   });
 
   it('lets non-coding runner workspaces preserve target/ and dist/ folders and exclude custom confidential patterns', async () => {
-    const tmp = mkdtempSync(join(tmpdir(), 'nsym-ma-runner-'));
+    const tmp = mkdtempSync(join(tmpdir(), 'neusym-ma-runner-'));
     try {
       const dataRoom = join(tmp, 'ma-dataroom');
       mkdirSync(join(dataRoom, 'target'), { recursive: true });

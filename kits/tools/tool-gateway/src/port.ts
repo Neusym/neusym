@@ -1,4 +1,4 @@
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import {
   CODE_TARGET_STATE_READ_DENIED,
   EVENT_ACTION_COMPLETED,
@@ -6,8 +6,8 @@ import {
   type ToolInvocationRequest,
   type ToolInvocationResult,
   type ToolsPort,
-} from '@nsym/contract-tools';
-import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tools';
+import { StoreError, validateJsonValue, type JsonSchema, type RuntimeContext } from '@neusym/sdk';
 import { TOOL_CALL_SPAN, TOOL_GATEWAY_KIT } from './constants.js';
 import { deepFreeze, describeTool, redactedError } from './helpers.js';
 import { invokeTool, precheckTargetRead, probeRegisteredTool, readsTargetState, readTarget } from './invoke.js';

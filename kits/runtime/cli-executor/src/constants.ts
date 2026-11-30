@@ -1,4 +1,4 @@
-import { CODE_CLI_ADAPTER_NOT_FOUND, CODE_CLI_INSTRUCTIONS_HASH_MISMATCH } from '@nsym/contract-cli-harness';
+import { CODE_CLI_ADAPTER_NOT_FOUND, CODE_CLI_INSTRUCTIONS_HASH_MISMATCH } from '@neusym/contract-cli-harness';
 import {
   CODE_RELAY_SOCKET_NOT_ALLOWED,
   CODE_RUNNER_IMAGE_NOT_ALLOWED,
@@ -10,8 +10,8 @@ import {
   CODE_SESSION_UNREPRESENTABLE_ENTRY,
   CODE_SESSION_UNSAFE_SYMLINK,
   CODE_UNKNOWN_RUNNER_WORKSPACE,
-} from '@nsym/contract-runner';
-import type { KitManifest } from '@nsym/sdk';
+} from '@neusym/contract-runner';
+import type { KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
 export const CLI_EXECUTOR_KIT: KitManifest = kitJson as KitManifest;
@@ -30,7 +30,7 @@ export const CLI_OBSERVATION_TOOL = 'cli.session';
 export const CLI_TOOL_CALL_SPAN = 'cli.tool_call';
 export const CLI_ERROR_SPAN = 'cli.error';
 export const CLI_RUN_SPAN = 'cli.run';
-export const ARCHIVE_CONTENT_TYPE = 'application/vnd.nsym.tree-delta+json';
+export const ARCHIVE_CONTENT_TYPE = 'application/vnd.neusym.tree-delta+json';
 export const RAW_STREAM_CONTENT_TYPE = 'application/x-ndjson';
 export const MAX_SPAN_TEXT_CHARS = 500;
 /** Most of a failed CLI's own output kept in the task's halt reason. */

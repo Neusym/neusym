@@ -5,13 +5,13 @@ import {
   REVERSIBILITY_PORT,
   buildReversibilityContractCases,
   type ReversibilityPort,
-} from '@nsym/contract-reversibility';
-import { TASKS_PORT } from '@nsym/contract-tasks';
-import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@nsym/contract-tools';
-import inprocBusEngine from '@nsym/engine-bus-inproc';
-import memoryStoreEngine from '@nsym/engine-store-memory';
-import type { EngineDefinition } from '@nsym/sdk';
-import { bootKitInIsolation } from '@nsym/testkit';
+} from '@neusym/contract-reversibility';
+import { TASKS_PORT } from '@neusym/contract-tasks';
+import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@neusym/contract-tools';
+import inprocBusEngine from '@neusym/engine-bus-inproc';
+import memoryStoreEngine from '@neusym/engine-store-memory';
+import type { EngineDefinition } from '@neusym/sdk';
+import { bootKitInIsolation } from '@neusym/testkit';
 import reversibilityGateKit from '../src/index.js';
 
 const engines = (): Map<string, EngineDefinition> =>
@@ -20,7 +20,7 @@ const engines = (): Map<string, EngineDefinition> =>
     ['bus', inprocBusEngine],
   ]);
 
-describe('@nsym/kit-reversibility-gate (contract suite + guard)', () => {
+describe('@neusym/kit-reversibility-gate (contract suite + guard)', () => {
   const cases = buildReversibilityContractCases(async () => {
     const h = await bootKitInIsolation(reversibilityGateKit, {
       level: 'execute',

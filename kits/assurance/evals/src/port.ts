@@ -1,7 +1,7 @@
-import { ARTIFACTS_PORT, type ArtifactsPort } from '@nsym/contract-artifacts';
-import { BUDGET_PORT, type BudgetPort } from '@nsym/contract-budget';
-import { CONSTRAINTS_PORT, type ConstraintsPort } from '@nsym/contract-constraints';
-import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@nsym/contract-diagnostics';
+import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
+import { BUDGET_PORT, type BudgetPort } from '@neusym/contract-budget';
+import { CONSTRAINTS_PORT, type ConstraintsPort } from '@neusym/contract-constraints';
+import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnostics';
 import {
   CODE_EVAL_SUITE_HELD_OUT_IMMUTABLE,
   CODE_EVAL_SUITE_IS_TRIAL,
@@ -28,14 +28,14 @@ import {
   type ImplicitSessionSignalResult,
   type StartTrialRunOptions,
   type TrialCase,
-} from '@nsym/contract-evals';
-import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@nsym/contract-model-router';
-import { RULES_PORT, type RulesPort } from '@nsym/contract-rules';
-import { SCHEDULER_PORT, type SchedulerPort } from '@nsym/contract-scheduler';
-import { SECRETS_PORT, type SecretsPort } from '@nsym/contract-secrets';
-import { SKILLS_PORT, type SkillsPort } from '@nsym/contract-skills';
-import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@nsym/contract-tasks';
-import { captureAllows, captureOf, compareText, stableHash, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-evals';
+import { MODEL_ROUTER_PORT, type ModelRouterPort } from '@neusym/contract-model-router';
+import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
+import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
+import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
+import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
+import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, WORKER_ROLE_RE, type TasksPort } from '@neusym/contract-tasks';
+import { captureAllows, captureOf, compareText, stableHash, type RuntimeContext } from '@neusym/sdk';
 import {
   EVAL_TRIAL_LIVE_ONLY,
   EVALS_KIT,

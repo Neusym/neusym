@@ -1,10 +1,10 @@
-import { EXECUTOR_POINTS } from '@nsym/contract-executor';
-import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerEngine } from '@nsym/contract-runner';
-import { SECRETS_CONTRACT } from '@nsym/contract-secrets';
-import { SKILLS_CONTRACT, SKILLS_PORT, type SkillPackageConfig, type SkillScriptSpec } from '@nsym/contract-skills';
-import { TASKS_CONTRACT } from '@nsym/contract-tasks';
-import { TOOLS_CONTRACT } from '@nsym/contract-tools';
-import type { KitDefinition, KitEnginePort } from '@nsym/sdk';
+import { EXECUTOR_POINTS } from '@neusym/contract-executor';
+import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerEngine } from '@neusym/contract-runner';
+import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
+import { SKILLS_CONTRACT, SKILLS_PORT, type SkillPackageConfig, type SkillScriptSpec } from '@neusym/contract-skills';
+import { TASKS_CONTRACT } from '@neusym/contract-tasks';
+import { TOOLS_CONTRACT } from '@neusym/contract-tools';
+import type { KitDefinition, KitEnginePort } from '@neusym/sdk';
 import { createSkillsCollectors } from './collectors.js';
 import { SKILLS_KIT } from './constants.js';
 import { createSkillsPort } from './port.js';

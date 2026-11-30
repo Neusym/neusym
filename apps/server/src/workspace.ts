@@ -1,13 +1,13 @@
 import { resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@nsym/contract-levels';
+import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import {
   SUPPLY_CHAIN_PORT,
   supplyChainInstallCheck,
   type SupplyChainPort,
-} from '@nsym/contract-supply-chain';
-import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@nsym/contract-tools';
-import { bootKernel, type DeliveryIssue, type Kernel } from '@nsym/kernel';
+} from '@neusym/contract-supply-chain';
+import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
+import { bootKernel, type DeliveryIssue, type Kernel } from '@neusym/kernel';
 import {
   collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
@@ -26,13 +26,13 @@ import {
   verifyWorkspacePackPackages,
   type ResolvedDomainSeeds,
   type VerifyPackageFn,
-} from '@nsym/loader';
-import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from '@nsym/operator';
+} from '@neusym/loader';
+import { applyDomainSeeds, hasDomainSeeds, type AppliedDomainSeeds } from '@neusym/operator';
 import {
   type Clock,
   type IdGenerator,
   type WorkspaceLevel,
-} from '@nsym/sdk';
+} from '@neusym/sdk';
 
 export const serverSystemClock: Clock = {
   nowMs: () => Date.now(),
@@ -58,13 +58,13 @@ export interface OpenServerWorkspaceOptions {
   ids?: IdGenerator;
   /** Optional pre-import supply-chain verifier for kits, engines, contracts, and connectors. */
   verifyPackage?: VerifyPackageFn;
-  /** Path to a `PackageDigestLock` JSON file (also read from `NSYM_PACKAGE_LOCK`). */
+  /** Path to a `PackageDigestLock` JSON file (also read from `NEUSYM_PACKAGE_LOCK`). */
   packageLockPath?: string;
-  /** Optional trusted Ed25519 public keys keyed by `keyId` (also read from `NSYM_TRUSTED_PUBKEYS`). */
+  /** Optional trusted Ed25519 public keys keyed by `keyId` (also read from `NEUSYM_TRUSTED_PUBKEYS`). */
   trustedPublicKeys?: Readonly<Record<string, string>>;
   /** Tenant context used when automatically verifying pack connectors via loaded `supply-chain@1`. */
   supplyChainTenantId?: string;
-  /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NSYM_SUPPLY_CHAIN_REGISTRY`). */
+  /** Host-asserted package registry forwarded to `supply-chain@1.checkInstall` (also `NEUSYM_SUPPLY_CHAIN_REGISTRY`). */
   supplyChainRegistry?: string;
   /** Tenants to seed with declarative `domain.seeds` at boot (defaults to `[defaultTenant]` when seeds exist). */
   seedTenants?: readonly string[];
@@ -92,7 +92,7 @@ export interface ServerWorkspace {
 }
 
 /**
- * Boots a workspace directory for `@nsym/server` purely by package names via `@nsym/loader`,
+ * Boots a workspace directory for `@neusym/server` purely by package names via `@neusym/loader`,
  * with automatic event delivery enabled so approval decisions and webhooks settle promptly.
  */
 export async function openServerWorkspace(
@@ -102,9 +102,9 @@ export async function openServerWorkspace(
   const wsDir = resolve(workspaceDir);
   const fallbackDirs = options.fallbackRoot ? [resolve(options.fallbackRoot)] : [];
   const env = options.env ?? process.env;
-  const lockPath = (options.packageLockPath ?? env.NSYM_PACKAGE_LOCK)?.trim() || undefined;
+  const lockPath = (options.packageLockPath ?? env.NEUSYM_PACKAGE_LOCK)?.trim() || undefined;
   const parsedLock = lockPath ? readPackageDigestLock(resolve(lockPath)) : undefined;
-  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NSYM_TRUSTED_PUBKEYS);
+  const trustedKeys = options.trustedPublicKeys ?? parseTrustedPublicKeys(env.NEUSYM_TRUSTED_PUBKEYS);
   verifyPackageDigestLockSignature(parsedLock, trustedKeys);
   const lockVerifier = parsedLock ? createDigestLockVerifier(parsedLock) : undefined;
   const packageVerifier = composePackageVerifiers(options.verifyPackage, lockVerifier);
@@ -160,7 +160,7 @@ export async function openServerWorkspace(
   });
 
   const vettingTenantId =
-    options.supplyChainTenantId ?? env.NSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NSYM_TENANT_ID ?? 'default';
+    options.supplyChainTenantId ?? env.NEUSYM_SUPPLY_CHAIN_TENANT_ID ?? env.NEUSYM_TENANT_ID ?? 'default';
 
   let kernel: Kernel;
   try {
@@ -189,7 +189,7 @@ export async function openServerWorkspace(
   try {
     const tools = kernel.getPort<ToolsPort>(TOOLS_PORT);
     const supplyChain = kernel.getPort<SupplyChainPort>(SUPPLY_CHAIN_PORT);
-    const registry = options.supplyChainRegistry ?? env.NSYM_SUPPLY_CHAIN_REGISTRY;
+    const registry = options.supplyChainRegistry ?? env.NEUSYM_SUPPLY_CHAIN_REGISTRY;
     const supplyChainVerifier: VerifyPackageFn | undefined = supplyChain
       ? supplyChainInstallCheck(
           supplyChain,

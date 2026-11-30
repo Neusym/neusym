@@ -1,12 +1,12 @@
-import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
   isTerminalTaskStatus,
   type SignalResolvedPayload,
   type TaskChangedPayload,
-} from '@nsym/contract-tasks';
-import type { KitInstance } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import type { KitInstance } from '@neusym/sdk';
 import { BARRIER_TIMER_PREFIX, DISPUTE_TIMER_PREFIX } from './constants.js';
 import { finalizeChildDelegations, haltChildrenOfEndedParent, resolveDisputeOnTimeout } from './lifecycle.js';
 import { expireBarrier } from './timeouts.js';

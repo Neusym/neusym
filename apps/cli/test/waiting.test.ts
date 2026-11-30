@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@nsym/contract-approvals';
-import { OPERATIONS_PORT, type OperationsPort } from '@nsym/contract-operations';
-import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@nsym/contract-tools';
+import { APPROVALS_PORT, type ApprovalRecord, type ApprovalsPort } from '@neusym/contract-approvals';
+import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
+import { POINT_ACTION_EXECUTE, TOOLS_PORT, type ActionExecuteInput, type ActionExecuteOutput, type ToolsPort } from '@neusym/contract-tools';
 import { executeCommand, openWorkspace, renderWaiting, runCli, type CliWaitingSnapshot } from '../src/index.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
@@ -13,12 +13,12 @@ const demoDir = resolve(repoRoot, 'examples/demo-product');
 
 /** A commit-level workspace (approvals, grants, the operation journal) in a temporary directory. */
 function createCommitWorkspace(): string {
-  const dir = mkdtempSync(join(tmpdir(), 'nsym-cli-commit-'));
+  const dir = mkdtempSync(join(tmpdir(), 'neusym-cli-commit-'));
   const kits = [
     'intake', 'tasks', 'harness', 'tool-gateway', 'secrets', 'budget', 'tenancy', 'injection-guard',
     'observability', 'diagnostics', 'goals', 'artifacts', 'validators', 'completion-gate', 'action-gate',
     'operation-journal', 'audit-ledger', 'approvals',
-  ].map((id) => `@nsym/kit-${id}@0.1.0`);
+  ].map((id) => `@neusym/kit-${id}@0.1.0`);
   writeFileSync(
     join(dir, 'workspace.json'),
     JSON.stringify({ level: 'commit', profile: 'test', kits, grants: { systemStore: ['tenancy'] } })
@@ -26,8 +26,8 @@ function createCommitWorkspace(): string {
   return dir;
 }
 
-describe('@nsym/cli waiting module', () => {
-  it('runs `nsym waiting <dir> [--json]` cleanly against a review-level workspace', async () => {
+describe('@neusym/cli waiting module', () => {
+  it('runs `neusym waiting <dir> [--json]` cleanly against a review-level workspace', async () => {
     const plain = await runCli(['waiting', demoDir], repoRoot);
     assert.equal(plain.exitCode, 0);
     assert.match(plain.stdout, /waiting \(default\): nothing pending\./);
@@ -38,7 +38,7 @@ describe('@nsym/cli waiting module', () => {
     assert.deepEqual(parsed.counts, { approvals: 0, operations: 0, deliveryFailures: 0, total: 0 });
   });
 
-  it('decides approvals and settles operations for a named person: nsym approve, reject and reconcile', async () => {
+  it('decides approvals and settles operations for a named person: neusym approve, reject and reconcile', async () => {
     const dir = createCommitWorkspace();
     const session = await openWorkspace(dir, { fallbackRoot: repoRoot, env: {}, runtimeOverrides: { model: { turns: [] } } });
     try {
@@ -46,7 +46,7 @@ describe('@nsym/cli waiting module', () => {
       const agent = session.kernel.createContext({ tenantId: session.tenantId, actorId: 'agent-1' });
       const pay = await approvals.requestApproval(agent, { toolName: 'bank.send_payment', args: { to: 'acme', amount: 640 } });
       const refund = await approvals.requestApproval(agent, { toolName: 'bank.refund', args: { to: 'acme', amount: 5 } });
-      assert.match((await executeCommand(session, 'waiting', [])).stdout, /decide:\s+nsym approve\|reject <dir> <approvalId> --as <you>/);
+      assert.match((await executeCommand(session, 'waiting', [])).stdout, /decide:\s+neusym approve\|reject <dir> <approvalId> --as <you>/);
 
       // Nobody decides without being named, and nobody approves their own request.
       await assert.rejects(() => executeCommand(session, 'approve', [pay.id]), /--as <actorId>/);
@@ -74,14 +74,14 @@ describe('@nsym/cli waiting module', () => {
       );
       const operations = session.port<OperationsPort>(OPERATIONS_PORT)!;
       assert.equal((await operations.getByOpKey(agent, 'op-crm-2'))?.status, 'UNKNOWN');
-      assert.match((await executeCommand(session, 'waiting', [])).stdout, /settle:\s+nsym reconcile/);
-      await assert.rejects(() => executeCommand(session, 'reconcile', ['op-crm-2', 'maybe', '--as', 'carol']), /Usage: nsym reconcile/);
+      assert.match((await executeCommand(session, 'waiting', [])).stdout, /settle:\s+neusym reconcile/);
+      await assert.rejects(() => executeCommand(session, 'reconcile', ['op-crm-2', 'maybe', '--as', 'carol']), /Usage: neusym reconcile/);
       await assert.rejects(() => executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed']), /--as <actorId>/);
       const settled = await executeCommand(session, 'reconcile', ['op-crm-2', 'confirmed', '--as', 'carol', '--note', 'Seen in the CRM']);
       assert.match(settled.stdout, /^operation op-crm-2: CONFIRMED by carol · tool=crm\.write\nnote: Seen in the CRM$/);
       assert.equal((await executeCommand(session, 'waiting', [])).stdout, 'waiting (default): nothing pending.');
 
-      // An approval bound to its target's state: nsym approve shows the state and takes its hash back.
+      // An approval bound to its target's state: neusym approve shows the state and takes its hash back.
       const tools = session.port<ToolsPort>(TOOLS_PORT)!;
       tools.registerTool({
         name: 'bank.pay_invoice',

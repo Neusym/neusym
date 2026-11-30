@@ -1,6 +1,6 @@
-import { CONVERGENCE_PORT, type ConvergencePort } from '@nsym/contract-convergence';
-import { DELEGATION_PORT, type DelegationPort } from '@nsym/contract-delegation';
-import { NOTIFIER_PORT, type NotifierKitPort } from '@nsym/contract-notifier';
+import { CONVERGENCE_PORT, type ConvergencePort } from '@neusym/contract-convergence';
+import { DELEGATION_PORT, type DelegationPort } from '@neusym/contract-delegation';
+import { NOTIFIER_PORT, type NotifierKitPort } from '@neusym/contract-notifier';
 import {
   EVENT_REVIEW_COMPLETED,
   EVENT_REVIEW_DISAGREED,
@@ -13,8 +13,8 @@ import {
   type ReviewRequestRecord,
   type ReviewStatus,
   type ReviewVerdictOutput,
-} from '@nsym/contract-review';
-import { TIMER_SIGNAL_KIND } from '@nsym/contract-scheduler';
+} from '@neusym/contract-review';
+import { TIMER_SIGNAL_KIND } from '@neusym/contract-scheduler';
 import {
   EVENT_SIGNAL_RESOLVED,
   EVENT_TASK_CHANGED,
@@ -23,8 +23,8 @@ import {
   type SignalResolvedPayload,
   type TaskChangedPayload,
   type TasksPort,
-} from '@nsym/contract-tasks';
-import { validateJsonValue, type KitInstance, type RuntimeContext } from '@nsym/sdk';
+} from '@neusym/contract-tasks';
+import { validateJsonValue, type KitInstance, type RuntimeContext } from '@neusym/sdk';
 import {
   COLLECTION,
   INDEPENDENT_REVIEW_KIT,

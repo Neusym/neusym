@@ -1,7 +1,7 @@
-import { budgetScopeFor } from '@nsym/contract-budget';
-import { EVENT_MODEL_CALLED, type ModelCalledPayload } from '@nsym/contract-executor';
-import { EVENT_TASK_CHANGED, isTerminalTaskStatus, type TaskChangedPayload } from '@nsym/contract-tasks';
-import type { KitInstance } from '@nsym/sdk';
+import { budgetScopeFor } from '@neusym/contract-budget';
+import { EVENT_MODEL_CALLED, type ModelCalledPayload } from '@neusym/contract-executor';
+import { EVENT_TASK_CHANGED, isTerminalTaskStatus, type TaskChangedPayload } from '@neusym/contract-tasks';
+import type { KitInstance } from '@neusym/sdk';
 import { KILL_SWITCH_DOC_ID } from './constants.js';
 import { chargeUsage, releaseReservation, usageDedupeKey } from './ledger.js';
 import type { BudgetRuntime } from './types.js';
