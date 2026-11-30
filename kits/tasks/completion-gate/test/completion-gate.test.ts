@@ -5,16 +5,16 @@ import { CONSTRAINTS_PORT, type ConstraintEntry, type ConstraintsPort } from '@n
 import { GOALS_PORT, type GoalRecord, type GoalsPort } from '@neusym/contract-goals';
 import { OPERATIONS_PORT, type OperationRecord, type OperationsPort } from '@neusym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import completionGateKit, { TASK_CRITERIA_UNMET } from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 function stubGoals(records: Map<string, GoalRecord>): GoalsPort {
@@ -72,7 +72,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     const goalsMap = new Map<string, GoalRecord>();
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GOALS_PORT]: stubGoals(goalsMap) },
     });
     try {
@@ -118,7 +118,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     ]);
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GOALS_PORT]: stubGoals(goalsMap) },
     });
     try {
@@ -174,7 +174,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     const arts: ArtifactRecord[] = [];
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [GOALS_PORT]: stubGoals(goalsMap),
         [ARTIFACTS_PORT]: stubArtifacts(arts),
@@ -286,7 +286,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [GOALS_PORT]: stubGoals(new Map()),
         [OPERATIONS_PORT]: stubOps,
@@ -352,7 +352,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GOALS_PORT]: stubGoals(new Map([['goal-old', goal]])), [ARTIFACTS_PORT]: spied },
     });
     try {
@@ -431,7 +431,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [GOALS_PORT]: stubGoals(goalsMap),
         [ARTIFACTS_PORT]: stubArtifacts(arts, contents),
@@ -513,7 +513,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [GOALS_PORT]: stubGoals(new Map([['goal-plan', goal]])),
         [ARTIFACTS_PORT]: stubArtifacts(arts, contents),
@@ -563,7 +563,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     } as unknown as ConstraintsPort;
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { requireEvidenceArtifacts: false },
       stubPorts: {
         [GOALS_PORT]: stubGoals(new Map()),
@@ -612,7 +612,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     const contents = new Map<string, string>([['art-untrusted', '{"passed":true}']]);
     const h = await bootKitInIsolation(completionGateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { requireEvidenceArtifacts: true, requireTrustedEvidence: true },
       stubPorts: {
         [GOALS_PORT]: stubGoals(new Map()),

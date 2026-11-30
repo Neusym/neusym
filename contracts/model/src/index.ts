@@ -24,7 +24,7 @@ export const MODEL_PORT = 'model@1' as const;
 
 export const MODEL_CONTRACT: PortContract = {
   port: MODEL_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -39,7 +39,7 @@ export type ModelRole = 'system' | 'user' | 'assistant' | 'tool';
  * - `text`: inline text segment.
  * - `blob`: compact content-addressed reference persisted in checkpoints (never raw binary bytes).
  *   Executors hydrate `blob` parts from `blobs@1` into `file` parts before calling `model@1`.
- * - `file`: hydrated attachment bytes (`Uint8Array` or base64 string) sent to multimodal engines.
+ * - `file`: hydrated attachment bytes (`Uint8Array` or base64 string) sent to multimodal drivers.
  */
 export type ModelContentPart =
   | {
@@ -89,7 +89,7 @@ export interface ModelMessage {
   toolCallId?: string;
   name?: string;
   /**
-   * On an `assistant` message: the tool calls that turn proposed. Engines must send them back to the
+   * On an `assistant` message: the tool calls that turn proposed. Drivers must send them back to the
    * model, because a `tool` message is only valid as the answer to a preceding assistant tool call.
    */
   toolCalls?: readonly ModelMessageToolCall[];
@@ -200,7 +200,7 @@ export interface ModelCapabilities {
   readonly supportsMultimodal?: boolean;
 }
 
-/** Metadata about a specific model resolved by a `model@1` engine. */
+/** Metadata about a specific model resolved by a `model@1` driver. */
 export interface ModelDescriptor {
   readonly modelId: string;
   readonly provider?: string;
@@ -234,7 +234,7 @@ export interface ModelErrorOptions {
 }
 
 /**
- * Structured error thrown by `model@1` engines so callers (`harness`, `worker-pool`, `proposals`,
+ * Structured error thrown by `model@1` drivers so callers (`harness`, `worker-pool`, `proposals`,
  * `evals`, `model-router`) classify retryability, cooldowns, telemetry codes and spent usage uniformly.
  */
 export class ModelError extends Error {
@@ -263,11 +263,11 @@ export function isModelError(err: unknown): err is ModelError {
   return err instanceof ModelError;
 }
 
-/** A `MODEL_*` code an engine may report: `MODEL_` then upper-case letters, digits and underscores. */
+/** A `MODEL_*` code a driver may report: `MODEL_` then upper-case letters, digits and underscores. */
 const MODEL_ERROR_CODE = /^MODEL_[A-Z0-9_]{1,64}$/;
 
 /**
- * Extracts a stable `MODEL_*` error code from any thrown error, preserving engine-provided `MODEL_*`
+ * Extracts a stable `MODEL_*` error code from any thrown error, preserving driver-provided `MODEL_*`
  * codes (`MODEL_RATE_LIMITED`, `MODEL_CONTENT_FILTERED`, ...) and recognizing standard timeout/abort
  * errors. Any other code (a socket's `ECONNRESET`, a provider's own `context_length_exceeded`) is
  * `MODEL_CALL_FAILED`, so the codes on `model.called`, route fallbacks and health records stay one
@@ -308,15 +308,15 @@ export function spentModelUsageOf(err: unknown): ModelUsage | undefined {
 }
 
 /**
- * Proposal-only model interface. A model engine NEVER executes tools or mutates state.
+ * Proposal-only model interface. A model driver NEVER executes tools or mutates state.
  */
-export interface ModelEngine {
+export interface ModelDriver {
   readonly id: string;
   propose(request: ModelRequest, ctx: RuntimeContext): Promise<ModelResponse>;
   /**
-   * What `modelId` (the engine's default model when absent) costs per token, or `undefined` when the
-   * engine does not know. A budget uses it to reserve a call's cost before the call (§7 #13), so it
-   * must be the same rate the engine charges in `usage.costUsd`.
+   * What `modelId` (the driver's default model when absent) costs per token, or `undefined` when the
+   * driver does not know. A budget uses it to reserve a call's cost before the call (§7 #13), so it
+   * must be the same rate the driver charges in `usage.costUsd`.
    */
   pricing?(ctx: RuntimeContext, modelId?: string): Promise<ModelPrices | undefined>;
   /**
@@ -336,7 +336,7 @@ export interface ModelEngine {
 }
 
 export interface ModelContractFixture {
-  model: ModelEngine;
+  model: ModelDriver;
   ctx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }

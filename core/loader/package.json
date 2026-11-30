@@ -10,7 +10,7 @@
       "default": "./dist/src/index.js"
     }
   },
-  "description": "Host-side package loader: resolves kits, engines, connectors, profiles and contract packages by package name from disk, and builds engines from a profile.",
+  "description": "Host-side package loader: resolves kits, drivers, connectors, profiles and contract packages by package name from disk, and builds drivers from a profile.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/kernel": "^0.1.0"

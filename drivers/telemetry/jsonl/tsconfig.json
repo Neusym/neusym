@@ -1,0 +1,20 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/telemetry"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "driver.json"
+  ]
+}

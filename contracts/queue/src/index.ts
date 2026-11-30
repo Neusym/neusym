@@ -6,7 +6,7 @@ export const QUEUE_PORT = 'queue@1' as const;
 
 export const QUEUE_CONTRACT: PortContract = {
   port: QUEUE_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -113,7 +113,7 @@ export interface LeaseOptions {
   readonly workerId: string;
   /** Jobs to take at most (default 1). */
   readonly limit?: number;
-  /** How long the lease lasts (default the engine's `leaseMs`). */
+  /** How long the lease lasts (default the driver's `leaseMs`). */
   readonly leaseMs?: number;
   /** Optional tenant filter: when set, leases only jobs belonging to this tenant. */
   readonly tenantId?: string;
@@ -176,7 +176,7 @@ export class QueueError extends Error {
  * The queue is a platform service reached by worker kits, which run work for every tenant; jobs
  * carry their tenant and kits never see another kit's queue unless they share its name.
  */
-export interface QueueEngine {
+export interface QueueDriver {
   enqueue<T>(input: EnqueueInput<T>): Promise<{ job: QueueJob<T>; deduplicated: boolean }>;
   /**
    * Takes up to `limit` jobs of `queue`, oldest available first, from every tenant: `ready` jobs due
@@ -214,7 +214,7 @@ export interface QueueEngine {
  * `queue@1` as every kit gets it (review #2): context-first, and bound to the context's tenant.
  * `enqueue`'s `input.tenantId` and `getJob`'s tenant id must be the context's; `listJobs` lists the
  * context's tenant only (`filter.tenantId` is filled in, and may not name another). The kernel refuses
- * a mismatch with `CONTEXT_TENANT_MISMATCH`. Written out rather than `KitEnginePort<QueueEngine>`, so
+ * a mismatch with `CONTEXT_TENANT_MISMATCH`. Written out rather than `KitDriverPort<QueueDriver>`, so
  * the payload type parameters survive.
  */
 export interface QueueKitPort {
@@ -237,16 +237,16 @@ export interface QueuePlatformKitPort extends QueueKitPort {
 }
 
 export interface QueueContractFixture {
-  queue: QueueEngine;
+  queue: QueueDriver;
   clock: Clock & { advance(ms: number): void };
-  /** For durable engines: a new engine over the same storage (a process restart). */
-  reopen?: () => Promise<QueueEngine> | QueueEngine;
+  /** For durable drivers: a new driver over the same storage (a process restart). */
+  reopen?: () => Promise<QueueDriver> | QueueDriver;
   /**
-   * For engines whose storage several engines can share at once (two processes on one database): a
-   * second engine over the fixture engine's storage whose every storage read first awaits
-   * `beforeRead()`. The suite holds one of its reads open to run the fixture engine's calls in between.
+   * For drivers whose storage several drivers can share at once (two processes on one database): a
+   * second driver over the fixture driver's storage whose every storage read first awaits
+   * `beforeRead()`. The suite holds one of its reads open to run the fixture driver's calls in between.
    */
-  twin?: (beforeRead: () => Promise<void>) => QueueEngine;
+  twin?: (beforeRead: () => Promise<void>) => QueueDriver;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -265,14 +265,14 @@ interface Interleaved<R> {
 }
 
 /**
- * Runs `call` on a twin engine held at its `stallAt`-th storage read and, while it is held, runs
+ * Runs `call` on a twin driver held at its `stallAt`-th storage read and, while it is held, runs
  * `meanwhile`; then lets the twin go on. `stalled` is false when the twin finished in fewer reads
  * (`meanwhile` did not run): every read point has been tried.
  */
 async function interleave<R>(
   twin: Twin,
   stallAt: number,
-  call: (engine: QueueEngine) => Promise<R>,
+  call: (driver: QueueDriver) => Promise<R>,
   meanwhile: () => Promise<void>
 ): Promise<Interleaved<R>> {
   let reads = 0;
@@ -280,12 +280,12 @@ async function interleave<R>(
   const gate = new Promise<void>((resolve) => (release = resolve));
   let reached!: () => void;
   const held = new Promise<'held'>((resolve) => (reached = () => resolve('held')));
-  const engine = twin(async () => {
+  const driver = twin(async () => {
     if (++reads !== stallAt) return;
     reached();
     await gate;
   });
-  const pending: Promise<Settled<R>> = call(engine).then(
+  const pending: Promise<Settled<R>> = call(driver).then(
     (value) => ({ status: 'fulfilled', value }),
     (reason: unknown) => ({ status: 'rejected', reason })
   );
@@ -296,7 +296,7 @@ async function interleave<R>(
     release();
   }
   const outcome = await pending;
-  await engine.close?.();
+  await driver.close?.();
   return { stalled: first === 'held', outcome };
 }
 
@@ -313,7 +313,7 @@ async function expectQueueError(fn: () => Promise<unknown>, code: QueueErrorCode
 }
 
 /**
- * Reusable engine-agnostic contract suite for every `engines/queue/*` driver. Engines lease with the
+ * Reusable driver-agnostic contract suite for every `drivers/queue/*` driver. Drivers lease with the
  * fixture's clock and a default lease of 60 seconds.
  */
 export function buildQueueContractCases(createFixture: QueueContractFixtureBuilder): readonly QueueContractCase[] {
@@ -525,7 +525,7 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
               }
             );
             if (!stalled) {
-              assert.ok(stallAt > 1, 'the twin engine reads its storage');
+              assert.ok(stallAt > 1, 'the twin driver reads its storage');
               break;
             }
             const label = `held at read ${stallAt}`;
@@ -561,7 +561,7 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
               );
               if (!stalled) {
                 // contract review #28: as above, a twin that never read its storage proved nothing.
-                assert.ok(stallAt > 1, 'the twin engine reads its storage');
+                assert.ok(stallAt > 1, 'the twin driver reads its storage');
                 break;
               }
               const label = `${op} held at read ${stallAt}`;
@@ -574,7 +574,7 @@ export function buildQueueContractCases(createFixture: QueueContractFixtureBuild
         }),
     },
     {
-      name: 'durable engines keep jobs and leases across a reopen',
+      name: 'durable drivers keep jobs and leases across a reopen',
       run: () =>
         withFixture(async ({ queue, reopen }) => {
           if (!reopen) return;

@@ -10,19 +10,19 @@ import { DIAGNOSTICS_PORT, type DiagnosticsPort } from '@neusym/contract-diagnos
 import { SCHEDULER_PORT, type SchedulerPort } from '@neusym/contract-scheduler';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
-import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { EVENT_ACTION_COMPLETED, TOOLS_PORT, type ActionCompletedPayload, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import { CompositionError } from '@neusym/kernel';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
@@ -36,7 +36,7 @@ import schedulerKit from '@neusym/kit-scheduler';
 import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
 } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
@@ -62,28 +62,28 @@ async function bootCommitWorkspace(opts?: {
   turns?: readonly ScriptedTurn[];
   omitNotifier?: boolean;
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
-  /** Loads the scheduler (with a queue engine and its contextIssuer grant), so approvals expire on time. */
+  /** Loads the scheduler (with a queue driver and its contextIssuer grant), so approvals expire on time. */
   scheduler?: boolean;
 }) {
-  const engineDefinitions = new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
-    ['blobs', memoryBlobsEngine],
-    ['model', scriptedModelEngine],
-    ['telemetry', memoryTelemetryEngine],
+  const driverDefinitions = new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
+    ['blobs', memoryBlobsDriver],
+    ['model', scriptedModelDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
   if (!opts?.omitNotifier) {
-    engineDefinitions.set('notifier', cliNotifierEngine);
+    driverDefinitions.set('notifier', cliNotifierDriver);
   }
   if (opts?.scheduler) {
-    engineDefinitions.set('queue', memoryQueueEngine);
+    driverDefinitions.set('queue', memoryQueueDriver);
   }
 
   return createBaseplateHarness({
     level: 'commit',
     kits: [...(opts?.kits ?? createCommitKits()), ...(opts?.scheduler ? [schedulerKit] : [])],
-    engineDefinitions,
+    driverDefinitions,
     levelRules: PLATFORM_LEVEL_RULES,
     grants: { systemStore: ['tenancy'], ...(opts?.scheduler ? { contextIssuer: ['scheduler'] } : {}) },
     ...(opts?.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
@@ -103,7 +103,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
       const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
 
       let wireCalls = 0;
       tools.registerTool({
@@ -470,7 +470,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       const agentCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-7' });
       const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
       tools.registerTool({
         name: 'bank.send_payment',
         description: 'Send a payment',
@@ -544,7 +544,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       const approverCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'human-cfo' });
       const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
       const payments = registerPayments(h.kernel.requirePort<ToolsPort>(TOOLS_PORT));
 
       // 1. The agent proposes the payment: nothing is paid, the run parks on an approval request
@@ -718,7 +718,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
       assert.equal(woken?.status, 'queued');
       assert.equal(woken?.signal?.outcome, 'expired');
       // The inbox says so too, next to the request it announced, so nobody looks for one that is gone.
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
       const expiredNotices = await notifier.listNotices({ tenantId: 'tenant-a', kind: 'approval_expired' });
       assert.deepEqual(expiredNotices.map((n) => [n.ref, n.taskId]), [[approvalId, task.id]]);
 
@@ -735,7 +735,7 @@ describe('M4 Commit Level Acceptance Scenarios (v5-03, v5-05) & Proofs', () => {
     }
   });
 
-  it('Rule 8: kernel refuses level commit when approvals kit or notifier@1 engine is omitted', async () => {
+  it('Rule 8: kernel refuses level commit when approvals kit or notifier@1 driver is omitted', async () => {
     const withoutApprovals = createCommitKits().filter((k) => k.manifest.id !== 'approvals');
     await assert.rejects(
       () => bootCommitWorkspace({ kits: withoutApprovals }),

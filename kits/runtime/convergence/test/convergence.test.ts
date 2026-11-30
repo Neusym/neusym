@@ -12,9 +12,9 @@ import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLANNER_PORT, PLAN_STEP_STALLED, type PlannerPort } from '@neusym/contract-planner';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { WORKING_STATE_PORT, type WorkingStatePort } from '@neusym/contract-working-state';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import budgetKit from '@neusym/kit-budget';
 import goalsKit from '@neusym/kit-goals';
 import plannerKit from '@neusym/kit-planner';
@@ -22,14 +22,14 @@ import schedulerKit from '@neusym/kit-scheduler';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import workingStateKit from '@neusym/kit-working-state';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import convergenceKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 const allowCompleteKit: KitDefinition = {
@@ -58,7 +58,7 @@ describe('@neusym/kit-convergence (contract suite + guards + planner integration
   const cases = buildConvergenceContractCases(async () => {
     const h = await bootKitInIsolation(convergenceKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: {} },
     });
     return {
@@ -76,7 +76,7 @@ describe('@neusym/kit-convergence (contract suite + guards + planner integration
   it('denies harness.step with HALT_SAME_SAW_REPEATED when stalled, mirrors dead-end into working-state, and collects feedback', async () => {
     const h = await bootKitInIsolation(convergenceKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [workingStateKit],
       stubPorts: { [TASKS_PORT]: {} },
     });
@@ -134,10 +134,10 @@ describe('@neusym/kit-convergence (contract suite + guards + planner integration
       levelRules: [],
       kits: [tasksKit, goalsKit, budgetKit, schedulerKit, plannerKit, toolGatewayKit, convergenceKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
     });
     try {
@@ -193,10 +193,10 @@ describe('@neusym/kit-convergence (contract suite + guards + planner integration
       kits: [tasksKit, goalsKit, budgetKit, schedulerKit, convergenceKit, plannerKit, toolGatewayKit, allowCompleteKit],
       kitConfigs: { convergence: { autoTrackTaskFailures: true } },
       grants: { contextIssuer: ['scheduler'] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
     });
     try {

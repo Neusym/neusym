@@ -1,6 +1,6 @@
 {
   "port": "notifier@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Delivers pending approval and escalation notices to human operators.",

@@ -1,4 +1,4 @@
-import type { ModelEngine, ModelRequest } from '@neusym/contract-model';
+import type { ModelDriver, ModelRequest } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
 
 /**
@@ -65,11 +65,11 @@ export function estimateInputTokens(request: Pick<ModelRequest, 'messages' | 'to
 }
 
 /**
- * Resolves input token count via `model.countTokens(request, ctx)` when supported by the engine,
+ * Resolves input token count via `model.countTokens(request, ctx)` when supported by the driver,
  * falling back to deterministic `estimateInputTokens(request)`.
  */
 export async function resolveInputTokenEstimate(
-  model: ModelEngine,
+  model: ModelDriver,
   ctx: RuntimeContext,
   request: Pick<ModelRequest, 'model' | 'messages' | 'tools' | 'responseSchema'>
 ): Promise<number> {

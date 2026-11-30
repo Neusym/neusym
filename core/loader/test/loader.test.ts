@@ -13,7 +13,7 @@ import {
   composePackageVerifiers,
   computePackageDigest,
   createDigestLockVerifier,
-  instantiateEnginesFromProfile,
+  instantiateDriversFromProfile,
   loadConnectorDefinition,
   loadKitDefinition,
   loadKitManifestByPackage,
@@ -23,10 +23,10 @@ import {
   mergeProfileBinding,
   parsePackageSpec,
   planWorkspacePacks,
-  selectNeededEnginePorts,
+  selectNeededDriverPorts,
   versionSatisfies,
 } from '../src/index.js';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 
 const repoRoot = resolve(import.meta.dirname, '../../../..');
 
@@ -130,10 +130,10 @@ describe('package specs and versions (loader)', () => {
     assert.ok(scheduler.requires.includes('queue@1'));
   });
 
-  it("reads a workspace's contracts from the contract packages its kits and engines depend on", async () => {
+  it("reads a workspace's contracts from the contract packages its kits and drivers depend on", async () => {
     const contracts = await loadWorkspaceContracts({
       kitSpecs: ['@neusym/kit-tenancy', '@neusym/kit-tasks'],
-      engineSpecs: ['@neusym/engine-store-memory'],
+      driverSpecs: ['@neusym/driver-store-memory'],
       fromDir: repoRoot,
     });
     // tenancy contributes to action.authorize, so it depends on the tools contract that owns it
@@ -146,7 +146,7 @@ describe('package specs and versions (loader)', () => {
 
   it('drops base driver config and secrets when bindingOverrides swaps to a different driver', () => {
     const base = {
-      driver: '@neusym/engine-model-openai-compat',
+      driver: '@neusym/driver-model-openai-compat',
       config: { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'local-default' },
       secrets: { apiKey: 'vault?:MODEL_API_KEY' },
     };
@@ -154,8 +154,8 @@ describe('package specs and versions (loader)', () => {
     assert.deepEqual(sameDriver.config, { baseUrl: 'http://127.0.0.1:11434/v1', defaultModel: 'custom' });
     assert.deepEqual(sameDriver.secrets, { apiKey: 'vault?:MODEL_API_KEY' });
 
-    const swapped = mergeProfileBinding(base, { driver: '@neusym/engine-model-scripted' });
-    assert.equal(swapped.driver, '@neusym/engine-model-scripted');
+    const swapped = mergeProfileBinding(base, { driver: '@neusym/driver-model-scripted' });
+    assert.equal(swapped.driver, '@neusym/driver-model-scripted');
     assert.deepEqual(swapped.config, {});
     assert.deepEqual(swapped.secrets, {});
   });
@@ -163,25 +163,25 @@ describe('package specs and versions (loader)', () => {
   it('loads telemetry on demand: when spans are asked for explicitly, not by default or when off', () => {
     const select = (observe?: { spans?: 'off' | 'stages' }) =>
       [
-        ...selectNeededEnginePorts({
+        ...selectNeededDriverPorts({
           profile: {
             id: 'p',
             bindings: {
-              store: { driver: '@neusym/engine-store-memory' },
-              bus: { driver: '@neusym/engine-bus-inproc' },
-              telemetry: { driver: '@neusym/engine-telemetry-jsonl' },
+              store: { driver: '@neusym/driver-store-memory' },
+              bus: { driver: '@neusym/driver-bus-inproc' },
+              telemetry: { driver: '@neusym/driver-telemetry-jsonl' },
             },
           } as never,
           level: 'review',
           levelPolicy: { review: { ports: [] }, draft: { ports: [] }, execute: { ports: [] }, commit: { ports: [] } } as never,
           kits: [],
-          getEngineManifest: (port) => ({ id: port, port: `${port}@1`, requires: [], capabilities: [] }) as never,
+          getDriverManifest: (port) => ({ id: port, port: `${port}@1`, requires: [], capabilities: [] }) as never,
           ...(observe !== undefined ? { observe: observe as never } : {}),
         }).keys(),
       ].sort();
     assert.ok(!select().some((p) => p.startsWith('telemetry')), 'no observe block and no kit need: not loaded');
     assert.ok(select({ spans: 'stages' }).some((p) => p.startsWith('telemetry')));
-    assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry engine');
+    assert.ok(!select({ spans: 'off' }).some((p) => p.startsWith('telemetry')), 'spans off: no telemetry driver');
   });
 
   it('validates pack connectors and connectorConfigs at plan and boot, and resolves nested runner paths', async () => {
@@ -298,9 +298,9 @@ export default {
         /Duplicate connector id "conn-a"/
       );
 
-      // resolveEngineConfigPaths resolves relative allowedMountRoots & workspaces paths without mutating input
+      // resolveDriverConfigPaths resolves relative allowedMountRoots & workspaces paths without mutating input
       let capturedConfig: Record<string, unknown> | undefined;
-      const fakeRunnerDef: EngineDefinition = {
+      const fakeRunnerDef: DriverDefinition = {
         manifest: {
           id: 'fake-runner',
           version: '0.1.0',
@@ -352,7 +352,7 @@ export default {
           },
         },
       };
-      const loaded = await instantiateEnginesFromProfile({
+      const loaded = await instantiateDriversFromProfile({
         profile: {
           id: 'test',
           version: '0.1.0',
@@ -385,12 +385,12 @@ export default {
     }
   });
 
-  const fakeEngine = (
+  const fakeDriver = (
     id: string,
     port: string,
-    create: EngineDefinition['create'],
-    configSchema: EngineDefinition['manifest']['configSchema'] = { type: 'object', additionalProperties: false, properties: {} }
-  ): EngineDefinition => ({
+    create: DriverDefinition['create'],
+    configSchema: DriverDefinition['manifest']['configSchema'] = { type: 'object', additionalProperties: false, properties: {} }
+  ): DriverDefinition => ({
     manifest: { id, version: '0.1.0', port, profile: 'test', network: false, capabilities: [], requires: [], description: id, configSchema },
     create,
   });
@@ -405,9 +405,9 @@ export default {
     assert.equal(versionSatisfies('1.2.3-rc.1', '1.2.3'), false);
   });
 
-  it('review #22: stop() closes every engine even when one fails, and reports the failure', async () => {
+  it('review #22: stop() closes every driver even when one fails, and reports the failure', async () => {
     const closed: string[] = [];
-    const loaded = await instantiateEnginesFromProfile({
+    const loaded = await instantiateDriversFromProfile({
       profile: {
         id: 'test',
         version: '0.1.0',
@@ -418,10 +418,10 @@ export default {
         },
       },
       definitions: new Map([
-        ['store', fakeEngine('fake-store', 'store@1', () => ({ close: async () => void closed.push('store') }))],
+        ['store', fakeDriver('fake-store', 'store@1', () => ({ close: async () => void closed.push('store') }))],
         [
           'telemetry',
-          fakeEngine('bad-telemetry', 'telemetry@1', () => ({
+          fakeDriver('bad-telemetry', 'telemetry@1', () => ({
             flush: async () => {
               throw new Error('flush failed');
             },
@@ -442,15 +442,15 @@ export default {
   it("review #23/#27: vault failures that are not a missing key fail boot, as does the vault's own missing secret", async () => {
     const vaultSchema = { type: 'object' as const, additionalProperties: false, properties: {} };
     // A vault that is misconfigured: its error mentions "missing" but is not VAULT_KEY_NOT_FOUND.
-    const brokenVault = fakeEngine('broken-vault', 'vault@1', () => ({
+    const brokenVault = fakeDriver('broken-vault', 'vault@1', () => ({
       lease: async () => {
         throw new Error('Vault token missing');
       },
       redact: (t: string) => t,
     }), vaultSchema);
-    const model = fakeEngine('fake-model', 'model@1', () => ({}));
+    const model = fakeDriver('fake-model', 'model@1', () => ({}));
     await assert.rejects(
-      instantiateEnginesFromProfile({
+      instantiateDriversFromProfile({
         profile: {
           id: 'test',
           version: '0.1.0',
@@ -470,13 +470,13 @@ export default {
       /Vault token missing/
     );
     // A missing key with the contract's code is still tolerated for `vault?:`.
-    const emptyVault = fakeEngine('empty-vault', 'vault@1', () => ({
+    const emptyVault = fakeDriver('empty-vault', 'vault@1', () => ({
       lease: async () => {
         throw Object.assign(new Error('nope'), { code: 'VAULT_KEY_NOT_FOUND' });
       },
       redact: (t: string) => t,
     }), vaultSchema);
-    const ok = await instantiateEnginesFromProfile({
+    const ok = await instantiateDriversFromProfile({
       profile: {
         id: 'test',
         version: '0.1.0',
@@ -495,9 +495,9 @@ export default {
     });
     await ok.stop();
 
-    // #27: the vault engine's own required bootstrap secret, when absent, fails boot.
+    // #27: the vault driver's own required bootstrap secret, when absent, fails boot.
     await assert.rejects(
-      instantiateEnginesFromProfile({
+      instantiateDriversFromProfile({
         profile: {
           id: 'test',
           version: '0.1.0',

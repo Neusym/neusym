@@ -12,7 +12,7 @@ import {
   collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
   createDigestLockVerifier,
-  loadEnginesFromProfile,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -56,7 +56,7 @@ export interface OpenServerWorkspaceOptions {
   env?: Readonly<Record<string, string | undefined>>;
   clock?: Clock;
   ids?: IdGenerator;
-  /** Optional pre-import supply-chain verifier for kits, engines, contracts, and connectors. */
+  /** Optional pre-import supply-chain verifier for kits, drivers, contracts, and connectors. */
   verifyPackage?: VerifyPackageFn;
   /** Path to a `PackageDigestLock` JSON file (also read from `NEUSYM_PACKAGE_LOCK`). */
   packageLockPath?: string;
@@ -139,7 +139,7 @@ export async function openServerWorkspace(
   const clock = options.clock ?? serverSystemClock;
   const ids = options.ids ?? createServerIds();
 
-  const loaded = await loadEnginesFromProfile({
+  const loaded = await loadDriversFromProfile({
     profile,
     level: ws.level,
     levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -168,8 +168,8 @@ export async function openServerWorkspace(
       level: ws.level,
       profile,
       kits,
-      engines: loaded.engines,
-      engineOrder: loaded.orderedPorts,
+      drivers: loaded.drivers,
+      driverOrder: loaded.orderedPorts,
       clock,
       ids,
       levelRules: PLATFORM_LEVEL_RULES,

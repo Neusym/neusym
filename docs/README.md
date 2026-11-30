@@ -10,7 +10,7 @@ In one sentence: **AI models suggest what to do; simple plug-in kits written in 
 flowchart LR
     IN["Your App / Webhooks / CLI"] --> KERN["Thin Core Kernel + 65 Open Contracts<br/>(Apache-2.0 · Zero vendor lock-in)"]
     KERN --> KITS["Plug-in Kits (1 Job Each)<br/>44 Open Source · 18 Enterprise"]
-    KERN --> ENG["Swappable Backends (Engines)<br/>Local SQLite/Docker ↔ Enterprise Postgres/S3/Firecracker"]
+    KERN --> ENG["Swappable Backends (Drivers)<br/>Local SQLite/Docker ↔ Enterprise Postgres/S3/Firecracker"]
 ```
 
 ---
@@ -22,7 +22,7 @@ flowchart LR
 | **Core Runtime (`core/`)** | Thin kernel, SDK, YAML loader, operator helpers, testkit | **5** | 0 |
 | **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) | **65** | 0 |
 | **Plug-in Kits (`kits/`)** | Modular bricks across 9 jobs (61 built + 1 shelved) | **44** | **18** |
-| **Swappable Engines (`engines/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
+| **Swappable Drivers (`drivers/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers (15 ports) | **26** | **11** |
 | **Apps & Profiles** | `@neusym/cli`, `@neusym/server` (131 routes), `@neusym/console`, `test`/`local` vs `self-host` | **4** | **1** |
 | **Total Publishable Packages** | *(includes 1 example connector, `@neusym/example-connector-demo`; + 2 private test/example packages = 177 workspace packages)* | **145** | **30** |
 
@@ -46,5 +46,5 @@ flowchart LR
 - **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@neusym/server`.
 
 ### 4. Interactive Reference & Specs
-- **Catalogs:** [Kits Catalog](../kits/README.md) · [Engines Catalog](../engines/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)
-- **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [ROADMAP.md](../ROADMAP.md) · [Engine Tenant Facades](./design/engine-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
+- **Catalogs:** [Kits Catalog](../kits/README.md) · [Drivers Catalog](../drivers/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)
+- **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [ROADMAP.md](../ROADMAP.md) · [Driver Tenant Facades](./design/driver-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)

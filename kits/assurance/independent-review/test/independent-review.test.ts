@@ -12,24 +12,24 @@ import {
 } from '@neusym/contract-review';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import completionGateKit from '@neusym/kit-completion-gate';
 import convergenceKit from '@neusym/kit-convergence';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
   ]);
 
 describe('@neusym/kit-independent-review (contract suite + isolation + completion-gate interop)', () => {
@@ -40,7 +40,7 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
       levelRules: [],
       kits: [tasksKit, goalsKit, artifactsKit, completionGateKit, toolGatewayKit, independentReviewKit],
       kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: true, requireTrustedEvidence: true } },
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
     tasks.registerExecutor(async (runCtx, task) => {
@@ -80,7 +80,7 @@ describe('@neusym/kit-independent-review (contract suite + isolation + completio
         'completion-gate': { requireEvidenceArtifacts: true, requireTrustedEvidence: true },
         'independent-review': { defaultReviewerCount: 2, requireReviewForTools: ['ship.artifact'] },
       },
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op-1' });

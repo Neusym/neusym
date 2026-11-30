@@ -17,15 +17,15 @@ import {
 } from '@neusym/contract-review';
 import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import completionGateKit from '@neusym/kit-completion-gate';
 import goalsKit from '@neusym/kit-goals';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, type DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import independentReviewKit from '../src/index.js';
 
@@ -34,11 +34,11 @@ import independentReviewKit from '../src/index.js';
 
 const REVIEW_GOAL_ID = '__independent_review__';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
   ]);
 
 async function boot(config: Record<string, unknown> = {}, gate: Record<string, unknown> = { requireEvidenceArtifacts: true, requireTrustedEvidence: true }) {
@@ -52,7 +52,7 @@ async function boot(config: Record<string, unknown> = {}, gate: Record<string, u
       'independent-review': config,
       tasks: { allowedCreateRoles: ['reviewers'] },
     },
-    engineDefinitions: engines(),
+    driverDefinitions: drivers(),
   });
   const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
   tasks.registerExecutor(async (runCtx, task) => {

@@ -112,7 +112,7 @@ export function countTrailing(signatures: readonly string[], signature: string):
   return count;
 }
 
-/** Preserves engine-provided `MODEL_*` codes while recognizing timeout/abort errors. */
+/** Preserves driver-provided `MODEL_*` codes while recognizing timeout/abort errors. */
 export function modelErrorCode(err: unknown): string {
   return modelErrorCodeOf(err);
 }

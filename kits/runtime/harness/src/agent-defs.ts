@@ -5,7 +5,7 @@ import type {
   RegisterAgentDefInput,
   RunManifestRecord,
 } from '@neusym/contract-executor';
-import type { ModelEngine } from '@neusym/contract-model';
+import type { ModelDriver } from '@neusym/contract-model';
 import type { RunRecord, TaskRecord } from '@neusym/contract-tasks';
 import type { ToolDescriptor } from '@neusym/contract-tools';
 import { compareText, stableHash, StoreError, type RuntimeContext } from '@neusym/sdk';
@@ -211,7 +211,7 @@ export const getRunManifest = async (rt: HarnessRuntime, ctx: RuntimeContext, ru
 export const pinRunManifest = async (
   rt: HarnessRuntime,
   ctx: RuntimeContext,
-  model: ModelEngine,
+  model: ModelDriver,
   task: TaskRecord,
   run: RunRecord,
   tools: readonly ToolDescriptor[],
@@ -224,7 +224,7 @@ export const pinRunManifest = async (
   const setup = {
     deployment: handles.deployment,
     harnessVersion: HARNESS_KIT.version,
-    modelEngine: model.id,
+    modelDriver: model.id,
     config: { maxSteps: effectiveMaxSteps, loopRepeatThreshold },
     // What the model is sent (context compaction, trimming, attachments) and how the loop ends.
     // Billing mode, watchdog cadence and requeue patience change neither, so they are left out.

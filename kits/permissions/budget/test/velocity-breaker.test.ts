@@ -6,18 +6,18 @@ import {
   type BudgetPort,
 } from '@neusym/contract-budget';
 import { POINT_HARNESS_STEP, type HarnessStepInput } from '@neusym/contract-executor';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
 
 describe('Budget Rolling Spend Velocity Circuit-Breaker', () => {
   it('trips BUDGET_VELOCITY_EXCEEDED when window spend hits maxSpendPerWindowUsd and recovers once window expires', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
     });
     try {

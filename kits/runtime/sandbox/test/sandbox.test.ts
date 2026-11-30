@@ -4,17 +4,17 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
-import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { BLOBS_PORT, type BlobsDriver } from '@neusym/contract-blobs';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import { RUNNER_CONTRACT, type RunnerEngine, type RunnerExecRequest } from '@neusym/contract-runner';
+import { RUNNER_CONTRACT, type RunnerDriver, type RunnerExecRequest } from '@neusym/contract-runner';
 import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedCliHarnessEngine from '@neusym/engine-cli-harness-scripted';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedCliHarnessDriver from '@neusym/driver-cli-harness-scripted';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import cliExecutorKit from '@neusym/kit-cli-executor';
 import completionGateKit from '@neusym/kit-completion-gate';
@@ -22,7 +22,7 @@ import goalsKit from '@neusym/kit-goals';
 import procedureExecutorKit from '@neusym/kit-procedure-executor';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness, SeqIdGenerator } from '@neusym/testkit';
 import sandboxKit, {
   CODE_SANDBOX_VERIFY_COMMAND_NOT_ALLOWED,
@@ -30,26 +30,26 @@ import sandboxKit, {
   SANDBOX_VERIFY_ARCHIVE_TOOL,
 } from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
-    ['runner', processRunnerEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
+    ['runner', processRunnerDriver],
   ]);
 
 describe('@neusym/kit-sandbox (standalone isolation)', () => {
   it('bounds inline stdout to maxExecInlineBytes, stores overflow & patches in blobs@1, and enforces allowedCommands', async () => {
     const h = await bootKitInIsolation(sandboxKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [toolGatewayKit],
       kitConfig: { maxExecInlineBytes: 32, allowedCommands: [process.execPath] },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
-      const blobs = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+      const blobs = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
 
       // Disallowed command is refused
       const blocked = await tools.invoke(ctx, {
@@ -102,7 +102,7 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
       // 1. Fail-closed allowedImages: without allowedImages configured, specifying `image` is refused
       const hNoImg = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: engines(),
+        driverDefinitions: drivers(),
         extraKits: [toolGatewayKit],
         bindingOverrides: {
           runner: {
@@ -175,7 +175,7 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
 
       // 2. When allowedImages is configured, allowed images pass through to runner.exec
       const seenRequests: RunnerExecRequest[] = [];
-      const stubRunnerDef: EngineDefinition<RunnerEngine> = {
+      const stubRunnerDef: DriverDefinition<RunnerDriver> = {
         manifest: {
           id: 'runner-stub',
           version: '0.1.0',
@@ -207,10 +207,10 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
       };
       const hImage = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', memoryStoreEngine],
-          ['bus', inprocBusEngine],
-          ['blobs', memoryBlobsEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', memoryStoreDriver],
+          ['bus', inprocBusDriver],
+          ['blobs', memoryBlobsDriver],
           ['runner', stubRunnerDef],
         ]),
         extraKits: [toolGatewayKit],
@@ -241,7 +241,7 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
       () =>
         bootKitInIsolation(sandboxKit, {
           level: 'draft',
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           extraKits: [toolGatewayKit, artifactsKit],
           kitConfig: { enableArchiveVerify: true },
         }),
@@ -260,23 +260,23 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
         'utf8'
       );
 
-      let storeInst: Awaited<ReturnType<typeof memoryStoreEngine.create>> | undefined;
-      let blobsInst: Awaited<ReturnType<typeof memoryBlobsEngine.create>> | undefined;
-      const sharedStore: EngineDefinition = {
-        ...memoryStoreEngine,
-        create: async (env, cfg) => (storeInst ??= await memoryStoreEngine.create(env, cfg)),
+      let storeInst: Awaited<ReturnType<typeof memoryStoreDriver.create>> | undefined;
+      let blobsInst: Awaited<ReturnType<typeof memoryBlobsDriver.create>> | undefined;
+      const sharedStore: DriverDefinition = {
+        ...memoryStoreDriver,
+        create: async (env, cfg) => (storeInst ??= await memoryStoreDriver.create(env, cfg)),
       };
-      const sharedBlobs: EngineDefinition = {
-        ...memoryBlobsEngine,
+      const sharedBlobs: DriverDefinition = {
+        ...memoryBlobsDriver,
         // Shared across both workspaces: the first workspace's stop() must not clear the archive blob.
-        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsEngine.create(env, cfg)), close: async () => {} }),
+        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsDriver.create(env, cfg)), close: async () => {} }),
       };
 
-      let runnerRef!: RunnerEngine;
-      const wrappedRunner: EngineDefinition<RunnerEngine> = {
-        ...processRunnerEngine,
+      let runnerRef!: RunnerDriver;
+      const wrappedRunner: DriverDefinition<RunnerDriver> = {
+        ...processRunnerDriver,
         async create(env, cfg) {
-          runnerRef = await processRunnerEngine.create(env, cfg);
+          runnerRef = await processRunnerDriver.create(env, cfg);
           return runnerRef;
         },
       };
@@ -306,12 +306,12 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
         ids: new SeqIdGenerator({ namespace: 'builder' }),
         level: 'draft',
         levelRules: [],
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', sharedStore],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', sharedBlobs],
           ['runner', wrappedRunner],
-          ['cli-harness', scriptedCliHarnessEngine],
+          ['cli-harness', scriptedCliHarnessDriver],
         ]),
         bindingOverrides: {
           runner: {
@@ -364,11 +364,11 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
         ids: new SeqIdGenerator({ namespace: 'verifier' }),
         level: 'draft',
         levelRules: [],
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', sharedStore],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', sharedBlobs],
-          ['runner', processRunnerEngine],
+          ['runner', processRunnerDriver],
         ]),
         bindingOverrides: {
           runner: {
@@ -410,7 +410,7 @@ describe('@neusym/kit-sandbox (standalone isolation)', () => {
         const vGoals = hVerifier.kernel.requirePort<GoalsPort>(GOALS_PORT);
         const vTasks = hVerifier.kernel.requirePort<TasksPort>(TASKS_PORT);
         const vArtifacts = hVerifier.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT);
-        const vBlobs = hVerifier.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+        const vBlobs = hVerifier.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
 
         // Non-allowlisted verify command is rejected with SANDBOX_VERIFY_COMMAND_NOT_ALLOWED.
         const deniedCmd = await vTools.invoke(vCtx, {
@@ -518,15 +518,15 @@ process.exit(1);
     );
 
     try {
-      let storeInst: Awaited<ReturnType<typeof memoryStoreEngine.create>> | undefined;
-      let blobsInst: Awaited<ReturnType<typeof memoryBlobsEngine.create>> | undefined;
-      const storeDef: EngineDefinition = {
-        ...memoryStoreEngine,
-        create: async (env, cfg) => (storeInst ??= await memoryStoreEngine.create(env, cfg)),
+      let storeInst: Awaited<ReturnType<typeof memoryStoreDriver.create>> | undefined;
+      let blobsInst: Awaited<ReturnType<typeof memoryBlobsDriver.create>> | undefined;
+      const storeDef: DriverDefinition = {
+        ...memoryStoreDriver,
+        create: async (env, cfg) => (storeInst ??= await memoryStoreDriver.create(env, cfg)),
       };
-      const blobsDef: EngineDefinition = {
-        ...memoryBlobsEngine,
-        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsEngine.create(env, cfg)), close: async () => {} }),
+      const blobsDef: DriverDefinition = {
+        ...memoryBlobsDriver,
+        create: async (env, cfg) => ({ ...(blobsInst ??= await memoryBlobsDriver.create(env, cfg)), close: async () => {} }),
       };
       const allowAll: KitDefinition = {
         manifest: {
@@ -585,12 +585,12 @@ process.exit(1);
         level: 'draft',
         levelRules: [],
         ids: new SeqIdGenerator({ namespace: 'auth' }),
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', storeDef],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', blobsDef],
-          ['runner', processRunnerEngine],
-          ['cli-harness', scriptedCliHarnessEngine],
+          ['runner', processRunnerDriver],
+          ['cli-harness', scriptedCliHarnessDriver],
         ]),
         bindingOverrides: {
           runner: {
@@ -634,11 +634,11 @@ process.exit(1);
       // 1. Default allowBaseDir: false refuses baseDir.
       const hStrict = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', storeDef],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', blobsDef],
-          ['runner', processRunnerEngine],
+          ['runner', processRunnerDriver],
         ]),
         bindingOverrides: {
           runner: { config: { testOnly: true, sessionRootDir: sessionRootV } },
@@ -671,11 +671,11 @@ process.exit(1);
       //    archiveArtifactIds: [artA, artB] passes!
       const hVerify = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', storeDef],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', blobsDef],
-          ['runner', processRunnerEngine],
+          ['runner', processRunnerDriver],
         ]),
         bindingOverrides: {
           runner: { config: { testOnly: true, sessionRootDir: sessionRootV, allowedMountRoots: [tmpRoot] } },
@@ -772,11 +772,11 @@ console.log('ext mounted check passed');
       );
       const hMount = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', storeDef],
-          ['bus', inprocBusEngine],
+          ['bus', inprocBusDriver],
           ['blobs', blobsDef],
-          ['runner', processRunnerEngine],
+          ['runner', processRunnerDriver],
         ]),
         bindingOverrides: {
           runner: { config: { testOnly: true, sessionRootDir: sessionRootV, allowedMountRoots: [tmpRoot] } },
@@ -856,21 +856,21 @@ console.log('ext mounted check passed');
         'utf8'
       );
 
-      let runnerRef!: RunnerEngine;
-      const wrappedRunner: EngineDefinition<RunnerEngine> = {
-        ...processRunnerEngine,
+      let runnerRef!: RunnerDriver;
+      const wrappedRunner: DriverDefinition<RunnerDriver> = {
+        ...processRunnerDriver,
         async create(env, cfg) {
-          runnerRef = await processRunnerEngine.create(env, cfg);
+          runnerRef = await processRunnerDriver.create(env, cfg);
           return runnerRef;
         },
       };
 
       const h = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', memoryStoreEngine],
-          ['bus', inprocBusEngine],
-          ['blobs', memoryBlobsEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', memoryStoreDriver],
+          ['bus', inprocBusDriver],
+          ['blobs', memoryBlobsDriver],
           ['runner', wrappedRunner],
         ]),
         bindingOverrides: {
@@ -1073,22 +1073,22 @@ console.log('ext mounted check passed');
       writeFileSync(join(repoDir, 'verify.mjs'), "console.log('ok');\n", 'utf8');
 
       const boot = async (sessionRoot: string, withReadSessionFiles: boolean) => {
-        let runnerRef!: RunnerEngine;
-        const wrappedRunner: EngineDefinition<RunnerEngine> = {
-          ...processRunnerEngine,
+        let runnerRef!: RunnerDriver;
+        const wrappedRunner: DriverDefinition<RunnerDriver> = {
+          ...processRunnerDriver,
           async create(env, cfg) {
-            runnerRef = await processRunnerEngine.create(env, cfg);
+            runnerRef = await processRunnerDriver.create(env, cfg);
             if (withReadSessionFiles) return runnerRef;
             const { readSessionFiles: _omit, ...withoutRead } = runnerRef;
-            return withoutRead as RunnerEngine;
+            return withoutRead as RunnerDriver;
           },
         };
         const h = await bootKitInIsolation(sandboxKit, {
           level: 'draft',
-          engineDefinitions: new Map<string, EngineDefinition>([
-            ['store', memoryStoreEngine],
-            ['bus', inprocBusEngine],
-            ['blobs', memoryBlobsEngine],
+          driverDefinitions: new Map<string, DriverDefinition>([
+            ['store', memoryStoreDriver],
+            ['bus', inprocBusDriver],
+            ['blobs', memoryBlobsDriver],
             ['runner', wrappedRunner],
           ]),
           bindingOverrides: {
@@ -1202,12 +1202,12 @@ console.log('ext mounted check passed');
         'utf8'
       );
 
-      let runnerRef!: RunnerEngine;
+      let runnerRef!: RunnerDriver;
       const opened: { readonly sessionKey: string; readonly applied: boolean }[] = [];
-      const wrappedRunner: EngineDefinition<RunnerEngine> = {
-        ...processRunnerEngine,
+      const wrappedRunner: DriverDefinition<RunnerDriver> = {
+        ...processRunnerDriver,
         async create(env, cfg) {
-          runnerRef = await processRunnerEngine.create(env, cfg);
+          runnerRef = await processRunnerDriver.create(env, cfg);
           return {
             ...runnerRef,
             openSession: (req) => {
@@ -1222,10 +1222,10 @@ console.log('ext mounted check passed');
       };
       const h = await bootKitInIsolation(sandboxKit, {
         level: 'draft',
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', memoryStoreEngine],
-          ['bus', inprocBusEngine],
-          ['blobs', memoryBlobsEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', memoryStoreDriver],
+          ['bus', inprocBusDriver],
+          ['blobs', memoryBlobsDriver],
           ['runner', wrappedRunner],
         ]),
         bindingOverrides: {

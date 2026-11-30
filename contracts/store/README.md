@@ -8,7 +8,7 @@ Atomic store.commit(), declared indexes, tenant-scoped views, fencing epochs, re
 |---|---|
 | **Package** | `@neusym/contract-store@0.1.0` |
 | **Port** | `store@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `kernel-slot` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | `Z9` |

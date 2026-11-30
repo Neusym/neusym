@@ -18,20 +18,20 @@ const demoDir = resolve(repoRoot, 'examples/demo-product');
 const hasSupplyChainKit = existsSync(join(repoRoot, 'kits/permissions/supply-chain/src'));
 
 describe('@neusym/cli plan command (package-name loading & kernel socket rules)', () => {
-  it('plans examples/demo-product cleanly by package name and demand-driven engine selection', async () => {
+  it('plans examples/demo-product cleanly by package name and demand-driven driver selection', async () => {
     const summary = await planWorkspaceDir(demoDir, repoRoot);
     assert.equal(summary.profile, 'test');
     assert.equal(summary.level, 'review');
     assert.equal(summary.kits.length, 13);
     assert.ok(summary.kits.includes('intake') && summary.kits.includes('injection-guard') && summary.kits.includes('worker-pool'));
     assert.ok(summary.kits.includes('scheduler'));
-    assert.equal(summary.engines.store, 'store-memory');
-    assert.equal(summary.engines.bus, 'bus-inproc');
-    // worker-pool needs queue@1, so the profile's queue engine is bound
-    assert.equal(summary.engines.queue, 'queue-memory');
-    // Demand-driven: review kits do not pull in unused engines like runner or index
-    assert.equal(summary.engines.runner, undefined);
-    assert.equal(summary.engines.index, undefined);
+    assert.equal(summary.drivers.store, 'store-memory');
+    assert.equal(summary.drivers.bus, 'bus-inproc');
+    // worker-pool needs queue@1, so the profile's queue driver is bound
+    assert.equal(summary.drivers.queue, 'queue-memory');
+    // Demand-driven: review kits do not pull in unused drivers like runner or index
+    assert.equal(summary.drivers.runner, undefined);
+    assert.equal(summary.drivers.index, undefined);
 
     const cliRes = await runCli(['plan', demoDir], repoRoot);
     assert.equal(cliRes.exitCode, 0);
@@ -52,7 +52,7 @@ describe('@neusym/cli plan command (package-name loading & kernel socket rules)'
       writeFileSync(wsPath, JSON.stringify(wsNoObs));
       const plannedNoObs = await planWorkspaceDir(dir, repoRoot);
       assert.equal(plannedNoObs.kits.length, 12);
-      assert.equal(plannedNoObs.engines.telemetry, undefined);
+      assert.equal(plannedNoObs.drivers.telemetry, undefined);
 
       // Omitting injection-guard MUST fail via kernel Z5 socket check
       const wsNoGuard = JSON.parse(readFileSync(wsPath, 'utf8')) as { kits: string[] };
@@ -388,7 +388,7 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
-      ws.bindingOverrides = { store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      ws.bindingOverrides = { store: { driver: '@neusym/driver-store-sqlite', config: { path: join(dir, 'state.db') } } };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');
       writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
@@ -428,7 +428,7 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       cpSync(demoDir, dir, { recursive: true, filter: (src) => !src.includes('node_modules') && !src.includes('dist') });
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
-      ws.bindingOverrides = { store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } } };
+      ws.bindingOverrides = { store: { driver: '@neusym/driver-store-sqlite', config: { path: join(dir, 'state.db') } } };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');
       writeFileSync(turnsFile, JSON.stringify([inspectTurn('c1', 'item-1'), { text: 'item-1 is healthy' }]));
@@ -487,8 +487,8 @@ describe('@neusym/cli run, runs, report, feedback and eval (the learning loop fr
       const wsPath = join(dir, 'workspace.json');
       const ws = JSON.parse(readFileSync(wsPath, 'utf8')) as Record<string, unknown>;
       ws.bindingOverrides = {
-        store: { driver: '@neusym/engine-store-sqlite', config: { path: join(dir, 'state.db') } },
-        telemetry: { driver: '@neusym/engine-telemetry-jsonl', config: { file: join(dir, 'trace.jsonl') } },
+        store: { driver: '@neusym/driver-store-sqlite', config: { path: join(dir, 'state.db') } },
+        telemetry: { driver: '@neusym/driver-telemetry-jsonl', config: { file: join(dir, 'trace.jsonl') } },
       };
       writeFileSync(wsPath, JSON.stringify(ws));
       const turnsFile = join(dir, 'turns.json');

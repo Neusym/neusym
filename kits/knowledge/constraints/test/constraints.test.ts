@@ -12,9 +12,9 @@ import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { CODE_PLAN_SPLIT_RULE_VIOLATION, PLANNER_PORT, type PlannerPort } from '@neusym/contract-planner';
 import { POINT_TASK_COMPLETE, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import budgetKit from '@neusym/kit-budget';
 import completionGateKit, { TASK_CRITERIA_UNMET } from '@neusym/kit-completion-gate';
 import goalsKit from '@neusym/kit-goals';
@@ -22,21 +22,21 @@ import plannerKit from '@neusym/kit-planner';
 import schedulerKit from '@neusym/kit-scheduler';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import constraintsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-constraints (contract suite + completion-gate & planner enforcement)', () => {
   const cases = buildConstraintsContractCases(async () => {
     const h = await bootKitInIsolation(constraintsKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     return {
       constraints: h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT),
@@ -51,7 +51,7 @@ describe('@neusym/kit-constraints (contract suite + completion-gate & planner en
   }
 
   it('refuses scope keys nothing fills at resolve time, instead of storing a rule that never applies', async () => {
-    const h = await bootKitInIsolation(constraintsKit, { level: 'review', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(constraintsKit, { level: 'review', driverDefinitions: drivers() });
     try {
       const constraints = h.kernel.requirePort<ConstraintsPort>(CONSTRAINTS_PORT);
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
@@ -81,7 +81,7 @@ describe('@neusym/kit-constraints (contract suite + completion-gate & planner en
   it('switches an active set off, so its entries stop applying, and tells listeners', async () => {
     const h = await bootKitInIsolation(constraintsKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { staticSets: [{ name: 'baseline', entries: [{ id: 'static-1', kind: 'never', rule: 'Never deploy on Fridays.' }] }] },
     });
     try {
@@ -157,10 +157,10 @@ describe('@neusym/kit-constraints (contract suite + completion-gate & planner en
       ],
       kitConfigs: { 'completion-gate': { requireEvidenceArtifacts: false } },
       grants: { contextIssuer: ['scheduler'] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
     });
     try {

@@ -26,7 +26,7 @@ export interface SpanRecord {
   readonly attributes?: SpanAttributes;
 }
 
-/** Where the kernel sends finished spans. By default the bound `telemetry@1` engine. */
+/** Where the kernel sends finished spans. By default the bound `telemetry@1` driver. */
 export interface SpanSink {
   recordSpan(span: SpanRecord): void | Promise<void>;
 }

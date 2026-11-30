@@ -80,28 +80,28 @@
       "path": "./core/testkit"
     },
     {
-      "path": "./engines/store/memory"
+      "path": "./drivers/store/memory"
     },
     {
-      "path": "./engines/store/sqlite"
+      "path": "./drivers/store/sqlite"
     },
     {
-      "path": "./engines/store/postgres"
+      "path": "./drivers/store/postgres"
     },
     {
-      "path": "./engines/bus/inproc"
+      "path": "./drivers/bus/inproc"
     },
     {
-      "path": "./engines/bus/postgres"
+      "path": "./drivers/bus/postgres"
     },
     {
-      "path": "./engines/model/scripted"
+      "path": "./drivers/model/scripted"
     },
     {
-      "path": "./engines/model/openai-compat"
+      "path": "./drivers/model/openai-compat"
     },
     {
-      "path": "./engines/model/ai-sdk"
+      "path": "./drivers/model/ai-sdk"
     },
     {
       "path": "./kits/model/model-router"
@@ -113,19 +113,19 @@
       "path": "./kits/model/model-registry"
     },
     {
-      "path": "./engines/telemetry/memory"
+      "path": "./drivers/telemetry/memory"
     },
     {
-      "path": "./engines/telemetry/jsonl"
+      "path": "./drivers/telemetry/jsonl"
     },
     {
-      "path": "./engines/telemetry/otel-genai"
+      "path": "./drivers/telemetry/otel-genai"
     },
     {
-      "path": "./engines/vault/env"
+      "path": "./drivers/vault/env"
     },
     {
-      "path": "./engines/vault/openbao"
+      "path": "./drivers/vault/openbao"
     },
     {
       "path": "./kits/permissions/tenancy"
@@ -176,13 +176,13 @@
       "path": "./contracts/queue"
     },
     {
-      "path": "./engines/queue/memory"
+      "path": "./drivers/queue/memory"
     },
     {
-      "path": "./engines/queue/sqlite"
+      "path": "./drivers/queue/sqlite"
     },
     {
-      "path": "./engines/queue/postgres"
+      "path": "./drivers/queue/postgres"
     },
     {
       "path": "./contracts/workers"
@@ -209,13 +209,13 @@
       "path": "./contracts/artifacts"
     },
     {
-      "path": "./engines/blobs/memory"
+      "path": "./drivers/blobs/memory"
     },
     {
-      "path": "./engines/blobs/fs"
+      "path": "./drivers/blobs/fs"
     },
     {
-      "path": "./engines/blobs/s3"
+      "path": "./drivers/blobs/s3"
     },
     {
       "path": "./kits/tasks/goals"
@@ -254,10 +254,10 @@
       "path": "./contracts/approvals"
     },
     {
-      "path": "./engines/notifier/cli"
+      "path": "./drivers/notifier/cli"
     },
     {
-      "path": "./engines/notifier/webhook"
+      "path": "./drivers/notifier/webhook"
     },
     {
       "path": "./kits/permissions/approvals"
@@ -269,13 +269,13 @@
       "path": "./contracts/runner"
     },
     {
-      "path": "./engines/runner/process"
+      "path": "./drivers/runner/process"
     },
     {
-      "path": "./engines/runner/docker"
+      "path": "./drivers/runner/docker"
     },
     {
-      "path": "./engines/runner/firecracker"
+      "path": "./drivers/runner/firecracker"
     },
     {
       "path": "./kits/runtime/sandbox"
@@ -296,10 +296,10 @@
       "path": "./contracts/planner"
     },
     {
-      "path": "./engines/identity/local-token"
+      "path": "./drivers/identity/local-token"
     },
     {
-      "path": "./engines/identity/oidc"
+      "path": "./drivers/identity/oidc"
     },
     {
       "path": "./kits/collaboration/delegation"
@@ -332,16 +332,16 @@
       "path": "./contracts/embedding"
     },
     {
-      "path": "./engines/embedding/openai-compat"
+      "path": "./drivers/embedding/openai-compat"
     },
     {
-      "path": "./engines/index/memory"
+      "path": "./drivers/index/memory"
     },
     {
-      "path": "./engines/index/local-fts"
+      "path": "./drivers/index/local-fts"
     },
     {
-      "path": "./engines/index/postgres"
+      "path": "./drivers/index/postgres"
     },
     {
       "path": "./contracts/ingestion"
@@ -407,10 +407,10 @@
       "path": "./contracts/cli-harness"
     },
     {
-      "path": "./engines/cli-harness/scripted"
+      "path": "./drivers/cli-harness/scripted"
     },
     {
-      "path": "./engines/cli-harness/acp"
+      "path": "./drivers/cli-harness/acp"
     },
     {
       "path": "./kits/runtime/cli-executor"
@@ -428,13 +428,13 @@
       "path": "./contracts/mcp-transport"
     },
     {
-      "path": "./engines/mcp-transport/scripted"
+      "path": "./drivers/mcp-transport/scripted"
     },
     {
-      "path": "./engines/mcp-transport/stdio"
+      "path": "./drivers/mcp-transport/stdio"
     },
     {
-      "path": "./engines/mcp-transport/http"
+      "path": "./drivers/mcp-transport/http"
     },
     {
       "path": "./kits/tools/mcp-bridge"
@@ -479,10 +479,10 @@
       "path": "./contracts/a2a-transport"
     },
     {
-      "path": "./engines/a2a-transport/scripted"
+      "path": "./drivers/a2a-transport/scripted"
     },
     {
-      "path": "./engines/a2a-transport/http"
+      "path": "./drivers/a2a-transport/http"
     },
     {
       "path": "./contracts/a2a"

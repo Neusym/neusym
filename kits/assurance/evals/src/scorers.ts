@@ -4,7 +4,7 @@ import type {
   EvalOutcome,
   EvalScorerResult,
 } from '@neusym/contract-evals';
-import { spentModelUsageOf, stripJsonCodeFence, type ModelEngine } from '@neusym/contract-model';
+import { spentModelUsageOf, stripJsonCodeFence, type ModelDriver } from '@neusym/contract-model';
 import type { RuntimeContext } from '@neusym/sdk';
 import { validateJsonValue } from '@neusym/sdk';
 
@@ -169,7 +169,7 @@ export interface ModelJudgeInput {
 
 export async function scoreWithModelJudge(
   ctx: RuntimeContext,
-  model: ModelEngine,
+  model: ModelDriver,
   input: ModelJudgeInput
 ): Promise<EvalScorerResult> {
   const spec = input.expect.scorer;
@@ -247,7 +247,7 @@ export async function scoreWithModelJudge(
 export async function evaluateAnswerScorer(
   ctx: RuntimeContext,
   input: ModelJudgeInput,
-  model?: ModelEngine
+  model?: ModelDriver
 ): Promise<EvalScorerResult | undefined> {
   const spec = input.expect.scorer;
   if (!spec) {
@@ -271,7 +271,7 @@ export async function evaluateAnswerScorer(
           passed: false,
           score: 0,
           threshold,
-          rationale: 'No model@1 engine available to run model-judge scorer.',
+          rationale: 'No model@1 driver available to run model-judge scorer.',
           skipped: 'no_model',
         };
       }

@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
 import { INGESTION_PORT, type IngestionPort } from '@neusym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
 import { RETRIEVAL_PORT, type RetrievalPort } from '@neusym/contract-retrieval';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import openAiCompatEmbeddingEngine from '@neusym/engine-embedding-openai-compat';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import openAiCompatEmbeddingDriver from '@neusym/driver-embedding-openai-compat';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import ingestionKit from '@neusym/kit-ingestion';
 import retrievalKit from '@neusym/kit-retrieval';
 import searchKeywordKit from '@neusym/kit-search-keyword';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import searchVectorKit from '../src/index.js';
 
@@ -82,15 +82,15 @@ function makeScopesPort(): ScopesPort & { revoke(tenantId: string, scopeId: stri
 describe('@neusym/kit-search-vector + hybrid RRF retrieval (R1-5B)', () => {
   it('retrieves paraphrased documents missed by BM25, fuses hybrid hits with RRF, and enforces Z11-Z12 scopes', async () => {
     const scopes = makeScopesPort();
-    const engines = new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['index', memoryIndexEngine],
-      ['embedding', openAiCompatEmbeddingEngine],
+    const drivers = new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['index', memoryIndexDriver],
+      ['embedding', openAiCompatEmbeddingDriver],
     ]);
 
     const h = await bootKitInIsolation(searchVectorKit, {
-      engineDefinitions: engines,
+      driverDefinitions: drivers,
       extraKits: [ingestionKit, searchKeywordKit, retrievalKit],
       stubPorts: { [SCOPES_PORT]: scopes },
       bindingOverrides: {
@@ -231,11 +231,11 @@ describe('@neusym/kit-search-vector query tool', () => {
       registerTool: (def: ToolDefinition) => void registered.set(def.name, def),
     } as unknown as ToolsPort;
     const h = await bootKitInIsolation(searchVectorKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['index', memoryIndexEngine],
-        ['embedding', openAiCompatEmbeddingEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['index', memoryIndexDriver],
+        ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],
       stubPorts: { [SCOPES_PORT]: makeScopesPort(), [TOOLS_PORT]: tools },
@@ -272,11 +272,11 @@ describe('@neusym/kit-search-vector keeps embeddings current', () => {
       registerTool: (def: ToolDefinition) => void registered.set(def.name, def),
     } as unknown as ToolsPort;
     const h = await bootKitInIsolation(searchVectorKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['index', memoryIndexEngine],
-        ['embedding', openAiCompatEmbeddingEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['index', memoryIndexDriver],
+        ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],
       stubPorts: { [SCOPES_PORT]: makeScopesPort(), [TOOLS_PORT]: tools },
@@ -327,7 +327,7 @@ describe('@neusym/kit-search-vector keeps embeddings current', () => {
   it('follows memory.changed: embeds an added claim, re-embeds an updated one, drops an invalidated one', async () => {
     const { h, ctx, query } = await boot();
     try {
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const docId = memoryIndexDocId('claim-1');
       const memoryEvent = async (action: string) => {
         await h.store.commit({
@@ -362,11 +362,11 @@ describe('@neusym/kit-search-vector scan', () => {
       registerTool: (def: ToolDefinition) => void registered.set(def.name, def),
     } as unknown as ToolsPort;
     const h = await bootKitInIsolation(searchVectorKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['index', memoryIndexEngine],
-        ['embedding', openAiCompatEmbeddingEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['index', memoryIndexDriver],
+        ['embedding', openAiCompatEmbeddingDriver],
       ]),
       extraKits: [ingestionKit],
       stubPorts: { [SCOPES_PORT]: makeScopesPort(), [TOOLS_PORT]: tools },

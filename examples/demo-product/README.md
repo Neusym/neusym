@@ -20,9 +20,9 @@ echo '[{"toolCalls":[{"id":"c1","toolName":"demo_inspect","args":{"itemId":"item
 node apps/cli/dist/src/index.js run examples/demo-product "Inspect item-1" --model-turns /tmp/turns.json
 ```
 
-The `test` profile keeps state in memory, so each CLI invocation starts empty; bind a durable store (`profile: "local"` or `bindingOverrides.store` on `@neusym/engine-store-sqlite`) to rate and replay runs across invocations.
+The `test` profile keeps state in memory, so each CLI invocation starts empty; bind a durable store (`profile: "local"` or `bindingOverrides.store` on `@neusym/driver-store-sqlite`) to rate and replay runs across invocations.
 
-End-to-end package-name boot of this workspace (kits + profile engines + `demoConnector`) is verified in [`scenarios/test/review-acceptance.test.ts`](../../scenarios/test/review-acceptance.test.ts).
+End-to-end package-name boot of this workspace (kits + profile drivers + `demoConnector`) is verified in [`scenarios/test/review-acceptance.test.ts`](../../scenarios/test/review-acceptance.test.ts).
 
 ## Verified Item Status (`status-report/`)
 

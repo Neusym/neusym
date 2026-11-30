@@ -27,10 +27,10 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_POINTS } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import { createScriptedModel } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import { createScriptedModel } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import evalsKit, {
   compareEvalCosts,
@@ -41,10 +41,10 @@ import evalsKit, {
   scoreWithModelJudge,
 } from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
@@ -257,7 +257,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
 
     const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: createStubTasksAndDiagnostics().tasksPort },
       clock,
     });
@@ -320,7 +320,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
     });
     const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: {
         [TASKS_PORT]: world.tasksPort,
@@ -431,7 +431,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
   it('review #89: a suite with cases cannot become held-out, and capture refuses a suite flipped to held-out', async () => {
     const world = createStubTasksAndDiagnostics();
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
     });
@@ -461,7 +461,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
   it('review #88: a suite run under capture "metadata" keeps verdicts and metrics, never answers or failure text', async () => {
     const world = createStubTasksAndDiagnostics();
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
     });
@@ -536,7 +536,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
     });
     const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort, [MODEL_PORT]: judgeModel },
       kitConfig: { judgeCooldownMs: 60_000 },
@@ -583,7 +583,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
     const judgeModel = createScriptedModel({ turns: [verdict, verdict] });
     const clock = new FakeClock(Date.parse('2026-11-23T12:00:00Z'));
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort, [MODEL_PORT]: judgeModel },
       kitConfig: { judgeCooldownMs: 60_000 },
@@ -618,7 +618,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
   it('auto-captures person corrections with token-overlap scorer while ignoring scorer feedback by default, and detects session signals', async () => {
     const world = createStubTasksAndDiagnostics();
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit],
       stubPorts: {
         [TASKS_PORT]: world.tasksPort,
@@ -770,7 +770,7 @@ describe('@neusym/kit-evals scorers, cost comparison, held-out suites, and sessi
       },
     };
     const h = await bootKitInIsolation(evalsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [world.stubKit, probeKit],
       stubPorts: { [TASKS_PORT]: world.tasksPort, [DIAGNOSTICS_PORT]: world.diagnosticsPort },
     });

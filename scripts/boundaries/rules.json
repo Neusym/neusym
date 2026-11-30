@@ -72,7 +72,7 @@
       "allowNonDeterminism": false,
       "description": "A contract imports @neusym/sdk, and other contract packages only as declared, type-only (`import type`) dependencies with no cycle between contracts: contracts share types, never code."
     },
-    "engines/*/*": {
+    "drivers/*/*": {
       "allowImports": [
         "@neusym/sdk",
         "declared:@neusym/contract-*",

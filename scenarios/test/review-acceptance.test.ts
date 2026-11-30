@@ -11,19 +11,19 @@ import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { buildTasksContractCases, POINT_OUTPUT_RELEASE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE, type ToolDefinition, TOOLS_POINTS, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
-import sqliteStoreEngine from '@neusym/engine-store-sqlite';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
-import envVaultEngine, { type EnvVault } from '@neusym/engine-vault-env';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
+import sqliteStoreDriver from '@neusym/driver-store-sqlite';
+import memoryTelemetryDriver, { type MemoryTelemetry } from '@neusym/driver-telemetry-memory';
+import envVaultDriver, { type EnvVault } from '@neusym/driver-vault-env';
 import { createDemoTools } from '@neusym/example-connector-demo';
 import type { IntakeDecision, TriggerInput } from '@neusym/contract-intake';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { bootKernel, CompositionError } from '@neusym/kernel';
 import {
   loadConnectorDefinition,
-  loadEnginesFromProfile,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -39,7 +39,7 @@ import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -92,28 +92,28 @@ async function bootReviewWorkspace(opts: {
   const ids = opts.ids ?? new SeqIdGenerator();
   const kits = opts.kits ?? createReviewKits();
 
-  const storeDef: EngineDefinition = opts.store
+  const storeDef: DriverDefinition = opts.store
     ? {
-        manifest: memoryStoreEngine.manifest,
-        contract: memoryStoreEngine.contract,
+        manifest: memoryStoreDriver.manifest,
+        contract: memoryStoreDriver.contract,
         create: () => opts.store!,
       }
     : opts.sqlitePath
-      ? sqliteStoreEngine
-      : memoryStoreEngine;
+      ? sqliteStoreDriver
+      : memoryStoreDriver;
 
-  const engineDefinitions = new Map<string, EngineDefinition>([
+  const driverDefinitions = new Map<string, DriverDefinition>([
     ['store', storeDef],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
-    ['model', scriptedModelEngine],
-    ['telemetry', memoryTelemetryEngine],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
+    ['model', scriptedModelDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 
   const harness = await createBaseplateHarness({
     level: 'review',
     kits,
-    engineDefinitions,
+    driverDefinitions,
     bindingOverrides: opts.sqlitePath
       ? { store: { config: { path: opts.sqlitePath } } }
       : undefined,
@@ -1211,7 +1211,7 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
     await ws.stop();
   });
 
-  it('Rules 1 & 9 (End-to-end package-name boot): boots examples/demo-product purely by package names and engine loader', async () => {
+  it('Rules 1 & 9 (End-to-end package-name boot): boots examples/demo-product purely by package names and driver loader', async () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     const demoDir = resolve(repoRoot, 'examples/demo-product');
     const wsConfig = loadWorkspaceConfig(demoDir);
@@ -1220,7 +1220,7 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
 
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();
-    const loadedEngines = await loadEnginesFromProfile({
+    const loadedDrivers = await loadDriversFromProfile({
       profile,
       level: wsConfig.level,
       levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -1239,17 +1239,17 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
       },
     });
 
-    // Demand-driven loader built only the engines the kits need: the 5 review engines plus the queue
+    // Demand-driven loader built only the drivers the kits need: the 5 review drivers plus the queue
     // worker-pool requires and the optional blobs port harness uses for multimodal attachments —
     // not runner/index/notifier/identity/cli-harness/mcp-transport
-    assert.deepEqual([...loadedEngines.engines.keys()].sort(), ['blobs', 'bus', 'model', 'queue', 'store', 'telemetry', 'vault']);
+    assert.deepEqual([...loadedDrivers.drivers.keys()].sort(), ['blobs', 'bus', 'model', 'queue', 'store', 'telemetry', 'vault']);
 
     const kernel = await bootKernel({
       level: wsConfig.level,
       profile,
       kits,
-      engines: loadedEngines.engines,
-      engineOrder: loadedEngines.orderedPorts,
+      drivers: loadedDrivers.drivers,
+      driverOrder: loadedDrivers.orderedPorts,
       clock,
       ids,
       grants: wsConfig.grants,
@@ -1284,14 +1284,14 @@ describe('Plug-in / Plug-out proofs: kernel level sockets, unplug (data preserve
 });
 
 describe('Level `review` (M1): run integrity, spend and release boundaries', () => {
-  const memoryEngines = (): Map<string, EngineDefinition> =>
-    new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
+  const memoryDrivers = (): Map<string, DriverDefinition> =>
+    new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]);
 
   for (const tc of buildTasksContractCases(async () => {
-    const h = await bootKitInIsolation(altTasksKit, { engineDefinitions: memoryEngines() });
+    const h = await bootKitInIsolation(altTasksKit, { driverDefinitions: memoryDrivers() });
     return {
       tasks: h.kernel.requirePort<TasksPort>(TASKS_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),

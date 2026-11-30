@@ -5,7 +5,7 @@ import {
   PLATFORM_CONTEXT_TENANT,
   QUEUE_CONTRACT,
   QUEUE_PORT,
-  type QueueEngine,
+  type QueueDriver,
   type QueueKitPort,
   type QueuePlatformKitPort,
 } from '@neusym/contract-queue';
@@ -20,13 +20,13 @@ import {
   type TaskJobPayload,
   type WorkersPort,
 } from '@neusym/contract-workers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import tasksKit from '@neusym/kit-tasks';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -119,18 +119,18 @@ function queueProbeKit(id: string, capture: (h: RuntimeHandles) => void, issuer 
 
 type QueueCall = (...args: unknown[]) => Promise<unknown>;
 
-/** The memory queue engine with some of its calls wrapped (`hook(next, ...args)` decides what happens). */
-function hookedQueue(hooks: Partial<Record<keyof QueueEngine, (next: QueueCall, ...args: unknown[]) => Promise<unknown>>>): EngineDefinition {
+/** The memory queue driver with some of its calls wrapped (`hook(next, ...args)` decides what happens). */
+function hookedQueue(hooks: Partial<Record<keyof QueueDriver, (next: QueueCall, ...args: unknown[]) => Promise<unknown>>>): DriverDefinition {
   return {
-    ...memoryQueueEngine,
+    ...memoryQueueDriver,
     async create(env, config) {
-      const inner = (await memoryQueueEngine.create(env, config)) as QueueEngine;
+      const inner = (await memoryQueueDriver.create(env, config)) as QueueDriver;
       return new Proxy(inner, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver) as unknown;
           if (typeof value !== 'function') return value;
           const next = (value as QueueCall).bind(target);
-          const hook = hooks[prop as keyof QueueEngine];
+          const hook = hooks[prop as keyof QueueDriver];
           return hook ? (...args: unknown[]) => hook(next, ...args) : next;
         },
       });
@@ -174,7 +174,7 @@ function secretsKit(): KitDefinition {
 async function boot(
   extraKits: readonly KitDefinition[] = [],
   workerConfig?: Record<string, unknown>,
-  queueEngine: EngineDefinition = memoryQueueEngine,
+  queueDriver: DriverDefinition = memoryQueueDriver,
   tasksConfig?: Record<string, unknown>
 ) {
   const kitConfigs: Record<string, Record<string, unknown>> = {};
@@ -182,10 +182,10 @@ async function boot(
   if (tasksConfig) kitConfigs.tasks = tasksConfig;
   const h = await createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['queue', queueEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['queue', queueDriver],
     ]),
     kits: [tasksKit, workerPoolKit, ...extraKits],
     grants: { contextIssuer: ['worker-pool'] },
@@ -196,7 +196,7 @@ async function boot(
     h,
     tasks: h.kernel.requirePort<TasksPort>(TASKS_PORT),
     workers: h.kernel.requirePort<WorkersPort>(WORKERS_PORT),
-    queue: h.kernel.requirePort<QueueEngine>(QUEUE_PORT),
+    queue: h.kernel.requirePort<QueueDriver>(QUEUE_PORT),
   };
 }
 
@@ -214,10 +214,10 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     let issuerKit!: RuntimeHandles;
     const h = await createBaseplateHarness({
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
       kits: [
         tasksKit,
@@ -229,7 +229,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
       levelRules: [],
     });
     try {
-      const raw = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      const raw = h.kernel.requirePort<QueueDriver>(QUEUE_PORT);
       const port = tenantKit.requirePort<QueueKitPort>(QUEUE_PORT);
       const t1 = h.kernel.createContext({ tenantId: 't1' });
       const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
@@ -384,7 +384,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
   it('review #44: a wake landing between reading the task and completing its job still leaves the task a job', async () => {
     let resolver!: RuntimeHandles;
     let wakeBeforeComplete: (() => Promise<void>) | undefined;
-    const queueEngine = hookedQueue({
+    const queueDriver = hookedQueue({
       complete: async (next, ...args) => {
         const wake = wakeBeforeComplete;
         wakeBeforeComplete = undefined;
@@ -393,7 +393,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
         return next(...args);
       },
     });
-    const { h, tasks, workers } = await boot([resolverKit((x) => (resolver = x))], undefined, queueEngine);
+    const { h, tasks, workers } = await boot([resolverKit((x) => (resolver = x))], undefined, queueDriver);
     const requester = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
     const approver = h.kernel.createContext({ tenantId: 't1', actorId: 'approver' });
     tasks.registerExecutor(async (ctx, task) => {
@@ -482,10 +482,10 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     await assert.rejects(
       createBaseplateHarness({
         level: 'review',
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', memoryStoreEngine],
-          ['bus', inprocBusEngine],
-          ['queue', memoryQueueEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', memoryStoreDriver],
+          ['bus', inprocBusDriver],
+          ['queue', memoryQueueDriver],
         ]),
         kits: [tasksKit, workerPoolKit],
         levelRules: [],
@@ -737,7 +737,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
 
   it('a failure answering the job does not fail a task whose run ended well (waiting)', async () => {
     let failNextComplete = false;
-    const queueEngine = hookedQueue({
+    const queueDriver = hookedQueue({
       complete: async (next, ...args) => {
         if (failNextComplete) {
           failNextComplete = false;
@@ -746,7 +746,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
         return next(...args);
       },
     });
-    const { h, tasks, workers } = await boot([], { maxAttempts: 1 }, queueEngine);
+    const { h, tasks, workers } = await boot([], { maxAttempts: 1 }, queueDriver);
     tasks.registerExecutor(async (runCtx, t) =>
       tasks.transitionTask(runCtx, t.id, 'waiting', { waitingFor: { kind: 'approval', ref: 'apr-1' } })
     );
@@ -764,7 +764,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
 
   it('stops and awaits the heartbeat before answering the job, and redacts errors through secrets@1', async () => {
     const calls: string[] = [];
-    const queueEngine = hookedQueue({
+    const queueDriver = hookedQueue({
       heartbeat: async (next, ...args) => {
         calls.push('heartbeat:start');
         await sleep(40);
@@ -780,7 +780,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
         return next(...args);
       },
     });
-    const { h, tasks, workers, queue } = await boot([secretsKit()], { maxAttempts: 1, leaseMs: 30 }, queueEngine);
+    const { h, tasks, workers, queue } = await boot([secretsKit()], { maxAttempts: 1, leaseMs: 30 }, queueDriver);
     tasks.registerExecutor(async (runCtx, t) => {
       await sleep(25); // a heartbeat (every 10 ms) is in flight when the run ends
       if (t.prompt === 'leaks') throw new Error(`upstream rejected key ${SECRET}`);
@@ -817,7 +817,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     const { h, tasks, workers, queue } = await boot(
       [],
       { allowedRoles: ['coder'] },
-      memoryQueueEngine,
+      memoryQueueDriver,
       { allowedCreateRoles: ['*'] }
     );
     const ran: string[] = [];
@@ -877,7 +877,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     const { h, tasks, workers, queue } = await boot(
       [resolverKit((handles) => { resolver = handles; })],
       { allowedRoles: ['alpha', 'beta'], retryAfterMs: 10, maxAttempts: 1, leaseMs: 20 },
-      memoryQueueEngine,
+      memoryQueueDriver,
       { allowedCreateRoles: ['*'] }
     );
     const ran: string[] = [];
@@ -972,10 +972,10 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     };
     const h = await createBaseplateHarness({
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
       kits: [countingTasksKit, workerPoolKit],
       grants: { contextIssuer: ['worker-pool'] },
@@ -985,7 +985,7 @@ describe('@neusym/kit-worker-pool (queued tasks run by workers under their origi
     try {
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
       const workers = h.kernel.requirePort<WorkersPort>(WORKERS_PORT);
-      const queue = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      const queue = h.kernel.requirePort<QueueDriver>(QUEUE_PORT);
       tasks.registerExecutor(async (ctx, task) => (await tasks.completeTask(ctx, task.id, { output: 'never' })).task);
 
       // More dead jobs than any in-process memory of settled ids could once hold (1,000).

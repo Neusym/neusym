@@ -8,23 +8,23 @@ import {
 } from '@neusym/contract-reversibility';
 import { TASKS_PORT } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import reversibilityGateKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-reversibility-gate (contract suite + guard)', () => {
   const cases = buildReversibilityContractCases(async () => {
     const h = await bootKitInIsolation(reversibilityGateKit, {
       level: 'execute',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {} },
     });
     return {
@@ -42,7 +42,7 @@ describe('@neusym/kit-reversibility-gate (contract suite + guard)', () => {
   it('requires human approval on no_undo execute actions and blocks downgrade via model changeLabels', async () => {
     const h = await bootKitInIsolation(reversibilityGateKit, {
       level: 'execute',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         staticPolicies: [
           {

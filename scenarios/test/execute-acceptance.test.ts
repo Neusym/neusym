@@ -13,13 +13,13 @@ import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operation
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { COMPLETION_NEEDS_RECONCILIATION, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_POINTS, TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import sqliteStoreEngine from '@neusym/engine-store-sqlite';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import sqliteStoreDriver from '@neusym/driver-store-sqlite';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import { CompositionError } from '@neusym/kernel';
 import actionGateKit from '@neusym/kit-action-gate';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -31,7 +31,7 @@ import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
   StoreError,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
 } from '@neusym/sdk';
 import { createBaseplateHarness, SeqIdGenerator } from '@neusym/testkit';
@@ -58,19 +58,19 @@ async function bootExecuteWorkspace(opts?: {
   vaultEnv?: Readonly<Record<string, string>>;
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
 }) {
-  const engineDefinitions = new Map<string, EngineDefinition>([
-    ['store', opts?.sqlitePath ? sqliteStoreEngine : memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
-    ['blobs', memoryBlobsEngine],
-    ['model', scriptedModelEngine],
-    ['telemetry', memoryTelemetryEngine],
+  const driverDefinitions = new Map<string, DriverDefinition>([
+    ['store', opts?.sqlitePath ? sqliteStoreDriver : memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
+    ['blobs', memoryBlobsDriver],
+    ['model', scriptedModelDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 
   return createBaseplateHarness({
     level: 'execute',
     kits: opts?.kits ?? createExecuteKits(),
-    engineDefinitions,
+    driverDefinitions,
     levelRules: PLATFORM_LEVEL_RULES,
     grants: { systemStore: ['tenancy'] },
     ...(opts?.idNamespace !== undefined ? { ids: new SeqIdGenerator({ namespace: opts.idNamespace }) } : {}),
@@ -78,7 +78,7 @@ async function bootExecuteWorkspace(opts?: {
     ...(opts?.sqlitePath
       ? {
           bindingOverrides: {
-            store: { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } },
+            store: { driver: '@neusym/driver-store-sqlite', config: { path: opts.sqlitePath } },
           },
         }
       : {}),

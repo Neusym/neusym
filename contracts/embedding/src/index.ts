@@ -6,7 +6,7 @@ export const EMBEDDING_PORT = 'embedding@1' as const;
 
 export const EMBEDDING_CONTRACT: PortContract = {
   port: EMBEDDING_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -17,7 +17,7 @@ export const EMBEDDING_CONTRACT: PortContract = {
 export interface EmbeddingRequest {
   /** Input texts to embed; output vectors MUST preserve this exact order. */
   readonly texts: readonly string[];
-  /** Optional model override; defaults to the engine's configured model. */
+  /** Optional model override; defaults to the driver's configured model. */
   readonly model?: string;
   /** Optional requested vector dimensionality when supported by the provider. */
   readonly dimensions?: number;
@@ -37,7 +37,7 @@ export interface EmbeddingResponse {
   readonly usage?: EmbeddingUsage;
 }
 
-export interface EmbeddingEngine {
+export interface EmbeddingDriver {
   readonly id: string;
   embed(request: EmbeddingRequest, ctx: RuntimeContext): Promise<EmbeddingResponse>;
   dimensions?(ctx: RuntimeContext, modelId?: string): Promise<number | undefined> | number | undefined;
@@ -85,7 +85,7 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
 }
 
 export interface EmbeddingContractFixture {
-  embedding: EmbeddingEngine;
+  embedding: EmbeddingDriver;
   ctx: RuntimeContext;
   cleanup?: () => Promise<void> | void;
 }

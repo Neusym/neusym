@@ -9,10 +9,10 @@ import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { POINT_OUTPUT_RELEASE, POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE, POINT_ACTION_EXECUTE, type ActionExecuteInput, type ActionExecuteOutput } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import artifactsKit from '@neusym/kit-artifacts';
 import auditLedgerKit from '@neusym/kit-audit-ledger';
@@ -29,7 +29,7 @@ import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
-import { phaseSocketKey, type EngineDefinition, type KitDefinition, type RuntimeContext, type WorkspaceLevel } from '@neusym/sdk';
+import { phaseSocketKey, type DriverDefinition, type KitDefinition, type RuntimeContext, type WorkspaceLevel } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 
 /** The kits the platform ships for a `review` workspace. */
@@ -282,12 +282,12 @@ const STUB_GOALS: GoalsPort = {
   },
 };
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
-    ['blobs', memoryBlobsEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
+    ['blobs', memoryBlobsDriver],
   ]);
 
 const reviewSockets = PLATFORM_LEVEL_POLICY.review.phases.map((p) => phaseSocketKey(p.point, p.kind, p.phase));
@@ -323,7 +323,7 @@ describe('Level sockets have behaviour behind them (Rule 8)', () => {
             stubPorts[GOALS_PORT] = STUB_GOALS;
           }
           const h = await bootKitInIsolation(kit, {
-            engineDefinitions: engines(),
+            driverDefinitions: drivers(),
             runtimeOverrides: { vault: { env: { PROBE_KEY: PROBE_SECRET } } },
             ...(probe.level ? { level: probe.level } : {}),
             ...(Object.keys(stubPorts).length > 0 ? { stubPorts } : {}),

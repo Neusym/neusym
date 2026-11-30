@@ -17,12 +17,12 @@ const SCOPE_FILTER_CAP = 'scope-filter';
 const EVENT_SCOPE_REVOKED = 'scope.revoked';
 
 /**
- * Z11 — Retrieval requires scopes@1, a scope-filtering index@1 engine, and a scope.revoked listener.
+ * Z11 — Retrieval requires scopes@1, a scope-filtering index@1 driver, and a scope.revoked listener.
  */
 export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
   id: 'Z11',
   description:
-    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 engine with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated / memory.changed when ingestion@1 / lineage@1 / memory@1 are bound).',
+    'A workspace binding retrieval@1 must bind scopes@1 and an index@1 driver with "scope-filter", and its provider must listen to scope.revoked (and source.changed / derived.invalidated / memory.changed when ingestion@1 / lineage@1 / memory@1 are bound).',
   check(plan) {
     const provider = plan.portProviders.get(RETRIEVAL_PORT);
     if (!provider) return [];
@@ -49,7 +49,7 @@ export const Z11_RETRIEVAL_REQUIRES_SCOPE_AND_INDEX: CompositionRule = {
         rule: 'Z11',
         severity: 'error',
         subject: provider,
-        message: `${RETRIEVAL_PORT} requires bound "${INDEX_PORT}" engine to advertise "${SCOPE_FILTER_CAP}" (Z11).`,
+        message: `${RETRIEVAL_PORT} requires bound "${INDEX_PORT}" driver to advertise "${SCOPE_FILTER_CAP}" (Z11).`,
       });
     }
 

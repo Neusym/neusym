@@ -9,7 +9,7 @@ import {
   type HarnessStepInput,
   type ModelCalledPayload,
 } from '@neusym/contract-executor';
-import { MODEL_CONTRACT, type ModelEngine, type ModelMessage, type ModelRequest, type ModelResponse } from '@neusym/contract-model';
+import { MODEL_CONTRACT, type ModelDriver, type ModelMessage, type ModelRequest, type ModelResponse } from '@neusym/contract-model';
 import {
   TASKS_PORT,
   type CompleteTaskPayload,
@@ -20,9 +20,9 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type RuntimeContext } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type RuntimeContext } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import harnessKit, {
   buildSynthesisMessages,
@@ -33,11 +33,11 @@ import harnessKit, {
   trimSeenToolMessages,
 } from '../src/index.js';
 
-function createRecordingModelEngine(
+function createRecordingModelDriver(
   handler: (request: ModelRequest, callIndex: number) => ModelResponse
-): { engine: EngineDefinition<ModelEngine>; requests: ModelRequest[] } {
+): { driver: DriverDefinition<ModelDriver>; requests: ModelRequest[] } {
   const requests: ModelRequest[] = [];
-  const engine: EngineDefinition<ModelEngine> = {
+  const driver: DriverDefinition<ModelDriver> = {
     manifest: {
       id: 'model-recording-test',
       version: '0.1.0',
@@ -47,7 +47,7 @@ function createRecordingModelEngine(
       capabilities: ['tool-calling'],
       requires: [],
       configSchema: EMPTY_CONFIG_SCHEMA,
-      description: 'Test model engine recording outbound requests.',
+      description: 'Test model driver recording outbound requests.',
     },
     contract: MODEL_CONTRACT,
     create() {
@@ -61,7 +61,7 @@ function createRecordingModelEngine(
       };
     },
   };
-  return { engine, requests };
+  return { driver, requests };
 }
 
 function createStubs(toolResultFactory: (callIndex: number) => ToolInvocationResult) {
@@ -212,7 +212,7 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
 
   it('harness compacts seen oversized tool outputs in outbound requests while keeping full checkpoint content', async () => {
     const bigPayload = 'Z'.repeat(500);
-    const { engine: recModel, requests } = createRecordingModelEngine((_req, idx) => {
+    const { driver: recModel, requests } = createRecordingModelDriver((_req, idx) => {
       if (idx === 0) {
         return {
           modelId: 'm1',
@@ -241,9 +241,9 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
     const stubs = createStubs(() => ({ status: 'ok', data: { body: bigPayload }, untrusted: false }));
     const harness = await bootKitInIsolation(harnessKit, {
       kitConfig: { maxSteps: 5, maxSeenToolChars: 180 },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['model', recModel],
       ]),
       stubPorts: stubs.ports,
@@ -275,7 +275,7 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
   });
 
   it('synthesizeOnMaxSteps runs one tools-off synthesis call through completeTask when maxSteps is hit', async () => {
-    const { engine: recModel, requests } = createRecordingModelEngine((req, idx) => {
+    const { driver: recModel, requests } = createRecordingModelDriver((req, idx) => {
       if (idx === 0) {
         return {
           modelId: 'm1',
@@ -299,9 +299,9 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
     const stubs = createStubs(() => ({ status: 'ok', data: { metric: 42 }, untrusted: false }));
     const harness = await bootKitInIsolation(harnessKit, {
       kitConfig: { maxSteps: 1, synthesizeOnMaxSteps: true },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['model', recModel],
       ]),
       stubPorts: stubs.ports,
@@ -324,7 +324,7 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
   });
 
   it('billingMode=external-proxy skips local budget billing, sets skipReservation, emits billingDelegated, and forwards callerMetadata', async () => {
-    const { engine: recModel, requests } = createRecordingModelEngine(() => ({
+    const { driver: recModel, requests } = createRecordingModelDriver(() => ({
       modelId: 'm1',
       text: 'Delegated answer.',
       toolCalls: [],
@@ -359,9 +359,9 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
     const stubs = createStubs(() => ({ status: 'ok', data: {}, untrusted: false }));
     const harness = await bootKitInIsolation(harnessKit, {
       kitConfig: { maxSteps: 3, billingMode: 'external-proxy' },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['model', recModel],
       ]),
       stubPorts: { ...stubs.ports, [BUDGET_PORT]: budgetStub },
@@ -492,7 +492,7 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
     assert.ok(lastTool.content.includes('note-5-'));
 
     // End-to-end harness run with tight maxContextTokens: outbound prompt compacts while checkpoint stays full.
-    const { engine: recModel, requests } = createRecordingModelEngine((_req, idx) => {
+    const { driver: recModel, requests } = createRecordingModelDriver((_req, idx) => {
       if (idx < 4) {
         return {
           modelId: 'm1',
@@ -517,9 +517,9 @@ describe('@neusym/kit-harness trim and max-steps synthesis modules', () => {
     }));
     const harness = await bootKitInIsolation(harnessKit, {
       kitConfig: { maxSteps: 6, maxSeenToolChars: 4000, maxContextTokens: 450, keepRecentTurns: 1 },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['model', recModel],
       ]),
       stubPorts: stubs.ports,

@@ -21,7 +21,7 @@ import {
   composePackageVerifiers,
   computeWorkspaceDigestLock,
   createDigestLockVerifier,
-  loadEngineManifestByPackage,
+  loadDriverManifestByPackage,
   loadKitManifestByPackage,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -34,7 +34,7 @@ import {
   readPackageDigestLock,
   resolvePackageEntry,
   resolveWorkspaceDomain,
-  selectNeededEnginePorts,
+  selectNeededDriverPorts,
   signPackageDigestLock,
   verifyPackageDigestLockSignature,
   verifyWorkspaceDomainLock,
@@ -56,7 +56,7 @@ export interface WorkspacePlanSummary {
   profile: string;
   level: string;
   kits: readonly string[];
-  engines: Record<string, string>;
+  drivers: Record<string, string>;
   authorities: Record<string, string>;
   plan: CompositionPlan;
 }
@@ -70,9 +70,9 @@ export interface PlanWorkspaceDirOptions {
 
 /**
  * Plans a workspace directory strictly through `@neusym/kernel` + package-name manifest resolution
- * (zero folder scanning of `kits/<section>/`, zero imports of kit or engine code, and zero kit-id
+ * (zero folder scanning of `kits/<section>/`, zero imports of kit or driver code, and zero kit-id
  * checks: authority-level safety is enforced by the platform level policy's socket rules Z5-Z8).
- * Contracts come from the contract packages the kits and engines depend on, port contract rules
+ * Contracts come from the contract packages the kits and drivers depend on, port contract rules
  * included, so a new contract or rule needs no change here.
  */
 export async function planWorkspaceDir(
@@ -117,47 +117,47 @@ export async function planWorkspaceDir(
     return manifest;
   });
 
-  const engines = selectNeededEnginePorts({
+  const drivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
     levelPolicy: PLATFORM_LEVEL_POLICY,
     kits,
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
-    getEngineManifest: (_port, driverSpec) =>
-      loadEngineManifestByPackage(driverSpec, wsDir, fallbackDirs),
+    getDriverManifest: (_port, driverSpec) =>
+      loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
 
-  // Rule 11: Validate selected engine configs against each engine's configSchema
-  const engineSpecs: string[] = [];
-  for (const [portName, engineManifest] of engines) {
+  // Rule 11: Validate selected driver configs against each driver's configSchema
+  const driverSpecs: string[] = [];
+  for (const [portName, driverManifest] of drivers) {
     const merged = mergeProfileBinding(profile.bindings[portName], ws.bindingOverrides?.[portName]);
     if (merged.driver) {
-      resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Engine');
-      engineSpecs.push(merged.driver);
+      resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Driver');
+      driverSpecs.push(merged.driver);
     }
     const defaultErrors = validateConfigSchemaDefaults(
-      engineManifest.configSchema,
-      `${engineManifest.id}.configSchema`
+      driverManifest.configSchema,
+      `${driverManifest.id}.configSchema`
     );
     if (defaultErrors.length > 0) {
-      throw new Error(`Invalid engine configSchema for "${engineManifest.id}": ${defaultErrors.join('; ')}`);
+      throw new Error(`Invalid driver configSchema for "${driverManifest.id}": ${defaultErrors.join('; ')}`);
     }
     const cfgRes = validateConfig(
-      engineManifest.configSchema,
+      driverManifest.configSchema,
       merged.config,
       `profile.bindings.${portName}.config`
     );
     if (!cfgRes.ok) {
       throw new Error(
-        `Invalid config for engine "${engineManifest.id}" (${portName}): ${cfgRes.errors.join('; ')}`
+        `Invalid config for driver "${driverManifest.id}" (${portName}): ${cfgRes.errors.join('; ')}`
       );
     }
   }
 
   const contracts = await loadWorkspaceContracts({
     kitSpecs: ws.kits,
-    engineSpecs,
+    driverSpecs,
     fromDir: wsDir,
     fallbackDirs,
     ...(packageVerifier ? { verifyPackage: packageVerifier } : {}),
@@ -183,7 +183,7 @@ export async function planWorkspaceDir(
     level: ws.level,
     profile,
     kits,
-    engines,
+    drivers,
     portContracts: contracts.portContracts,
     points: contracts.points,
     events: contracts.events,
@@ -208,7 +208,7 @@ export async function planWorkspaceDir(
     profile: plan.profile.id,
     level: plan.level,
     kits: plan.kits.map((k) => k.id),
-    engines: Object.fromEntries([...plan.engines.entries()].map(([p, e]) => [p, e.manifest.id])),
+    drivers: Object.fromEntries([...plan.drivers.entries()].map(([p, e]) => [p, e.manifest.id])),
     authorities: Object.fromEntries(plan.authorities.entries()),
     plan,
   };
@@ -286,7 +286,7 @@ export const USAGE = [
   '  neusym convergence show|reset <dir> <scopeId> [--as actorId] [--json]',
   '  neusym reversibility list|upsert <dir> ... [--json]',
   '  neusym simulate <dir> (--file <candidates.json> [--id id] [--goal id] [--goal-revision n] | --get <id>) [--as actorId] [--json]',
-  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model engine),',
+  'Options for every command but plan: --tenant <id> (default "default"), --model-turns <file.json|yaml> (turns for a scripted model driver),',
   '  --capture none|metadata|content (what may be kept of the work this command starts; never more than workspace config "observe" allows).',
 ].join('\n');
 
@@ -343,7 +343,7 @@ export async function runCli(
         profile: summary.profile,
         level: summary.level,
         kits: summary.kits,
-        engines: summary.engines,
+        drivers: summary.drivers,
         authorities: summary.authorities,
       },
       null,

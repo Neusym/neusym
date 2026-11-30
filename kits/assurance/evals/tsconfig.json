@@ -54,13 +54,13 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/model/scripted"
+      "path": "../../../drivers/model/scripted"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     }
   ],
   "include": [

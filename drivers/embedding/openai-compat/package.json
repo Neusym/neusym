@@ -1,0 +1,28 @@
+{
+  "name": "@neusym/driver-embedding-openai-compat",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "description": "OpenAI/Ollama-compatible embedding driver (used only when search-vector is installed).",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-embedding": "^0.1.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

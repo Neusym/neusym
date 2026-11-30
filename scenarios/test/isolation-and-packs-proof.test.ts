@@ -3,24 +3,24 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } f
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
-import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { BLOBS_PORT, type BlobsDriver } from '@neusym/contract-blobs';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import dockerRunnerEngine from '@neusym/engine-runner-docker';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import dockerRunnerDriver from '@neusym/driver-runner-docker';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import { bootKernel } from '@neusym/kernel';
 import {
-  loadEnginesFromProfile,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -35,7 +35,7 @@ import goalsKit from '@neusym/kit-goals';
 import operationJournalKit from '@neusym/kit-operation-journal';
 import sandboxKit from '@neusym/kit-sandbox';
 import validatorsKit from '@neusym/kit-validators';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -127,7 +127,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       const kits = await Promise.all(ws.kits.map((spec) => loadKitDefinition(spec, dir, [repoRoot])));
       const clock = new FakeClock();
       const ids = new SeqIdGenerator();
-      const loaded = await loadEnginesFromProfile({
+      const loaded = await loadDriversFromProfile({
         profile,
         level: ws.level,
         levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -150,8 +150,8 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
         level: ws.level,
         profile,
         kits,
-        engines: loaded.engines,
-        engineOrder: loaded.orderedPorts,
+        drivers: loaded.drivers,
+        driverOrder: loaded.orderedPorts,
         clock,
         ids,
         levelRules: PLATFORM_LEVEL_RULES,
@@ -222,15 +222,15 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
         approvalsKit,
         sandboxKit,
       ],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
-        ['runner', processRunnerEngine],
-        ['notifier', cliNotifierEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
+        ['runner', processRunnerDriver],
+        ['notifier', cliNotifierDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: { systemStore: ['tenancy'] },
@@ -278,7 +278,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
-      const blobs = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+      const blobs = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
 
       // Lease secret so redactor knows about it
       await secrets.registerRef(ctx, { id: 'ref-ext', target: 'ext-api', vaultKey: 'EXT_KEY' });
@@ -331,19 +331,19 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
     const hDocker = await createBaseplateHarness({
       level: 'draft',
       kits: [...createReviewKits(), goalsKit, artifactsKit, validatorsKit, completionGateKit, sandboxKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
-        ['runner', dockerRunnerEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
+        ['runner', dockerRunnerDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: { systemStore: ['tenancy'] },
       bindingOverrides: {
-        runner: { driver: '@neusym/engine-runner-docker', config: { network: 'none' } },
+        runner: { driver: '@neusym/driver-runner-docker', config: { network: 'none' } },
       },
       runtimeOverrides: {
         vault: { env: {} },
@@ -442,7 +442,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
       const kits = await Promise.all(ws.kits.map((spec) => loadKitDefinition(spec, dir, [repoRoot])));
       const clock = new FakeClock();
       const ids = new SeqIdGenerator();
-      const loaded = await loadEnginesFromProfile({
+      const loaded = await loadDriversFromProfile({
         profile,
         level: ws.level,
         levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -461,8 +461,8 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
         level: ws.level,
         profile,
         kits,
-        engines: loaded.engines,
-        engineOrder: loaded.orderedPorts,
+        drivers: loaded.drivers,
+        driverOrder: loaded.orderedPorts,
         clock,
         ids,
         levelRules: PLATFORM_LEVEL_RULES,
@@ -472,7 +472,7 @@ describe('M5 Platform Proofs (external-pack-zero-core-change & isolated-executio
 
       try {
         const tools = kernel.requirePort<ToolsPort>(TOOLS_PORT);
-        const blobs = kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+        const blobs = kernel.requirePort<BlobsDriver>(BLOBS_PORT);
         const connTools = await loadWorkspacePackConnectors<ToolDefinition>({
           workspaceDir: dir,
           level: kernel.plan.level,

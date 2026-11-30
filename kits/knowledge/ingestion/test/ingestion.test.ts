@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine, type IndexKitPort } from '@neusym/contract-index';
+import { INDEX_PORT, type IndexDriver, type IndexKitPort } from '@neusym/contract-index';
 import {
   CODE_SOURCE_WRITE_DENIED,
   EVENT_SOURCE_CHANGED,
@@ -10,18 +10,18 @@ import {
   type SourceChangedPayload,
 } from '@neusym/contract-ingestion';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import ingestionKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['index', memoryIndexEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['index', memoryIndexDriver],
   ]);
 
 const permissiveScopesStub = (): ScopesPort => ({
@@ -44,7 +44,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
   for (const tc of buildIngestionContractCases(async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
@@ -82,15 +82,15 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [probeKit],
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const a = h.kernel.createContext({ tenantId: 'tenant-a' });
       const b = h.kernel.createContext({ tenantId: 'tenant-b' });
-      // The host (trusted, raw engine) holds one of tenant A's chunks.
-      const raw = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      // The host (trusted, raw driver) holds one of tenant A's chunks.
+      const raw = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await raw.upsert([{ id: 'deal:c0', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'deal', text: 'Tenant A merger plan.' }]);
 
       const index = kitHandles.requirePort<IndexKitPort>(INDEX_PORT);
@@ -136,7 +136,7 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     try {
@@ -172,12 +172,12 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     try {
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const host = h.kernel.createContext({ tenantId: 'tenant-a' });
       const alice = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
       const bob = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
@@ -217,10 +217,10 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
 
   it('review #80: ingesting the same content again indexes a source whose indexing failed', async () => {
     let failUpserts = 1;
-    const flakyIndex: EngineDefinition = {
-      ...memoryIndexEngine,
+    const flakyIndex: DriverDefinition = {
+      ...memoryIndexDriver,
       async create(env, config) {
-        const inner = (await memoryIndexEngine.create(env, config)) as IndexEngine;
+        const inner = (await memoryIndexDriver.create(env, config)) as IndexDriver;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -237,13 +237,13 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['index', flakyIndex]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['index', flakyIndex]]),
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const input = { externalId: 'doc:runbook', content: 'Rollback runbook steps.' };
       await assert.rejects(ingestion.ingestSource(ctx, input), /index unavailable/);
       assert.equal((await index.search({ tenantId: 'tenant-a', query: 'rollback runbook', limit: 5 })).length, 0);
@@ -260,13 +260,13 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
   it('keeps one source per externalId when first ingests race', async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
 
       const results = await Promise.all([
         ingestion.ingestSource(ctx, { externalId: 'mail:42', content: 'First copy of the message.' }),
@@ -298,10 +298,10 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
   it('leaves the index holding the stored version when racing ingests index out of order', async () => {
     // The first upsert is held back, so it lands after the second ingest has indexed its chunks.
     let holdFirst = true;
-    const slowIndex: EngineDefinition = {
-      ...memoryIndexEngine,
+    const slowIndex: DriverDefinition = {
+      ...memoryIndexDriver,
       async create(env, config) {
-        const inner = (await memoryIndexEngine.create(env, config)) as IndexEngine;
+        const inner = (await memoryIndexDriver.create(env, config)) as IndexDriver;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -321,14 +321,14 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['index', slowIndex]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['index', slowIndex]]),
       kitConfig: { defaultChunkSize: 64, defaultChunkOverlap: 0 },
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const long = 'Alpha runbook paragraph that is long enough to need several chunks of sixty-four characters each.';
       await Promise.all([
         ingestion.ingestSource(ctx, { externalId: 'doc:race', content: long }),
@@ -351,14 +351,14 @@ describe('@neusym/kit-ingestion (standalone isolation)', () => {
   it('chunks large documents, replaces stale index entries on update, clears on delete, and emits source.changed', async () => {
     const h = await bootKitInIsolation(ingestionKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { defaultChunkSize: 64, defaultChunkOverlap: 16 },
       stubPorts: { [SCOPES_PORT]: permissiveScopesStub() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ingestion = h.kernel.requirePort<IngestionPort>(INGESTION_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
 
       const first = await ingestion.ingestSource(ctx, {
         externalId: 'doc:runbook',

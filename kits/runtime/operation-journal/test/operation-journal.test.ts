@@ -18,16 +18,16 @@ import {
   type ToolDescriptor,
   type ToolsPort,
 } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import operationJournalKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-operation-journal (standalone isolation & operations@1 contract)', () => {
@@ -79,7 +79,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
       level: 'execute',
       clock,
       extraKits: [probeStubKit],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 't-1', runId: 'r-1' });
     return {
@@ -174,7 +174,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
       level: 'execute',
       clock,
       extraKits: [probeKit],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { preparedStaleMs: 60_000 },
     });
     try {
@@ -241,7 +241,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
   });
 
   it('a write with no opKey, task or run is keyed to its trace, so a later identical call runs again', async () => {
-    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       let executions = 0;
       const call = (ctx: ReturnType<typeof h.kernel.createContext>, inner: () => Promise<ActionExecuteOutput>) =>
@@ -304,7 +304,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
   });
 
   it('review #45: a call refused before it started leaves no record, so the opKey can run later', async () => {
-    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
       const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
@@ -337,7 +337,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
   });
 
   it('a result a person settles through reconcileOperation is stored and replayed untrusted, whatever it claims', async () => {
-    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'person-1', taskId: 'task-1', runId: 'run-1' });
       const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
@@ -398,7 +398,7 @@ describe('@neusym/kit-operation-journal (standalone isolation & operations@1 con
   });
 
   it('deduplicates repeated opKey across runs, rejects param changes, blocks restore writes, and gates completion on UNKNOWN', async () => {
-    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(operationJournalKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx1 = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-1', runId: 'run-1' });
       const ctx2 = h.kernel.createContext({ tenantId: 'tenant-a', taskId: 'task-2', runId: 'run-2' });

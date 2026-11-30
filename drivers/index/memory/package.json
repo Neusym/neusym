@@ -1,0 +1,28 @@
+{
+  "name": "@neusym/driver-index-memory",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "description": "In-memory keyword & scope-filtered index so every kit runs in CI.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-index": "^0.1.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

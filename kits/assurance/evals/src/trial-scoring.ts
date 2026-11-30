@@ -8,7 +8,7 @@ import {
   type EvalScorerResult,
   type TrialCase,
 } from '@neusym/contract-evals';
-import { MODEL_PORT, type ModelEngine } from '@neusym/contract-model';
+import { MODEL_PORT, type ModelDriver } from '@neusym/contract-model';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import { recordedToolCalls, redact, redactOutcome } from './recording.js';
@@ -81,7 +81,7 @@ export const evaluateScorerWithBudget = async (
             judgeCostUsd: 0,
           };
     }
-    const model = handles.getPort<ModelEngine>(MODEL_PORT);
+    const model = handles.getPort<ModelDriver>(MODEL_PORT);
     const res = await evaluateAnswerScorer(ctx, { prompt, answer, expect }, model);
     if (res && res.skipped !== 'no_model') {
       state.judgeCallsUsed++;

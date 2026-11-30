@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   StoreError,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type KitManifest,
   type ObserveSettings,
@@ -79,9 +79,9 @@ async function boot(options: { observe?: ObserveSettings; sink?: SpanSink; kits?
   const seen: RuntimeContext[] = [];
   const h = await createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]),
     clock: new FakeClock(),
     ids: new SeqIdGenerator(),

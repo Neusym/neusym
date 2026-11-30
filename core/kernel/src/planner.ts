@@ -10,11 +10,11 @@ import {
   type CompositionDiagnostic,
   type CompositionPlan,
   type CompositionRule,
-  type EngineManifest,
+  type DriverManifest,
   type EventContract,
   type ExtensionPointContract,
   type KitManifest,
-  type PlannedEngine,
+  type PlannedDriver,
   type PortContract,
   type ProfileManifest,
   type WorkspaceGrants,
@@ -23,7 +23,7 @@ import {
 
 /** Kernel-managed slots that kits reach via handles.storeFor/events, never via requires/optional. */
 const KERNEL_SLOT_PORTS: ReadonlySet<string> = new Set(['store@1', 'bus@1']);
-/** Collection prefixes reserved for internal engine/kernel state. */
+/** Collection prefixes reserved for internal driver/kernel state. */
 const RESERVED_COLLECTION_PREFIXES = ['__queue_', '__kit_'] as const;
 
 export class CompositionError extends Error {
@@ -43,7 +43,7 @@ export interface PlanWorkspaceInput {
   profile: ProfileManifest;
   /** The kits this workspace loads. */
   kits: readonly KitManifest[];
-  engines: ReadonlyMap<string, EngineManifest>;
+  drivers: ReadonlyMap<string, DriverManifest>;
   /** Port contracts (used for capability validation and automatic Z9-Z13 port rules). */
   portContracts?: ReadonlyMap<string, PortContract>;
   /** Extension-point contracts (used to validate runs, contributes, kinds, phases, authorities). */
@@ -68,7 +68,7 @@ export interface PlanWorkspaceInput {
  * - Z1: Port resolution, provider uniqueness, and port capabilities (Rules 5 & 10)
  * - Z2: Unique kit ids, single-owner entities and collections, no unbuilt optional/shelved kits
  * - Z3: Extension-point & event contracts, named phases, no dead contributions, `authorityFor` (Rules 3, 4, 6, 7)
- * - Z4: Engine dependencies & capabilities, systemStore least-privilege grants, kit minLevel & configSchema (Rules 9, 10, 11)
+ * - Z4: Driver dependencies & capabilities, systemStore least-privilege grants, kit minLevel & configSchema (Rules 9, 10, 11)
  * - Z5: an `empty` workspace loads no kits; Z5-Z8: the level policy's sockets (Rule 8)
  * - Port-owned rules automatically collected from bound `portContracts` (e.g. Z9) + `extraRules`
  */
@@ -88,7 +88,7 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
   const points = new Map<string, ExtensionPointContract>(input.points ?? []);
   const events = new Map<string, EventContract>(input.events ?? []);
 
-  const plannedEngines = new Map<string, PlannedEngine>();
+  const plannedDrivers = new Map<string, PlannedDriver>();
   const portProviders = new Map<string, string>();
   const portCapabilities = new Map<string, Set<string>>();
   const kitMap = new Map<string, KitManifest>();
@@ -100,32 +100,32 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
   const contributedPhases = new Set<string>();
   const resolvedKitConfigs = new Map<string, Record<string, unknown>>();
 
-  // Register engines, engine ports, and advertised capabilities
-  for (const [portName, engineManifest] of input.engines) {
-    plannedEngines.set(portName, { port: engineManifest.port, manifest: engineManifest });
-    if (portProviders.has(engineManifest.port)) {
+  // Register drivers, driver ports, and advertised capabilities
+  for (const [portName, driverManifest] of input.drivers) {
+    plannedDrivers.set(portName, { port: driverManifest.port, manifest: driverManifest });
+    if (portProviders.has(driverManifest.port)) {
       diags.push({
         rule: 'Z1',
         severity: 'error',
-        subject: engineManifest.port,
-        message: `Duplicate provider for port "${engineManifest.port}": "${portProviders.get(engineManifest.port)}" and engine "${engineManifest.id}".`,
+        subject: driverManifest.port,
+        message: `Duplicate provider for port "${driverManifest.port}": "${portProviders.get(driverManifest.port)}" and driver "${driverManifest.id}".`,
       });
     } else {
-      portProviders.set(engineManifest.port, `engine:${engineManifest.id}`);
-      portCapabilities.set(engineManifest.port, new Set(engineManifest.capabilities));
+      portProviders.set(driverManifest.port, `driver:${driverManifest.id}`);
+      portCapabilities.set(driverManifest.port, new Set(driverManifest.capabilities));
     }
 
-    // Rule 10: Validate advertised engine capabilities against its port contract
-    const contract = portContracts.get(engineManifest.port);
+    // Rule 10: Validate advertised driver capabilities against its port contract
+    const contract = portContracts.get(driverManifest.port);
     if (contract?.capabilities) {
       const allowed = new Set(contract.capabilities);
-      for (const cap of engineManifest.capabilities) {
+      for (const cap of driverManifest.capabilities) {
         if (!allowed.has(cap)) {
           diags.push({
             rule: 'Z4',
             severity: 'error',
-            subject: engineManifest.id,
-            message: `Engine "${engineManifest.id}" advertises unknown capability "${cap}" for port "${engineManifest.port}" (allowed: [${contract.capabilities.join(', ')}]).`,
+            subject: driverManifest.id,
+            message: `Driver "${driverManifest.id}" advertises unknown capability "${cap}" for port "${driverManifest.port}" (allowed: [${contract.capabilities.join(', ')}]).`,
           });
         }
       }
@@ -557,15 +557,15 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     }
   }
 
-  // Z4 & Rule 10: Engine requires + requiresCapabilities (always checked!)
-  for (const [, { manifest: eng }] of plannedEngines) {
+  // Z4 & Rule 10: Driver requires + requiresCapabilities (always checked!)
+  for (const [, { manifest: eng }] of plannedDrivers) {
     for (const reqPort of eng.requires) {
       if (!portProviders.has(reqPort)) {
         diags.push({
           rule: 'Z4',
           severity: 'error',
           subject: eng.id,
-          message: `Engine "${eng.id}" requires port "${reqPort}", which is not bound.`,
+          message: `Driver "${eng.id}" requires port "${reqPort}", which is not bound.`,
         });
       }
     }
@@ -575,7 +575,7 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
           rule: 'Z4',
           severity: 'error',
           subject: eng.id,
-          message: `Engine "${eng.id}" requires capabilities on "${reqPort}", which is not bound.`,
+          message: `Driver "${eng.id}" requires capabilities on "${reqPort}", which is not bound.`,
         });
         continue;
       }
@@ -586,7 +586,7 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
             rule: 'Z4',
             severity: 'error',
             subject: eng.id,
-            message: `Engine "${eng.id}" requires "${reqPort}" capability "${cap}", but "${portProviders.get(reqPort)}" only provides [${[...provided].join(', ')}].`,
+            message: `Driver "${eng.id}" requires "${reqPort}" capability "${cap}", but "${portProviders.get(reqPort)}" only provides [${[...provided].join(', ')}].`,
           });
         }
       }
@@ -597,7 +597,7 @@ export function planWorkspace(input: PlanWorkspaceInput): CompositionPlan {
     profile: input.profile,
     level,
     kits,
-    engines: plannedEngines,
+    drivers: plannedDrivers,
     portProviders,
     portCapabilities,
     portContracts,

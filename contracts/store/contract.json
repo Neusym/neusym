@@ -1,6 +1,6 @@
 {
   "port": "store@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [
     "Z9"
   ],

@@ -6,9 +6,9 @@ import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import { createDemoTools } from '@neusym/example-connector-demo';
 import { bootKernel } from '@neusym/kernel';
-import { loadEnginesFromProfile, loadKitDefinition, loadProfileBySpec, loadWorkspaceConfig } from '@neusym/loader';
+import { loadDriversFromProfile, loadKitDefinition, loadProfileBySpec, loadWorkspaceConfig } from '@neusym/loader';
 import { FakeClock, SeqIdGenerator } from '@neusym/testkit';
-import type { ScriptedTurn } from '@neusym/engine-model-scripted';
+import type { ScriptedTurn } from '@neusym/driver-model-scripted';
 import { altTasksKit } from './alt-tasks-kit.js';
 
 const dir = resolve(import.meta.dirname, '../../../examples/demo-product/status-report');
@@ -30,17 +30,17 @@ async function report(options: {
   const clock = options.clock ?? new FakeClock();
   const ids = new SeqIdGenerator();
   const installed = kits.map((kit) => options.alternateTasks && kit.manifest.provides.includes(TASKS_PORT) ? altTasksKit : kit);
-  const loaded = await loadEnginesFromProfile({
+  const loaded = await loadDriversFromProfile({
     profile, level: workspace.level, levelPolicy: PLATFORM_LEVEL_POLICY, fromDir: dir,
     kits: installed.map((kit) => kit.manifest), clock, ids,
     ...(options.fetchFn ? { bindingOverrides: { model: {
-      driver: '@neusym/engine-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' },
+      driver: '@neusym/driver-model-openai-compat', config: { defaultModel: 'fixture-model', baseUrl: 'https://fixture.invalid/v1' },
     } } } : {}),
     runtimeOverrides: { model: options.fetchFn ? { fetchFn: options.fetchFn } : { turns: options.turns }, vault: { env: {} } },
   });
   const kernel = await bootKernel({
     level: workspace.level, levelRules: PLATFORM_LEVEL_RULES, profile, clock, ids, kits: installed,
-    engines: loaded.engines, engineOrder: loaded.orderedPorts, grants: workspace.grants, kitConfigs: workspace.kitConfigs,
+    drivers: loaded.drivers, driverOrder: loaded.orderedPorts, grants: workspace.grants, kitConfigs: workspace.kitConfigs,
   });
   try {
     kernel.requirePort<ToolsPort>(TOOLS_PORT).registerTool(options.tool ?? createDemoTools()[0]!);

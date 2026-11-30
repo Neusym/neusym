@@ -2,7 +2,7 @@ import type { ActionEffectKind, RuntimeContext } from './context.js';
 import type {
   AuthorityLevel,
   CollectionSpec,
-  EngineManifest,
+  DriverManifest,
   ExtensionPointKind,
   KitManifest,
   ProfileManifest,
@@ -17,13 +17,13 @@ export interface CompositionDiagnostic {
   subject?: string;
 }
 
-export interface PlannedEngine {
+export interface PlannedDriver {
   port: string;
-  manifest: EngineManifest;
+  manifest: DriverManifest;
 }
 
 /**
- * How one member of an engine port binds the calling kit's tenant (review #2). Kits call a bound
+ * How one member of a driver port binds the calling kit's tenant (review #2). Kits call a bound
  * member context-first, `member(ctx, ...args)`; the kernel checks `ctx` and then binds its tenant:
  * - `{ arg }`: argument `arg` is a tenant id, and must be the context's;
  * - `{ arg, field }`: argument `arg` is an object (absent: `{}`) whose `field` must be the context's
@@ -43,7 +43,7 @@ export type TenantBinding =
 
 export interface PortContract {
   readonly port: string;
-  readonly kind: 'engine' | 'kit';
+  readonly kind: 'driver' | 'kit';
   /**
    * Who may use the port. `kits` (the default): any kit may list it in `requires` or `optional`.
    * `host`: only the host reaches it (`kernel.getPort`); composition refuses a kit that lists it.
@@ -51,18 +51,18 @@ export interface PortContract {
   readonly audience?: 'kits' | 'host';
   readonly capabilities?: readonly string[];
   /**
-   * Public method and readonly property names exposed to kits on an engine port facade.
-   * Keeps engine internals (private helpers, injected callbacks, lifecycle methods) unreachable.
+   * Public method and readonly property names exposed to kits on a driver port facade.
+   * Keeps driver internals (private helpers, injected callbacks, lifecycle methods) unreachable.
    */
   readonly members?: readonly string[];
   /**
-   * The `members` of an engine port that only read (review #5). While a guard is evaluated (Phase 1
+   * The `members` of a driver port that only read (review #5). While a guard is evaluated (Phase 1
    * is read-only) a kit may call only these; every other method of the facade refuses with
    * `PHASE1_WRITE_FORBIDDEN`. Without the list, no method may be called during a guard.
    */
   readonly readMembers?: readonly string[];
   /**
-   * When present, kits get this engine port context-first and tenant-bound (review #2): each
+   * When present, kits get this driver port context-first and tenant-bound (review #2): each
    * member listed here is called as `member(ctx, ...args)` with its tenant bound as the binding
    * says, and a member not listed here is not on the kit's facade at all.
    */
@@ -77,9 +77,9 @@ export interface PortContract {
   readonly description?: string;
 }
 
-/** What a kit calls an engine port with `tenantBinding` as: every method takes the caller's context first. */
-export type KitEnginePort<T> = {
-  // An optional engine method stays optional, and is context-first too when present.
+/** What a kit calls a driver port with `tenantBinding` as: every method takes the caller's context first. */
+export type KitDriverPort<T> = {
+  // An optional driver method stays optional, and is context-first too when present.
   readonly [K in keyof T]: NonNullable<T[K]> extends (...args: infer A) => infer R
     ? (ctx: RuntimeContext, ...args: A) => R
     : T[K];
@@ -114,7 +114,7 @@ export interface CompositionPlan {
   readonly level: WorkspaceLevel;
   /** The loaded kits, in the order they were given. */
   readonly kits: readonly KitManifest[];
-  readonly engines: ReadonlyMap<string, PlannedEngine>;
+  readonly drivers: ReadonlyMap<string, PlannedDriver>;
   readonly portProviders: ReadonlyMap<string, string>;
   /** Capabilities advertised by the provider of each versioned port (e.g. `store@1` -> Set(['durable', 'fencing'])). */
   readonly portCapabilities: ReadonlyMap<string, ReadonlySet<string>>;
@@ -284,7 +284,7 @@ export function candidateMemoryReach(plan: CompositionPlan, kit: KitManifest): M
     if (seen.has(port)) continue;
     seen.set(port, via);
     if ((CANDIDATE_MEMORY_PORTS as readonly string[]).includes(port) && !reached.has(port)) reached.set(port, via);
-    // Providers are recorded as "kit:<id>" or "engine:<id>"; engines read no memory of their own.
+    // Providers are recorded as "kit:<id>" or "driver:<id>"; drivers read no memory of their own.
     const providerRef = plan.portProviders.get(port) ?? '';
     const provider = providerRef.startsWith('kit:') ? byId.get(providerRef.slice('kit:'.length)) : undefined;
     if (!provider || provider.id === kit.id) continue;

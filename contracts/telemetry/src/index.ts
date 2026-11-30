@@ -6,7 +6,7 @@ export const TELEMETRY_PORT = 'telemetry@1' as const;
 
 export const TELEMETRY_CONTRACT: PortContract = {
   port: TELEMETRY_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -14,14 +14,14 @@ export const TELEMETRY_CONTRACT: PortContract = {
    * review #2: kits call `telemetry@1` context-first. Every member binds the `tenantId` of its one
    * argument (the span, event or cost record, or the span query) to the context's tenant, so a kit
    * records and reads only its own tenant's telemetry. No kit reads across tenants: an operator view
-   * of every tenant (the CLI's) reads through the host's raw engine.
+   * of every tenant (the CLI's) reads through the host's raw driver.
    */
   tenantBinding: contractJson.tenantBinding as Readonly<Record<string, TenantBinding>>,
   description: contractJson.description,
 };
 
 /**
- * One finished span: the kernel's own `SpanRecord`, as it sends it to the bound `telemetry@1` engine
+ * One finished span: the kernel's own `SpanRecord`, as it sends it to the bound `telemetry@1` driver
  * for every extension-point run, every stage in it, and every span a kit opens with `withSpan`. Parent
  * links rebuild the run's tree (task run → step → model call / tool call → guards → stages).
  */
@@ -64,13 +64,13 @@ export interface SpanQuery {
   limit?: number;
 }
 
-export interface TelemetryEngine {
+export interface TelemetryDriver {
   recordSpan(span: TelemetrySpan): Promise<void> | void;
   recordEvent(event: TelemetryEvent): Promise<void> | void;
   recordCost(cost: CostRecord): Promise<void> | void;
   /**
    * Reads recorded spans back, so a run or session can be shown after the process that ran it has
-   * exited. Engines advertising the `read` capability implement it; an export-only engine (such as
+   * exited. Drivers advertising the `read` capability implement it; an export-only driver (such as
    * OTLP, read in an external trace viewer) leaves it out.
    */
   readSpans?(query: SpanQuery): Promise<readonly TelemetrySpan[]> | readonly TelemetrySpan[];
@@ -82,14 +82,14 @@ export interface TelemetryEngine {
  * `telemetry@1` as kits get it (review #2): context-first, and bound to the context's tenant. A
  * span, event or cost record naming another tenant, or a span query for another tenant, is refused
  * with `CONTEXT_TENANT_MISMATCH`; a record or query naming none gets the context's. Written out
- * rather than `KitEnginePort<TelemetryEngine>`, which would leave the optional `readSpans` without
+ * rather than `KitDriverPort<TelemetryDriver>`, which would leave the optional `readSpans` without
  * its context and keep the host's `flush` and `close`.
  */
 export interface TelemetryKitPort {
   recordSpan(ctx: RuntimeContext, span: TelemetrySpan): Promise<void> | void;
   recordEvent(ctx: RuntimeContext, event: TelemetryEvent): Promise<void> | void;
   recordCost(ctx: RuntimeContext, cost: CostRecord): Promise<void> | void;
-  /** Only on engines with the `read` capability. */
+  /** Only on drivers with the `read` capability. */
   readSpans?(ctx: RuntimeContext, query: SpanQuery): Promise<readonly TelemetrySpan[]> | readonly TelemetrySpan[];
 }
 
@@ -115,7 +115,7 @@ export function selectSpans(spans: readonly TelemetrySpan[], query: SpanQuery): 
 }
 
 export interface TelemetryContractFixture {
-  telemetry: TelemetryEngine;
+  telemetry: TelemetryDriver;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -190,7 +190,7 @@ export function buildTelemetryContractCases(
             timestamp: '2026-01-01T00:00:00.090Z',
           });
           await telemetry.flush?.();
-          // contract review #28: an engine that reads spans back returns what it recorded, in its tenant.
+          // contract review #28: a driver that reads spans back returns what it recorded, in its tenant.
           if (telemetry.readSpans) {
             const spans = await telemetry.readSpans({ tenantId: 't1', traceId: 'tr-1' });
             assert.deepEqual(spans.map((sp) => sp.spanId).sort(), ['sp-1', 'sp-2']);
@@ -200,7 +200,7 @@ export function buildTelemetryContractCases(
         }),
     },
     {
-      name: 'reads spans back by trace, run and session, one tenant at a time, in start order (engines that read)',
+      name: 'reads spans back by trace, run and session, one tenant at a time, in start order (drivers that read)',
       run: () =>
         withFixture(async ({ telemetry }) => {
           if (!telemetry.readSpans) return;

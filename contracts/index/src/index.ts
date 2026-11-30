@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import type { EngineInstance, KitEnginePort, PortContract, RuntimeContext, TenantBinding } from '@neusym/sdk';
+import type { DriverInstance, KitDriverPort, PortContract, RuntimeContext, TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const INDEX_PORT = 'index@1' as const;
 
 export const INDEX_CONTRACT: PortContract = {
   port: INDEX_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -98,7 +98,7 @@ export interface IndexCountFilter {
   readonly sourceId?: string;
 }
 
-export interface IndexEngine extends EngineInstance {
+export interface IndexDriver extends DriverInstance {
   upsert(docs: readonly IndexDocument[]): Promise<number> | number;
   delete(tenantId: string, ids: readonly string[]): Promise<number> | number;
   deleteBySource(tenantId: string, sourceId: string): Promise<number> | number;
@@ -110,9 +110,9 @@ export interface IndexEngine extends EngineInstance {
 /**
  * `index@1` as kits get it (review #2): every member takes the caller's context first, and the
  * kernel refuses a call whose tenant id (positional, `search`'s `tenantId`, or any upserted
- * document's `tenantId`) is not the context's. The host keeps the raw `IndexEngine`.
+ * document's `tenantId`) is not the context's. The host keeps the raw `IndexDriver`.
  */
-export type IndexKitPort = KitEnginePort<IndexEngine>;
+export type IndexKitPort = KitDriverPort<IndexDriver>;
 
 const TOKEN_RE = /[\p{L}\p{N}]+/gu;
 const BM25_K1 = 1.2;
@@ -229,7 +229,7 @@ export function normalizeIndexDocument(doc: IndexDocument): IndexDocument {
 }
 
 export interface IndexContractFixture {
-  index: IndexEngine;
+  index: IndexDriver;
   cleanup?: () => Promise<void> | void;
 }
 

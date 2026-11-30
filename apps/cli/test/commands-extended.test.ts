@@ -1301,8 +1301,8 @@ describe('@neusym/cli extended commands (proposals, releases, memory, kill-switc
             '@neusym/kit-harness@0.1.0',
             '@neusym/kit-a2a-bridge@0.1.0',
           ],
-          engines: {
-            'a2a-transport': { package: '@neusym/engine-a2a-transport-scripted@0.1.0' },
+          drivers: {
+            'a2a-transport': { package: '@neusym/driver-a2a-transport-scripted@0.1.0' },
           },
           grants: { systemStore: ['tenancy'] },
           kitConfigs: {

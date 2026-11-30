@@ -4,13 +4,13 @@ import {
   assertSafeMountTarget,
   RUNNER_CONTRACT,
   RUNNER_PORT,
-  type RunnerEngine,
+  type RunnerDriver,
   type RunnerMountSpec,
   type RunnerMountStrategy,
 } from '@neusym/contract-runner';
 import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
-import type { KitDefinition, KitEnginePort } from '@neusym/sdk';
+import type { KitDefinition, KitDriverPort } from '@neusym/sdk';
 import { SANDBOX_KIT } from './constants.js';
 import {
   assertZeroSecretSandboxInputs,
@@ -42,7 +42,7 @@ export const sandboxKit: KitDefinition = {
     ports: [RUNNER_CONTRACT, BLOBS_CONTRACT, ARTIFACTS_CONTRACT, SECRETS_CONTRACT, TOOLS_CONTRACT],
   },
   create(handles, config) {
-    const runner = handles.requirePort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
+    const runner = handles.requirePort<KitDriverPort<RunnerDriver>>(RUNNER_PORT);
     const blobs = handles.requirePort<BlobsKitPort>(BLOBS_PORT);
     const maxExecInlineBytes = config.maxExecInlineBytes as number;
     const maxTimeoutMs = config.maxTimeoutMs as number;

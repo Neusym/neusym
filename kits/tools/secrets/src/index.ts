@@ -7,13 +7,13 @@ import {
   type SecretsPort,
 } from '@neusym/contract-secrets';
 import { TASKS_POINTS, type OutputReleaseInput } from '@neusym/contract-tasks';
-import { VAULT_CONTRACT, VAULT_PORT, type VaultEngine } from '@neusym/contract-vault';
+import { VAULT_CONTRACT, VAULT_PORT, type VaultDriver } from '@neusym/contract-vault';
 import {
   collectStrings,
   redactSecrets,
   type ContextItem,
   type KitDefinition,
-  type KitEnginePort,
+  type KitDriverPort,
   type KitManifest,
   type RuntimeContext,
 } from '@neusym/sdk';
@@ -46,7 +46,7 @@ export const secretsKit: KitDefinition = {
     points: [...EXECUTOR_POINTS, ...TASKS_POINTS],
   },
   create(handles, config) {
-    const vault = handles.requirePort<KitEnginePort<VaultEngine>>(VAULT_PORT);
+    const vault = handles.requirePort<KitDriverPort<VaultDriver>>(VAULT_PORT);
     const defaultTtl = config.defaultLeaseTtlSeconds as number;
     const warmCacheTtlMs = typeof config.warmCacheTtlMs === 'number' ? config.warmCacheTtlMs : 30_000;
     // review #11: which vault keys a credential ref may name (exact, or a prefix ending in '*'),

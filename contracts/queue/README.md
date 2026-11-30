@@ -8,14 +8,14 @@ Leased work queue with heartbeat renewal and rising fencing epochs.
 |---|---|
 | **Package** | `@neusym/contract-queue@0.1.0` |
 | **Port** | `queue@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `durable`, `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

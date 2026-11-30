@@ -3,23 +3,23 @@ import { describe, it } from 'node:test';
 import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
 import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-rules (standalone isolation)', () => {
   it('evaluates declarative admission, action, and completion rule tables', async () => {
     const h = await bootKitInIsolation(rulesKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         tables: [
           {
@@ -121,7 +121,7 @@ describe('@neusym/kit-rules (standalone isolation)', () => {
   it('review #50/#62: completion rules read structured output and count each evidence id once', async () => {
     const h = await bootKitInIsolation(rulesKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         tables: [
           {
@@ -200,7 +200,7 @@ describe('@neusym/kit-rules (standalone isolation)', () => {
   it('supports dotted arg paths, set/range/missing checks, actor matching, and all/any/not combinators', async () => {
     const h = await bootKitInIsolation(rulesKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         tables: [
           {
@@ -331,7 +331,7 @@ describe('@neusym/kit-rules (standalone isolation)', () => {
       () =>
         bootKitInIsolation(rulesKit, {
           level: 'review',
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           kitConfig: {
             tables: [
               {

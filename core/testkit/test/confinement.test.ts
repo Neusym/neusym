@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   narrowestCapture,
   type CaptureLevel,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
-  type KitEnginePort,
+  type KitDriverPort,
   type KitManifest,
   type RuntimeContext,
   type RuntimeHandles,
@@ -41,7 +41,7 @@ function manifest(overrides: Partial<KitManifest> & { id: string }): KitManifest
   };
 }
 
-/** An engine that keeps the raw store and private/injected helpers, as real engines do. */
+/** A driver that keeps the raw store and private/injected helpers, as real drivers do. */
 class Probe {
   closed = false;
   readonly fetchFn = () => 'leaked-fetch';
@@ -57,7 +57,7 @@ class Probe {
   }
 }
 
-const probeEngine: EngineDefinition<Probe> = {
+const probeDriver: DriverDefinition<Probe> = {
   manifest: {
     id: 'probe',
     version: '0.1.0',
@@ -67,13 +67,13 @@ const probeEngine: EngineDefinition<Probe> = {
     capabilities: [],
     requires: ['store@1'],
     configSchema: EMPTY_CONFIG_SCHEMA,
-    description: 'Test engine holding a raw store.',
+    description: 'Test driver holding a raw store.',
   },
-  contract: { port: PROBE_PORT, kind: 'engine' },
-  create: (env) => new Probe(env.requireEngine<StoreSlot>('store@1')),
+  contract: { port: PROBE_PORT, kind: 'driver' },
+  create: (env) => new Probe(env.requireDriver<StoreSlot>('store@1')),
 };
 
-/** Owns `probe_docs`, publishes `probe.noted`, runs both points, may use the probe engine. */
+/** Owns `probe_docs`, publishes `probe.noted`, runs both points, may use the probe driver. */
 function probeKit(capture: (h: RuntimeHandles) => void, extra: Partial<KitManifest> = {}): KitDefinition {
   return {
     manifest: manifest({
@@ -109,10 +109,10 @@ function victimKit(capture: (h: RuntimeHandles) => void = () => undefined): KitD
 function boot(kits: readonly KitDefinition[], options: Partial<BaseplateHarnessOptions> = {}) {
   return createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['probe', probeEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['probe', probeDriver],
     ]),
     clock: new FakeClock(),
     ids: new SeqIdGenerator(),
@@ -134,16 +134,16 @@ function flipping(ctx: RuntimeContext, later: { tenantId: string; actorId: strin
 }
 
 describe('Kernel confinement: what kits hand the kernel is checked once and only the checked copy is used', () => {
-  it('hands kits an engine port as declared methods only: never raw store, lifecycle close, fetchFn, or private helpers', async () => {
+  it('hands kits a driver port as declared methods only: never raw store, lifecycle close, fetchFn, or private helpers', async () => {
     let prober!: RuntimeHandles;
-    const restrictedProbe: EngineDefinition<Probe> = {
-      ...probeEngine,
-      contract: { port: PROBE_PORT, kind: 'engine', members: ['ping'], tenantBinding: { ping: 'none' } },
+    const restrictedProbe: DriverDefinition<Probe> = {
+      ...probeDriver,
+      contract: { port: PROBE_PORT, kind: 'driver', members: ['ping'], tenantBinding: { ping: 'none' } },
     };
     const h = await boot([probeKit((x) => (prober = x))], {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['probe', restrictedProbe],
       ]),
     });
@@ -155,20 +155,20 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     assert.equal(port.internalRead, undefined, 'no private helper outside contract.members');
     assert.ok(Object.isFrozen(port));
     assert.equal(prober.getPort(PROBE_PORT), port, 'one facade per port');
-    // Without a tenantBinding (review #2) there is no facade either: an engine reaches kits only
-    // context-first and tenant-bound, so the kernel refuses to hand kits the engine at all.
+    // Without a tenantBinding (review #2) there is no facade either: a driver reaches kits only
+    // context-first and tenant-bound, so the kernel refuses to hand kits the driver at all.
     let proberFallback!: RuntimeHandles;
     const h2 = await boot([probeKit((x) => (proberFallback = x))]);
     assert.throws(() => proberFallback.requirePort(PROBE_PORT), /PORT_TENANT_BINDING_UNDECLARED|declares no "tenantBinding"/);
     assert.throws(() => proberFallback.getPort(PROBE_PORT), /declares no "tenantBinding"/);
-    // The host still gets the engine itself
+    // The host still gets the driver itself
     assert.ok(h.kernel.requirePort<Probe>(PROBE_PORT).store);
     assert.throws(() => h.kernel.createContext({ tenantId: 't1', mode: 'bogus' as never }), /mode must be one of/);
     await h2.stop();
     await h.stop();
   });
 
-  it('review #2: a tenant-bound engine port is context-first and never reaches another tenant', async () => {
+  it('review #2: a tenant-bound driver port is context-first and never reaches another tenant', async () => {
     class TenantProbe extends Probe {
       readonly seen: unknown[] = [];
       read(tenantId: string, id: string): string {
@@ -191,12 +191,12 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
         return `${ctx.tenantId}: ${question}`;
       }
     }
-    let engine!: TenantProbe;
-    const tenantProbe: EngineDefinition<TenantProbe> = {
-      ...(probeEngine as unknown as EngineDefinition<TenantProbe>),
+    let driver!: TenantProbe;
+    const tenantProbe: DriverDefinition<TenantProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<TenantProbe>),
       contract: {
         port: PROBE_PORT,
-        kind: 'engine',
+        kind: 'driver',
         members: ['ping', 'read', 'list', 'add', 'leaseAll', 'version', 'ask'],
         readMembers: ['ping', 'read', 'list', 'version', 'ask'],
         tenantBinding: {
@@ -208,9 +208,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
           ask: { ctx: 1 },
         },
       },
-      create: (env) => (engine = new TenantProbe(env.requireEngine<StoreSlot>('store@1'))),
+      create: (env) => (driver = new TenantProbe(env.requireDriver<StoreSlot>('store@1'))),
     };
-    type Bound = KitEnginePort<TenantProbe>;
+    type Bound = KitDriverPort<TenantProbe>;
     let prober!: RuntimeHandles;
     let issuer!: RuntimeHandles;
     const issuerKit: KitDefinition = {
@@ -221,9 +221,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       },
     };
     const h = await boot([probeKit((x) => (prober = x)), issuerKit], {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['probe', tenantProbe],
       ]),
       grants: { contextIssuer: ['issuer'] },
@@ -242,11 +242,11 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.throws(() => port.list(ctx, { tenantId: 't2' }), code('CONTEXT_TENANT_MISMATCH'));
       // Every element of a batch is bound.
       assert.equal(port.add(ctx, [{ id: 'x' }, { id: 'y', tenantId: 't1' }]), 2);
-      assert.deepEqual(engine.seen, [{ id: 'x', tenantId: 't1' }, { id: 'y', tenantId: 't1' }]);
+      assert.deepEqual(driver.seen, [{ id: 'x', tenantId: 't1' }, { id: 'y', tenantId: 't1' }]);
       assert.throws(() => port.add(ctx, [{ id: 'z', tenantId: 't2' }]), code('CONTEXT_TENANT_MISMATCH'));
-      assert.equal(engine.seen.length, 2);
+      assert.equal(driver.seen.length, 2);
       // contract review #6: a getter that names the context's tenant to the check and another
-      // tenant afterwards reaches the engine as a copy bound to the context's tenant.
+      // tenant afterwards reaches the driver as a copy bound to the context's tenant.
       const shifty = (): { tenantId: string; id: string } => {
         let reads = 0;
         return {
@@ -258,11 +258,11 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       };
       assert.deepEqual(port.list(ctx, shifty()), { id: 'g', tenantId: 't1' });
       assert.equal(port.add(ctx, [shifty()]), 1);
-      assert.deepEqual(engine.seen.at(-1), { id: 'g', tenantId: 't1' });
+      assert.deepEqual(driver.seen.at(-1), { id: 'g', tenantId: 't1' });
       const listed = port.list(ctx, shifty()) as { tenantId: string };
       assert.equal(listed.tenantId, 't1');
-      assert.equal(listed.tenantId, 't1', 'the engine reads a plain value, not the getter');
-      engine.seen.length = 2;
+      assert.equal(listed.tenantId, 't1', 'the driver reads a plain value, not the getter');
+      driver.seen.length = 2;
       // The context itself is checked like storeFor's.
       assert.throws(() => port.read({ ...ctx, tenantId: 't2' }, 't2', 'a'), code('CONTEXT_TENANT_MISMATCH'));
       assert.throws(() => port.read({ tenantId: 't1' } as unknown as RuntimeContext, 't1', 'a'), code('CONTEXT_NOT_ISSUED'));
@@ -282,24 +282,24 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     }
   });
 
-  it('review #5: a guard may call only the read members of an engine port', async () => {
+  it('review #5: a guard may call only the read members of a driver port', async () => {
     class WritingProbe extends Probe {
       writes = 0;
       poke(): number {
         return ++this.writes;
       }
     }
-    let engine!: WritingProbe;
-    const writingProbe: EngineDefinition<WritingProbe> = {
-      ...(probeEngine as unknown as EngineDefinition<WritingProbe>),
+    let driver!: WritingProbe;
+    const writingProbe: DriverDefinition<WritingProbe> = {
+      ...(probeDriver as unknown as DriverDefinition<WritingProbe>),
       contract: {
         port: PROBE_PORT,
-        kind: 'engine',
+        kind: 'driver',
         members: ['ping', 'poke'],
         readMembers: ['ping'],
         tenantBinding: { ping: 'none', poke: 'none' },
       },
-      create: (env) => (engine = new WritingProbe(env.requireEngine<StoreSlot>('store@1'))),
+      create: (env) => (driver = new WritingProbe(env.requireDriver<StoreSlot>('store@1'))),
     };
     let pinged = '';
     let guardError: unknown;
@@ -314,7 +314,7 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
         return {
           guards: {
             only: async ({ ctx }: { ctx: RuntimeContext }) => {
-              const probe = handles.requirePort<KitEnginePort<WritingProbe>>(PROBE_PORT);
+              const probe = handles.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT);
               pinged = probe.ping(ctx);
               await Promise.resolve();
               try {
@@ -329,9 +329,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       },
     };
     const h = await boot([probeKit((x) => (prober = x)), guarder], {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['probe', writingProbe],
       ]),
     });
@@ -340,15 +340,15 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       await h.kernel.runGuards('probe.check', ctx, {});
       assert.equal(pinged, 'pong');
       assert.equal((guardError as { code?: unknown } | undefined)?.code, 'PHASE1_WRITE_FORBIDDEN');
-      assert.equal(engine.writes, 0);
+      assert.equal(driver.writes, 0);
       // Outside a guard the same method works.
-      assert.equal(prober.requirePort<KitEnginePort<WritingProbe>>(PROBE_PORT).poke(ctx), 1);
+      assert.equal(prober.requirePort<KitDriverPort<WritingProbe>>(PROBE_PORT).poke(ctx), 1);
     } finally {
       await h.stop();
     }
   });
 
-  it('drains in-flight asynchronous SpanSink writes during Kernel.stop() before closing engines', async () => {
+  it('drains in-flight asynchronous SpanSink writes during Kernel.stop() before closing drivers', async () => {
     let flushed = false;
     let closedAfterFlush = false;
     const asyncSink = {
@@ -360,8 +360,8 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
           }, 15);
         }),
     };
-    const probeWatcher: EngineDefinition<{ close(): void }> = {
-      ...probeEngine,
+    const probeWatcher: DriverDefinition<{ close(): void }> = {
+      ...probeDriver,
       create: () => ({
         close() {
           closedAfterFlush = flushed;
@@ -371,9 +371,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     let prober!: RuntimeHandles;
     const h = await boot([probeKit((x) => (prober = x))], {
       spanSink: asyncSink,
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['probe', probeWatcher],
       ]),
     });
@@ -387,8 +387,8 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
 
   it('stops even when a span sink never settles: the wait is bounded and the stuck spans count as dropped', async () => {
     let closed = false;
-    const probeWatcher: EngineDefinition<{ close(): void }> = {
-      ...probeEngine,
+    const probeWatcher: DriverDefinition<{ close(): void }> = {
+      ...probeDriver,
       create: () => ({
         close() {
           closed = true;
@@ -399,9 +399,9 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     const h = await boot([probeKit((x) => (prober = x))], {
       spanSink: { recordSpan: () => new Promise<void>(() => undefined) },
       spanFlushTimeoutMs: 20,
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['probe', probeWatcher],
       ]),
     });
@@ -409,7 +409,7 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     const startedMs = Date.now();
     await h.stop();
     assert.ok(Date.now() - startedMs < 2_000, 'stop() did not hang on the stuck sink');
-    assert.equal(closed, true, 'engines were still closed');
+    assert.equal(closed, true, 'drivers were still closed');
   });
 
   it('checks a context once: a getter cannot show the check one tenant or actor and the guards another', async () => {
@@ -579,7 +579,7 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
     await h.stop();
   });
 
-  it('stops every kit and closes every engine even when some fail, then reports the failures together', async () => {
+  it('stops every kit and closes every driver even when some fail, then reports the failures together', async () => {
     const failing = (id: string): KitDefinition => ({
       manifest: manifest({ id }),
       create: () => ({
@@ -595,6 +595,6 @@ describe('Kernel confinement: what kits hand the kernel is checked once and only
       assert.equal(err.errors.length, 2);
       return true;
     });
-    assert.equal(probe.closed, true, 'engines still closed');
+    assert.equal(probe.closed, true, 'drivers still closed');
   });
 });

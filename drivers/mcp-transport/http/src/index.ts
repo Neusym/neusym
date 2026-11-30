@@ -1,0 +1,580 @@
+import {
+  CODE_MCP_SERVER_UNKNOWN,
+  CODE_MCP_TOOL_NOT_FOUND,
+  computeMcpSchemaSha256,
+  MCP_TRANSPORT_CONTRACT,
+  type McpCallToolRequest,
+  type McpCallToolResult,
+  type McpListToolsRequest,
+  type McpRemoteToolDescriptor,
+  type McpTransportDriver,
+} from '@neusym/contract-mcp-transport';
+import type { DriverDefinition, DriverManifest } from '@neusym/sdk';
+import driverJson from '../driver.json' with { type: 'json' };
+
+export const HTTP_MCP_TRANSPORT_MANIFEST: DriverManifest = driverJson as DriverManifest;
+
+export const CODE_MCP_HTTP_ERROR = 'MCP_HTTP_ERROR' as const;
+export const CODE_MCP_TIMEOUT = 'MCP_TIMEOUT' as const;
+export const CODE_MCP_PROTOCOL_ERROR = 'MCP_PROTOCOL_ERROR' as const;
+export const CODE_MCP_RESPONSE_TOO_LARGE = 'MCP_RESPONSE_TOO_LARGE' as const;
+export const CODE_MCP_INSECURE_URL = 'MCP_INSECURE_URL' as const;
+export const CODE_MCP_SECRET_MISSING = 'MCP_SECRET_MISSING' as const;
+
+const MAX_LIST_PAGES = 50;
+
+export interface HttpMcpServerConfig {
+  readonly url: string;
+  readonly headers?: Readonly<Record<string, string>>;
+  /** Optional key in leased `secrets` sent in `authHeader` (default `Authorization: Bearer <secret>`). */
+  readonly authSecret?: string;
+  readonly authHeader?: string;
+  readonly authScheme?: string;
+  readonly allowInsecureHttp?: boolean;
+  readonly requestTimeoutMs?: number;
+  readonly maxResponseBytes?: number;
+  readonly protocolVersion?: string;
+}
+
+export interface HttpMcpTransportOptions {
+  readonly servers?: Readonly<Record<string, HttpMcpServerConfig>>;
+  readonly secrets?: Readonly<Record<string, string>>;
+  readonly clientName?: string;
+  readonly clientVersion?: string;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface HttpMcpTransportDriver extends McpTransportDriver {
+  close(): Promise<void>;
+}
+
+interface HttpSessionState {
+  sessionId?: string;
+  initialized: boolean;
+  initPromise?: Promise<void>;
+}
+
+interface JsonRpcResponse {
+  readonly id?: unknown;
+  readonly result?: unknown;
+  readonly error?: { readonly code?: unknown; readonly message?: unknown; readonly data?: unknown };
+}
+
+function codedError(code: string, message: string): Error {
+  return Object.assign(new Error(message), { code });
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function validateServerUrl(serverName: string, spec: HttpMcpServerConfig): URL {
+  let parsed: URL;
+  try {
+    parsed = new URL(spec.url);
+  } catch {
+    throw codedError(CODE_MCP_INSECURE_URL, `MCP HTTP server "${serverName}" has invalid URL "${spec.url}".`);
+  }
+  if (parsed.protocol === 'https:') return parsed;
+  if (parsed.protocol === 'http:' && spec.allowInsecureHttp === true) return parsed;
+  throw codedError(
+    CODE_MCP_INSECURE_URL,
+    `MCP HTTP server "${serverName}" must use https:// (got "${parsed.protocol}"); set allowInsecureHttp: true only for local testing.`
+  );
+}
+
+async function readBoundedText(response: Response, maxBytes: number, serverName: string): Promise<string> {
+  const contentLength = response.headers.get('content-length');
+  if (contentLength && /^\d+$/.test(contentLength) && Number(contentLength) > maxBytes) {
+    try {
+      await response.body?.cancel();
+    } catch {
+      // ignore cancel errors
+    }
+    throw codedError(
+      CODE_MCP_RESPONSE_TOO_LARGE,
+      `MCP HTTP server "${serverName}" response Content-Length ${contentLength} exceeds maxResponseBytes (${maxBytes}).`
+    );
+  }
+
+  if (!response.body) {
+    const text = await response.text();
+    if (new TextEncoder().encode(text).byteLength > maxBytes) {
+      throw codedError(
+        CODE_MCP_RESPONSE_TOO_LARGE,
+        `MCP HTTP server "${serverName}" response exceeded maxResponseBytes (${maxBytes}).`
+      );
+    }
+    return text;
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw codedError(
+          CODE_MCP_RESPONSE_TOO_LARGE,
+          `MCP HTTP server "${serverName}" response exceeded maxResponseBytes (${maxBytes}).`
+        );
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder('utf-8').decode(merged);
+}
+
+function parseSseJsonRpc(body: string, expectedId: number, serverName: string): JsonRpcResponse {
+  const blocks = body.replace(/\r\n/g, '\n').split('\n\n');
+  let lastValid: JsonRpcResponse | undefined;
+  for (const block of blocks) {
+    const dataLines: string[] = [];
+    for (const rawLine of block.split('\n')) {
+      if (rawLine.startsWith('data:')) {
+        dataLines.push(rawLine.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length === 0) continue;
+    const payload = dataLines.join('\n').trim();
+    if (!payload || payload === '[DONE]') continue;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(payload);
+    } catch {
+      continue;
+    }
+    const candidates = Array.isArray(parsed) ? parsed : [parsed];
+    for (const msg of candidates) {
+      if (!isPlainObject(msg)) continue;
+      if (msg.id === expectedId) return msg as JsonRpcResponse;
+      if ('result' in msg || 'error' in msg) lastValid = msg as JsonRpcResponse;
+    }
+  }
+  if (lastValid) return lastValid;
+  throw codedError(
+    CODE_MCP_PROTOCOL_ERROR,
+    `MCP HTTP server "${serverName}" SSE stream did not contain a JSON-RPC response for id ${expectedId}.`
+  );
+}
+
+function mapRpcError(
+  serverName: string,
+  method: string,
+  error: { readonly code?: unknown; readonly message?: unknown }
+): Error {
+  const rpcCode = typeof error.code === 'number' ? error.code : undefined;
+  const msg = typeof error.message === 'string' && error.message.length > 0 ? error.message : 'MCP JSON-RPC error';
+  if (
+    method === 'tools/call' &&
+    (rpcCode === -32601 || (rpcCode === -32602 && /unknown tool|tool.*not found|not found/i.test(msg)))
+  ) {
+    return codedError(CODE_MCP_TOOL_NOT_FOUND, `MCP server "${serverName}": ${msg}`);
+  }
+  return codedError(
+    CODE_MCP_PROTOCOL_ERROR,
+    `MCP server "${serverName}" ${method} failed${rpcCode !== undefined ? ` (${rpcCode})` : ''}: ${msg}`
+  );
+}
+
+export function createHttpMcpTransportDriver(
+  options: HttpMcpTransportOptions = {}
+): HttpMcpTransportDriver {
+  const servers = options.servers ?? {};
+  const secrets = options.secrets ?? {};
+  const clientName = options.clientName ?? 'neusym';
+  const clientVersion = options.clientVersion ?? '0.1.0';
+  const fetchFn = options.fetchImpl ?? fetch;
+
+  const validatedUrls = new Map<string, URL>();
+  for (const [name, spec] of Object.entries(servers)) {
+    validatedUrls.set(name, validateServerUrl(name, spec));
+  }
+
+  const sessions = new Map<string, HttpSessionState>();
+  let nextRpcId = 1;
+
+  const getServerSpec = (serverName: string): { spec: HttpMcpServerConfig; url: URL } => {
+    if (!Object.hasOwn(servers, serverName)) {
+      throw codedError(CODE_MCP_SERVER_UNKNOWN, `Unknown MCP server "${serverName}".`);
+    }
+    return { spec: servers[serverName]!, url: validatedUrls.get(serverName)! };
+  };
+
+  const buildHeaders = (
+    serverName: string,
+    spec: HttpMcpServerConfig,
+    sessionId: string | undefined
+  ): Record<string, string> => {
+    const headers: Record<string, string> = {
+      Accept: 'application/json, text/event-stream',
+      'Content-Type': 'application/json',
+      'MCP-Protocol-Version': spec.protocolVersion ?? '2025-03-26',
+      ...(spec.headers ?? {}),
+    };
+    if (sessionId) {
+      headers['Mcp-Session-Id'] = sessionId;
+    }
+    if (spec.authSecret) {
+      const secretVal = Object.hasOwn(secrets, spec.authSecret) ? secrets[spec.authSecret] : undefined;
+      if (typeof secretVal !== 'string' || secretVal.length === 0) {
+        throw codedError(
+          CODE_MCP_SECRET_MISSING,
+          `MCP HTTP server "${serverName}" requires secret "${spec.authSecret}".`
+        );
+      }
+      const headerName = spec.authHeader ?? 'Authorization';
+      const scheme = spec.authScheme ?? 'Bearer';
+      headers[headerName] = scheme.length > 0 ? `${scheme} ${secretVal}` : secretVal;
+    }
+    return headers;
+  };
+
+  const sendRaw = async (
+    serverName: string,
+    spec: HttpMcpServerConfig,
+    url: URL,
+    session: HttpSessionState,
+    body: Record<string, unknown>,
+    timeoutMs: number,
+    externalSignal?: AbortSignal
+  ): Promise<Response> => {
+    const controller = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
+    timer.unref();
+
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        clearTimeout(timer);
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+      }
+    }
+
+    const headers = buildHeaders(serverName, spec, session.sessionId);
+    try {
+      const response = await fetchFn(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: controller.signal,
+      });
+      const returnedSessionId = response.headers.get('mcp-session-id');
+      if (returnedSessionId && returnedSessionId.trim().length > 0) {
+        session.sessionId = returnedSessionId.trim();
+      }
+      return response;
+    } catch (err) {
+      if (timedOut) {
+        throw codedError(
+          CODE_MCP_TIMEOUT,
+          `MCP HTTP server "${serverName}" timed out after ${timeoutMs}ms.`
+        );
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      throw codedError(CODE_MCP_HTTP_ERROR, `MCP HTTP request to "${serverName}" failed: ${msg}`);
+    } finally {
+      clearTimeout(timer);
+      if (externalSignal) externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+  };
+
+  const rpcCall = async (
+    serverName: string,
+    spec: HttpMcpServerConfig,
+    url: URL,
+    session: HttpSessionState,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMs: number,
+    signal?: AbortSignal
+  ): Promise<{ status: number; result?: unknown; expiredSession?: boolean }> => {
+    const id = nextRpcId++;
+    const response = await sendRaw(
+      serverName,
+      spec,
+      url,
+      session,
+      { jsonrpc: '2.0', id, method, params },
+      timeoutMs,
+      signal
+    );
+
+    if (response.status === 404 && session.sessionId) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // ignore
+      }
+      return { status: 404, expiredSession: true };
+    }
+
+    const maxBytes = spec.maxResponseBytes ?? 4 * 1024 * 1024;
+    const text = await readBoundedText(response, maxBytes, serverName);
+
+    if (!response.ok) {
+      throw codedError(
+        CODE_MCP_HTTP_ERROR,
+        `MCP HTTP server "${serverName}" returned HTTP ${response.status} on "${method}".`
+      );
+    }
+
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase();
+    let parsed: JsonRpcResponse;
+    if (contentType.includes('text/event-stream')) {
+      parsed = parseSseJsonRpc(text, id, serverName);
+    } else {
+      let raw: unknown;
+      try {
+        raw = JSON.parse(text);
+      } catch {
+        throw codedError(
+          CODE_MCP_PROTOCOL_ERROR,
+          `MCP HTTP server "${serverName}" returned non-JSON body on "${method}".`
+        );
+      }
+      if (Array.isArray(raw)) {
+        const match = raw.find((m) => isPlainObject(m) && m.id === id);
+        if (!isPlainObject(match)) {
+          throw codedError(
+            CODE_MCP_PROTOCOL_ERROR,
+            `MCP HTTP server "${serverName}" batch response missing id ${id}.`
+          );
+        }
+        parsed = match as JsonRpcResponse;
+      } else if (isPlainObject(raw)) {
+        parsed = raw as JsonRpcResponse;
+      } else {
+        throw codedError(
+          CODE_MCP_PROTOCOL_ERROR,
+          `MCP HTTP server "${serverName}" returned invalid JSON-RPC payload on "${method}".`
+        );
+      }
+    }
+
+    if (parsed.error && isPlainObject(parsed.error)) {
+      throw mapRpcError(serverName, method, parsed.error);
+    }
+    return { status: response.status, result: parsed.result };
+  };
+
+  const ensureSession = async (
+    tenantId: string | undefined,
+    serverName: string,
+    signal?: AbortSignal
+  ): Promise<{ spec: HttpMcpServerConfig; url: URL; session: HttpSessionState }> => {
+    const { spec, url } = getServerSpec(serverName);
+    const key = `${tenantId ?? 'default'}\u0000${serverName}`;
+    let session = sessions.get(key);
+    if (!session) {
+      session = { initialized: false };
+      sessions.set(key, session);
+    }
+    if (!session.initialized) {
+      if (!session.initPromise) {
+        const currentSession = session;
+        currentSession.initPromise = (async () => {
+          const timeoutMs = spec.requestTimeoutMs ?? 30_000;
+          await rpcCall(
+            serverName,
+            spec,
+            url,
+            currentSession,
+            'initialize',
+            {
+              protocolVersion: spec.protocolVersion ?? '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: clientName, version: clientVersion },
+            },
+            timeoutMs,
+            signal
+          );
+          const notifyRes = await sendRaw(
+            serverName,
+            spec,
+            url,
+            currentSession,
+            { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+            timeoutMs,
+            signal
+          );
+          try {
+            await notifyRes.body?.cancel();
+          } catch {
+            // ignore
+          }
+          currentSession.initialized = true;
+        })();
+      }
+      try {
+        await session.initPromise;
+      } catch (err) {
+        session.initPromise = undefined;
+        session.initialized = false;
+        session.sessionId = undefined;
+        throw err;
+      }
+    }
+    return { spec, url, session };
+  };
+
+  const callWithSessionRetry = async (
+    tenantId: string | undefined,
+    serverName: string,
+    method: string,
+    params: Record<string, unknown>,
+    timeoutMsOverride?: number,
+    signal?: AbortSignal
+  ): Promise<unknown> => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { spec, url, session } = await ensureSession(tenantId, serverName, signal);
+      const timeoutMs = timeoutMsOverride ?? spec.requestTimeoutMs ?? 30_000;
+      const res = await rpcCall(serverName, spec, url, session, method, params, timeoutMs, signal);
+      if (res.expiredSession && attempt === 0) {
+        session.initialized = false;
+        session.initPromise = undefined;
+        session.sessionId = undefined;
+        continue;
+      }
+      if (res.expiredSession) {
+        throw codedError(
+          CODE_MCP_HTTP_ERROR,
+          `MCP HTTP server "${serverName}" rejected session with HTTP 404 after re-initialization.`
+        );
+      }
+      return res.result;
+    }
+    throw codedError(CODE_MCP_HTTP_ERROR, `MCP HTTP server "${serverName}" failed session negotiation.`);
+  };
+
+  return {
+    async listTools(request: McpListToolsRequest): Promise<readonly McpRemoteToolDescriptor[]> {
+      const descriptors: McpRemoteToolDescriptor[] = [];
+      let cursor: string | undefined;
+
+      for (let page = 0; page < MAX_LIST_PAGES; page++) {
+        const result = await callWithSessionRetry(
+          request.tenantId,
+          request.server,
+          'tools/list',
+          cursor !== undefined ? { cursor } : {},
+          undefined,
+          request.signal
+        );
+        if (!isPlainObject(result) || !Array.isArray(result.tools)) {
+          throw codedError(
+            CODE_MCP_PROTOCOL_ERROR,
+            `MCP HTTP server "${request.server}" returned invalid tools/list payload.`
+          );
+        }
+        for (const rawTool of result.tools) {
+          if (!isPlainObject(rawTool) || typeof rawTool.name !== 'string' || rawTool.name.length === 0) {
+            continue;
+          }
+          const inputSchema = isPlainObject(rawTool.inputSchema)
+            ? rawTool.inputSchema
+            : { type: 'object', properties: {} };
+          descriptors.push({
+            name: rawTool.name,
+            ...(typeof rawTool.description === 'string' ? { description: rawTool.description } : {}),
+            inputSchema,
+            schemaSha256: computeMcpSchemaSha256(inputSchema),
+          });
+        }
+        const nextCursor =
+          typeof result.nextCursor === 'string' && result.nextCursor.length > 0 ? result.nextCursor : undefined;
+        if (!nextCursor) break;
+        cursor = nextCursor;
+      }
+
+      return descriptors;
+    },
+
+    async callTool(request: McpCallToolRequest): Promise<McpCallToolResult> {
+      const result = await callWithSessionRetry(
+        request.tenantId,
+        request.server,
+        'tools/call',
+        { name: request.name, arguments: request.args },
+        request.timeoutMs,
+        request.signal
+      );
+      if (!isPlainObject(result)) {
+        throw codedError(
+          CODE_MCP_PROTOCOL_ERROR,
+          `MCP HTTP server "${request.server}" returned invalid tools/call payload.`
+        );
+      }
+      const content = Array.isArray(result.content)
+        ? result.content
+        : result.structuredContent !== undefined
+          ? [{ type: 'json', data: result.structuredContent }]
+          : [];
+      return {
+        content,
+        isError: result.isError === true,
+      };
+    },
+
+    async close(): Promise<void> {
+      const entries = [...sessions.entries()];
+      sessions.clear();
+      await Promise.all(
+        entries.map(async ([key, session]) => {
+          if (!session.sessionId) return;
+          const serverName = key.split('\u0000')[1];
+          if (!serverName || !Object.hasOwn(servers, serverName)) return;
+          const spec = servers[serverName]!;
+          const url = validatedUrls.get(serverName)!;
+          try {
+            const res = await fetchFn(url, {
+              method: 'DELETE',
+              headers: buildHeaders(serverName, spec, session.sessionId),
+            });
+            await res.body?.cancel();
+          } catch {
+            // Best-effort session teardown
+          }
+        })
+      );
+    },
+  };
+}
+
+export const httpMcpTransportDriver: DriverDefinition<HttpMcpTransportDriver> = {
+  manifest: HTTP_MCP_TRANSPORT_MANIFEST,
+  contract: MCP_TRANSPORT_CONTRACT,
+  create(env, config) {
+    const servers = (config.servers as Readonly<Record<string, HttpMcpServerConfig>> | undefined) ?? {};
+    const clientName = typeof config.clientName === 'string' ? config.clientName : 'neusym';
+    const clientVersion = typeof config.clientVersion === 'string' ? config.clientVersion : '0.1.0';
+    return createHttpMcpTransportDriver({
+      servers,
+      secrets: env.secrets,
+      clientName,
+      clientVersion,
+    });
+  },
+};
+
+export default httpMcpTransportDriver;

@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_HARNESS_STEP } from '@neusym/contract-executor';
-import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { POINT_ACTION_EXECUTE, TOOLS_PORT, isActionNotStarted, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import resilienceKit, { CIRCUIT_OPEN_CODE } from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['queue', memoryQueueEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['queue', memoryQueueDriver],
   ]);
 }
 
@@ -45,7 +45,7 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
   it('retries transient reads and keyed writes, skips unkeyed or retryable:false errors, and recovers breaker after quarantineMs', async () => {
     const h = await bootKitInIsolation(resilienceKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
       kitConfig: {
         maxRetries: 2,
@@ -179,7 +179,7 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
   it('a definitive answer (retryable:false, a rejection) neither trips the breaker nor is retried', async () => {
     const h = await bootKitInIsolation(resilienceKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
       kitConfig: { maxRetries: 2, baseBackoffMs: 0, failureThreshold: 2, quarantineMs: 60_000 },
     });
@@ -244,7 +244,7 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
     };
     const h = await bootKitInIsolation(resilienceKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit],
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
       kitConfig: { maxRetries: 0, failureThreshold: 1, quarantineMs: 5_000 },
@@ -275,12 +275,12 @@ describe('@neusym/kit-resilience (retry, circuit-breaker, and run-lease guard)',
 
   it('run-lease guard denies stale claimEpoch and expired queue lease on harness.step', async () => {
     const h = await bootKitInIsolation(resilienceKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit],
       kitConfig: { taskQueue: 'tasks' },
     });
     const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
-    const queue = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+    const queue = h.kernel.requirePort<QueueDriver>(QUEUE_PORT);
     const base = h.kernel.createContext({ tenantId: 't1', actorId: 'a1' });
 
     const task = await tasks.createTask(base, { prompt: 'Lease test' });

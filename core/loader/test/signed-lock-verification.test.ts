@@ -22,7 +22,7 @@ describe('Ed25519 Cryptographic Lockfile Signing & Boot Verification', () => {
     const baseLock: PackageDigestLock = {
       packages: {
         '@neusym/kit-tasks@0.1.0': 'sha256:' + 'a'.repeat(64),
-        '@neusym/engine-store-memory@0.1.0': 'sha256:' + 'b'.repeat(64),
+        '@neusym/driver-store-memory@0.1.0': 'sha256:' + 'b'.repeat(64),
       },
       domainFiles: {
         'workspace.json': 'sha256:' + 'c'.repeat(64),

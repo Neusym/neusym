@@ -1,6 +1,6 @@
 {
   "port": "bus@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Event delivery from append-only event log with per-subscriber cursors and boot replay.",

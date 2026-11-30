@@ -3,8 +3,8 @@ import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../..', import.meta.url));
-const SCAN_ROOTS = ['core', 'contracts', 'engines', 'kits', 'apps', 'profiles', 'schemas', 'scenarios'];
-const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'engines', 'kits', 'apps', 'profiles', 'schemas'];
+const SCAN_ROOTS = ['core', 'contracts', 'drivers', 'kits', 'apps', 'profiles', 'schemas', 'scenarios'];
+const VERTICAL_FREE_ROOTS = ['core', 'contracts', 'drivers', 'kits', 'apps', 'profiles', 'schemas'];
 
 // Product-specific vocabulary that must never leak into the domain-agnostic platform.
 const FORBIDDEN = /\b(factory|maker|prover|warden|keeper|scout|mapper|sales|connector-git|bay\s+[ab])\b/i;
@@ -56,5 +56,5 @@ if (hits.length > 0) {
 }
 
 console.log(
-  `PASS domain-free check (${SCAN_ROOTS.length} platform roots clean, ${VERTICAL_FREE_ROOTS.length} core/kit/contract/engine/app roots free of coding-vertical terms).`
+  `PASS domain-free check (${SCAN_ROOTS.length} platform roots clean, ${VERTICAL_FREE_ROOTS.length} core/kit/contract/driver/app roots free of coding-vertical terms).`
 );

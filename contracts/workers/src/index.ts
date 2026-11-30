@@ -39,7 +39,7 @@ export interface TaskQueueDepth {
   readonly dead: number;
 }
 
-/** The part of `queue@1` (host `QueueEngine`, or a kit's tenant-bound port) the depth read needs. */
+/** The part of `queue@1` (host `QueueDriver`, or a kit's tenant-bound port) the depth read needs. */
 export interface TaskQueueJobLister {
   listJobs(
     queue: string,

@@ -18,9 +18,9 @@ When `<workspace-dir>` is omitted, `neusym plan` defaults to `.`. Workspaces may
 
 1. Loads `workspace.yaml` / `workspace.json`, validates `observe` settings, and resolves `profile` (`test`, `local` from `@neusym/profiles`, `self-host` from `@neusym-ee/profiles` when installed, package spec, or relative path).
 2. Resolves every listed kit package by package name (zero folder scanning), verifies `@version` ranges against `kit.json`, and refuses manifest-only scaffolds lacking a runnable `"."` entry point.
-3. Runs demand-driven engine selection (`selectNeededEnginePorts`), verifies runnable engine entry points, and validates every selected engine's merged config against its `configSchema`.
+3. Runs demand-driven driver selection (`selectNeededDriverPorts`), verifies runnable driver entry points, and validates every selected driver's merged config against its `configSchema`.
 4. Loads declared contract dependencies (`@neusym/loader` `loadWorkspaceContracts`, including `CONTRACT_RULES` such as `Z9–Z14`) and runs `@neusym/kernel`'s `planWorkspace` with `@neusym/contract-levels` (`Z5–Z8`).
-5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `neusym.lock.json` when `NEUSYM_PACKAGE_LOCK` is set (and its Ed25519 signature when `NEUSYM_TRUSTED_PUBKEYS` is set), and prints a JSON summary (`profile`, `level`, `kits`, `engines`, `authorities`).
+5. Resolves and validates declarative Domain Packs (`packs`, `domain` YAML files, and tenant `seeds`), checks `neusym.lock.json` when `NEUSYM_PACKAGE_LOCK` is set (and its Ed25519 signature when `NEUSYM_TRUSTED_PUBKEYS` is set), and prints a JSON summary (`profile`, `level`, `kits`, `drivers`, `authorities`).
 
 ## Complete Command Reference
 
@@ -29,8 +29,8 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 ### Workspace Planning, Execution & Workers
 | Command | What it does |
 |---|---|
-| `neusym plan <dir>` | Validates workspace config, kits, engines, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
-| `neusym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, engine, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/neusym.lock.json`. |
+| `neusym plan <dir>` | Validates workspace config, kits, drivers, contracts, packs, seeds, and level sockets (`Z1–Z14`). |
+| `neusym lock <dir> [--write] [--sign-key <pemPath\|env:VAR>] [--key-id <id>]` | Computes deterministic SHA-256 digests over every loaded kit, driver, contract, connector, and declarative domain asset; `--sign-key` adds an Ed25519 `signature` (key from a PEM file or an environment variable; `--key-id` names it, default `key_<hash>` derived from the public key); `--write` saves `<dir>/neusym.lock.json`. |
 | `neusym migrate <dir> [--dry-run \| --apply] [--tenant id]` | Boots the workspace without automatic boot migrations, then plans (`--dry-run`) or applies (default) the data schema migrations of every kit declaring `dataSchemaVersion` for one tenant, printing JSON (`tenantId`, `dryRun`, `migrations`). |
 | `neusym kit init <section>/<kit-id> [--dir <rootDir>]` | Scaffolds `<rootDir>/kits/<section>/<kit-id>/` (`kit.json`, `package.json` named `@neusym/kit-<kit-id>`, `tsconfig.json`, `src/index.ts`, and a `bootKitInIsolation` test) and prints `kitDir`, `packageName`, `id` and `section` as JSON. |
 | `neusym kit verify <kitDir>` | Checks a kit package: `kit.json`, `package.json` and `src/index.ts` exist, the package name ends in `kit-<id>` and exports `./kit.json`, `src/index.ts` has a default export and at most 500 lines, `configSchema` defaults validate, and dependencies are only `@neusym/sdk` / `@neusym/contract-*`. Exits 1 with the errors as JSON. |
@@ -105,7 +105,7 @@ Every command except `plan`, `lock`, `kit` and `migrate` boots the workspace (ap
 
 ## Package Verification (`neusym lock`)
 
-`neusym lock <dir> [--write]` hashes every regular file of each loaded kit, engine, contract dependency, connector, and declarative domain asset without importing any package code. `--sign-key <pemPath|env:VAR>` signs the lock with an Ed25519 private key.
+`neusym lock <dir> [--write]` hashes every regular file of each loaded kit, driver, contract dependency, connector, and declarative domain asset without importing any package code. `--sign-key <pemPath|env:VAR>` signs the lock with an Ed25519 private key.
 
 | Environment variable | Effect |
 |---|---|
@@ -120,4 +120,4 @@ Programmatic options (`packageLockPath`, `trustedPublicKeys`, `supplyChainRegist
 
 - License: `Apache-2.0`
 - Exports `planWorkspaceDir`, `runCli`, `openWorkspace`, `executeCommand`, `parseArgs`, `USAGE`, span renderers (`renderSpanTree`, `describeSpan`), and the kit tooling behind `neusym kit` (`scaffoldKitPackage`, `verifyKitDirectory`, `verifyKitRegistrySignature`, `canonicalKitRegistryPayload`, `runKitCliSubcommand`).
-- Imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`) and `contracts/*`—never kit or engine implementation packages.
+- Imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`) and `contracts/*`—never kit or driver implementation packages.

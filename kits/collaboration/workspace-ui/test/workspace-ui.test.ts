@@ -17,24 +17,24 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import { TELEMETRY_PORT, type TelemetryEngine } from '@neusym/contract-telemetry';
+import { TELEMETRY_PORT, type TelemetryDriver } from '@neusym/contract-telemetry';
 import {
   WORKSPACE_UI_PORT,
   buildWorkspaceUiContractCases,
   type WorkspaceUiPort,
 } from '@neusym/contract-workspace-ui';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import workspaceUiKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['telemetry', memoryTelemetryEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 
 function stubTasks(records: { tasks: TaskRecord[]; runs: RunRecord[] }): TasksPort {
@@ -72,7 +72,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
   for (const tc of buildWorkspaceUiContractCases(async () => {
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: stubTasks({ tasks: [], runs: [] }) },
       extraContracts: { events: [...TASKS_EVENTS] },
     });
@@ -114,7 +114,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { maxActivityPerTask: 2 },
       stubPorts: { [TASKS_PORT]: stubTasks({ tasks: [taskA, taskB], runs: [runA] }) },
       extraContracts: { events: [...TASKS_EVENTS] },
@@ -123,7 +123,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
       const ctxA = h.kernel.createContext({ tenantId: 'tenant-a' });
       const ctxB = h.kernel.createContext({ tenantId: 'tenant-b' });
       const ui = h.kernel.requirePort<WorkspaceUiPort>(WORKSPACE_UI_PORT);
-      const telemetry = h.kernel.requirePort<TelemetryEngine>(TELEMETRY_PORT);
+      const telemetry = h.kernel.requirePort<TelemetryDriver>(TELEMETRY_PORT);
 
       await h.store.commit({
         tenantId: 'tenant-a',
@@ -297,7 +297,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [TASKS_PORT]: stubTasks({ tasks: [], runs: [] }),
         [PROPOSALS_PORT]: proposalsStub,
@@ -398,14 +398,14 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
       },
     };
 
-    // Export-only telemetry engine (omits readSpans, matching telemetry-otel-genai under self-host).
-    const writeOnlyTelemetry: EngineDefinition = {
+    // Export-only telemetry driver (omits readSpans, matching telemetry-otel-genai under self-host).
+    const writeOnlyTelemetry: DriverDefinition = {
       manifest: {
-        ...memoryTelemetryEngine.manifest,
+        ...memoryTelemetryDriver.manifest,
         id: 'telemetry-write-only',
         capabilities: ['traces', 'cost'],
       },
-      contract: memoryTelemetryEngine.contract,
+      contract: memoryTelemetryDriver.contract,
       create() {
         return {
           recordSpan() {},
@@ -420,9 +420,9 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
       clock,
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['telemetry', writeOnlyTelemetry],
       ]),
       stubPorts: { [TASKS_PORT]: countingTasks },
@@ -455,7 +455,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
       assert.equal(snap.waiting.waitingTasks.length, 1);
       assert.equal(snap.waiting.waitingTasks[0]?.id, 'task-1');
 
-      // getRunView surfaces spansAvailable: false when telemetry engine is write-only.
+      // getRunView surfaces spansAvailable: false when telemetry driver is write-only.
       const runView = await ui.getRunView(ctx, 'run-10');
       assert.ok(runView);
       assert.equal(runView.spansAvailable, false);
@@ -495,7 +495,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [TASKS_PORT]: stubTasks({ tasks: [], runs: [] }),
         [AUDIT_PORT]: stubAudit,
@@ -753,7 +753,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: {
         [TASKS_PORT]: tasksPort,
         [DELEGATION_PORT]: delegationStub,
@@ -859,7 +859,7 @@ describe('@neusym/kit-workspace-ui (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(workspaceUiKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: tasksPort },
       extraContracts: { events: [...TASKS_EVENTS] },
     });

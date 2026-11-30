@@ -240,7 +240,7 @@ export interface ModelUsageRecord {
  * The usage a ledger counts for one model call (contract review #2): each token count as a whole
  * non-negative number and the cost as a finite non-negative one, with anything else (negative, NaN,
  * infinite, not a number, absent) counted as 0. Usage only ever adds to a ledger, so a misbehaving
- * engine can under-report a call but never hand a scope its budget back.
+ * driver can under-report a call but never hand a scope its budget back.
  */
 export function countableModelUsage(usage: Partial<ModelUsageRecord> | undefined): ModelUsageRecord {
   const amount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);

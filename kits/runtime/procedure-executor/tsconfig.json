@@ -42,19 +42,19 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../engines/blobs/memory"
+      "path": "../../../drivers/blobs/memory"
     },
     {
-      "path": "../../../engines/vault/env"
+      "path": "../../../drivers/vault/env"
     },
     {
-      "path": "../../../engines/notifier/cli"
+      "path": "../../../drivers/notifier/cli"
     },
     {
       "path": "../../../kits/permissions/action-gate"

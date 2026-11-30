@@ -6,7 +6,7 @@ export const VAULT_PORT = 'vault@1' as const;
 
 export const VAULT_CONTRACT: PortContract = {
   port: VAULT_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -21,7 +21,7 @@ export interface SecretLease {
   readonly expiresAtMs: number;
 }
 
-export interface VaultEngine {
+export interface VaultDriver {
   lease(key: string, ttlSeconds: number): Promise<SecretLease>;
   revoke?(leaseId: string): Promise<void>;
   /** Redacts any known leased secret values from an arbitrary string. */
@@ -30,7 +30,7 @@ export interface VaultEngine {
 }
 
 export interface VaultContractFixture {
-  vault: VaultEngine;
+  vault: VaultDriver;
   knownKey: string;
   expectedValue: string;
   missingKey: string;

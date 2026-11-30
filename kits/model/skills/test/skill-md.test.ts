@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import skillsKit, {
   matchesSkillTriggers,
@@ -53,9 +53,9 @@ Body`),
   it('boots skillsKit with markdownPackages and contributes parsed skill playbooks to context.build', async () => {
     const harness = await bootKitInIsolation(skillsKit, {
       kitConfig: { markdownPackages: [SAMPLE_SKILL_MD] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
     });
     try {

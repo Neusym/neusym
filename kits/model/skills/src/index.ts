@@ -1,10 +1,10 @@
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerEngine } from '@neusym/contract-runner';
+import { RUNNER_CONTRACT, RUNNER_PORT, type RunnerDriver } from '@neusym/contract-runner';
 import { SECRETS_CONTRACT } from '@neusym/contract-secrets';
 import { SKILLS_CONTRACT, SKILLS_PORT, type SkillPackageConfig, type SkillScriptSpec } from '@neusym/contract-skills';
 import { TASKS_CONTRACT } from '@neusym/contract-tasks';
 import { TOOLS_CONTRACT } from '@neusym/contract-tools';
-import type { KitDefinition, KitEnginePort } from '@neusym/sdk';
+import type { KitDefinition, KitDriverPort } from '@neusym/sdk';
 import { createSkillsCollectors } from './collectors.js';
 import { SKILLS_KIT } from './constants.js';
 import { createSkillsPort } from './port.js';
@@ -36,7 +36,7 @@ export const skillsKit: KitDefinition = {
         throw new Error(errors.join(' '));
       }
     }
-    const runner = handles.getPort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
+    const runner = handles.getPort<KitDriverPort<RunnerDriver>>(RUNNER_PORT);
 
     // Fail closed: skill scripts require an isolated runner unless explicitly allowed
     const hasScripts = packages.some((p) => p.script !== undefined);

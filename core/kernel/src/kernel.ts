@@ -30,8 +30,8 @@ import type {
   ContextItem,
   ContractBundle,
   DeliveryFailureRecord,
-  EngineInstance,
-  EngineManifest,
+  DriverInstance,
+  DriverManifest,
   EventRunContext,
   ExecutionMode,
   GuardTallyResult,
@@ -58,7 +58,7 @@ import type {
 import { mergeContractBundles, type ContractSource, type MergedContracts } from './contracts.js';
 import { currentDeliveryDepth, runInDelivery } from './delivery-depth.js';
 import { currentGuardPhase } from './guard-phase.js';
-import { orderEnginesByDependencies } from './engine-order.js';
+import { orderDriversByDependencies } from './driver-order.js';
 import { ExtensionExecutor } from './executor.js';
 import {
   KIT_SCHEMA_VERSIONS_SPEC,
@@ -79,17 +79,17 @@ import {
 } from './tenant-store.js';
 import { Tracer } from './tracer.js';
 
-/** The engine port whose engine receives spans when no `spanSink` is given. */
-const TELEMETRY_ENGINE_SLOT = 'telemetry';
+/** The driver port whose driver receives spans when no `spanSink` is given. */
+const TELEMETRY_DRIVER_SLOT = 'telemetry';
 
 /**
  * The sink spans go to: `spanSink` when given (`false` turns span recording off), else the bound
- * telemetry engine when it records spans, else none.
+ * telemetry driver when it records spans, else none.
  */
 function resolveSpanSink(options: KernelBootOptions): SpanSink | undefined {
   if (options.spanSink === false) return undefined;
   if (options.spanSink) return options.spanSink;
-  const telemetry = options.engines.get(TELEMETRY_ENGINE_SLOT)?.instance as Partial<SpanSink> | undefined;
+  const telemetry = options.drivers.get(TELEMETRY_DRIVER_SLOT)?.instance as Partial<SpanSink> | undefined;
   if (telemetry && typeof telemetry.recordSpan === 'function') {
     return { recordSpan: (span) => telemetry.recordSpan!(span) };
   }
@@ -135,15 +135,15 @@ function bindingOf(ctx: RuntimeContext): ContextBinding | undefined {
   return (ctx as BoundContext | undefined)?.[CONTEXT_BINDING];
 }
 
-/** Host-managed engine lifecycle methods: never exposed on kit facades. */
-const ENGINE_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
+/** Host-managed driver lifecycle methods: never exposed on kit facades. */
+const DRIVER_LIFECYCLE_METHODS: ReadonlySet<PropertyKey> = new Set(['close', 'flush', 'start', 'stop']);
 
 /**
- * A frozen facade over an engine for kits: only the members its port contract declares
+ * A frozen facade over a driver for kits: only the members its port contract declares
  * (`allowedMembers`), never host lifecycle methods (`close`/`flush`/`start`/`stop`), object fields
  * (raw stores, options), or undeclared own function fields (such as `fetchFn`). There is no
  * fallback without a members list: a TS-`private` method or field is a plain property at runtime,
- * so only an explicit allowlist can keep engine internals (tokens, helpers) away from kits.
+ * so only an explicit allowlist can keep driver internals (tokens, helpers) away from kits.
  */
 /** Binds `tenantId` into `args` as `binding` says, or refuses a call naming another tenant (review #2). */
 function bindTenant(port: string, member: string, binding: TenantBinding, args: unknown[], tenantId: string): void {
@@ -162,9 +162,9 @@ function bindTenant(port: string, member: string, binding: TenantBinding, args: 
   const bound = (value: unknown): Record<string, unknown> => {
     if (value === undefined || value === null) return { [field]: tenantId };
     if (typeof value !== 'object' || Array.isArray(value)) throw refuse(undefined);
-    // contract review #6: the engine always gets a copy, read once (a getter or proxy answers once,
+    // contract review #6: the driver always gets a copy, read once (a getter or proxy answers once,
     // into a plain data property), with the tenant set on the copy. Handing on the caller's own
-    // object let a getter show the check one tenant and the engine another.
+    // object let a getter show the check one tenant and the driver another.
     const copy: Record<string, unknown> = { ...(value as Record<string, unknown>) };
     const named = copy[field];
     if (named !== undefined && named !== tenantId) throw refuse(named);
@@ -198,14 +198,14 @@ function methodFacade(
   const seen = new Set<PropertyKey>();
   for (let level: object | null = instance; level && level !== Object.prototype; level = Object.getPrototypeOf(level)) {
     for (const key of Reflect.ownKeys(level)) {
-      if (key === 'constructor' || seen.has(key) || ENGINE_LIFECYCLE_METHODS.has(key)) continue;
+      if (key === 'constructor' || seen.has(key) || DRIVER_LIFECYCLE_METHODS.has(key)) continue;
       if (!allow.has(key)) continue;
       seen.add(key);
       // Read through the instance (not the descriptor), so a proxy or getter answers as it would to a caller.
       const value: unknown = Reflect.get(instance, key, instance);
       if (typeof value === 'function') {
         const method = (value as (...args: unknown[]) => unknown).bind(instance);
-        // review #5: a guard's Phase 1 is read-only through engines too, not only through the store.
+        // review #5: a guard's Phase 1 is read-only through drivers too, not only through the store.
         const checkedMethod = reads.has(key)
           ? method
           : (...args: unknown[]) => {
@@ -404,8 +404,8 @@ function orderKitsByRequiredPorts(kits: readonly KitDefinition[]): KitDefinition
   return ordered;
 }
 
-export interface BoundEngineEntry {
-  readonly manifest: EngineManifest;
+export interface BoundDriverEntry {
+  readonly manifest: DriverManifest;
   readonly instance: unknown;
   readonly contract?: PortContract;
 }
@@ -417,15 +417,15 @@ export interface KernelBootOptions {
   /** The kits this workspace loads. Each is confined to what its own manifest (`kit.json`) declares. */
   kits: readonly KitDefinition[];
   /**
-   * Bound engines keyed by port name (e.g. `store`, `bus`, `model`, `telemetry`).
+   * Bound drivers keyed by port name (e.g. `store`, `bus`, `model`, `telemetry`).
    * Must include `store` (`store@1`) and `bus` (`bus@1`); no duplicate top-level `store`/`bus` options.
    */
-  engines: ReadonlyMap<string, BoundEngineEntry>;
-  /** Optional explicit engine dependency order (used for reverse-order shutdown). */
-  engineOrder?: readonly string[];
+  drivers: ReadonlyMap<string, BoundDriverEntry>;
+  /** Optional explicit driver dependency order (used for reverse-order shutdown). */
+  driverOrder?: readonly string[];
   clock: Clock;
   ids: IdGenerator;
-  /** Additional contract definitions (ports, extension points, events) beyond those attached to kits/engines. */
+  /** Additional contract definitions (ports, extension points, events) beyond those attached to kits/drivers. */
   contracts?: ContractBundle;
   /**
    * The level policy's socket rules (`Z5`-`Z8`), normally `PLATFORM_LEVEL_RULES` from
@@ -438,7 +438,7 @@ export interface KernelBootOptions {
   /** Per-kit config overrides, keyed by kit id; validated against each kit's `configSchema`. */
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
   /**
-   * Where finished spans go. Defaults to the bound `telemetry` engine (when it has `recordSpan`);
+   * Where finished spans go. Defaults to the bound `telemetry` driver (when it has `recordSpan`);
    * `false` records no spans. Span ids are assigned either way.
    */
   spanSink?: SpanSink | false;
@@ -494,13 +494,13 @@ export interface CreateContextInput {
 }
 
 /**
- * Every contract the engines, kits and host carry, merged by the same rules `neusym plan` uses on the
+ * Every contract the drivers, kits and host carry, merged by the same rules `neusym plan` uses on the
  * contract packages: a second, different definition of a port, point or event stops boot.
  */
 function collectContracts(options: KernelBootOptions): MergedContracts {
   const sources: ContractSource[] = [];
-  for (const entry of options.engines.values()) {
-    if (entry.contract) sources.push({ source: `engine:${entry.manifest.id}`, bundle: { ports: [entry.contract] } });
+  for (const entry of options.drivers.values()) {
+    if (entry.contract) sources.push({ source: `driver:${entry.manifest.id}`, bundle: { ports: [entry.contract] } });
   }
   for (const kit of options.kits) {
     if (kit.contracts) sources.push({ source: `kit:${kit.manifest.id}`, bundle: kit.contracts });
@@ -511,34 +511,34 @@ function collectContracts(options: KernelBootOptions): MergedContracts {
 
 const byText = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
-/** The workspace's level and its kits and engines by version, sorted and frozen. */
+/** The workspace's level and its kits and drivers by version, sorted and frozen. */
 function describeDeployment(level: WorkspaceLevel, options: KernelBootOptions): DeploymentInfo {
   const kits = options.kits
     .map((k) => Object.freeze({ id: k.manifest.id, version: k.manifest.version }))
     .sort((a, b) => byText(a.id, b.id));
-  const engines = [...options.engines.values()]
+  const drivers = [...options.drivers.values()]
     .map((e) => Object.freeze({ port: e.manifest.port, id: e.manifest.id, version: e.manifest.version }))
     .sort((a, b) => byText(a.port, b.port) || byText(a.id, b.id));
-  return Object.freeze({ level, kits: Object.freeze(kits), engines: Object.freeze(engines) });
+  return Object.freeze({ level, kits: Object.freeze(kits), drivers: Object.freeze(drivers) });
 }
 
 export class Kernel {
   readonly plan: CompositionPlan;
   readonly level: WorkspaceLevel;
-  /** The level and the kits and engines this kernel runs, by version (handed to kits as `handles.deployment`). */
+  /** The level and the kits and drivers this kernel runs, by version (handed to kits as `handles.deployment`). */
   readonly deployment: DeploymentInfo;
   private readonly store: StoreSlot;
   private readonly bus: BusSlot;
-  private readonly engineStopOrder: readonly string[];
+  private readonly driverStopOrder: readonly string[];
   private readonly ports = new Map<string, unknown>();
   private readonly kitInstances = new Map<string, KitInstance>();
   private readonly executor: ExtensionExecutor;
   private readonly resilience: KitResilienceController;
   private readonly tracer: Tracer;
   private readonly issuedBindings = new WeakSet<ContextBinding>();
-  /** Ports bound to engines (as opposed to provided by kits), and the facades kits get for them. */
-  private readonly enginePorts = new Set<string>();
-  private readonly engineFacades = new Map<string, object>();
+  /** Ports bound to drivers (as opposed to provided by kits), and the facades kits get for them. */
+  private readonly driverPorts = new Set<string>();
+  private readonly driverFacades = new Map<string, object>();
   /** The frozen facades kits get for kit-provided ports (review #1). */
   private readonly kitFacades = new Map<string, unknown>();
   private readonly maxEventDepth: number;
@@ -558,19 +558,19 @@ export class Kernel {
   private stopBusWatch?: () => Promise<void>;
   private stopping = false;
   private booted = false;
-  /** Set once stop() ran: engines are closed and registrations stay behind, so this kernel never boots again (review #10). */
+  /** Set once stop() ran: drivers are closed and registrations stay behind, so this kernel never boots again (review #10). */
   private stopped = false;
   /** Set when boot() failed: what it started was stopped, but its registrations stay, so it never boots again. */
   private bootFailed = false;
 
   constructor(private readonly options: KernelBootOptions) {
-    const storeEntry = options.engines.get('store');
+    const storeEntry = options.drivers.get('store');
     if (!storeEntry || storeEntry.manifest.port !== 'store@1') {
-      throw new Error('Kernel requires a bound "store" engine providing "store@1" in options.engines.');
+      throw new Error('Kernel requires a bound "store" driver providing "store@1" in options.drivers.');
     }
-    const busEntry = options.engines.get('bus');
+    const busEntry = options.drivers.get('bus');
     if (!busEntry || busEntry.manifest.port !== 'bus@1') {
-      throw new Error('Kernel requires a bound "bus" engine providing "bus@1" in options.engines.');
+      throw new Error('Kernel requires a bound "bus" driver providing "bus@1" in options.drivers.');
     }
     const maxEventDepth = options.maxEventDepth ?? DEFAULT_MAX_EVENT_DEPTH;
     if (!Number.isInteger(maxEventDepth) || maxEventDepth < 0) {
@@ -585,14 +585,14 @@ export class Kernel {
     this.store = this.watchCommits(storeEntry.instance as StoreSlot);
     this.bus = busEntry.instance as BusSlot;
 
-    const engineManifests = new Map<string, EngineManifest>();
-    for (const [portName, entry] of options.engines) {
-      engineManifests.set(portName, entry.manifest);
+    const driverManifests = new Map<string, DriverManifest>();
+    for (const [portName, entry] of options.drivers) {
+      driverManifests.set(portName, entry.manifest);
     }
 
-    this.engineStopOrder = options.engineOrder
-      ? [...options.engineOrder].reverse()
-      : [...orderEnginesByDependencies(engineManifests)].reverse();
+    this.driverStopOrder = options.driverOrder
+      ? [...options.driverOrder].reverse()
+      : [...orderDriversByDependencies(driverManifests)].reverse();
 
     const { portContracts, points, events } = collectContracts(options);
 
@@ -600,7 +600,7 @@ export class Kernel {
       level: options.level,
       profile: options.profile,
       kits: options.kits.map((k) => k.manifest),
-      engines: engineManifests,
+      drivers: driverManifests,
       portContracts,
       points,
       events,
@@ -794,13 +794,13 @@ export class Kernel {
   /**
    * Starts the workspace: kits are created and started, then automatic delivery. All or nothing: when a
    * step fails, the kits whose start ran (the failing one included) are stopped, newest first, and the
-   * error is thrown. The engines stay open either way; on failure the host that opened them closes them.
+   * error is thrown. The drivers stay open either way; on failure the host that opened them closes them.
    */
   async boot(): Promise<this> {
     if (this.booted) return this;
     if (this.stopped) {
       throw Object.assign(
-        new Error('This kernel was stopped and cannot boot again: its engines are closed. Boot a new kernel.'),
+        new Error('This kernel was stopped and cannot boot again: its drivers are closed. Boot a new kernel.'),
         { code: 'KERNEL_STOPPED' }
       );
     }
@@ -817,7 +817,7 @@ export class Kernel {
     } catch (err) {
       this.bootFailed = true;
       const rollbackErrors = await this.stopRunningParts(started);
-      // stop() must not stop these kits a second time; the engines are still the host's to close.
+      // stop() must not stop these kits a second time; the drivers are still the host's to close.
       this.kitInstances.clear();
       if (rollbackErrors.length > 0 && err instanceof Error && Object.isExtensible(err)) {
         Object.defineProperty(err, 'rollbackErrors', { value: rollbackErrors, enumerable: false });
@@ -839,10 +839,10 @@ export class Kernel {
       this.store.registerCollections(colSpecs);
     }
 
-    // 2. Expose bound engine ports
-    for (const [, entry] of this.options.engines) {
+    // 2. Expose bound driver ports
+    for (const [, entry] of this.options.drivers) {
       this.ports.set(entry.manifest.port, entry.instance);
-      this.enginePorts.add(entry.manifest.port);
+      this.driverPorts.add(entry.manifest.port);
     }
 
     // 3. Instantiate kits with least-privilege RuntimeHandles, providers before consumers
@@ -893,7 +893,7 @@ export class Kernel {
         clock: this.options.clock,
         deployment: this.deployment,
         ids: this.options.ids,
-        // Engine ports reach kits as method-only facades: an engine's fields (its raw store, its
+        // Driver ports reach kits as method-only facades: a driver's fields (its raw store, its
         // options) are the host's, and a kit holding one could write any tenant's data unchecked.
         getPort: <T = unknown>(port: string): T | undefined => {
           assertPortAccess(port);
@@ -994,7 +994,7 @@ export class Kernel {
           ...(delivery?.onFailure !== undefined ? { onFailure: delivery.onFailure } : {}),
           ...(delivery?.maxAttempts !== undefined ? { maxAttempts: delivery.maxAttempts } : {}),
           handler: async (ev) => {
-            // §7 #10: bus engines deliver the stored event only; the kernel alone issues the
+            // §7 #10: bus drivers deliver the stored event only; the kernel alone issues the
             // handler's context, bound to the event's tenant and actor and continuing the event's
             // run, task, span, mode, session and capture. What it commits names this event as its
             // cause and sits one hop deeper.
@@ -1140,16 +1140,16 @@ export class Kernel {
         errors.push(err);
       }
     };
-    // Rule 9: Flush and close ALL bound engines in reverse dependency order (the store closes last)
-    for (const portName of this.engineStopOrder) {
-      const inst = this.options.engines.get(portName)?.instance as EngineInstance | undefined;
+    // Rule 9: Flush and close ALL bound drivers in reverse dependency order (the store closes last)
+    for (const portName of this.driverStopOrder) {
+      const inst = this.options.drivers.get(portName)?.instance as DriverInstance | undefined;
       await attempt(() => inst?.flush?.());
       await attempt(() => inst?.close?.());
     }
     this.booted = false;
     this.stopped = true;
     if (errors.length === 1) throw errors[0];
-    if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or engines failed to stop.`);
+    if (errors.length > 1) throw new AggregateError(errors, `Kernel stop: ${errors.length} kits or drivers failed to stop.`);
   }
 
   /**
@@ -1320,11 +1320,11 @@ export class Kernel {
     return this.checkedContext(arg as unknown as RuntimeContext, `caller of ${port}`);
   }
 
-  /** What kits get for `port`: a kit's port as a frozen facade, an engine as a method-only facade. */
+  /** What kits get for `port`: a kit's port as a frozen facade, a driver as a method-only facade. */
   private kitPort<T>(port: string, kitId: string): T | undefined {
     const value = this.ports.get(port);
     if (value === undefined) return undefined;
-    if (!this.enginePorts.has(port)) {
+    if (!this.driverPorts.has(port)) {
       let facade = this.kitFacades.get(port);
       if (facade === undefined) {
         facade = kitPortFacade(
@@ -1341,13 +1341,13 @@ export class Kernel {
     // A tenant-bound port's facade differs by whether the kit may use its platform members.
     const platform = binding !== undefined && this.plan.contextIssuerGrants?.has(kitId) === true;
     const facadeKey = binding === undefined ? port : `${port}\u0000${platform ? 'platform' : 'tenant'}`;
-    let facade = this.engineFacades.get(facadeKey);
+    let facade = this.driverFacades.get(facadeKey);
     if (!facade) {
-      // review #2, phase 3: an engine reaches kits only tenant-bound and context-first.
+      // review #2, phase 3: a driver reaches kits only tenant-bound and context-first.
       if (binding === undefined) {
         throw new StoreError(
           'PORT_TENANT_BINDING_UNDECLARED',
-          `Engine port "${port}" declares no "tenantBinding" in its contract, so kits cannot be handed it: say for each member how it binds the caller's tenant (see docs/design/engine-tenant-facades.md).`,
+          `Driver port "${port}" declares no "tenantBinding" in its contract, so kits cannot be handed it: say for each member how it binds the caller's tenant (see docs/design/driver-tenant-facades.md).`,
           { port }
         );
       }
@@ -1355,7 +1355,7 @@ export class Kernel {
       if (members === undefined) {
         throw new StoreError(
           'PORT_MEMBERS_UNDECLARED',
-          `Engine port "${port}" declares no "members" in its contract, so kits cannot be handed it: list the methods and fields kits may use in the contract's "members".`,
+          `Driver port "${port}" declares no "members" in its contract, so kits cannot be handed it: list the methods and fields kits may use in the contract's "members".`,
           { port }
         );
       }
@@ -1384,7 +1384,7 @@ export class Kernel {
               };
             }
       );
-      this.engineFacades.set(facadeKey, facade);
+      this.driverFacades.set(facadeKey, facade);
     }
     return facade as T;
   }
@@ -1506,7 +1506,7 @@ export class Kernel {
       throw new StoreError('TENANT_REQUIRED', 'A non-empty tenantId is required to prune events.');
     }
     if (!this.store.pruneEvents) {
-      throw new Error('The bound store@1 engine does not support pruneEvents.');
+      throw new Error('The bound store@1 driver does not support pruneEvents.');
     }
     return this.store.pruneEvents(tenantId, options);
   }

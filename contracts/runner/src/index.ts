@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, type EngineInstance, type PortContract } from '@neusym/sdk';
+import { sha256Hex, type DriverInstance, type PortContract } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const RUNNER_PORT = 'runner@1' as const;
 
 export const RUNNER_CONTRACT: PortContract = {
   port: RUNNER_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -40,12 +40,12 @@ export interface RunnerWorkspaceSpec {
   readonly baseDir: string;
   readonly image?: string;
   readonly excludeDirs?: readonly string[];
-  /** When true, `excludeDirs` replaces the engine/built-in default exclude list instead of merging with it. */
+  /** When true, `excludeDirs` replaces the driver/built-in default exclude list instead of merging with it. */
   readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
   /** Directory names ignored while computing patches/archives for this workspace. */
   readonly patchIgnoreDirs?: readonly string[];
-  /** When true, `patchIgnoreDirs` replaces the engine/built-in default patch-ignore list instead of merging with it. */
+  /** When true, `patchIgnoreDirs` replaces the driver/built-in default patch-ignore list instead of merging with it. */
   readonly replaceDefaultPatchIgnores?: boolean;
   readonly mounts?: readonly RunnerMountSpec[];
   /** Optional version-control layer initialized inside session workDirs (`'none'` default or `'jj'`). */
@@ -65,17 +65,17 @@ export interface RunnerExecRequest {
   readonly mounts?: readonly RunnerMountSpec[];
   /** Directory names excluded while snapshotting `baseDir` (merged with defaults unless `replaceDefaultExcludes` is true). */
   readonly excludeDirs?: readonly string[];
-  /** When true, omit built-in/engine default excludeDirs and use only workspace/request `excludeDirs`. */
+  /** When true, omit built-in/driver default excludeDirs and use only workspace/request `excludeDirs`. */
   readonly replaceDefaultExcludes?: boolean;
   /** Directory names ignored while computing extracted `patches` (merged with defaults unless `replaceDefaultPatchIgnores` is true). */
   readonly patchIgnoreDirs?: readonly string[];
-  /** When true, omit built-in/engine default patchIgnoreDirs and use only workspace/request `patchIgnoreDirs`. */
+  /** When true, omit built-in/driver default patchIgnoreDirs and use only workspace/request `patchIgnoreDirs`. */
   readonly replaceDefaultPatchIgnores?: boolean;
   /** Relative workspace files materialized before execution (no `..` or absolute paths). */
   readonly files?: Readonly<Record<string, string>>;
   /** Explicit allow-listed env vars; host environment is never inherited implicitly. */
   readonly env?: Readonly<Record<string, string>>;
-  /** Hard execution timeout in milliseconds (default 10_000, clamped to engine `maxTimeoutMs`). */
+  /** Hard execution timeout in milliseconds (default 10_000, clamped to driver `maxTimeoutMs`). */
   readonly timeoutMs?: number;
   /** Maximum stdout/stderr bytes captured per stream (default 262_144). */
   readonly maxOutputBytes?: number;
@@ -119,15 +119,15 @@ export const CODE_SESSION_UNSAFE_SYMLINK = 'SESSION_UNSAFE_SYMLINK' as const;
 export const CODE_RELAY_SOCKET_NOT_ALLOWED = 'RELAY_SOCKET_NOT_ALLOWED' as const;
 /** Nothing is at `relaySocketPath` (yet): the relay may still be starting, so a later attempt can succeed. */
 export const CODE_RELAY_SOCKET_UNAVAILABLE = 'RELAY_SOCKET_UNAVAILABLE' as const;
-/** `workspace` names no workspace the engine is configured with. */
+/** `workspace` names no workspace the driver is configured with. */
 export const CODE_UNKNOWN_RUNNER_WORKSPACE = 'UNKNOWN_RUNNER_WORKSPACE' as const;
 /**
- * An openSession source the engine will never accept as given: both `workspace` and `baseDir`, a
+ * An openSession source the driver will never accept as given: both `workspace` and `baseDir`, a
  * base or mount folder that is missing, not a folder, or outside `allowedMountRoots` (or none are
- * configured), a bad or duplicate mount target, or a writable mount the engine does not allow.
+ * configured), a bad or duplicate mount target, or a writable mount the driver does not allow.
  */
 export const CODE_SESSION_SOURCE_INVALID = 'SESSION_SOURCE_INVALID' as const;
-/** The image reference is malformed or not on the engine's `allowedImages`. */
+/** The image reference is malformed or not on the driver's `allowedImages`. */
 export const CODE_RUNNER_IMAGE_NOT_ALLOWED = 'RUNNER_IMAGE_NOT_ALLOWED' as const;
 /** Requested session VCS mode (e.g. `jj`) is unavailable in this runner environment. */
 export const CODE_RUNNER_VCS_UNAVAILABLE = 'RUNNER_VCS_UNAVAILABLE' as const;
@@ -143,10 +143,10 @@ export interface RunnerOpenSessionRequest {
   readonly workspace?: string;
   readonly baseDir?: string;
   readonly excludeDirs?: readonly string[];
-  /** When true, omit built-in/engine default excludeDirs and use only workspace/request `excludeDirs`. */
+  /** When true, omit built-in/driver default excludeDirs and use only workspace/request `excludeDirs`. */
   readonly replaceDefaultExcludes?: boolean;
   readonly excludePatterns?: readonly string[];
-  /** Folder names left out of the exported archive (defaults to engine/workspace ignore list when omitted). */
+  /** Folder names left out of the exported archive (defaults to driver/workspace ignore list when omitted). */
   readonly exportIgnoreDirs?: readonly string[];
   /** What a higher epoch does to an existing session: start again from the base (default), or keep its files. */
   readonly onTakeover?: 'reset' | 'adopt';
@@ -273,7 +273,7 @@ export interface RunnerReadSessionFilesRequest {
   readonly maxBytesPerFile?: number;
 }
 
-export interface RunnerEngine extends EngineInstance {
+export interface RunnerDriver extends DriverInstance {
   exec(request: RunnerExecRequest): Promise<RunnerExecResult>;
   openSession?(request: RunnerOpenSessionRequest): Promise<RunnerSessionHandle>;
   execInSession?(request: RunnerSessionExecRequest): Promise<RunnerExecResult>;
@@ -1018,11 +1018,11 @@ export function matchesSimplePattern(relPath: string, pattern: string): boolean 
 }
 
 export interface RunnerContractFixture {
-  runner: RunnerEngine;
+  runner: RunnerDriver;
   /**
    * The Node.js program inside the runner's environment (contract review #27): the host's
    * `process.execPath` for a process runner, `node` for a container image that has it. Default
-   * `process.execPath`, so a container engine can run the same suite.
+   * `process.execPath`, so a container driver can run the same suite.
    */
   nodeCommand?: string;
   /** Container image the cases run in, for container-backed drivers. */
@@ -1197,7 +1197,7 @@ export function buildRunnerContractCases(
 }
 
 export interface RunnerSessionContractFixture {
-  runner: RunnerEngine;
+  runner: RunnerDriver;
   /** Host directory configured under `allowedMountRoots` containing initial files (`keep.txt`, `chmod-me.sh`, `delete-me.txt`). */
   baseDir: string;
   /** Mutates `baseDir` on disk (used to prove `SESSION_BASE_CHANGED`). */

@@ -29,7 +29,7 @@ import {
   spentModelUsageOf,
   stripJsonCodeFence,
   type ModelContentPart,
-  type ModelEngine,
+  type ModelDriver,
   type ModelMessage,
   type ModelRequest,
   type ModelResponse,
@@ -96,7 +96,7 @@ export const executeTask = async (
   run: RunRecord
 ): Promise<TaskRecord> => {
   const { handles, maxSteps, loopRepeatThreshold, maxTokenRequeues, maxSeenToolChars, synthesizeOnMaxSteps, externalProxyBilling, maxParallelToolCalls, maxAttachmentBytes, configuredMaxContextTokens, keepRecentTurns, watchdogIntervalMs, maxCompletionRetries, streamListeners } = rt;
-  const model = handles.requirePort<ModelEngine>(MODEL_PORT);
+  const model = handles.requirePort<ModelDriver>(MODEL_PORT);
   const modelRouter = handles.getPort<ModelRouterPort>(MODEL_ROUTER_PORT);
   const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
   const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
@@ -624,9 +624,9 @@ export const executeTask = async (
   // §7 #13: what the run's model costs per token lets a budget reserve each call's cost. When
   // `model-router@1` is bound with multiple fallback candidates, reserve at the worst-case rate
   // across the candidate chain so failover to a pricier fallback never overshoots `maxCostUsd`.
-  // An engine that answers `pricing` but knows no price for a model would report its calls at $0,
+  // A driver that answers `pricing` but knows no price for a model would report its calls at $0,
   // so a cost cap could never stop them: such a step is `unpriced`, and a budget with maxCostUsd
-  // refuses it. An engine without `pricing` cannot say, and its steps are not marked.
+  // refuses it. A driver without `pricing` cannot say, and its steps are not marked.
   const defaultModelPrices = !modelRouter && model.pricing ? await model.pricing(ctx, pinnedAgentDef?.model) : undefined;
   const pricingForStep = async (stepCtx: RuntimeContext, route?: ModelRouteDecision): Promise<StepPricing> => {
     if (!model.pricing) return { unpriced: false };
@@ -673,7 +673,7 @@ export const executeTask = async (
    */
   let inputUnderestimate = 0;
   const calibrateInputEstimate = (rawEstimate: number, response: ModelResponse): void => {
-    // An engine that reports no input tokens says nothing about the estimate.
+    // A driver that reports no input tokens says nothing about the estimate.
     if (response.usage.inputTokens > 0) inputUnderestimate = Math.max(0, response.usage.inputTokens - rawEstimate);
   };
 
@@ -983,14 +983,14 @@ export const executeTask = async (
           const failedModelId = errorField(err, 'modelId') ?? fullRequest.model ?? model.id;
           const failedProvider = errorField(err, 'provider');
           span.setAttributes({
-            modelEngine: model.id,
+            modelDriver: model.id,
             ...(failedModelId !== model.id ? { modelId: failedModelId } : {}),
             ...(failedProvider !== undefined ? { provider: failedProvider } : {}),
             durationMs,
           });
           span.setError(errorCode);
           // A failure can still have spent tokens (a reply the provider's content filter blocked):
-          // an engine reports them as `usage` on the error, and they are charged like any call.
+          // a driver reports them as `usage` on the error, and they are charged like any call.
           const spent = spentModelUsageOf(err);
           if (spent) addUsage(failedModelId, spent);
           const usageKey = spent ? `${run.id}:${span.ctx.nextId('model-call')}` : undefined;
@@ -1394,7 +1394,7 @@ export const executeTask = async (
     const refused = await checkStep(span, estimatedInputTokens, stepPrices);
     if (refused) return refused;
 
-    // 2. Ask the proposal-only model engine for the next proposal (recorded in `callModel`)
+    // 2. Ask the proposal-only model driver for the next proposal (recorded in `callModel`)
     const maxTokens = await remainingTokenAllowance(stepCtx);
     let response: ModelResponse;
     try {

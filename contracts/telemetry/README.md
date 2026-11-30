@@ -1,6 +1,6 @@
 # @neusym/contract-telemetry
 
-Diagnostic trace, span, and per-task cost export sink; engines with the `read` capability also read spans back by trace, run or session.
+Diagnostic trace, span, and per-task cost export sink; drivers with the `read` capability also read spans back by trace, run or session.
 
 ## Contract Overview
 
@@ -8,14 +8,14 @@ Diagnostic trace, span, and per-task cost export sink; engines with the `read` c
 |---|---|
 | **Package** | `@neusym/contract-telemetry@0.1.0` |
 | **Port** | `telemetry@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `traces`, `cost`, `otlp`, `read` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

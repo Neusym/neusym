@@ -1,6 +1,6 @@
 {
   "port": "blobs@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Content-addressed (SHA-256) immutable binary/text storage.",

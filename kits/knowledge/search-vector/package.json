@@ -17,10 +17,10 @@
   },
   "devDependencies": {
     "@neusym/testkit": "^0.1.0",
-    "@neusym/engine-store-memory": "^0.1.0",
-    "@neusym/engine-bus-inproc": "^0.1.0",
-    "@neusym/engine-index-memory": "^0.1.0",
-    "@neusym/engine-embedding-openai-compat": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/driver-index-memory": "^0.1.0",
+    "@neusym/driver-embedding-openai-compat": "^0.1.0",
     "@neusym/kit-ingestion": "^0.1.0",
     "@neusym/kit-retrieval": "^0.1.0",
     "@neusym/kit-search-keyword": "^0.1.0"

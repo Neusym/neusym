@@ -13,16 +13,16 @@ import {
   WORKING_STATE_PORT,
   type WorkingStatePort,
 } from '@neusym/contract-working-state';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import convergenceKit from '@neusym/kit-convergence';
 import goalsKit from '@neusym/kit-goals';
 import harnessKit from '@neusym/kit-harness';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import workingStateKit from '@neusym/kit-working-state';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 const allowCompleteKit: KitDefinition = {
@@ -77,10 +77,10 @@ describe('Working-State + Convergence cross-kit scenario (OSS)', () => {
       level: 'draft',
       levelRules: [],
       kits: [tasksKit, goalsKit, toolGatewayKit, harnessKit, workingStateKit, convergenceKit, allowCompleteKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['model', scriptedModelEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['model', scriptedModelDriver],
       ]),
       runtimeOverrides: { model: { turns } },
     });

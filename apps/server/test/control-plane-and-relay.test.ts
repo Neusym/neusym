@@ -477,7 +477,7 @@ describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket 
         grants: { systemStore: ['tenancy'], contextIssuer: ['worker-pool'] },
         bindingOverrides: {
           runner: {
-            driver: '@neusym/engine-runner-docker',
+            driver: '@neusym/driver-runner-docker',
             config: {
               network: 'none',
               sessionRootDir: join(root, 'sess'),
@@ -486,7 +486,7 @@ describe('@neusym/server F6.2 & F6.4 control-plane routes and host relay socket 
             },
           },
           'cli-harness': {
-            driver: '@neusym/engine-cli-harness-scripted',
+            driver: '@neusym/driver-cli-harness-scripted',
             config: {},
           },
         },

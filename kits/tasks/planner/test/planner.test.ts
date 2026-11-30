@@ -31,25 +31,25 @@ import { SECRETS_CONTRACT, SECRETS_PORT, type SecretsPort } from '@neusym/contra
 import { EVENT_TASK_CHANGED, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import budgetKit from '@neusym/kit-budget';
 import goalsKit from '@neusym/kit-goals';
 import schedulerKit from '@neusym/kit-scheduler';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type EngineDefinition, type KitDefinition, type StoreSlot } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type CommitRequest, type DriverDefinition, type KitDefinition, type StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import plannerKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['queue', memoryQueueEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['queue', memoryQueueDriver],
   ]);
 }
 
@@ -76,7 +76,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   for (const tc of buildPlannerContractCases(async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -99,7 +99,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('pauses a plan the kill switch blocks with PLAN_BUDGET_BLOCKED, and resumes it when the switch is turned off', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -148,10 +148,10 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     // The store refuses the commit that creates the second step's task, once.
     let refuseNextTaskCreate = false;
     let refused = 0;
-    const flakyStore: EngineDefinition = {
-      ...memoryStoreEngine,
+    const flakyStore: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, config) {
-        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -173,7 +173,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     };
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', flakyStore]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['store', flakyStore]]),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -220,7 +220,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('contract review #18: a plan out of subtasks pauses with MAX_SUBTASKS_EXCEEDED and refuses to resume', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
       kitConfig: { maxSubtasksPerGoal: 1 },
@@ -252,7 +252,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('provides trusted active-plan context collector and enforces plan-progress guard', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -327,7 +327,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       level: 'draft',
       levelRules: [],
       kits: [plannerKit, goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit, stubHarnessRunner],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       grants: { contextIssuer: ['scheduler'] },
       kitConfigs: {
         planner: { maxParallelSteps: 2, maxSubtasksPerGoal: 20 },
@@ -545,7 +545,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     bootKitInIsolation(plannerKit, {
       level: 'draft',
       kitConfig: { maxParallelSteps: 2 },
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['blobs', memoryBlobsEngine]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['blobs', memoryBlobsDriver]]),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -783,7 +783,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
       kitConfig: { maxParallelSteps: 1 },
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -830,7 +830,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
       kitConfig: { maxParallelSteps: 2 },
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -877,7 +877,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('revising a stale finite plan starts its ready steps again', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -917,7 +917,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('a step whose role this workspace may not create refuses the plan up front, and fails the step (not the event) when found later', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -1017,7 +1017,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   it('blocks step procedureInput on planner.create_plan and planner.revise_plan model tools by default and permits it when allowModelProcedureInput is true', async () => {
     const hDefault = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -1099,7 +1099,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
 
     const hAllowed = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
       kitConfig: { allowModelProcedureInput: true },
@@ -1165,7 +1165,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
       kitConfig: { maxParallelSteps: 2 },
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['blobs', memoryBlobsEngine]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['blobs', memoryBlobsDriver]]),
       extraKits: [goalsKit, tasksKit, artifactsKit, budgetKit, schedulerKit, toolGatewayKit, stubSecretsKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -1272,7 +1272,7 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
       level: 'draft',
       levelRules: [],
       kits: [plannerKit, goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       grants: { contextIssuer: ['scheduler'] },
       kitConfigs: {
         planner: { maxParallelSteps: 4, maxSubtasksPerGoal: 20 },
@@ -1306,12 +1306,12 @@ describe('@neusym/kit-planner (standalone + planner@1 contract suite)', () => {
   });
 
   it('resolves array $fromStep references inside procedureInput for parallel fan-in steps', async () => {
-    const eng = engines();
-    eng.set('blobs', memoryBlobsEngine);
+    const eng = drivers();
+    eng.set('blobs', memoryBlobsDriver);
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: eng,
+      driverDefinitions: eng,
       kits: [tasksKit, goalsKit, budgetKit, schedulerKit, toolGatewayKit, artifactsKit, plannerKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
       kitConfigs: {
@@ -1388,7 +1388,7 @@ describe('@neusym/kit-planner reacts to goal status changes', () => {
   const boot = () =>
     bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });
@@ -1500,7 +1500,7 @@ describe('@neusym/kit-planner one open plan per goal', () => {
   it('two concurrent createPlan calls for one goal open one plan; the goal takes a new plan once that one closes', async () => {
     const h = await bootKitInIsolation(plannerKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [goalsKit, tasksKit, budgetKit, schedulerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
     });

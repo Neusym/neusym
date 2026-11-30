@@ -138,11 +138,11 @@ An unexpected error is never echoed: the client gets `500 INTERNAL_ERROR`, and t
 
 | Variable | Effect |
 |---|---|
-| `NEUSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`). Required unless the workspace profile binds an `identity@1` engine. |
-| `LOCAL_API_TOKEN` | Token accepted by `@neusym/engine-identity-local-token`; with that engine, `neusym-server` refuses to start unless this or `NEUSYM_OPERATOR_TOKEN` is set. |
+| `NEUSYM_OPERATOR_TOKEN` | Registers a static bearer token (actor `operator`, roles `operator`, `approver`, `client`, no `permissions`). Required unless the workspace profile binds an `identity@1` driver. |
+| `LOCAL_API_TOKEN` | Token accepted by `@neusym/driver-identity-local-token`; with that driver, `neusym-server` refuses to start unless this or `NEUSYM_OPERATOR_TOKEN` is set. |
 | `NEUSYM_TENANT_ID` | Tenant of the registered operator token and default webhook tenant (default `default`); also default vetting tenant. |
 | `NEUSYM_SEED_TENANTS` | Comma-separated tenants (added to repeatable `--seed-tenant`) that receive declarative domain seeds and boot-time kit data migrations. |
-| `NEUSYM_PACKAGE_LOCK` | Path to `neusym.lock.json` verified before importing kits, engines, contracts, connectors, or domain files. |
+| `NEUSYM_PACKAGE_LOCK` | Path to `neusym.lock.json` verified before importing kits, drivers, contracts, connectors, or domain files. |
 | `NEUSYM_TRUSTED_PUBKEYS` | Trusted Ed25519 public keys (`<keyId>=<key>;...` or a JSON object). When set, boot requires a lock signed by one of them (`PACKAGE_UNTRUSTED` / `SIGNATURE_INVALID`). |
 | `NEUSYM_SUPPLY_CHAIN_REGISTRY` | Registry name passed to `supply-chain@1.checkInstall` for pack connectors. |
 | `NEUSYM_SUPPLY_CHAIN_TENANT_ID` | Tenant whose vetting records `checkInstall` reads (default `NEUSYM_TENANT_ID`, then `default`); also the boot-migration tenant when no seed tenants are given. |
@@ -153,4 +153,4 @@ Programmatic options on `openServerWorkspace(dir, options)` take precedence over
 ## Boundaries
 
 - License: `Apache-2.0`
-- Per `scripts/boundaries/rules.json`, `@neusym/server` imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`), `@neusym/console`, declared `@neusym/contract-*` packages, and allowed Node built-ins—never kit or engine implementation packages.
+- Per `scripts/boundaries/rules.json`, `@neusym/server` imports only `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`), `@neusym/console`, declared `@neusym/contract-*` packages, and allowed Node built-ins—never kit or driver implementation packages.

@@ -4,52 +4,52 @@
   "description": "Single-machine local profile: node:sqlite WAL (synchronous=FULL), offline Docker, local JSONL.",
   "bindings": {
     "store": {
-      "driver": "@neusym/engine-store-sqlite",
+      "driver": "@neusym/driver-store-sqlite",
       "config": {
         "path": ".neusym/state.db"
       },
       "secrets": {}
     },
     "bus": {
-      "driver": "@neusym/engine-bus-inproc",
+      "driver": "@neusym/driver-bus-inproc",
       "config": {},
       "secrets": {}
     },
     "vault": {
-      "driver": "@neusym/engine-vault-env",
+      "driver": "@neusym/driver-vault-env",
       "config": {},
       "secrets": {}
     },
     "blobs": {
-      "driver": "@neusym/engine-blobs-fs",
+      "driver": "@neusym/driver-blobs-fs",
       "config": {
         "rootDir": ".neusym/blobs"
       },
       "secrets": {}
     },
     "runner": {
-      "driver": "@neusym/engine-runner-docker",
+      "driver": "@neusym/driver-runner-docker",
       "config": {
         "network": "none"
       },
       "secrets": {}
     },
     "queue": {
-      "driver": "@neusym/engine-queue-sqlite",
+      "driver": "@neusym/driver-queue-sqlite",
       "config": {
         "leaseMs": 60000
       },
       "secrets": {}
     },
     "index": {
-      "driver": "@neusym/engine-index-local-fts",
+      "driver": "@neusym/driver-index-local-fts",
       "config": {
         "path": ".neusym/index.db"
       },
       "secrets": {}
     },
     "model": {
-      "driver": "@neusym/engine-model-openai-compat",
+      "driver": "@neusym/driver-model-openai-compat",
       "config": {
         "baseUrl": "http://127.0.0.1:11434/v1",
         "defaultModel": "local-default"
@@ -59,14 +59,14 @@
       }
     },
     "telemetry": {
-      "driver": "@neusym/engine-telemetry-jsonl",
+      "driver": "@neusym/driver-telemetry-jsonl",
       "config": {
         "file": ".neusym/traces.jsonl"
       },
       "secrets": {}
     },
     "identity": {
-      "driver": "@neusym/engine-identity-local-token",
+      "driver": "@neusym/driver-identity-local-token",
       "config": {},
       "secrets": {
         "token": "vault?:LOCAL_API_TOKEN",
@@ -74,7 +74,7 @@
       }
     },
     "notifier": {
-      "driver": "@neusym/engine-notifier-cli",
+      "driver": "@neusym/driver-notifier-cli",
       "config": {},
       "secrets": {}
     }

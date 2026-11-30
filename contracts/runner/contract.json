@@ -1,6 +1,6 @@
 {
   "port": "runner@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Isolated offline container execution with patch extraction and bounded inline output.",

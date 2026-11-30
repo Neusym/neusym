@@ -8,14 +8,14 @@ Isolated offline container execution with patch extraction and bounded inline ou
 |---|---|
 | **Package** | `@neusym/contract-runner@0.1.0` |
 | **Port** | `runner@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `offline-container`, `microvm`, `test-only`, `sessions`, `interactive-sessions` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

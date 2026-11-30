@@ -16,11 +16,11 @@ import {
 import { RULES_PORT, type RulesPort } from '@neusym/contract-rules';
 import { POINT_TASK_COMPLETE, TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -35,7 +35,7 @@ import rulesKit from '@neusym/kit-rules';
 import schedulerKit from '@neusym/kit-scheduler';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 const allowCompleteKit: KitDefinition = {
@@ -110,11 +110,11 @@ describe('Cross-kit hardening (pure OSS)', () => {
         'completion-gate': { requireEvidenceArtifacts: false, requireTrustedEvidence: true },
         harness: { maxSteps: 5, maxCompletionRetries: 2, synthesizeOnMaxSteps: true },
       },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['model', scriptedModelEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['model', scriptedModelDriver],
       ]),
       runtimeOverrides: { model: { turns } },
     });
@@ -160,10 +160,10 @@ describe('Cross-kit hardening (pure OSS)', () => {
       levelRules: [],
       kits: [tasksKit, toolGatewayKit, actionGateKit, harnessKit, allowCompleteKit],
       kitConfigs: { harness: { maxSteps: 2, loopRepeatThreshold: 10, synthesizeOnMaxSteps: true } },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['model', scriptedModelEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['model', scriptedModelDriver],
       ]),
       runtimeOverrides: {
         model: {
@@ -231,10 +231,10 @@ describe('Cross-kit hardening (pure OSS)', () => {
       level: 'execute',
       levelRules: [],
       kits: [tasksKit, budgetKit, toolGatewayKit, actionGateKit, harnessKit, allowCompleteKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['model', scriptedModelEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['model', scriptedModelDriver],
       ]),
       runtimeOverrides: {
         model: {
@@ -295,9 +295,9 @@ describe('Cross-kit hardening (pure OSS)', () => {
       level: 'execute',
       levelRules: [],
       kits: [tasksKit, budgetKit, delegationKit, toolGatewayKit, actionGateKit, injectionGuardKit, allowCompleteKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
     });
     try {
@@ -360,11 +360,11 @@ describe('Cross-kit hardening (pure OSS)', () => {
       levelRules: [],
       kits: [tasksKit, goalsKit, artifactsKit, budgetKit, schedulerKit, plannerKit, toolGatewayKit, allowCompleteKit],
       grants: { contextIssuer: ['scheduler'] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['queue', memoryQueueDriver],
       ]),
     });
     try {
@@ -490,9 +490,9 @@ describe('Cross-kit hardening (pure OSS)', () => {
       levelRules: [],
       kits: [tasksKit, goalsKit, toolGatewayKit, actionGateKit, approvalsKit, rulesKit, allowCompleteKit],
       kitConfigs: { 'action-gate': { standingSealMode: 'enforce' } },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
     });
     try {

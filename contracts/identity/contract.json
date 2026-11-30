@@ -1,6 +1,6 @@
 {
   "port": "identity@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Authentication (AuthN): verifies human/service caller identity and webhook signatures.",

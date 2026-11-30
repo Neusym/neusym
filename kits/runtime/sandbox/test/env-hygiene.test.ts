@@ -2,12 +2,12 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import sandboxKit, {
   assertZeroSecretSandboxInputs,
@@ -117,11 +117,11 @@ describe('@neusym/kit-sandbox zero-secret environment hygiene module', () => {
 
     const h = await bootKitInIsolation(sandboxKit, {
       level: 'draft',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['runner', processRunnerEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['runner', processRunnerDriver],
       ]),
       extraKits: [toolGatewayKit],
       stubPorts: { [SECRETS_PORT]: secretsStub },

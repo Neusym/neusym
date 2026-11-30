@@ -15,8 +15,8 @@
     { "path": "../../tasks/tasks" },
     { "path": "../../permissions/budget" },
     { "path": "../../tools/tool-gateway" },
-    { "path": "../../../engines/store/memory" },
-    { "path": "../../../engines/bus/inproc" }
+    { "path": "../../../drivers/store/memory" },
+    { "path": "../../../drivers/bus/inproc" }
   ],
   "include": [
     "src/**/*.ts",

@@ -115,7 +115,7 @@ import {
 } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type FireReport, type TimersPort } from '@neusym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import { readTaskQueueDepths, WORKERS_PORT, type TaskQueueDepth, type WorkersPort, type WorkOutcome } from '@neusym/contract-workers';
 import type { EventQuery } from '@neusym/kernel';
 import { readConfigFile } from '@neusym/loader';
@@ -729,7 +729,7 @@ async function listRuns(session: WorkspaceSession, args: ParsedArgs): Promise<Co
   if (runId !== undefined) {
     const summary = await diagnostics.getRun(ctx, runId);
     if (!summary) return { exitCode: 1, stdout: `No recorded run "${runId}".` };
-    // The run's spans, also from earlier invocations when the telemetry engine can read them back.
+    // The run's spans, also from earlier invocations when the telemetry driver can read them back.
     const spans = await session.readSpans({ runId });
     return json({ summary, feedback: await diagnostics.listFeedback(ctx, runId), spans });
   }
@@ -1101,7 +1101,7 @@ function renderQueueDepths(tenantId: string, depths: readonly TaskQueueDepth[]):
  * `ready` count is where that shows.
  */
 async function showStatus(session: WorkspaceSession, args: ParsedArgs): Promise<CommandResult> {
-  const queue = session.port<QueueEngine>(QUEUE_PORT);
+  const queue = session.port<QueueDriver>(QUEUE_PORT);
   if (!queue) {
     throw new Error('This workspace binds no queue@1 (no loaded kit uses it), so it has no task queues to report.');
   }

@@ -2,22 +2,22 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { buildSkillsContractCases, SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import skillsKit from '../src/index.js';
 
-function makeEngines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function makeDrivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
 describe('@neusym/kit-skills versioning and shadow overrides (R1-5D)', () => {
   for (const c of buildSkillsContractCases(async () => {
-    const h = await bootKitInIsolation(skillsKit, { engineDefinitions: makeEngines() });
+    const h = await bootKitInIsolation(skillsKit, { driverDefinitions: makeDrivers() });
     return {
       skills: h.kernel.requirePort<SkillsPort>(SKILLS_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1', actorId: 'op' }),
@@ -30,7 +30,7 @@ describe('@neusym/kit-skills versioning and shadow overrides (R1-5D)', () => {
 
   it('merges active versioned skills into context.build and isolates shadow overrides from live traffic', async () => {
     const h = await bootKitInIsolation(skillsKit, {
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       kitConfig: {
         packages: [
           {

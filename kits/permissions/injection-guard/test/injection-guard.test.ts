@@ -2,23 +2,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT, type ToolDescriptor, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import injectionGuardKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
 describe('@neusym/kit-injection-guard (standalone)', () => {
   it('marks untrusted context items tainted and blocks tainted writes at execute level', async () => {
     const h = await bootKitInIsolation(injectionGuardKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       level: 'execute',
     });
     const ctx = h.kernel.createContext({ tenantId: 't1' });
@@ -71,7 +71,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
 
   it('respects blockTaintedWrites: false config override and rejects invalid config keys', async () => {
     const h = await bootKitInIsolation(injectionGuardKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       level: 'execute',
       kitConfig: { blockTaintedWrites: false },
     });
@@ -88,7 +88,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
     await assert.rejects(
       () =>
         bootKitInIsolation(injectionGuardKit, {
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           kitConfig: { blockTaintedWrite: false },
         }),
       /unknown config key/i
@@ -129,7 +129,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
     };
 
     const h = await bootKitInIsolation(injectionGuardKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       level: 'execute',
       stubPorts: { [TOOLS_PORT]: stubTools },
     });
@@ -208,7 +208,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
 
     // 5. allowDeclassifiedOutputs: false taints even valid gateway-declassified outputs
     const strict = await bootKitInIsolation(injectionGuardKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       level: 'execute',
       kitConfig: { allowDeclassifiedOutputs: false },
       stubPorts: { [TOOLS_PORT]: stubTools },
@@ -243,7 +243,7 @@ describe('@neusym/kit-injection-guard (standalone)', () => {
 
   it('taintedDraftAllowlist permits listed draft tools while still blocking execute, commit, and unlisted draft tools', async () => {
     const h = await bootKitInIsolation(injectionGuardKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       level: 'commit',
       kitConfig: { blockTaintedWrites: true, taintedDraftAllowlist: ['sandbox.exec', 'dangerous.exec'] },
     });

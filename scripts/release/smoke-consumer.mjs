@@ -30,7 +30,7 @@ try {
   // Packages with external npm deps (pg, @ai-sdk/*) are installed in a second step that may use the
   // npm cache or the network; each is then digest-verified and imported like the rest. Map every
   // @neusym/* package via overrides so npm resolves internal deps strictly from local tarballs.
-  const externalDepPackages = new Set(['@neusym/engine-model-ai-sdk', '@neusym/engine-store-postgres']);
+  const externalDepPackages = new Set(['@neusym/driver-model-ai-sdk', '@neusym/driver-store-postgres']);
   const dependencies = {};
   const overrides = {};
   for (const entry of manifest.packages) {
@@ -115,20 +115,20 @@ try {
     'utf8'
   );
 
-  // Consumer-supplied engine, connector, and pack (the path a consumer repository takes: its own packages merged into the lock).
-  const consumerEngineDir = join(workDir, 'node_modules', '@consumer', 'engine-model-echo');
-  mkdirSync(join(consumerEngineDir, 'dist', 'src'), { recursive: true });
+  // Consumer-supplied driver, connector, and pack (the path a consumer repository takes: its own packages merged into the lock).
+  const consumerDriverDir = join(workDir, 'node_modules', '@consumer', 'driver-model-echo');
+  mkdirSync(join(consumerDriverDir, 'dist', 'src'), { recursive: true });
   writeFileSync(
-    join(consumerEngineDir, 'package.json'),
+    join(consumerDriverDir, 'package.json'),
     JSON.stringify(
       {
-        name: '@consumer/engine-model-echo',
+        name: '@consumer/driver-model-echo',
         version: '1.0.0',
         type: 'module',
         main: './dist/src/index.js',
         exports: {
           '.': './dist/src/index.js',
-          './engine.json': './engine.json',
+          './driver.json': './driver.json',
         },
         dependencies: {
           '@neusym/contract-model': '^0.1.0',
@@ -140,7 +140,7 @@ try {
     ) + '\n',
     'utf8'
   );
-  const consumerEngineManifest = {
+  const consumerDriverManifest = {
     id: 'model-consumer-echo',
     version: '1.0.0',
     port: 'model@1',
@@ -152,24 +152,24 @@ try {
       type: 'object',
       additionalProperties: false,
       properties: {
-        prefix: { type: 'string', default: 'consumer-engine' },
+        prefix: { type: 'string', default: 'consumer-driver' },
       },
     },
-    description: 'Consumer-supplied model engine for clean-room smoke testing.',
+    description: 'Consumer-supplied model driver for clean-room smoke testing.',
   };
-  writeFileSync(join(consumerEngineDir, 'engine.json'), JSON.stringify(consumerEngineManifest, null, 2) + '\n', 'utf8');
+  writeFileSync(join(consumerDriverDir, 'driver.json'), JSON.stringify(consumerDriverManifest, null, 2) + '\n', 'utf8');
   writeFileSync(
-    join(consumerEngineDir, 'dist', 'src', 'index.js'),
+    join(consumerDriverDir, 'dist', 'src', 'index.js'),
     `import { MODEL_CONTRACT } from '@neusym/contract-model';
-import engineJson from '../../engine.json' with { type: 'json' };
+import driverJson from '../../driver.json' with { type: 'json' };
 
 export default {
-  manifest: engineJson,
+  manifest: driverJson,
   contract: MODEL_CONTRACT,
   create(_env, config) {
-    const prefix = typeof config.prefix === 'string' ? config.prefix : 'consumer-engine';
+    const prefix = typeof config.prefix === 'string' ? config.prefix : 'consumer-driver';
     return {
-      id: engineJson.id,
+      id: driverJson.id,
       async propose(request) {
         const toolMsg = request.messages.find((m) => m.role === 'tool');
         if (!toolMsg) {
@@ -309,7 +309,7 @@ export default {
         },
         bindingOverrides: {
           model: {
-            driver: '@consumer/engine-model-echo@1.0.0',
+            driver: '@consumer/driver-model-echo@1.0.0',
             config: { prefix: 'consumer-ok' },
             secrets: {},
           },
@@ -446,8 +446,8 @@ import {
   CODE_PACKAGE_NOT_IN_LOCK,
   computeWorkspaceDigestLock,
   createDigestLockVerifier,
-  loadEngineDefinition,
-  loadEnginesFromProfile,
+  loadDriverDefinition,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -460,7 +460,7 @@ const consumerWsDir = ${JSON.stringify(consumerWsDir)};
 const legalYamlWsDir = ${JSON.stringify(legalYamlWsDir)};
 const workRoot = ${JSON.stringify(workDir)};
 const mergedLockPath = ${JSON.stringify(mergedLockPath)};
-const externalEngines = ${JSON.stringify(externalInstalled)};
+const externalDrivers = ${JSON.stringify(externalInstalled)};
 const lock = readPackageDigestLock(${JSON.stringify(digestsPath)});
 const verifyPackage = createDigestLockVerifier(lock);
 const verifiedContracts = new Set();
@@ -476,7 +476,7 @@ let seq = 0;
 const clock = { nowMs: () => now, nowIso: () => new Date(now).toISOString() };
 const ids = { next: (p = 'id') => p + '_' + (++seq) };
 
-const loaded = await loadEnginesFromProfile({
+const loaded = await loadDriversFromProfile({
   profile,
   level: ws.level,
   levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -497,8 +497,8 @@ const kernel = await bootKernel({
   level: ws.level,
   profile,
   kits,
-  engines: loaded.engines,
-  engineOrder: loaded.orderedPorts,
+  drivers: loaded.drivers,
+  driverOrder: loaded.orderedPorts,
   levelRules: PLATFORM_LEVEL_RULES,
   grants: ws.grants,
   clock,
@@ -518,7 +518,7 @@ try {
   await kernel.stop();
 }
 
-// Phase 2: consumer-supplied engine, connector, and pack under a merged digest lock via openServerWorkspace.
+// Phase 2: consumer-supplied driver, connector, and pack under a merged digest lock via openServerWorkspace.
 // First confirm that this repository's lock alone refuses unmerged consumer packages with PACKAGE_NOT_IN_LOCK.
 await assert.rejects(
   () => openServerWorkspace(consumerWsDir, { packageLockPath: ${JSON.stringify(digestsPath)}, clock, ids }),
@@ -539,13 +539,13 @@ for (const [pkgKey, digest] of Object.entries(computed.packages)) {
     );
   }
 }
-assert.ok(computed.packages['@consumer/engine-model-echo@1.0.0'], 'consumer engine missing from computed lock');
+assert.ok(computed.packages['@consumer/driver-model-echo@1.0.0'], 'consumer driver missing from computed lock');
 assert.ok(computed.packages['@consumer/connector-sample@1.0.0'], 'consumer connector missing from computed lock');
 
 const mergedLock = {
   packages: {
     ...lock.packages,
-    '@consumer/engine-model-echo@1.0.0': computed.packages['@consumer/engine-model-echo@1.0.0'],
+    '@consumer/driver-model-echo@1.0.0': computed.packages['@consumer/driver-model-echo@1.0.0'],
     '@consumer/connector-sample@1.0.0': computed.packages['@consumer/connector-sample@1.0.0'],
   },
 };
@@ -561,16 +561,16 @@ try {
   assert.ok(tools.getTool('consumer.lookup'), 'consumer pack connector tool must be registered');
   const tasks = consumerWs.kernel.requirePort(TASKS_PORT);
   const ctx = consumerWs.kernel.createContext({ tenantId: 'consumer-t2', actorId: 'consumer-user' });
-  const created = await tasks.createTask(ctx, { prompt: 'Run consumer engine and pack connector' });
+  const created = await tasks.createTask(ctx, { prompt: 'Run consumer driver and pack connector' });
   const done = await tasks.runTask(ctx, created.id);
   assert.equal(done.status, 'completed');
   assert.equal(done.output, 'consumer-ok:alpha:verified-tag');
-  console.log('PASS smoke-consumer: booted consumer engine, connector, and pack under merged digest lock (' + done.output + ')');
+  console.log('PASS smoke-consumer: booted consumer driver, connector, and pack under merged digest lock (' + done.output + ')');
 } finally {
   await consumerWs.close();
 }
 
-// Phase 3: pure-YAML workspace + npm-packaged Domain Pack + packaged CLI binary + domainFiles tamper check + real MCP engines.
+// Phase 3: pure-YAML workspace + npm-packaged Domain Pack + packaged CLI binary + domainFiles tamper check + real MCP drivers.
 const neusymBin = join(workRoot, 'node_modules', '@neusym', 'cli', 'dist', 'src', 'index.js');
 execFileSync(process.execPath, [neusymBin, 'plan', legalYamlWsDir], { cwd: workRoot, stdio: 'pipe' });
 execFileSync(process.execPath, [neusymBin, 'lock', legalYamlWsDir, '--write'], { cwd: workRoot, stdio: 'pipe' });
@@ -616,16 +616,16 @@ assert.throws(
 );
 console.log('PASS smoke-consumer: verified npm-packaged YAML Domain Pack, neusym CLI binary, and domainFiles digest lock');
 
-for (const mcpDriver of ['@neusym/engine-mcp-transport-stdio', '@neusym/engine-mcp-transport-http']) {
-  const def = await loadEngineDefinition(mcpDriver, wsDir, [], { verifyPackage, verifiedContracts });
+for (const mcpDriver of ['@neusym/driver-mcp-transport-stdio', '@neusym/driver-mcp-transport-http']) {
+  const def = await loadDriverDefinition(mcpDriver, wsDir, [], { verifyPackage, verifiedContracts });
   assert.equal(typeof def.create, 'function');
   console.log('PASS smoke-consumer: verified and imported ' + mcpDriver + ' (' + def.manifest.id + ')');
 }
 
-// Engines with external npm dependencies need a database or an API key to start, so they are
+// Drivers with external npm dependencies need a database or an API key to start, so they are
 // digest-verified, imported and checked against their manifest, not booted.
-for (const name of externalEngines) {
-  const def = await loadEngineDefinition(name, wsDir, [], { verifyPackage, verifiedContracts });
+for (const name of externalDrivers) {
+  const def = await loadDriverDefinition(name, wsDir, [], { verifyPackage, verifiedContracts });
   assert.equal(typeof def.create, 'function');
   console.log('PASS smoke-consumer: verified and imported ' + name + ' (' + def.manifest.id + ')');
 }

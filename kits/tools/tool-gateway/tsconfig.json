@@ -21,10 +21,10 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     }
   ],
   "include": [

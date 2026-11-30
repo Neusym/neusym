@@ -3,26 +3,26 @@ import { describe, it } from 'node:test';
 import { POINT_OUTPUT_RELEASE } from '@neusym/contract-tasks';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { buildSecretsContractCases, SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
-import type { VaultEngine } from '@neusym/contract-vault';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
+import type { VaultDriver } from '@neusym/contract-vault';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import secretsKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
   ]);
 }
 
 describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   for (const tc of buildSecretsContractCases(async () => {
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       runtimeOverrides: { vault: { env: { API_TOKEN: 'sk-test-999' } } },
     });
     return {
@@ -39,7 +39,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
   it('review #11: with allowedVaultKeys set, refs may name only those vault keys', async () => {
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { allowedVaultKeys: ['CRM_API_KEY', 'ERP_*'] },
       runtimeOverrides: { vault: { env: { CRM_API_KEY: 'crm-1', ERP_TOKEN: 'erp-1', AWS_SECRET_ACCESS_KEY: 'aws-1' } } },
     });
@@ -73,7 +73,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
   it('{tenantId} in allowedVaultKeys confines each tenant to its own vault keys', async () => {
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { allowedVaultKeys: ['tenants/{tenantId}/*', 'models/{tenantId}', 'shared/geo'] },
       runtimeOverrides: {
         vault: {
@@ -124,7 +124,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
     // `{tenantId}` straight before the '*' would let tenant "a" name every key of tenant "ab".
     await assert.rejects(
-      bootKitInIsolation(secretsKit, { engineDefinitions: engines(), kitConfig: { allowedVaultKeys: ['tenants/{tenantId}*'] } }),
+      bootKitInIsolation(secretsKit, { driverDefinitions: drivers(), kitConfig: { allowedVaultKeys: ['tenants/{tenantId}*'] } }),
       { code: 'INVALID_VAULT_KEY_PATTERN' }
     );
   });
@@ -132,7 +132,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   it('§7 #10: after a restart, a static secret leased before it is redacted before anything is leased again', async () => {
     const SECRET = 'sk-before-restart-42';
     const env = { vault: { env: { MY_KEY: SECRET, DB_CREDS: 'db-user-1' } } };
-    const first = await bootKitInIsolation(secretsKit, { engineDefinitions: engines(), runtimeOverrides: env });
+    const first = await bootKitInIsolation(secretsKit, { driverDefinitions: drivers(), runtimeOverrides: env });
     const sharedStore = first.store;
     const ctx1 = first.kernel.createContext({ tenantId: 't1' });
     const before = first.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -143,10 +143,10 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
     // A new process over the same store, counting what it asks the vault for.
     const leasedKeys: string[] = [];
-    const countingVault: EngineDefinition = {
-      ...envVaultEngine,
-      async create(engineEnv, config) {
-        const vault = (await envVaultEngine.create(engineEnv, config)) as VaultEngine;
+    const countingVault: DriverDefinition = {
+      ...envVaultDriver,
+      async create(driverEnv, config) {
+        const vault = (await envVaultDriver.create(driverEnv, config)) as VaultDriver;
         return new Proxy(vault, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -162,9 +162,9 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
       },
     };
     const second = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', { ...memoryStoreEngine, create: () => sharedStore }],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
         ['vault', countingVault],
       ]),
       runtimeOverrides: env,
@@ -193,24 +193,24 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   it('contract review #15: releasing a dynamic lease revokes it at the vault, once and only for its tenant', async () => {
     let issued = 0;
     const revoked: string[] = [];
-    const dynamicVault: EngineDefinition = {
-      ...envVaultEngine,
-      create: (engineEnv) =>
+    const dynamicVault: DriverDefinition = {
+      ...envVaultDriver,
+      create: (driverEnv) =>
         ({
           lease: async (key: string, ttlSeconds: number) => ({
             leaseId: `l${++issued}`,
             key,
             value: `db-user-${issued}`,
-            expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+            expiresAtMs: driverEnv.clock.nowMs() + ttlSeconds * 1000,
           }),
           revoke: async (leaseId: string) => {
             revoked.push(leaseId);
           },
           redact: (input: string) => input,
-        }) satisfies VaultEngine,
+        }) satisfies VaultDriver,
     };
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicVault]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['vault', dynamicVault]]),
     });
     try {
       const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -238,21 +238,21 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   it('lets go of a dynamic secret once its lease has ended', async () => {
     // A dynamic vault: every lease issues a new credential, and it keeps no list of its own.
     let issued = 0;
-    const dynamicVault: EngineDefinition = {
-      ...envVaultEngine,
-      create: (engineEnv) =>
+    const dynamicVault: DriverDefinition = {
+      ...envVaultDriver,
+      create: (driverEnv) =>
         ({
           lease: async (key: string, ttlSeconds: number) => ({
             leaseId: `l${++issued}`,
             key,
             value: `db-user-${issued}`,
-            expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+            expiresAtMs: driverEnv.clock.nowMs() + ttlSeconds * 1000,
           }),
           redact: (input: string) => input,
-        }) satisfies VaultEngine,
+        }) satisfies VaultDriver,
     };
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicVault]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['vault', dynamicVault]]),
     });
     try {
       const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -276,7 +276,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
   it('redacts leased secrets in context.build filter and blocks them in output.release guard', async () => {
     const SECRET = 'sk-leak-check-123';
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       runtimeOverrides: { vault: { env: { MY_KEY: SECRET } } },
     });
     const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -302,7 +302,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     const A_SECRET = 'sk-tenant-a-777';
     const PLATFORM = 'sk-platform-model-key';
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       runtimeOverrides: { vault: { env: { A_KEY: A_SECRET, MODEL_KEY: PLATFORM } } },
     });
     const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -310,7 +310,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     const ctxB = h.kernel.createContext({ tenantId: 'tenant-b' });
     await secrets.registerRef(ctxA, { id: 'a', target: 'svc-a', vaultKey: 'A_KEY' });
     await secrets.leaseForTarget(ctxA, 'svc-a');
-    // A platform secret leased straight from the vault (as the loader does for an engine's key).
+    // A platform secret leased straight from the vault (as the loader does for a driver's key).
     await h.kernel.requirePort<{ lease(key: string, ttl: number): Promise<unknown> }>('vault@1').lease('MODEL_KEY', 60);
 
     // Tenant A's own value is redacted and blocked for A.
@@ -333,7 +333,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
   it('redacts object keys, numbers, and a secret that contains another one whole', async () => {
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       runtimeOverrides: { vault: { env: { KEY: 'sk-live-ABCDEF123456', PIN: '482913', SHORT: 'hunter2', LONG: 'hunter2-9f8e7d6c5b4a' } } },
     });
     const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -361,7 +361,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     const FOREIGN_SUB = 'plat-sub';
     const PLATFORM_SUPER = 'sk-plat-sub-999999';
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       runtimeOverrides: { vault: { env: { B_KEY: FOREIGN_SUB, PLAT_KEY: PLATFORM_SUPER } } },
     });
     const secrets = h.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -383,9 +383,9 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     const ROTATED_KEY = 'sk-cold-start-v2';
     const PEER_KEY = 'sk-peer-registered-v1';
     const vaultValues: Record<string, string> = { PRIMARY_KEY: INITIAL_KEY, PEER_KEY };
-    const dynamicEnvVault: EngineDefinition = {
-      ...envVaultEngine,
-      create: (engineEnv) =>
+    const dynamicEnvVault: DriverDefinition = {
+      ...envVaultDriver,
+      create: (driverEnv) =>
         ({
           lease: async (key: string, ttlSeconds: number) => {
             const val = vaultValues[key];
@@ -396,15 +396,15 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
               leaseId: `l-${key}`,
               key,
               value: val,
-              expiresAtMs: engineEnv.clock.nowMs() + ttlSeconds * 1000,
+              expiresAtMs: driverEnv.clock.nowMs() + ttlSeconds * 1000,
             };
           },
           redact: (input: string) => input,
-        }) satisfies VaultEngine,
+        }) satisfies VaultDriver,
     };
 
     const procA = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['vault', dynamicEnvVault]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['vault', dynamicEnvVault]]),
     });
     const sharedStore = procA.store;
     const secretsA = procA.kernel.requirePort<SecretsPort>(SECRETS_PORT);
@@ -414,9 +414,9 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     // Process B boots cold on the shared store and immediately checks output.release without
     // ever running context.build or leaseForTarget.
     const procB = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', { ...memoryStoreEngine, create: () => sharedStore }],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { ...memoryStoreDriver, create: () => sharedStore }],
+        ['bus', inprocBusDriver],
         ['vault', dynamicEnvVault],
       ]),
       kitConfig: { warmCacheTtlMs: 5_000 },
@@ -486,7 +486,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
     const customToken = 'ACME_SEC_99887766';
 
     const h = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { redactPatterns: ['\\bACME_SEC_[0-9]{8}\\b'] },
     });
     try {
@@ -516,7 +516,7 @@ describe('@neusym/kit-secrets (standalone + secrets@1 contract suite)', () => {
 
     // Opting out via redactBuiltInPatterns: false leaves unleased patterns untouched.
     const hOff = await bootKitInIsolation(secretsKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { redactBuiltInPatterns: false },
     });
     try {

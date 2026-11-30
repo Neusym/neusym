@@ -8,14 +8,14 @@ Invokes remote MCP servers to inspect tool schemas and execute pinned remote too
 |---|---|
 | **Package** | `@neusym/contract-mcp-transport@0.1.0` |
 | **Port** | `mcp-transport@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `stdio`, `http`, `test-only` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

@@ -5,7 +5,7 @@ import type { ConsumerStartAt, StoredEvent } from './store.js';
 export type EventHandler = (event: StoredEvent, ctx: RuntimeContext) => Promise<void> | void;
 
 /**
- * Bus-engine subscription callback signature (§7 #10): bus engines deliver the stored event only;
+ * Bus-driver subscription callback signature (§7 #10): bus drivers deliver the stored event only;
  * the kernel alone issues and binds the handler's `RuntimeContext`.
  */
 export type BusEventHandler = (event: StoredEvent) => Promise<void> | void;
@@ -231,7 +231,7 @@ export interface BusDeliveryReport {
   /** One entry per failed delivery, so a failing handler is never silent. */
   failures?: readonly BusDeliveryFailure[];
   /**
-   * Set when delivery stopped at the engine's round limit while handlers were still producing
+   * Set when delivery stopped at the driver's round limit while handlers were still producing
    * events: most likely an event loop. What is left is delivered on the next drain.
    */
   roundLimitReached?: boolean;
@@ -243,10 +243,10 @@ export interface BusDeliveryReport {
 }
 
 /**
- * Kernel-slot event delivery interface implemented by `engines/bus/*`.
+ * Kernel-slot event delivery interface implemented by `drivers/bus/*`.
  * Delivers events strictly from the store's append-only event log using per-subscriber cursors.
  *
- * Every engine delivers at least once, in `seq` order per consumer, and:
+ * Every driver delivers at least once, in `seq` order per consumer, and:
  * - delivers until quiet: events committed by handlers during a drain are delivered in the same
  *   drain, whatever order the consumers subscribed in;
  * - runs one delivery at a time per tenant, so concurrent drains never deliver an event twice: in one
@@ -281,6 +281,6 @@ export interface BusSlot {
    * event stays dead-lettered. The consumer's cursor never moves. Runs in the tenant's delivery queue.
    */
   redeliver(tenantId: string, consumerId: string, seqs?: readonly number[]): Promise<BusDeliveryReport>;
-  /** Waits for deliveries in progress, then releases the engine. */
+  /** Waits for deliveries in progress, then releases the driver. */
   close?(): Promise<void>;
 }

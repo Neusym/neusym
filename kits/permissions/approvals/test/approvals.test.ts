@@ -7,21 +7,21 @@ import {
 } from '@neusym/contract-approvals';
 import { EVENT_GOAL_REVISED, GOALS_EVENTS } from '@neusym/contract-goals';
 import { GRANTS_PORT, type GrantRecord, type GrantsPort } from '@neusym/contract-grants';
-import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierEngine, type NotifierKitPort } from '@neusym/contract-notifier';
+import { NOTIFIER_CONTRACT, NOTIFIER_PORT, type NotifierDriver, type NotifierKitPort } from '@neusym/contract-notifier';
 import { EVENT_SIGNAL_RESOLVED } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import approvalsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['notifier', cliNotifierEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['notifier', cliNotifierDriver],
   ]);
 
 function stubGrants(): GrantsPort {
@@ -70,7 +70,7 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
   for (const tc of buildApprovalsContractCases(async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
     });
     return {
@@ -89,14 +89,14 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
   it('notifies inbox on request, returns require_approval until approved, and emits signal.resolved on decision', async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
     });
     try {
       const requester = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1', taskId: 'task-9' });
       const approver = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
       const approvals = h.kernel.requirePort<ApprovalsPort>(APPROVALS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
 
       // Before any approval exists -> require_approval
       const beforeReq = await h.kernel.runGuards(POINT_ACTION_AUTHORIZE, requester, {
@@ -176,7 +176,7 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
   it('expires a request after expireAfterMs: deciding it then wakes its task, and the same task\'s call is refused', async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
       kitConfig: { expireAfterMs: 60_000 },
     });
@@ -218,7 +218,7 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
   it('opens requests that never expire when expireAfterMs is 0, and keeps an expiry the request names', async () => {
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
       kitConfig: { expireAfterMs: 0 },
     });
@@ -263,7 +263,7 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
     };
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
       extraKits: [reviserKit],
     });
@@ -361,7 +361,7 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
     };
     const h = await bootKitInIsolation(approvalsKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [GRANTS_PORT]: stubGrants() },
       extraKits: [probeKit],
     });
@@ -372,13 +372,13 @@ describe('@neusym/kit-approvals (standalone isolation & approvals@1 contract)', 
       const pending = await h.kernel
         .requirePort<ApprovalsPort>(APPROVALS_PORT)
         .requestApproval(tenantA, { toolName: 'bank.wire', args: { amount: 1000 } });
-      const host = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const host = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
       const [noticeA] = await host.listNotices({ tenantId: 'tenant-a' });
       assert.equal(noticeA?.ref, pending.id);
 
       const port = probe.requirePort<NotifierKitPort>(NOTIFIER_PORT);
       const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
-      // Naming tenant A from a tenant B context is refused before the engine is called.
+      // Naming tenant A from a tenant B context is refused before the driver is called.
       await assert.rejects(async () => port.listNotices(tenantB, { tenantId: 'tenant-a' }), mismatch);
       await assert.rejects(async () => port.acknowledge(tenantB, 'tenant-a', noticeA!.id), mismatch);
       await assert.rejects(

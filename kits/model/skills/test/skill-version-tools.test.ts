@@ -3,11 +3,11 @@ import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { SKILLS_PORT, type SkillsPort } from '@neusym/contract-skills';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import skillsKit from '../src/index.js';
 
@@ -22,10 +22,10 @@ async function withSkills(
 ): Promise<void> {
   const h = await bootKitInIsolation(skillsKit, {
     level: 'draft',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['runner', processRunnerEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['runner', processRunnerDriver],
     ]),
     extraKits: [toolGatewayKit],
     kitConfig: { packages },

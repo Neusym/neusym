@@ -98,12 +98,12 @@ export interface HarnessStepInput {
    */
   readonly estimatedInputTokens?: number;
   /**
-   * What one token of the step's model costs (`model@1` `pricing`). Absent when the engine does not
+   * What one token of the step's model costs (`model@1` `pricing`). Absent when the driver does not
    * know, and then no cost is reserved for the call.
    */
   readonly modelPrices?: { readonly inputUsdPerToken: number; readonly outputUsdPerToken: number };
   /**
-   * True when the model engine answers `pricing` but knows no price for the step's model, or for one
+   * True when the model driver answers `pricing` but knows no price for the step's model, or for one
    * of its routing fallbacks. Such calls are recorded at $0, so a budget with `maxCostUsd` refuses the
    * step (`BUDGET_COST_UNPRICED`) instead of letting a cost cap that can never trip stand in for one.
    */
@@ -157,14 +157,14 @@ export interface RunManifestRecord {
   runId: string;
   taskId: string;
   /**
-   * Same id = same deployment (level, kit and engine versions), harness version, model engine, tool
+   * Same id = same deployment (level, kit and driver versions), harness version, model driver, tool
    * set (with descriptions and schemas), output schema, loop limits and `settings`.
    */
   manifestId: string;
-  /** The workspace's level and every loaded kit and bound engine, by version. */
+  /** The workspace's level and every loaded kit and bound driver, by version. */
   deployment: DeploymentInfo;
   harnessVersion: string;
-  modelEngine: string;
+  modelDriver: string;
   config: { maxSteps: number; loopRepeatThreshold: number };
   /**
    * The executor's other config settings that change what the model is sent or how the run's loop
@@ -235,7 +235,7 @@ export interface ModelCalledPayload {
   readonly toolNames?: readonly string[];
   /** Proposed tool calls whose arguments were not a JSON object. */
   readonly argsParseErrors?: number;
-  /** The run manifest the call ran under (same id = same model engine, tools, schema and loop config). */
+  /** The run manifest the call ran under (same id = same model driver, tools, schema and loop config). */
   readonly manifestId?: string;
   readonly agentDefId?: string;
   readonly releaseId?: string;
@@ -309,8 +309,8 @@ export interface ExecutorContractFixture {
    */
   modelCallCount(): number;
   failModel(): void;
-  /** False for an executor that calls no model engine itself. Model-call cases are skipped. Default true. */
-  readonly usesModelEngine?: boolean;
+  /** False for an executor that calls no model driver itself. Model-call cases are skipped. Default true. */
+  readonly usesModelDriver?: boolean;
   /** Makes the executor's own work fail (its tool, its agent run), for executors without a model. */
   failWork?(): void;
   /** Makes a `harness.step` guard the fixture installed refuse every later step with `code`. */
@@ -355,7 +355,7 @@ export function buildExecutorContractCases(
       name: 'records every model call, answered or failed, as one model.called event of its run',
       run: () =>
         withFixture(async (fixture) => {
-          if (fixture.usesModelEngine === false) {
+          if (fixture.usesModelDriver === false) {
             if (fixture.failWork) {
               fixture.failWork();
               const failing = await fixture.prepare();

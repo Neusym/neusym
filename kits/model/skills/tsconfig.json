@@ -30,13 +30,13 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../engines/runner/process"
+      "path": "../../../drivers/runner/process"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
       "path": "../../tools/tool-gateway"

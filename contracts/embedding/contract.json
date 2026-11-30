@@ -1,6 +1,6 @@
 {
   "port": "embedding@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Versioned text-to-vector embedding interface (by-need for semantic search).",

@@ -4,11 +4,11 @@ import {
   bootKernel,
   CODE_KIT_MIGRATION_MISSING,
   CODE_KIT_SCHEMA_DOWNGRADE_FORBIDDEN,
-  type BoundEngineEntry,
+  type BoundDriverEntry,
 } from '@neusym/kernel';
 import type { KitDefinition, PortContract, ProfileManifest, RuntimeContext } from '@neusym/sdk';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const PROFILE: ProfileManifest = {
@@ -33,13 +33,13 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
   it('runs sequential fenced migrations v1 -> v2 -> v3 before start(), exposes @1 + @2 via contractAdapters, and blocks downgrades or missing steps', async () => {
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();
-    const sharedStore = await memoryStoreEngine.create(
-      { clock, ids, secrets: {}, requireEngine: () => undefined as never, getEngine: () => undefined },
+    const sharedStore = await memoryStoreDriver.create(
+      { clock, ids, secrets: {}, requireDriver: () => undefined as never, getDriver: () => undefined },
       {}
     );
     const makeBus = () =>
-      inprocBusEngine.create(
-        { clock, ids, secrets: {}, requireEngine: () => sharedStore as never, getEngine: () => sharedStore as never },
+      inprocBusDriver.create(
+        { clock, ids, secrets: {}, requireDriver: () => sharedStore as never, getDriver: () => sharedStore as never },
         {}
       );
 
@@ -77,9 +77,9 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
       level: 'review',
       profile: PROFILE,
       kits: [kitV1],
-      engines: new Map<string, BoundEngineEntry>([
-        ['store', { manifest: memoryStoreEngine.manifest, instance: sharedStore }],
-        ['bus', { manifest: inprocBusEngine.manifest, instance: await makeBus() }],
+      drivers: new Map<string, BoundDriverEntry>([
+        ['store', { manifest: memoryStoreDriver.manifest, instance: sharedStore }],
+        ['bus', { manifest: inprocBusDriver.manifest, instance: await makeBus() }],
       ]),
       clock,
       ids,
@@ -186,9 +186,9 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
       level: 'review',
       profile: PROFILE,
       kits: [kitV3],
-      engines: new Map<string, BoundEngineEntry>([
-        ['store', { manifest: memoryStoreEngine.manifest, instance: sharedStore }],
-        ['bus', { manifest: inprocBusEngine.manifest, instance: await makeBus() }],
+      drivers: new Map<string, BoundDriverEntry>([
+        ['store', { manifest: memoryStoreDriver.manifest, instance: sharedStore }],
+        ['bus', { manifest: inprocBusDriver.manifest, instance: await makeBus() }],
       ]),
       clock,
       ids,
@@ -208,9 +208,9 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
         level: 'review',
         profile: PROFILE,
         kits: [kitV1],
-        engines: new Map<string, BoundEngineEntry>([
-          ['store', { manifest: memoryStoreEngine.manifest, instance: sharedStore }],
-          ['bus', { manifest: inprocBusEngine.manifest, instance: await makeBus() }],
+        drivers: new Map<string, BoundDriverEntry>([
+          ['store', { manifest: memoryStoreDriver.manifest, instance: sharedStore }],
+          ['bus', { manifest: inprocBusDriver.manifest, instance: await makeBus() }],
         ]),
         clock,
         ids,
@@ -229,9 +229,9 @@ describe('Kit Data Schema Migrations & Multi-Version Contract Adapters', () => {
         level: 'review',
         profile: PROFILE,
         kits: [kitV5Missing],
-        engines: new Map<string, BoundEngineEntry>([
-          ['store', { manifest: memoryStoreEngine.manifest, instance: sharedStore }],
-          ['bus', { manifest: inprocBusEngine.manifest, instance: await makeBus() }],
+        drivers: new Map<string, BoundDriverEntry>([
+          ['store', { manifest: memoryStoreDriver.manifest, instance: sharedStore }],
+          ['bus', { manifest: inprocBusDriver.manifest, instance: await makeBus() }],
         ]),
         clock,
         ids,

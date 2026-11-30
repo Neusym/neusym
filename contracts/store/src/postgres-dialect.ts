@@ -17,11 +17,11 @@ export interface PostgresTransactionOptions {
 }
 
 /**
- * What a `dialect:postgres` store hands the engines that declare
+ * What a `dialect:postgres` store hands the drivers that declare
  * `requiresCapabilities: { "store@1": ["dialect:postgres"] }` (bus, queue and index on Postgres): the
  * store's database and connection pool, so a profile configures one database and one pool.
  *
- * It hands out connections, never the store's tables. An engine creates, reads and writes only its own
+ * It hands out connections, never the store's tables. A driver creates, reads and writes only its own
  * tables, named with its own prefix (`bus_`, `queue_`, `index_`); the store owns the unprefixed names
  * (`documents`, `events`, `meta`, ...) and may change them in any release.
  *
@@ -59,7 +59,7 @@ export interface PostgresDialect extends PostgresQueryable {
   readonly eventsChannel: string;
 }
 
-/** A store engine with the `dialect:postgres` capability. */
+/** A store driver with the `dialect:postgres` capability. */
 export interface PostgresDialectStore extends StoreSlot {
   readonly postgres: PostgresDialect;
 }
@@ -86,13 +86,13 @@ export function hasPostgresDialect(store: StoreSlot): store is PostgresDialectSt
 }
 
 /**
- * The Postgres handle of a `dialect:postgres` store, for an engine that requires it. Throws, naming
- * what is missing, when the bound store is another kind (a profile bound the wrong store engine).
+ * The Postgres handle of a `dialect:postgres` store, for a driver that requires it. Throws, naming
+ * what is missing, when the bound store is another kind (a profile bound the wrong store driver).
  */
 export function postgresDialectOf(store: StoreSlot): PostgresDialect {
   if (!hasPostgresDialect(store)) {
     throw new Error(
-      `The bound store@1 engine does not provide the Postgres dialect: it needs the "dialect:postgres" capability ` +
+      `The bound store@1 driver does not provide the Postgres dialect: it needs the "dialect:postgres" capability ` +
         `and a "postgres" handle (has capabilities [${store.capabilities.join(', ')}]).`
     );
   }

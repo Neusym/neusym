@@ -1,0 +1,56 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/cli-harness"
+    },
+    {
+      "path": "../../../contracts/runner"
+    },
+    {
+      "path": "../../../contracts/artifacts"
+    },
+    {
+      "path": "../../../contracts/tasks"
+    },
+    {
+      "path": "../../../drivers/blobs/memory"
+    },
+    {
+      "path": "../../../drivers/bus/inproc"
+    },
+    {
+      "path": "../../../drivers/runner/docker"
+    },
+    {
+      "path": "../../../drivers/runner/process"
+    },
+    {
+      "path": "../../../drivers/store/memory"
+    },
+    {
+      "path": "../../../kits/collaboration/artifacts"
+    },
+    {
+      "path": "../../../kits/runtime/cli-executor"
+    },
+    {
+      "path": "../../../kits/tasks/tasks"
+    },
+    {
+      "path": "../../../core/testkit"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "driver.json"
+  ]
+}

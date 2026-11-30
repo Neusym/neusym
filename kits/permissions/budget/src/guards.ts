@@ -83,14 +83,14 @@ export function createBudgetGuards(rt: BudgetRuntime): NonNullable<KitInstance['
       const nowMs = ctx.nowMs();
       const swept = sweepAttempts(l, nowMs);
 
-      // A model the engine knows no price for is recorded at $0, so maxCostUsd would never stop
+      // A model the driver knows no price for is recorded at $0, so maxCostUsd would never stop
       // it. The step is refused rather than left under a cap that cannot trip; configuring the
-      // model's price on the engine binding lets it run.
+      // model's price on the driver binding lets it run.
       if (!input?.skipReservation && swept.limits.maxCostUsd !== undefined && input?.modelUnpriced === true) {
         return {
           decision: 'deny',
           code: 'BUDGET_COST_UNPRICED',
-          reason: `Scope "${scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model engine's binding.`,
+          reason: `Scope "${scopeId}" caps cost at maxCostUsd ${swept.limits.maxCostUsd}, but no price is known for the step's model; configure one on the model driver's binding.`,
         };
       }
 

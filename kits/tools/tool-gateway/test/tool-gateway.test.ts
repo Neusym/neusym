@@ -14,16 +14,16 @@ import {
   type ToolProbeResult,
   type ToolsPort,
 } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import toolGatewayKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
@@ -60,7 +60,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
   for (const tc of buildToolsContractCases(async () => {
     const h = await bootKitInIsolation(toolGatewayKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [blocklistKit],
     });
     return {
@@ -87,7 +87,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     };
 
     const h = await bootKitInIsolation(toolGatewayKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
     const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
@@ -134,7 +134,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       containsSecret: () => false,
     };
     const h = await bootKitInIsolation(toolGatewayKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
     try {
@@ -181,7 +181,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
       containsSecret: () => false,
     };
     const h = await bootKitInIsolation(toolGatewayKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
       extraKits: [
         {
@@ -248,7 +248,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
   });
 
   it('checks arguments with the shared JSON-schema rules, and refuses a schema it could not enforce', async () => {
-    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(toolGatewayKit, { driverDefinitions: drivers() });
     const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
     const ctx = h.kernel.createContext({ tenantId: 't1' });
 
@@ -295,7 +295,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
   });
 
   it('publishes action.completed on every exit, naming the outcome, its code and who decided', async () => {
-    const h = await bootKitInIsolation(toolGatewayKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(toolGatewayKit, { driverDefinitions: drivers() });
     const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
     const ctx = { ...h.kernel.createContext({ tenantId: 't1' }), runId: 'run-1', taskId: 'task-1' };
     const schema = { type: 'object' as const, required: ['id'], properties: { id: { type: 'string' as const } } };
@@ -349,7 +349,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
   it('review #3: executes exactly the authorized arguments, quarantines future fetchedAtMs, and validates dataContract', async () => {
     let guardMutationRefused = false;
     const h = await bootKitInIsolation(toolGatewayKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [
         {
           manifest: {
@@ -478,7 +478,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     const seenProposals: { scopeId?: string; toolName?: string }[] = [];
     const seenEnvs: { callId?: string }[] = [];
     const h = await bootKitInIsolation(toolGatewayKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [
         {
           manifest: {
@@ -569,7 +569,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     // 1. Level ceiling denial at review level
     const reviewHost = await bootKitInIsolation(toolGatewayKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
     try {
@@ -621,7 +621,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     };
     const commitHost = await bootKitInIsolation(toolGatewayKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [commitDenyKit],
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
@@ -695,7 +695,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     };
     const h = await bootKitInIsolation(toolGatewayKit, {
       level: 'commit',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [authorityKit],
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
@@ -790,7 +790,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
 
     const h = await bootKitInIsolation(toolGatewayKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         declassificationAllowlist: ['invoice.extract', 'unmarked.read', 'strict.extract'],
         maxDeclassifiedStringLength: 24,
@@ -935,7 +935,7 @@ describe('@neusym/kit-tool-gateway (standalone + tools@1 contract suite)', () =>
     };
     const h = await bootKitInIsolation(toolGatewayKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
       kitConfig: { declassificationAllowlist: ['erp.post'] },
     });

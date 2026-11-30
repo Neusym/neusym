@@ -9,16 +9,16 @@ import {
 } from '@neusym/contract-constraints';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { CODE_TRIAL_TARGET_NOT_FOUND, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import constraintsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 type StubTask = Pick<TaskRecord, 'id'> & Partial<Pick<TaskRecord, 'workerRole' | 'procedureInput' | 'evalTrial'>>;
@@ -32,7 +32,7 @@ function stubTasks(tasks: readonly StubTask[]): TasksPort {
 async function boot(options: { staticSets?: unknown[]; tasks?: readonly StubTask[] } = {}): Promise<BaseplateHarness> {
   return bootKitInIsolation(constraintsKit, {
     level: 'review',
-    engineDefinitions: engines(),
+    driverDefinitions: drivers(),
     ...(options.staticSets !== undefined ? { kitConfig: { staticSets: options.staticSets } } : {}),
     ...(options.tasks !== undefined ? { stubPorts: { [TASKS_PORT]: stubTasks(options.tasks) } } : {}),
   });

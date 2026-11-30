@@ -10,7 +10,7 @@ Neusym uses an **Open-Core** model with strict architectural separation (see [do
   - `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/testkit`)
   - All `65` `contracts/*` packages and `schemas/*`
   - `apps/cli` (`@neusym/cli`), headless `apps/server` (`@neusym/server`, `131` closed-policy routes), and `apps/console` (`@neusym/console`, the operator console the server serves)
-  - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol engines (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
+  - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol drivers (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
   - `44` core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, reliability (`working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`), and all 5 authority-level safety kits (`empty` → `commit`)
 - **Neusym Enterprise Edition (Commercial, `30` packages, separate distribution):**
   - Multi-process HA & enterprise self-host infrastructure drivers (`@neusym-ee/profiles`, `postgres`, `s3`, `openbao`, `oidc`, `otel-genai`, `webhook`, `firecracker`, `a2a-transport-http`)
@@ -42,10 +42,10 @@ npm run verify       # Full check + build + test gate
 
 Before opening a PR, please ensure `npm run verify` passes cleanly:
 
-1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@neusym/sdk` and their declared `@neusym/contract-*` packages. Apps never import kits or engines directly.
+1. **Dependency allow-list (`scripts/boundaries/rules.json`):** Kits may only import `@neusym/sdk` and their declared `@neusym/contract-*` packages. Apps never import kits or drivers directly.
 2. **Determinism:** `core/*`, `contracts/*`, `kits/*/*`, and `examples/**` forbid ambient wall-clock and randomness globals (`Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, etc.). Use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`.
 3. **Domain-free platform (`scripts/ci/domain-free.mjs`):** Keep vertical/product vocabulary out of platform roots; domain logic belongs in external Domain Packs.
 4. **No raw port/point/event literals:** Kit code must import exported constants from `@neusym/contract-*`.
-5. **Sync generated tables:** If you add or change a manifest (`kit.json`, `engine.json`, `contract.json`), run `npm run sync:docs`.
+5. **Sync generated tables:** If you add or change a manifest (`kit.json`, `driver.json`, `contract.json`), run `npm run sync:docs`.
 6. **Isolation & regression tests:** Every kit must pass standalone isolation tests (`bootKitInIsolation`), and bug fixes should include a regression test.
 7. **Kit source layout:** When a kit's `src/index.ts` grows past 500 lines (or 350 with three or more roles), split it into role modules as described in [kits/README.md](./kits/README.md#source-layout-inside-a-kit).

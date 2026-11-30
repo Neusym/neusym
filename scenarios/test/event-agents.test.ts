@@ -1,18 +1,18 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import { TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { TASK_QUEUE, WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import intakeKit from '@neusym/kit-intake';
 import tasksKit from '@neusym/kit-tasks';
 import workerPoolKit from '@neusym/kit-worker-pool';
 import type { Kernel } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -59,10 +59,10 @@ async function boot(options: { maxEventDepth?: number; workerAttempts?: number; 
   const store = options.store;
   const h = await createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', store ? { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store } : memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['queue', memoryQueueEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', store ? { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store } : memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['queue', memoryQueueDriver],
     ]),
     kits: [tasksKit, intakeKit, workerPoolKit, ticketsKit((x) => (tickets = x))],
     grants: { contextIssuer: ['worker-pool'] },
@@ -78,7 +78,7 @@ async function boot(options: { maxEventDepth?: number; workerAttempts?: number; 
     tickets,
     tasks: h.kernel.requirePort<TasksPort>(TASKS_PORT),
     workers: h.kernel.requirePort<WorkersPort>(WORKERS_PORT),
-    queue: h.kernel.requirePort<QueueEngine>(QUEUE_PORT),
+    queue: h.kernel.requirePort<QueueDriver>(QUEUE_PORT),
   };
 }
 

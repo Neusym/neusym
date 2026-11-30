@@ -1,0 +1,59 @@
+{
+  "id": "embedding-openai-compat",
+  "version": "0.1.0",
+  "port": "embedding@1",
+  "profile": "by-need",
+  "network": true,
+  "capabilities": [
+    "vectors"
+  ],
+  "requires": [],
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "required": [
+      "baseUrl",
+      "defaultModel"
+    ],
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "minLength": 1
+      },
+      "defaultModel": {
+        "type": "string",
+        "minLength": 1
+      },
+      "dimensions": {
+        "type": "integer",
+        "minimum": 1
+      },
+      "maxBatchSize": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 64
+      },
+      "defaultHeaders": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "string"
+        }
+      },
+      "timeoutMs": {
+        "type": "integer",
+        "minimum": 1,
+        "default": 60000
+      },
+      "maxResponseBytes": {
+        "type": "integer",
+        "minimum": 1024,
+        "default": 16777216
+      },
+      "allowInsecureHttp": {
+        "type": "boolean",
+        "default": false
+      }
+    }
+  },
+  "description": "OpenAI/Ollama-compatible embedding driver (used only when search-vector is installed)."
+}

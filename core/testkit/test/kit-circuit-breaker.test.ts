@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { bootKernel, type BoundEngineEntry } from '@neusym/kernel';
+import { bootKernel, type BoundDriverEntry } from '@neusym/kernel';
 import type {
   ExtensionPointContract,
   KitDefinition,
   ProfileManifest,
 } from '@neusym/sdk';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import { FakeClock, SeqIdGenerator } from '../src/index.js';
 
 const TEST_PROFILE: ProfileManifest = {
@@ -41,17 +41,17 @@ describe('Per-Kit Latency Budget & Circuit Breaker', () => {
   it('opens circuit for slow/failing optional collectors and recovers half-open, while guards ALWAYS fail closed on timeout and never bypass', async () => {
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();
-    const storeInst = await memoryStoreEngine.create(
-      { clock, ids, secrets: {}, requireEngine: () => undefined as never, getEngine: () => undefined },
+    const storeInst = await memoryStoreDriver.create(
+      { clock, ids, secrets: {}, requireDriver: () => undefined as never, getDriver: () => undefined },
       {}
     );
-    const busInst = await inprocBusEngine.create(
+    const busInst = await inprocBusDriver.create(
       {
         clock,
         ids,
         secrets: {},
-        requireEngine: () => storeInst as never,
-        getEngine: () => storeInst as never,
+        requireDriver: () => storeInst as never,
+        getDriver: () => storeInst as never,
       },
       {}
     );
@@ -159,16 +159,16 @@ describe('Per-Kit Latency Budget & Circuit Breaker', () => {
       }),
     };
 
-    const engines = new Map<string, BoundEngineEntry>([
-      ['store', { manifest: memoryStoreEngine.manifest, instance: storeInst }],
-      ['bus', { manifest: inprocBusEngine.manifest, instance: busInst }],
+    const drivers = new Map<string, BoundDriverEntry>([
+      ['store', { manifest: memoryStoreDriver.manifest, instance: storeInst }],
+      ['bus', { manifest: inprocBusDriver.manifest, instance: busInst }],
     ]);
 
     const kernel = await bootKernel({
       level: 'review',
       profile: TEST_PROFILE,
       kits: [runnerKit, flakyEnricherKit, slowSecurityGuardKit],
-      engines,
+      drivers,
       clock,
       ids,
       levelRules: [],

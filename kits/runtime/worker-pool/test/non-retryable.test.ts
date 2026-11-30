@@ -7,10 +7,10 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import workerPoolKit from '../src/index.js';
 
@@ -70,10 +70,10 @@ describe('@neusym/kit-worker-pool non-retryable error fast-fail', () => {
     const harness = await bootKitInIsolation(workerPoolKit, {
       kitConfig: { maxAttempts: 5, retryAfterMs: 0 },
       grants: { contextIssuer: ['worker-pool'] },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
       ]),
       stubPorts: { [TASKS_PORT]: tasksPort },
     });

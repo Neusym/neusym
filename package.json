@@ -9,7 +9,7 @@
   "workspaces": [
     "core/*",
     "contracts/*",
-    "engines/*/*",
+    "drivers/*/*",
     "kits/*/*",
     "profiles",
     "profiles-ee",

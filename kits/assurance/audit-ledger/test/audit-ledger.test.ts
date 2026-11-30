@@ -1,24 +1,24 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { AUDIT_PORT, buildAuditContractCases, type AuditPort } from '@neusym/contract-audit';
-import { BLOBS_CONTRACT, type BlobsEngine } from '@neusym/contract-blobs';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import { BLOBS_CONTRACT, type BlobsDriver } from '@neusym/contract-blobs';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, sha256Hex, stableJson, type DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import auditLedgerKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
-/** A blobs@1 engine whose writes fail while `down()` says so, and otherwise keep the payloads. */
-const flakyBlobs = (down: () => boolean): { engine: EngineDefinition; written: string[] } => {
+/** A blobs@1 driver whose writes fail while `down()` says so, and otherwise keep the payloads. */
+const flakyBlobs = (down: () => boolean): { driver: DriverDefinition; written: string[] } => {
   const written: string[] = [];
-  const engine: EngineDefinition<BlobsEngine> = {
+  const driver: DriverDefinition<BlobsDriver> = {
     manifest: {
       id: 'blobs-flaky',
       version: '0.1.0',
@@ -28,7 +28,7 @@ const flakyBlobs = (down: () => boolean): { engine: EngineDefinition; written: s
       capabilities: [],
       requires: [],
       configSchema: EMPTY_CONFIG_SCHEMA,
-      description: 'Test blobs engine that can be taken down.',
+      description: 'Test blobs driver that can be taken down.',
     },
     contract: BLOBS_CONTRACT,
     create: () => ({
@@ -49,12 +49,12 @@ const flakyBlobs = (down: () => boolean): { engine: EngineDefinition; written: s
       },
     }),
   };
-  return { engine: engine as unknown as EngineDefinition, written };
+  return { driver: driver as unknown as DriverDefinition, written };
 };
 
 describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', () => {
   for (const tc of buildAuditContractCases(async () => {
-    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', driverDefinitions: drivers() });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
     return {
       audit: h.kernel.requirePort<AuditPort>(AUDIT_PORT),
@@ -107,7 +107,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
   }
 
   it('detects tampering in the hash chain and extracts policyVersion onto entries', async () => {
-    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
       const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
@@ -196,7 +196,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
     } as unknown as SecretsPort;
     const h = await bootKitInIsolation(auditLedgerKit, {
       level: 'execute',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { chainKeyTarget: 'audit' },
       stubPorts: { [SECRETS_PORT]: secrets },
     });
@@ -260,7 +260,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
     }
   });
   it('review #95: an anchor kept outside the store catches a rewrite that recomputed every hash and the head', async () => {
-    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
       const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
@@ -327,7 +327,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
   });
 
   it('never anchors a head the chain does not verify to', async () => {
-    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
       const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
@@ -352,7 +352,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
   });
 
   it('hashes spend metrics, approval requests/resolutions, and release metrics into payloadSummary', async () => {
-    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(auditLedgerKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'op-1' });
       const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
@@ -463,7 +463,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
     const blobs = flakyBlobs(() => blobsDown);
     const h = await bootKitInIsolation(auditLedgerKit, {
       level: 'execute',
-      engineDefinitions: new Map([...engines(), ['blobs', blobs.engine]]),
+      driverDefinitions: new Map([...drivers(), ['blobs', blobs.driver]]),
       kitConfig: { witnessEveryNEntries: 2 },
     });
     try {
@@ -541,7 +541,7 @@ describe('@neusym/kit-audit-ledger (standalone isolation & audit@1 contract)', (
     const blobs = flakyBlobs(() => true);
     const h = await bootKitInIsolation(auditLedgerKit, {
       level: 'execute',
-      engineDefinitions: new Map([...engines(), ['blobs', blobs.engine]]),
+      driverDefinitions: new Map([...drivers(), ['blobs', blobs.driver]]),
       kitConfig: { witnessEveryNEntries: 1 },
     });
     try {

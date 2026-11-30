@@ -15,7 +15,7 @@ export const CODE_A2A_SECRET_MISSING = 'A2A_SECRET_MISSING' as const;
 
 export const A2A_TRANSPORT_CONTRACT: PortContract = {
   port: A2A_TRANSPORT_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -126,7 +126,7 @@ export interface A2aCancelTaskRequest {
   readonly signal?: AbortSignal;
 }
 
-export interface A2aTransportEngine {
+export interface A2aTransportDriver {
   fetchAgentCard(request: A2aFetchCardRequest): Promise<A2aAgentCardResult>;
   sendTask(request: A2aSendTaskRequest): Promise<A2aTask>;
   getTask(request: A2aGetTaskRequest): Promise<A2aTask>;
@@ -134,7 +134,7 @@ export interface A2aTransportEngine {
 }
 
 export interface A2aTransportContractFixture {
-  readonly transport: A2aTransportEngine;
+  readonly transport: A2aTransportDriver;
   readonly tenantId: string;
   readonly peer: string;
   readonly cleanup?: () => Promise<void> | void;

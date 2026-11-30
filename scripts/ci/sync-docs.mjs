@@ -47,10 +47,10 @@ function summarizeLevel(spec) {
 const LEVEL_POLICY = readJson('contracts/levels/contract.json').levels;
 const LEVEL_SOCKET_SUMMARY = Object.fromEntries(LEVELS.map((level) => [level, summarizeLevel(LEVEL_POLICY[level])]));
 
-// Catalog entries that are not kits: they are engines or product connectors.
+// Catalog entries that are not kits: they are drivers or product connectors.
 const BOUNDARY_FAMILIES = [
-  { family: 'store-<engine>', location: 'engines/store/*' },
-  { family: 'model-<provider>', location: 'engines/model/*' },
+  { family: 'store-<driver>', location: 'drivers/store/*' },
+  { family: 'model-<provider>', location: 'drivers/model/*' },
   { family: 'connector-<system>', location: 'examples/demo-product/connectors/* (or external product repos)' },
 ];
 
@@ -139,15 +139,15 @@ function buildLevelsTable() {
   return rows.join('\n');
 }
 
-// 3. Build Engines table (all 12 unified ports)
-function buildEnginesTable() {
+// 3. Build Drivers table (all 12 unified ports)
+function buildDriversTable() {
   const rows = [
-    '| Port | Drivers | Network | Engine port & capability deps | Contract rules |',
+    '| Port | Drivers | Network | Driver port & capability deps | Contract rules |',
     '|---|---|---|---|---|',
   ];
-  for (const port of listDirs('engines')) {
+  for (const port of listDirs('drivers')) {
     const contract = readJson(`contracts/${port}/contract.json`);
-    const drivers = listDirs(`engines/${port}`).map((d) => readJson(`engines/${port}/${d}/engine.json`));
+    const drivers = listDirs(`drivers/${port}`).map((d) => readJson(`drivers/${port}/${d}/driver.json`));
     const dList = drivers.map((e) => `\`${e.id}\` (${e.profile})`).join('<br>');
     const netList = drivers.filter((e) => e.network).map((e) => `\`${e.id}\``).join(', ') || 'none';
     const deps = drivers
@@ -169,7 +169,7 @@ function buildEnginesTable() {
 const blocks = {
   KITS: buildKitsTable(),
   LEVELS: buildLevelsTable(),
-  ENGINES: buildEnginesTable(),
+  DRIVERS: buildDriversTable(),
 };
 
 let doc = readFileSync(ARCH_PATH, 'utf8');

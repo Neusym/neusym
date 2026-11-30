@@ -14,11 +14,11 @@ import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import type { TelemetrySpan } from '@neusym/contract-telemetry';
 import { type ActionCompletedPayload, EVENT_ACTION_COMPLETED, type ToolDefinition, TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver, { type MemoryTelemetry } from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import { createDemoTools } from '@neusym/example-connector-demo';
 import budgetKit from '@neusym/kit-budget';
 import diagnosticsKit from '@neusym/kit-diagnostics';
@@ -31,7 +31,7 @@ import secretsKit from '@neusym/kit-secrets';
 import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition, RuntimeContext } from '@neusym/sdk';
+import type { DriverDefinition, RuntimeContext } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 const PRODUCER = { id: 'cli', token: 'cli-token' };
@@ -54,12 +54,12 @@ async function bootLearningWorkspace(opts: { turns?: ScriptedTurn[]; kitConfigs?
   const harness = await createBaseplateHarness({
     level: 'review',
     kits,
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['vault', envVaultEngine],
-      ['model', scriptedModelEngine],
-      ['telemetry', memoryTelemetryEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['vault', envVaultDriver],
+      ['model', scriptedModelDriver],
+      ['telemetry', memoryTelemetryDriver],
     ]),
     runtimeOverrides: { vault: { env: {} }, model: { turns: opts.turns ?? [] } },
     kitConfigs: opts.kitConfigs,

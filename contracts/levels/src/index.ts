@@ -3,7 +3,7 @@ import contractJson from '../contract.json' with { type: 'json' };
 
 /**
  * The platform's level policy: what a workspace at each authority level must load. Hosts pass
- * `PLATFORM_LEVEL_RULES` to the planner and `PLATFORM_LEVEL_POLICY` to the engine loader; a
+ * `PLATFORM_LEVEL_RULES` to the planner and `PLATFORM_LEVEL_POLICY` to the driver loader; a
  * workspace built on another policy passes its own.
  */
 export const PLATFORM_LEVEL_POLICY: LevelPolicy = contractJson.levels as LevelPolicy;

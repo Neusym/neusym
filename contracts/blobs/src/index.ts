@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { StoreError, type EngineInstance, type KitEnginePort, type PortContract, type TenantBinding } from '@neusym/sdk';
+import { StoreError, type DriverInstance, type KitDriverPort, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const BLOBS_PORT = 'blobs@1' as const;
 
 export const BLOBS_CONTRACT: PortContract = {
   port: BLOBS_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -51,7 +51,7 @@ export interface BlobObject {
  * same content put by two tenants is stored once per tenant, so dedupe (`created`), `has` and
  * `get` never reveal, and `delete` never removes, another tenant's blob, even given its digest.
  */
-export interface BlobsEngine extends EngineInstance {
+export interface BlobsDriver extends DriverInstance {
   put(tenantId: string, data: Uint8Array | string, options?: BlobPutOptions): Promise<BlobPutResult>;
   get(tenantId: string, sha256: string): Promise<BlobObject | undefined>;
   has(tenantId: string, sha256: string): Promise<boolean>;
@@ -61,11 +61,11 @@ export interface BlobsEngine extends EngineInstance {
 /**
  * `blobs@1` as kits get it (review #2): every member takes the caller's context first, and the
  * kernel refuses a call whose tenant id is not the context's with `CONTEXT_TENANT_MISMATCH`. The
- * host keeps the raw `BlobsEngine`.
+ * host keeps the raw `BlobsDriver`.
  */
-export type BlobsKitPort = KitEnginePort<Omit<BlobsEngine, keyof EngineInstance>>;
+export type BlobsKitPort = KitDriverPort<Omit<BlobsDriver, keyof DriverInstance>>;
 
-/** Engines refuse a call that names no tenant, so a blob is never stored or read unscoped. */
+/** Drivers refuse a call that names no tenant, so a blob is never stored or read unscoped. */
 export function assertBlobTenantId(tenantId: unknown, member: string): asserts tenantId is string {
   if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     throw new StoreError('TENANT_REQUIRED', `blobs@1 ${member}() requires a non-empty tenantId.`, { member });
@@ -73,7 +73,7 @@ export function assertBlobTenantId(tenantId: unknown, member: string): asserts t
 }
 
 export interface BlobsContractFixture {
-  blobs: BlobsEngine;
+  blobs: BlobsDriver;
   cleanup?: () => Promise<void> | void;
 }
 

@@ -9,21 +9,21 @@ import {
   type GoalStatusChangedPayload,
   type GoalsPort,
 } from '@neusym/contract-goals';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import goalsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   for (const tc of buildGoalsContractCases(async () => {
-    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', driverDefinitions: drivers() });
     return {
       goals: h.kernel.requirePort<GoalsPort>(GOALS_PORT),
       ctx: h.kernel.createContext({ tenantId: 'tenant-a' }),
@@ -37,7 +37,7 @@ describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   }
 
   it('publishes goal.revised on revision and collects trusted goal-summary on context.build', async () => {
-    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
@@ -74,7 +74,7 @@ describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   });
 
   it('publishes goal.status_changed with each status change, and nothing for a status the goal already has', async () => {
-    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
@@ -101,7 +101,7 @@ describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   });
 
   it('stores a criterion without the structured evidence fields exactly as given, on create and revise', async () => {
-    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
@@ -121,7 +121,7 @@ describe('@neusym/kit-goals (standalone isolation & goals@1 contract)', () => {
   });
 
   it('validates and preserves requiredEvidenceFields and evidenceGoalRevisionPath on criteria', async () => {
-    const h = await bootKitInIsolation(goalsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(goalsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);

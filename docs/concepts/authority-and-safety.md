@@ -20,7 +20,7 @@ flowchart LR
 
 | Level | Permitted Tool Effects | Kernel-Required Sockets (Cumulative) | Typical Production Rollout |
 |---|---|---|---|
-| `empty` | None (kits refused) | Baseplate only | Kernel / engine smoke tests |
+| `empty` | None (kits refused) | Baseplate only | Kernel / driver smoke tests |
 | `review` | `read` | Ports: `store`, `bus`, `tasks`, `tools`, `scopes`, `budget`, `secrets`. Phases: `action.authorize:{budget,taint,tenant}`, `context.build:{redact,isolate,taint}`, `output.release:{secret-leak,tenant-dlp}`, `harness.step:budget`, `trigger.admit:identity` | **Week 1 (Shadow & Triage):** Live ingestion, diagnosis, zero external mutations |
 | `draft` | `read`, `draft` | + Ports: `goals`, `artifacts`. Authority: `task.complete`. Phases: `task.complete:{authority,validate}`, `action.authorize:validate` | **Week 2 (Verified Drafts):** Immutable SHA-256 artifacts, offline sandbox runs, dry-run simulations |
 | `execute` | `read`, `draft`, `execute` | + Ports: `grants`, `operations`, `audit`. Authority: `action.authorize`. Phases: `action.authorize:{precheck,authority}`, `action.execute:journal`, `task.complete:precheck` | **Week 3 (Bounded Automation):** Revocable grants, standing seals, idempotent journaled writes, hash-chained audit |

@@ -28,7 +28,7 @@ Isolated offline code/command execution tool kit (`sandbox.exec` at `draft` effe
 | `allowedWorkspaces` | `string[]` | — | No | — |
 | `defaultWorkspace` | `string` | — | No | *(minLength: 1)* |
 | `enableArchiveVerify` | `boolean` | `false` | No | Registers sandbox.verify_archive and sandbox.integrate_archives; when true, boot fails unless tools@1, artifacts@1 and runner sessions are bound. |
-| `allowBaseDir` | `boolean` | `false` | No | Allows sandbox.verify_archive to accept a dynamic baseDir (validated against the runner engine's allowedMountRoots) instead of a named workspace. |
+| `allowBaseDir` | `boolean` | `false` | No | Allows sandbox.verify_archive to accept a dynamic baseDir (validated against the runner driver's allowedMountRoots) instead of a named workspace. |
 | `maxVerifyLogBytes` | `integer` | `65536` | No | Maximum UTF-8 bytes of redacted verification output saved as an untrusted data artifact by sandbox.verify_archive (0 disables saving the log artifact). *(min: 0)* |
 | `verifyMounts` | `object[]` | — | No | Operator-configured read-only host directories mounted into sandbox.verify_archive sessions (e.g. an external verification harness mounted under /opt/verifier when verifying dynamic baseDir targets). |
 | `allowedVerifyCommands` | `object[]` | — | No | Exact verification invocations sandbox.verify_archive may run (required non-empty when enableArchiveVerify is true): each { command, args, cwd } allows exactly that argv (no args when omitted) in that working directory. The model picks an entry; it never supplies free arguments. |

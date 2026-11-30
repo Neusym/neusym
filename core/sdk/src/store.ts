@@ -53,7 +53,7 @@ export interface PutWriteOp {
   kind: 'put';
   collection: string;
   id: string;
-  /** Stored as JSON by every engine: `undefined` fields are dropped and non-JSON values are not preserved. */
+  /** Stored as JSON by every driver: `undefined` fields are dropped and non-JSON values are not preserved. */
   data: Record<string, unknown>;
   /**
    * Optional optimistic concurrency check:
@@ -80,7 +80,7 @@ export interface FenceCheck {
 /**
  * Where in a run an event was committed, for whom, and what caused it. The kernel stamps these from
  * the committing context (`storeFor(ctx)` and guard Phase 2), replacing anything a kit set, so they
- * cannot be forged. Store engines persist them as given.
+ * cannot be forged. Store drivers persist them as given.
  */
 export interface EventRunContext {
   runId?: string;
@@ -152,7 +152,7 @@ export interface CommitResult {
   ok: true;
   /**
    * Store-wide commit counter: strictly increasing with every applied commit and persisted by
-   * durable engines, so it keeps increasing across restarts. A deduplicated commit returns the
+   * durable drivers, so it keeps increasing across restarts. A deduplicated commit returns the
    * `commitSeq` of the original commit.
    */
   commitSeq: number;
@@ -163,7 +163,7 @@ export interface CommitResult {
 export type IndexScalar = string | number | boolean | null;
 
 /**
- * Exact-match lookup on a declared index. Every engine returns matches ordered by document `id`
+ * Exact-match lookup on a declared index. Every driver returns matches ordered by document `id`
  * ascending by default (or descending when `order: 'desc'`), optionally starting strictly after
  * `afterId` in that order (`id > afterId` for `'asc'`, `id < afterId` for `'desc'`), and applies
  * `limit` after ordering.
@@ -280,7 +280,7 @@ export interface PruneEventsResult {
 }
 
 /**
- * Raw multi-tenant store kernel slot implemented by `engines/store/*`.
+ * Raw multi-tenant store kernel slot implemented by `drivers/store/*`.
  */
 export interface StoreSlot {
   readonly capabilities: readonly StoreCapability[];

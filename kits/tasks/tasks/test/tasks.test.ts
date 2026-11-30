@@ -10,11 +10,11 @@ import {
   TASKS_PORT,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -23,17 +23,17 @@ import {
 import { bootKitInIsolation } from '@neusym/testkit';
 import tasksKit, { HALT_BUDGET_EXCEEDED } from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
 describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   for (const tc of buildTasksContractCases(async () => {
     const h = await bootKitInIsolation(tasksKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { allowedCreateRoles: ['*'] },
     });
     return {
@@ -48,7 +48,7 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
   it('keeps a task\'s own acceptanceCriteria, refuses invalid ones, and hands them to task.complete guards', async () => {
     const seen: unknown[] = [];
     const h = await bootKitInIsolation(tasksKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [
         {
           manifest: {
@@ -105,7 +105,7 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
 
   it('enforces allowedCreateRoles (default none, explicit allow-list, and wildcard)', async () => {
     // Default config denies any workerRole, allows unroled tasks
-    const hDefault = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const hDefault = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers() });
     try {
       const tasks = hDefault.kernel.requirePort<TasksPort>(TASKS_PORT);
       const ctx = hDefault.kernel.createContext({ tenantId: 't1' });
@@ -121,7 +121,7 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
 
     // Explicit allow-list allows only listed roles
     const hScoped = await bootKitInIsolation(tasksKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { allowedCreateRoles: ['coder'] },
     });
     try {
@@ -139,7 +139,7 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
 
     // Wildcard allows any valid role
     const hWild = await bootKitInIsolation(tasksKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { allowedCreateRoles: ['*'] },
     });
     try {
@@ -156,7 +156,7 @@ describe('@neusym/kit-tasks (standalone + tasks@1 contract suite)', () => {
     await assert.rejects(
       () =>
         bootKitInIsolation(tasksKit, {
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           kitConfig: { checkpointOnEverySteps: false },
         }),
       /unknown config key/i
@@ -189,16 +189,16 @@ function signalerKit(capture: (h: RuntimeHandles) => void): KitDefinition {
 }
 
 /**
- * The memory store engine, calling `afterGet` after every `get` (with the doc it read and the raw
- * engine), so a test can commit a concurrent change between a kit's read and its write.
+ * The memory store driver, calling `afterGet` after every `get` (with the doc it read and the raw
+ * driver), so a test can commit a concurrent change between a kit's read and its write.
  */
 function hookedStore(
   afterGet: (store: StoreSlot, tenantId: string, collection: string, id: string, doc: { data: unknown; version: number } | undefined) => Promise<void>
-): EngineDefinition {
+): DriverDefinition {
   return {
-    ...memoryStoreEngine,
+    ...memoryStoreDriver,
     async create(env, config) {
-      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
       return new Proxy(inner, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver) as unknown;
@@ -216,12 +216,12 @@ function hookedStore(
   };
 }
 
-async function bootWithSignaler(store: EngineDefinition = memoryStoreEngine) {
+async function bootWithSignaler(store: DriverDefinition = memoryStoreDriver) {
   let signaler!: RuntimeHandles;
   const h = await bootKitInIsolation(tasksKit, {
-    engineDefinitions: new Map<string, EngineDefinition>([
+    driverDefinitions: new Map<string, DriverDefinition>([
       ['store', store],
-      ['bus', inprocBusEngine],
+      ['bus', inprocBusDriver],
     ]),
     extraKits: [signalerKit((x) => (signaler = x))],
   });
@@ -299,7 +299,7 @@ describe('@neusym/kit-tasks (woken by signals, halted by the kill switch and spe
 
   it("a halt names the halted task, not the run whose event caused it", async () => {
     let signaler!: RuntimeHandles;
-    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines(), extraKits: [signalerKit((x) => (signaler = x))] });
+    const h = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers(), extraKits: [signalerKit((x) => (signaler = x))] });
     const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
     const ctx = h.kernel.createContext({ tenantId: 't1' });
     const pending = await tasks.createTask(h.kernel.createContext({ tenantId: 't1', sessionId: 'S-b' }), { prompt: 'b', goalId: 'goal-1' });
@@ -320,7 +320,7 @@ describe('@neusym/kit-tasks (woken by signals, halted by the kill switch and spe
   });
 
   it('runs a task only for the actor it was created for (TASK_ACTOR_MISMATCH)', async () => {
-    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers() });
     const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
     tasks.registerExecutor(async (runCtx, task) => (await tasks.completeTask(runCtx, task.id, { output: 'ok' })).task);
     const owner = h.kernel.createContext({ tenantId: 't1', actorId: 'u1' });
@@ -413,7 +413,7 @@ describe('@neusym/kit-tasks (woken by signals, halted by the kill switch and spe
   });
 
   it('keeps checkpoint taint monotonic, scopes signal wake events to the woken task, and returns early on reconciling', async () => {
-    const h = await bootKitInIsolation(tasksKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(tasksKit, { driverDefinitions: drivers() });
     const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
     const alice = h.kernel.createContext({ tenantId: 't1', actorId: 'alice', sessionId: 'ses-alice', capture: 'metadata' });
     const bob = h.kernel.createContext({ tenantId: 't1', actorId: 'bob', sessionId: 'ses-bob', capture: 'content' });
@@ -625,10 +625,10 @@ describe('@neusym/kit-tasks (woken by signals, halted by the kill switch and spe
 describe('@neusym/kit-tasks listTasks cost', () => {
   it('reads a page of tasks per call, not every task of the tenant, and pages with afterId', async () => {
     const counter = { docsRead: 0 };
-    const countingStore: EngineDefinition = {
-      ...memoryStoreEngine,
+    const countingStore: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, config) {
-        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -645,7 +645,7 @@ describe('@neusym/kit-tasks listTasks cost', () => {
       },
     };
     const h = await bootKitInIsolation(tasksKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['store', countingStore]]),
     });
     try {
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);

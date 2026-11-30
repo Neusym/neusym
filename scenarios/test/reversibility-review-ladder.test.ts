@@ -14,9 +14,9 @@ import {
 import { REVIEW_PORT, type ReviewPort, type ReviewVerdictOutput } from '@neusym/contract-review';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -26,7 +26,7 @@ import independentReviewKit from '@neusym/kit-independent-review';
 import reversibilityGateKit from '@neusym/kit-reversibility-gate';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 describe('Reversibility + Independent Review 3-tier ladder (OSS)', () => {
@@ -53,10 +53,10 @@ describe('Reversibility + Independent Review 3-tier ladder (OSS)', () => {
         'completion-gate': { requireEvidenceArtifacts: true, requireTrustedEvidence: true },
         'independent-review': { defaultReviewerCount: 2 },
       },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
       ]),
     });
 

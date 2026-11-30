@@ -1,0 +1,29 @@
+{
+  "extends": "../../../tsconfig.base.json",
+  "compilerOptions": {
+    "rootDir": ".",
+    "outDir": "./dist"
+  },
+  "references": [
+    {
+      "path": "../../../core/sdk"
+    },
+    {
+      "path": "../../../contracts/bus"
+    },
+    {
+      "path": "../../../contracts/store"
+    },
+    {
+      "path": "../../store/memory"
+    },
+    {
+      "path": "../../store/sqlite"
+    }
+  ],
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "driver.json"
+  ]
+}

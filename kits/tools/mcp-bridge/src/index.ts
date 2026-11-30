@@ -7,7 +7,7 @@ import {
   MCP_TRANSPORT_EVENTS,
   MCP_TRANSPORT_PORT,
   type McpSchemaDriftPayload,
-  type McpTransportEngine,
+  type McpTransportDriver,
 } from '@neusym/contract-mcp-transport';
 import {
   ACTION_OUTCOME_NOT_STARTED,
@@ -22,7 +22,7 @@ import {
   type ActionEffectKind,
   type JsonSchema,
   type KitDefinition,
-  type KitEnginePort,
+  type KitDriverPort,
   type KitManifest,
   type RuntimeContext,
 } from '@neusym/sdk';
@@ -293,7 +293,7 @@ export const mcpBridgeKit: KitDefinition = {
     return {
       start() {
         const tools = handles.requirePort<ToolsPort>(TOOLS_PORT);
-        const transport = handles.requirePort<KitEnginePort<McpTransportEngine>>(MCP_TRANSPORT_PORT);
+        const transport = handles.requirePort<KitDriverPort<McpTransportDriver>>(MCP_TRANSPORT_PORT);
 
         const verifyRemoteSchemaPin = async (
           ctx: RuntimeContext,

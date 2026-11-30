@@ -8,7 +8,7 @@ function makePlan(overrides: Partial<CompositionPlan>): CompositionPlan {
     profile: { id: 'test', version: '0.1.0', description: 'test', bindings: {} },
     level: 'empty',
     kits: [],
-    engines: new Map(),
+    drivers: new Map(),
     portProviders: new Map(),
     portCapabilities: new Map(),
     portContracts: new Map(),

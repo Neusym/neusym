@@ -70,7 +70,7 @@ export interface ModelRouteDecision {
   readonly routeId: string;
   /** Deterministic hash of the active route rule and requested model, pinned on the run manifest. */
   readonly policyHash: string;
-  /** First candidate to try, or empty string when no candidates are configured (caller falls back to engine default). */
+  /** First candidate to try, or empty string when no candidates are configured (caller falls back to driver default). */
   readonly primaryModel: string;
   /** Ordered candidates to attempt in sequence. */
   readonly candidates: readonly string[];

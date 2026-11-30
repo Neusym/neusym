@@ -3,15 +3,15 @@ import { describe, it } from 'node:test';
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
 import { TASKS_POINTS } from '@neusym/contract-tasks';
 import { TOOLS_POINTS } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import { CompositionError, createSystemStoreView, Kernel } from '@neusym/kernel';
-import { instantiateEnginesFromProfile } from '@neusym/loader';
+import { instantiateDriversFromProfile } from '@neusym/loader';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
   KERNEL_EVENT_SOURCE,
-  type EngineDefinition,
+  type DriverDefinition,
   type EventContract,
   type ExtensionPointContract,
   type GuardRefusedPayload,
@@ -27,10 +27,10 @@ import {
 } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, FaultInjector, SeqIdGenerator } from '../src/index.js';
 
-function baseEngineDefinitions(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function baseDriverDefinitions(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
@@ -73,7 +73,7 @@ async function bootTestUnit(
   const ids = extra.ids ?? new SeqIdGenerator();
   const harness = await createBaseplateHarness({
     level: extra.level ?? 'review',
-    engineDefinitions: baseEngineDefinitions(),
+    driverDefinitions: baseDriverDefinitions(),
     clock,
     ids,
     kits,
@@ -84,7 +84,7 @@ async function bootTestUnit(
   return { harness, store: harness.store };
 }
 
-describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine loader)', () => {
+describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + driver loader)', () => {
   it('binds store access and runners to kernel-issued contexts: no forged context, no swapped tenant', async () => {
     let captured: RuntimeHandles | undefined;
     const kit: KitDefinition = {
@@ -140,7 +140,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
   it('empty workspace gate: denies all actions including writes unconditionally', async () => {
     const harness = await createBaseplateHarness({
       level: 'empty',
-      engineDefinitions: baseEngineDefinitions(),
+      driverDefinitions: baseDriverDefinitions(),
     });
     assert.equal(harness.kernel.level, 'empty');
 
@@ -409,7 +409,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
   });
 
   it('Rule 10: automatically enforces store capabilities & Z9 without passing extraRules, and supports FaultInjector', async () => {
-    // NO extraRules passed — STORE_CONTRACT is auto-attached by memoryStoreEngine!
+    // NO extraRules passed — STORE_CONTRACT is auto-attached by memoryStoreDriver!
     await assert.rejects(
       () =>
         bootTestUnit([
@@ -446,10 +446,10 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
     assert.equal(faults.getCallCount('external.call'), 2);
   });
 
-  it('Rule 9: engine loader builds in dependency order, resolves vault secrets, and stops all engines in reverse order', async () => {
+  it('Rule 9: driver loader builds in dependency order, resolves vault secrets, and stops all drivers in reverse order', async () => {
     const lifecycle: string[] = [];
 
-    const mockVault: EngineDefinition = {
+    const mockVault: DriverDefinition = {
       manifest: {
         id: 'vault-mock',
         version: '0.1.0',
@@ -473,12 +473,12 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
       },
     };
 
-    const mockStore: EngineDefinition = {
-      manifest: { ...memoryStoreEngine.manifest, id: 'store-mock' },
-      contract: memoryStoreEngine.contract,
+    const mockStore: DriverDefinition = {
+      manifest: { ...memoryStoreDriver.manifest, id: 'store-mock' },
+      contract: memoryStoreDriver.contract,
       create(env) {
         lifecycle.push(`start:store:${env.secrets.dbUrl}`);
-        const base = memoryStoreEngine.create(env, {});
+        const base = memoryStoreDriver.create(env, {});
         return Object.assign(base, {
           close: async () => {
             lifecycle.push('close:store');
@@ -487,12 +487,12 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
       },
     };
 
-    const mockBus: EngineDefinition = {
-      manifest: { ...inprocBusEngine.manifest, id: 'bus-mock' },
-      contract: inprocBusEngine.contract,
+    const mockBus: DriverDefinition = {
+      manifest: { ...inprocBusDriver.manifest, id: 'bus-mock' },
+      contract: inprocBusDriver.contract,
       create(env) {
         lifecycle.push('start:bus');
-        const base = inprocBusEngine.create(env, {});
+        const base = inprocBusDriver.create(env, {});
         return Object.assign(base, {
           close: async () => {
             lifecycle.push('close:bus');
@@ -501,7 +501,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
       },
     };
 
-    const mockTelemetry: EngineDefinition = {
+    const mockTelemetry: DriverDefinition = {
       manifest: {
         id: 'telemetry-mock',
         version: '0.1.0',
@@ -526,7 +526,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
       },
     };
 
-    const loaded = await instantiateEnginesFromProfile({
+    const loaded = await instantiateDriversFromProfile({
       profile: {
         id: 'test',
         version: '0.1.0',
@@ -538,7 +538,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
           vault: { driver: '@mock/vault', config: {}, secrets: {} },
         },
       },
-      definitions: new Map<string, EngineDefinition>([
+      definitions: new Map<string, DriverDefinition>([
         ['bus', mockBus],
         ['store', mockStore],
         ['telemetry', mockTelemetry],
@@ -553,7 +553,7 @@ describe('M0 Baseplate integration (@neusym/kernel + @neusym/testkit + engine lo
 
     const kernel = await createBaseplateHarness({
       level: 'empty',
-      engines: loaded.engines,
+      drivers: loaded.drivers,
     });
     await kernel.stop();
 
@@ -979,7 +979,7 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
   });
 
   it('review #9/#10: a stopped kernel never boots again, and the system store view cannot set recovery mode', async () => {
-    const harness = await createBaseplateHarness({ level: 'empty', engineDefinitions: baseEngineDefinitions() });
+    const harness = await createBaseplateHarness({ level: 'empty', driverDefinitions: baseDriverDefinitions() });
     // The cross-tenant view a kit may be granted has no way to block every tenant's writes.
     const view = createSystemStoreView(harness.store);
     assert.equal('setRecoveryMode' in view, false);
@@ -1019,7 +1019,7 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     const clock = new FakeClock();
     const ids = new SeqIdGenerator();
     const profile: ProfileManifest = { id: 'test', version: '0.1.0', description: 'test', bindings: {} };
-    const loaded = await instantiateEnginesFromProfile({ profile, definitions: baseEngineDefinitions(), clock, ids });
+    const loaded = await instantiateDriversFromProfile({ profile, definitions: baseDriverDefinitions(), clock, ids });
     let stops = 0;
     const kernel = new Kernel({
       level: 'review',
@@ -1037,8 +1037,8 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
           }),
         },
       ],
-      engines: loaded.engines,
-      engineOrder: loaded.orderedPorts,
+      drivers: loaded.drivers,
+      driverOrder: loaded.orderedPorts,
       clock,
       ids,
       contracts: { points: EXTRA_POINTS, events: EXTRA_EVENTS },
@@ -1047,7 +1047,7 @@ describe('Kernel hardening: level gate, manifest confinement, own-collection rea
     await assert.rejects(kernel.boot(), /no start/);
     assert.equal(stops, 1);
     await assert.rejects(kernel.boot(), { code: 'KERNEL_BOOT_FAILED' });
-    // The engines are still open, and still the host's: stop() closes them without stopping the kit again.
+    // The drivers are still open, and still the host's: stop() closes them without stopping the kit again.
     await kernel.stop();
     assert.equal(stops, 1);
   });

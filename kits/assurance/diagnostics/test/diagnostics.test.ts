@@ -14,14 +14,14 @@ import {
   type FeedbackRecordedPayload,
 } from '@neusym/contract-diagnostics';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   KERNEL_EVENT_SOURCE,
   KERNEL_EVENT_TYPES,
   stableHash,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -62,13 +62,13 @@ function emitterKit(capture: (h: RuntimeHandles) => void): KitDefinition {
 
 async function bootDiagnostics(options: { store?: StoreSlot; stubPorts?: Record<string, unknown> } = {}) {
   let emitter!: RuntimeHandles;
-  const storeDef: EngineDefinition = options.store
-    ? { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => options.store! }
-    : memoryStoreEngine;
+  const storeDef: DriverDefinition = options.store
+    ? { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => options.store! }
+    : memoryStoreDriver;
   const h = await bootKitInIsolation(diagnosticsKit, {
-    engineDefinitions: new Map<string, EngineDefinition>([
+    driverDefinitions: new Map<string, DriverDefinition>([
       ['store', storeDef],
-      ['bus', inprocBusEngine],
+      ['bus', inprocBusDriver],
     ]),
     extraKits: [emitterKit((x) => (emitter = x))],
     ...(options.stubPorts ? { stubPorts: options.stubPorts } : {}),
@@ -175,9 +175,9 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
     };
     let emitter!: RuntimeHandles;
     const h = await bootKitInIsolation(diagnosticsKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store }],
+        ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((x) => (emitter = x))],
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
@@ -420,9 +420,9 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
     let emitter!: RuntimeHandles;
     const h = await bootKitInIsolation(diagnosticsKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((eh) => { emitter = eh; })],
       stubPorts: { [SECRETS_PORT]: stubSecrets },
@@ -616,9 +616,9 @@ describe('@neusym/kit-diagnostics (standalone + diagnostics@1 contract suite)', 
     let emitter!: RuntimeHandles;
     const h = await bootKitInIsolation(diagnosticsKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store }],
+        ['bus', inprocBusDriver],
       ]),
       extraKits: [emitterKit((x) => (emitter = x))],
       ...(options.secrets ? { stubPorts: { [SECRETS_PORT]: options.secrets } } : {}),

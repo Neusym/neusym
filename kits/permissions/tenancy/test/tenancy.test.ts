@@ -6,25 +6,25 @@ import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import { buildDlpContractCases, DLP_PORT, type DlpPort } from '@neusym/contract-dlp';
 import { buildScopesContractCases, SCOPES_CONTRACT, SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles, type StoreSlot } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeHandles, type StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import tenancyKit, { PLATFORM_TENANT_ID } from '../src/index.js';
 
 /** Tenancy keeps its cross-tenant DLP registry in systemStore, which a workspace must grant. */
 const TENANCY_GRANTS = { systemStore: ['tenancy'] };
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
 describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)', () => {
   for (const tc of buildScopesContractCases(async () => {
-    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
     return {
       scopes: h.kernel.requirePort<ScopesPort>(SCOPES_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
@@ -36,7 +36,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
   }
 
   for (const tc of buildDlpContractCases(async () => {
-    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
     return {
       dlp: h.kernel.requirePort<DlpPort>(DLP_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
@@ -71,7 +71,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
       },
     };
     const h = await bootKitInIsolation(tenancyKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       grants: TENANCY_GRANTS,
       extraKits: [readerKit],
     });
@@ -90,7 +90,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
   });
 
   it('keeps DLP markers out of the platform tenant and refuses contexts the kernel did not issue', async () => {
-    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
     const dlp = h.kernel.requirePort<DlpPort>(DLP_PORT);
     const platformCtx = h.kernel.createContext({ tenantId: PLATFORM_TENANT_ID });
     await assert.rejects(() => dlp.registerTenantMarkers(platformCtx, ['PLATFORM_MARKER_1']));
@@ -100,7 +100,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
   });
 
   it('enforces tenant-admit, tenant-scope, tenant-filter, and tenant-dlp guards alone', async () => {
-    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
     await h.kernel
       .requirePort<DlpPort>(DLP_PORT)
       .registerTenantMarkers(h.kernel.createContext({ tenantId: 'tenant-b' }), ['TENANT_B_SECRET_42']);
@@ -174,7 +174,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
 
   it('decides on every scope an actor holds, whichever was granted or revoked first', async () => {
     for (const revoked of ['sc-a', 'sc-b']) {
-      const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+      const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
       const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
       const actor = h.kernel.createContext({ tenantId: 't1', actorId: 'actor-1' });
       await scopes.grantScope(actor, { id: 'sc-a', tenantId: 't1', actorId: 'actor-1', allowedProducers: ['cli'] });
@@ -200,7 +200,7 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
   });
 
   it('review #14: a revoked scope stays revoked, and a scope id never moves to another actor', async () => {
-    const h = await bootKitInIsolation(tenancyKit, { engineDefinitions: engines(), grants: TENANCY_GRANTS });
+    const h = await bootKitInIsolation(tenancyKit, { driverDefinitions: drivers(), grants: TENANCY_GRANTS });
     try {
       const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
       const actor = h.kernel.createContext({ tenantId: 't1', actorId: 'actor-1' });
@@ -258,13 +258,13 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
         return typeof value === 'function' ? value.bind(target) : value;
       },
     }) as StoreSlot;
-    const shared = (): Map<string, EngineDefinition> =>
-      new Map<string, EngineDefinition>([
-        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
-        ['bus', inprocBusEngine],
+    const shared = (): Map<string, DriverDefinition> =>
+      new Map<string, DriverDefinition>([
+        ['store', { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store }],
+        ['bus', inprocBusDriver],
       ]);
-    const h1 = await bootKitInIsolation(tenancyKit, { engineDefinitions: shared(), grants: TENANCY_GRANTS });
-    const h2 = await bootKitInIsolation(tenancyKit, { engineDefinitions: shared(), grants: TENANCY_GRANTS });
+    const h1 = await bootKitInIsolation(tenancyKit, { driverDefinitions: shared(), grants: TENANCY_GRANTS });
+    const h2 = await bootKitInIsolation(tenancyKit, { driverDefinitions: shared(), grants: TENANCY_GRANTS });
     try {
       const dlp1 = h1.kernel.requirePort<DlpPort>(DLP_PORT);
       const dlp2 = h2.kernel.requirePort<DlpPort>(DLP_PORT);
@@ -320,9 +320,9 @@ describe('@neusym/kit-tenancy (standalone + scopes@1 and dlp@1 contract suites)'
       },
     }) as StoreSlot;
     const h = await bootKitInIsolation(tenancyKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store }],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store }],
+        ['bus', inprocBusDriver],
       ]),
       grants: TENANCY_GRANTS,
     });

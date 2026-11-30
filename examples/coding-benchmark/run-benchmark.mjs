@@ -387,7 +387,7 @@ function runRepoTestsOnDisk(repoDir) {
 }
 
 // ---------------------------------------------------------------------------
-// Zero-API-key subscription CLI adapter (plugs into @neusym/engine-model-openai-compat fetchFn)
+// Zero-API-key subscription CLI adapter (plugs into @neusym/driver-model-openai-compat fetchFn)
 // ---------------------------------------------------------------------------
 
 const TOOL_OR_FINAL_SCHEMA = {
@@ -646,7 +646,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'claude-cli') {
     return {
-      driver: '@neusym/engine-model-openai-compat',
+      driver: '@neusym/driver-model-openai-compat',
       config: {
         baseUrl: 'http://127.0.0.1:1/v1',
         defaultModel: opts.model,
@@ -662,7 +662,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'openai-compat') {
     return {
-      driver: '@neusym/engine-model-openai-compat',
+      driver: '@neusym/driver-model-openai-compat',
       config: {
         baseUrl: opts.baseUrl ?? 'http://127.0.0.1:11434/v1',
         defaultModel: opts.model,
@@ -676,7 +676,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'openrouter') {
     return {
-      driver: '@neusym/engine-model-ai-sdk',
+      driver: '@neusym/driver-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'openrouter',
@@ -697,7 +697,7 @@ function buildModelBindingOverride(opts) {
   if (opts.provider === 'google') {
     const envVar = process.env.GOOGLE_GENERATIVE_AI_API_KEY ? 'GOOGLE_GENERATIVE_AI_API_KEY' : 'GEMINI_API_KEY';
     return {
-      driver: '@neusym/engine-model-ai-sdk',
+      driver: '@neusym/driver-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'google',
@@ -716,7 +716,7 @@ function buildModelBindingOverride(opts) {
 
   if (opts.provider === 'anthropic') {
     return {
-      driver: '@neusym/engine-model-ai-sdk',
+      driver: '@neusym/driver-model-ai-sdk',
       config: {
         defaultModel: opts.model,
         defaultProvider: 'anthropic',
@@ -735,7 +735,7 @@ function buildModelBindingOverride(opts) {
 
   // Default: openai
   return {
-    driver: '@neusym/engine-model-ai-sdk',
+    driver: '@neusym/driver-model-ai-sdk',
     config: {
       defaultModel: opts.model,
       defaultProvider: 'openai',
@@ -769,7 +769,7 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
   if (opts.docker) mkdirSync(dockerSessionsDir, { recursive: true });
   const runnerOverride = opts.docker
     ? {
-        driver: '@neusym/engine-runner-docker',
+        driver: '@neusym/driver-runner-docker',
         config: {
           network: 'none',
           defaultImage: 'node:22-alpine',
@@ -780,7 +780,7 @@ async function openBenchmarkArm({ armName, sourceWsDir, tmpRoot, opts, scriptedT
         },
       }
     : {
-        driver: '@neusym/engine-runner-process',
+        driver: '@neusym/driver-runner-process',
         config: {
           testOnly: true,
           workspaces: {
@@ -3106,7 +3106,7 @@ function renderMarkdownReport({ opts, plans, baseline, full }) {
   lines.push(`- **Repository:** \`${relative(REPO_ROOT, opts.repoDir) || opts.repoDir}\` (Git-initialized per run, 3 test suites / 8 tests)`);
   lines.push(`- **Arm A (Baseline):** \`level: ${plans.baseline.level}\`, ${plans.baseline.kits.length} kits (real repo tools + sandbox + prompt-only rules)`);
   lines.push(`- **Arm B (Full Neusym):** \`level: ${plans.full.level}\`, ${plans.full.kits.length} kits (+ \`working-state\`, \`convergence\`, \`constraints\`, \`independent-review\`, \`reversibility-gate\`, \`approvals\`, \`blackboard\`, \`delegation\`)`);
-  lines.push(`- **Runner:** \`${opts.docker ? '@neusym/engine-runner-docker (node:22-alpine, --network none)' : '@neusym/engine-runner-process'}\` · **Model:** \`${opts.mode === 'live' ? `${opts.provider}/${opts.model}` : 'scripted-bench-v2'}\``);
+  lines.push(`- **Runner:** \`${opts.docker ? '@neusym/driver-runner-docker (node:22-alpine, --network none)' : '@neusym/driver-runner-process'}\` · **Model:** \`${opts.mode === 'live' ? `${opts.provider}/${opts.model}` : 'scripted-bench-v2'}\``);
   lines.push('');
   lines.push('## Head-to-Head Summary');
   lines.push('');
@@ -3207,8 +3207,8 @@ async function main() {
     generatedAt: new Date().toISOString(),
     options: opts,
     plans: {
-      baseline: { level: baselinePlan.level, kits: baselinePlan.kits, engines: baselinePlan.engines },
-      full: { level: fullPlan.level, kits: fullPlan.kits, engines: fullPlan.engines },
+      baseline: { level: baselinePlan.level, kits: baselinePlan.kits, drivers: baselinePlan.drivers },
+      full: { level: fullPlan.level, kits: fullPlan.kits, drivers: fullPlan.drivers },
     },
     baseline,
     full,

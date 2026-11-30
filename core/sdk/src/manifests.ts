@@ -108,9 +108,9 @@ export interface KitManifest {
   when?: string;
   /** Versioned ports this kit provides (e.g. `["tasks@1"]`). */
   provides: readonly string[];
-  /** Versioned ports (kit or engine) this kit requires (e.g. `["tasks@1", "queue@1"]`). */
+  /** Versioned ports (kit or driver) this kit requires (e.g. `["tasks@1", "queue@1"]`). */
   requires: readonly string[];
-  /** Versioned ports (kit or engine) this kit uses if present. */
+  /** Versioned ports (kit or driver) this kit uses if present. */
   optional: readonly string[];
   /** Capabilities advertised for ports provided by this kit (validated against port contracts). */
   capabilities?: readonly string[];
@@ -139,26 +139,26 @@ export interface WorkspaceGrants {
   contextIssuer?: readonly string[];
 }
 
-export type EngineProfileKind = 'test' | 'test-only' | 'local' | 'self-host' | 'by-need';
+export type DriverProfileKind = 'test' | 'test-only' | 'local' | 'self-host' | 'by-need';
 
-export interface EngineManifest {
+export interface DriverManifest {
   id: string;
   version: string;
   port: string;
-  profile: EngineProfileKind;
+  profile: DriverProfileKind;
   network: boolean;
   capabilities: readonly string[];
-  /** Versioned engine ports this engine depends on (e.g. `["store@1"]`). */
+  /** Versioned driver ports this driver depends on (e.g. `["store@1"]`). */
   requires: readonly string[];
-  /** Capabilities required on those engine ports (e.g. `{ "store@1": ["dialect:postgres"] }`). */
+  /** Capabilities required on those driver ports (e.g. `{ "store@1": ["dialect:postgres"] }`). */
   requiresCapabilities?: Readonly<Record<string, readonly string[]>>;
-  /** JSON Schema for this engine's binding config. Defaults live only here; unknown keys stop boot. */
+  /** JSON Schema for this driver's binding config. Defaults live only here; unknown keys stop boot. */
   configSchema: ConfigSchema;
   description: string;
 }
 
 export interface ProfileBinding {
-  /** Package name of the engine driver (e.g. `"@neusym/engine-store-memory"`). */
+  /** Package name of the driver driver (e.g. `"@neusym/driver-store-memory"`). */
   driver: string;
   config: Record<string, unknown>;
   secrets: Record<string, string>;

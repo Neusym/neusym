@@ -11,11 +11,11 @@ import {
 } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import budgetKit from '@neusym/kit-budget';
 import evalsKit from '@neusym/kit-evals';
 import harnessKit from '@neusym/kit-harness';
@@ -25,7 +25,7 @@ import secretsKit from '@neusym/kit-secrets';
 import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 
 function allowCompleteKit(): KitDefinition {
@@ -72,12 +72,12 @@ async function bootParallelHarness(opts: { turns: ScriptedTurn[]; maxParallelToo
       schedulerKit,
       allowCompleteKit(),
     ],
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['vault', envVaultEngine],
-      ['model', scriptedModelEngine],
-      ['queue', memoryQueueEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['vault', envVaultDriver],
+      ['model', scriptedModelDriver],
+      ['queue', memoryQueueDriver],
     ]),
     runtimeOverrides: {
       vault: { env: {} },

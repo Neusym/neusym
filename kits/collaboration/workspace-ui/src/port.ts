@@ -358,15 +358,15 @@ export function createWorkspaceUiPort(rt: WorkspaceUiRuntime): WorkspaceUiPort {
       const tasksPort = handles.requirePort<TasksPort>(TASKS_PORT);
       const diagnosticsPort = handles.getPort<DiagnosticsPort>(DIAGNOSTICS_PORT);
       // review #2: context-first; the kernel binds the span query to the caller's tenant.
-      const telemetryEngine = handles.getPort<TelemetryKitPort>(TELEMETRY_PORT);
-      const spansAvailable = Boolean(telemetryEngine && typeof telemetryEngine.readSpans === 'function');
+      const telemetryDriver = handles.getPort<TelemetryKitPort>(TELEMETRY_PORT);
+      const spansAvailable = Boolean(telemetryDriver && typeof telemetryDriver.readSpans === 'function');
 
       const [run, summary, feedback, spans] = await Promise.all([
         tasksPort.getRun(ctx, runId),
         diagnosticsPort ? diagnosticsPort.getRun(ctx, runId) : Promise.resolve(undefined),
         diagnosticsPort ? diagnosticsPort.listFeedback(ctx, runId) : Promise.resolve([]),
         spansAvailable
-          ? Promise.resolve(telemetryEngine!.readSpans!(ctx, { tenantId: ctx.tenantId, runId }))
+          ? Promise.resolve(telemetryDriver!.readSpans!(ctx, { tenantId: ctx.tenantId, runId }))
           : Promise.resolve([] as readonly TelemetrySpan[]),
       ]);
 

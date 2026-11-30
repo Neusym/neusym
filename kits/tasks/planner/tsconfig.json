@@ -23,13 +23,13 @@
     { "path": "../../permissions/budget" },
     { "path": "../goals" },
     { "path": "../../collaboration/artifacts" },
-    { "path": "../../../engines/blobs/memory" },
+    { "path": "../../../drivers/blobs/memory" },
     { "path": "../../runtime/scheduler" },
     { "path": "../tasks" },
     { "path": "../../tools/tool-gateway" },
-    { "path": "../../../engines/store/memory" },
-    { "path": "../../../engines/bus/inproc" },
-    { "path": "../../../engines/queue/memory" }
+    { "path": "../../../drivers/store/memory" },
+    { "path": "../../../drivers/bus/inproc" },
+    { "path": "../../../drivers/queue/memory" }
   ],
   "include": [
     "src/**/*.ts",

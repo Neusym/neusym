@@ -20,7 +20,7 @@ import {
   CODE_CLI_HARNESS_FAILED,
   CODE_CLI_HARNESS_TIMEOUT,
   CODE_CLI_SESSION_SOURCE_MISSING,
-  type CliHarnessEngine,
+  type CliHarnessDriver,
   type CliHarnessEvent,
   type CliHarnessRunResult,
 } from '@neusym/contract-cli-harness';
@@ -43,7 +43,7 @@ import {
   RUNNER_PORT,
   validateSessionArchive,
   type RunnerArchiveEntry,
-  type RunnerEngine,
+  type RunnerDriver,
   type RunnerOpenSessionRequest,
   type RunnerSessionArchive,
   type RunnerSessionHandle,
@@ -66,7 +66,7 @@ import {
   compareText,
   sha256Hex,
   type ContextItem,
-  type KitEnginePort,
+  type KitDriverPort,
   type RuntimeContext,
 } from '@neusym/sdk';
 import { getActiveAgentDef, getAgentDef, pinRunManifest } from './agent-defs.js';
@@ -115,8 +115,8 @@ import type {
 export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, task: TaskRecord, run: RunRecord): Promise<TaskRecord> => {
   const { handles, adapter, configuredImage, timeoutMs, watchdogIntervalMs, sessionTtlMs, defaultSession, externalProxyBilling, relaySocketPath, maxRawStreamBytes, maxTokenRequeues, requireBlackboardLease, enforceLeasePaths, leaseConflictBehavior, maxLeaseRequeues, leaseTtlMs } = rt;
   const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
-  const runner = handles.requirePort<KitEnginePort<RunnerEngine>>(RUNNER_PORT);
-  const cliHarness = handles.requirePort<KitEnginePort<CliHarnessEngine>>(CLI_HARNESS_PORT);
+  const runner = handles.requirePort<KitDriverPort<RunnerDriver>>(RUNNER_PORT);
+  const cliHarness = handles.requirePort<KitDriverPort<CliHarnessDriver>>(CLI_HARNESS_PORT);
   // A runner cuts every command at its own maxTimeoutMs: plan the run within it, and say so,
   // instead of letting a longer configured timeoutMs end in an unexplained kill.
   const runnerMaxTimeoutMs = (await runner.limits?.(ctx))?.maxTimeoutMs;
@@ -386,7 +386,7 @@ export const executeTask = async (rt: CliExecutorRuntime, ctx: RuntimeContext, t
   if (!runner.openSession || !runner.exportSessionArchive || !runner.closeSession) {
     return tasks.transitionTask(ctx, task.id, 'failed', {
       haltCode: 'RUNNER_SESSIONS_UNSUPPORTED',
-      haltReason: 'Bound runner@1 engine does not support persistent sessions.',
+      haltReason: 'Bound runner@1 driver does not support persistent sessions.',
     });
   }
 

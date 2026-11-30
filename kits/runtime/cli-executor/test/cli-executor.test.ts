@@ -14,7 +14,7 @@ import { BUDGET_PORT, HALT_KILL_SWITCH_ACTIVE, type BudgetPort } from '@neusym/c
 import {
   CODE_CLI_ADAPTER_NOT_FOUND,
   CODE_CLI_SESSION_SOURCE_MISSING,
-  type CliHarnessEngine,
+  type CliHarnessDriver,
   type CliHarnessEvent,
 } from '@neusym/contract-cli-harness';
 import {
@@ -32,7 +32,7 @@ import {
   CODE_SESSION_ARCHIVE_TOO_LARGE,
   CODE_SESSION_BUSY,
   computeTreeDigest,
-  type RunnerEngine,
+  type RunnerDriver,
   type RunnerOpenSessionRequest,
   type RunnerSessionArchive,
   type RunnerTreeEntry,
@@ -47,16 +47,16 @@ import {
   type TaskRecord,
   type TasksPort,
 } from '@neusym/contract-tasks';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedCliHarnessEngine, { type ScriptedCliTurn } from '@neusym/engine-cli-harness-scripted';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedCliHarnessDriver, { type ScriptedCliTurn } from '@neusym/driver-cli-harness-scripted';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import artifactsKit from '@neusym/kit-artifacts';
 import blackboardKit from '@neusym/kit-blackboard';
 import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import cliExecutorKit, {
   CODE_ARCHIVE_ARTIFACT_NOT_FOUND,
@@ -83,22 +83,22 @@ function createTempWorkspace() {
   };
 }
 
-function makeEngines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
-    ['runner', processRunnerEngine],
-    ['cli-harness', scriptedCliHarnessEngine],
+function makeDrivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
+    ['runner', processRunnerDriver],
+    ['cli-harness', scriptedCliHarnessDriver],
   ]);
 }
 
 /** The process runner with some of its members replaced (to record requests or inject refusals). */
-function wrapRunnerEngine(wrap: (inner: RunnerEngine) => RunnerEngine): EngineDefinition<RunnerEngine> {
+function wrapRunnerDriver(wrap: (inner: RunnerDriver) => RunnerDriver): DriverDefinition<RunnerDriver> {
   return {
-    ...processRunnerEngine,
+    ...processRunnerDriver,
     async create(env, config) {
-      return wrap(await processRunnerEngine.create(env, config));
+      return wrap(await processRunnerDriver.create(env, config));
     },
   };
 }
@@ -252,7 +252,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -281,7 +281,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       executor,
       ctx,
       otherTenantCtx,
-      usesModelEngine: false,
+      usesModelDriver: false,
       failWork() {
         shouldFail = true;
       },
@@ -337,7 +337,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -436,7 +436,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -497,45 +497,45 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
 
     // Share one store and one process runner between two separate worker kernels so both can call runTask concurrently.
     let storeSeq = 0;
-    const sharedStore = await memoryStoreEngine.create(
+    const sharedStore = await memoryStoreDriver.create(
       {
         clock: { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' },
         ids: { next: (p = 'id') => `${p}_s${++storeSeq}` },
         secrets: {},
-        requireEngine: () => {
+        requireDriver: () => {
           throw new Error('none');
         },
-        getEngine: () => undefined,
+        getDriver: () => undefined,
       },
       {}
     );
     let runnerSeq = 0;
-    const sharedRunner = await processRunnerEngine.create(
+    const sharedRunner = await processRunnerDriver.create(
       {
         clock: { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' },
         ids: { next: (p = 'id') => `${p}_r${++runnerSeq}` },
         secrets: {},
-        requireEngine: () => {
+        requireDriver: () => {
           throw new Error('none');
         },
-        getEngine: () => undefined,
+        getDriver: () => undefined,
       },
       { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } }
     );
 
-    const sharedStoreDef: EngineDefinition = { ...memoryStoreEngine, create: () => sharedStore };
-    const sharedRunnerDef: EngineDefinition = { ...processRunnerEngine, create: () => sharedRunner };
+    const sharedStoreDef: DriverDefinition = { ...memoryStoreDriver, create: () => sharedStore };
+    const sharedRunnerDef: DriverDefinition = { ...processRunnerDriver, create: () => sharedRunner };
 
     const makeWorker = (runs: ScriptedCliTurn[]) =>
       createBaseplateHarness({
         level: 'draft',
         levelRules: [],
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', sharedStoreDef],
-          ['bus', inprocBusEngine],
-          ['blobs', memoryBlobsEngine],
+          ['bus', inprocBusDriver],
+          ['blobs', memoryBlobsDriver],
           ['runner', sharedRunnerDef],
-          ['cli-harness', scriptedCliHarnessEngine],
+          ['cli-harness', scriptedCliHarnessDriver],
         ]),
         runtimeOverrides: { 'cli-harness': { runs } },
         kits: [tasksKit, artifactsKit, cliExecutorKit, makeTestAuthorityKit(false)],
@@ -611,32 +611,32 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       firstEnteredResolve = resolve;
     });
     const fixedClock = { nowMs: () => 1_767_225_600_000, nowIso: () => '2026-01-01T00:00:00.000Z' };
-    const noEngines = {
+    const noDrivers = {
       secrets: {},
-      requireEngine: () => {
+      requireDriver: () => {
         throw new Error('none');
       },
-      getEngine: () => undefined,
+      getDriver: () => undefined,
     };
     let storeSeq = 0;
-    const sharedStore = await memoryStoreEngine.create(
-      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_s${++storeSeq}` }, ...noEngines },
+    const sharedStore = await memoryStoreDriver.create(
+      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_s${++storeSeq}` }, ...noDrivers },
       {}
     );
     let runnerSeq = 0;
-    const sharedRunner = await processRunnerEngine.create(
-      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_r${++runnerSeq}` }, ...noEngines },
+    const sharedRunner = await processRunnerDriver.create(
+      { clock: fixedClock, ids: { next: (p = 'id') => `${p}_r${++runnerSeq}` }, ...noDrivers },
       { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } }
     );
-    const sharedStoreDef: EngineDefinition = { ...memoryStoreEngine, create: () => sharedStore };
-    const sharedRunnerDef: EngineDefinition = { ...processRunnerEngine, create: () => sharedRunner };
+    const sharedStoreDef: DriverDefinition = { ...memoryStoreDriver, create: () => sharedStore };
+    const sharedRunnerDef: DriverDefinition = { ...processRunnerDriver, create: () => sharedRunner };
 
     // A CLI that reports its usage first (seq 1, as every fresh CLI process does), then runs its turn.
-    const reportsUsageFirst = (usage: CliHarnessEvent, onReported?: () => void): EngineDefinition => ({
-      ...scriptedCliHarnessEngine,
+    const reportsUsageFirst = (usage: CliHarnessEvent, onReported?: () => void): DriverDefinition => ({
+      ...scriptedCliHarnessDriver,
       create: async (env, config) => {
-        const inner = (await scriptedCliHarnessEngine.create(env, config)) as CliHarnessEngine;
-        const wrapped = Object.create(inner) as CliHarnessEngine;
+        const inner = (await scriptedCliHarnessDriver.create(env, config)) as CliHarnessDriver;
+        const wrapped = Object.create(inner) as CliHarnessDriver;
         wrapped.run = async (request) => {
           await request.onEvent?.(usage);
           onReported?.();
@@ -645,14 +645,14 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         return wrapped;
       },
     });
-    const makeWorker = (harness: EngineDefinition, runs: ScriptedCliTurn[]) =>
+    const makeWorker = (harness: DriverDefinition, runs: ScriptedCliTurn[]) =>
       createBaseplateHarness({
         level: 'draft',
         levelRules: [],
-        engineDefinitions: new Map<string, EngineDefinition>([
+        driverDefinitions: new Map<string, DriverDefinition>([
           ['store', sharedStoreDef],
-          ['bus', inprocBusEngine],
-          ['blobs', memoryBlobsEngine],
+          ['bus', inprocBusDriver],
+          ['blobs', memoryBlobsDriver],
           ['runner', sharedRunnerDef],
           ['cli-harness', harness],
         ]),
@@ -725,7 +725,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const hLocal = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -762,7 +762,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const hProxy = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -820,7 +820,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: {
           config: {
@@ -894,7 +894,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const hAdapter = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -919,11 +919,11 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ...makeEngines(),
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
         [
           'runner',
-          wrapRunnerEngine((inner) => ({
+          wrapRunnerDriver((inner) => ({
             ...inner,
             async exportSessionArchive() {
               throw Object.assign(new Error('A command is still running in the session.'), { code: CODE_SESSION_BUSY });
@@ -957,7 +957,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1003,7 +1003,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: {
           config: { testOnly: true, maxTimeoutMs: 1_000, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } },
@@ -1035,7 +1035,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1075,7 +1075,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1136,11 +1136,11 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ...makeEngines(),
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
         [
           'runner',
-          wrapRunnerEngine((inner) => ({
+          wrapRunnerDriver((inner) => ({
             ...inner,
             async openSession(request: RunnerOpenSessionRequest) {
               openedImages.push(request.image);
@@ -1231,7 +1231,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1283,9 +1283,9 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         }
       | undefined;
 
-    const baseEngines = makeEngines();
-    const origRunnerDef = baseEngines.get('runner')!;
-    const spyingRunnerDef: EngineDefinition = {
+    const baseDrivers = makeDrivers();
+    const origRunnerDef = baseDrivers.get('runner')!;
+    const spyingRunnerDef: DriverDefinition = {
       ...origRunnerDef,
       async create(env, cfg) {
         const inner = (await origRunnerDef.create(env, cfg)) as {
@@ -1305,12 +1305,12 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         };
       },
     };
-    baseEngines.set('runner', spyingRunnerDef);
+    baseDrivers.set('runner', spyingRunnerDef);
 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: baseEngines,
+      driverDefinitions: baseDrivers,
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1371,7 +1371,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
         createBaseplateHarness({
           level: 'draft',
           levelRules: [],
-          engineDefinitions: makeEngines(),
+          driverDefinitions: makeDrivers(),
           bindingOverrides: {
             runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
           },
@@ -1390,12 +1390,12 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
       holdWinner = resolve;
     });
 
-    let runnerRef!: RunnerEngine;
-    const engines = new Map<string, EngineDefinition>([
-      ...makeEngines(),
+    let runnerRef!: RunnerDriver;
+    const drivers = new Map<string, DriverDefinition>([
+      ...makeDrivers(),
       [
         'runner',
-        wrapRunnerEngine((inner) => {
+        wrapRunnerDriver((inner) => {
           runnerRef = inner;
           return inner;
         }),
@@ -1408,7 +1408,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: engines,
+      driverDefinitions: drivers,
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1606,15 +1606,15 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     fs.mkdirSync(path.join(ws.baseDir, 'clauses'), { recursive: true });
     fs.writeFileSync(path.join(ws.baseDir, 'clauses/base.txt'), 'base-v0\n');
 
-    let runnerRef!: RunnerEngine;
+    let runnerRef!: RunnerDriver;
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ...makeEngines(),
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ...makeDrivers(),
         [
           'runner',
-          wrapRunnerEngine((inner) => {
+          wrapRunnerDriver((inner) => {
             runnerRef = inner;
             return inner;
           }),
@@ -1811,7 +1811,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },
@@ -1879,7 +1879,7 @@ describe('@neusym/kit-cli-executor (executor@1 contract suite + behaviors)', () 
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: ws.sessionRootDir, workspaces: { repo: { baseDir: ws.baseDir } } } },
       },

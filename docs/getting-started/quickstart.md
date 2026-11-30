@@ -29,13 +29,13 @@ npm run build       # Compiles TypeScript project references (tsc -b)
 
 ## 2. Plan & Digest-Lock a Workspace
 
-Neusym never scans folders at runtime. Instead, `neusym plan` resolves every kit, engine, contract, pack, and declarative domain asset declared in `workspace.yaml` / `workspace.json` and verifies all composition rules (`Z1–Z14`) before executing a single line of agent code.
+Neusym never scans folders at runtime. Instead, `neusym plan` resolves every kit, driver, contract, pack, and declarative domain asset declared in `workspace.yaml` / `workspace.json` and verifies all composition rules (`Z1–Z14`) before executing a single line of agent code.
 
 ```bash
 node apps/cli/dist/src/index.js plan examples/demo-product
 ```
 
-Expected JSON output shows the resolved profile, authority level, kits, engines, and guard authorities:
+Expected JSON output shows the resolved profile, authority level, kits, drivers, and guard authorities:
 
 ```json
 {
@@ -46,7 +46,7 @@ Expected JSON output shows the resolved profile, authority level, kits, engines,
     "tenancy", "injection-guard", "observability", "diagnostics",
     "evals", "worker-pool", "scheduler"
   ],
-  "engines": {
+  "drivers": {
     "store": "store-memory",
     "bus": "bus-inproc",
     "vault": "vault-env",
@@ -142,7 +142,7 @@ grants:
 
 bindingOverrides:
   model:
-    driver: "@neusym/engine-model-openai-compat"
+    driver: "@neusym/driver-model-openai-compat"
     config:
       baseUrl: "https://api.openai.com/v1"
       defaultModel: "gpt-4o-mini"

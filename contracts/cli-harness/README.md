@@ -8,14 +8,14 @@ Runs an external command-line agent inside a runner@1 session and reports its ev
 |---|---|
 | **Package** | `@neusym/contract-cli-harness@0.1.0` |
 | **Port** | `cli-harness@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `streaming`, `multi-adapter`, `test-only` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

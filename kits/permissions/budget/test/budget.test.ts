@@ -4,28 +4,28 @@ import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
 import { EVENT_MODEL_CALLED, POINT_HARNESS_STEP } from '@neusym/contract-executor';
 import { BUDGET_PORT, buildBudgetContractCases, modelCallAllowance, type BudgetPort } from '@neusym/contract-budget';
 import { POINT_DELEGATION_SPAWN } from '@neusym/contract-delegation';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import { EVENT_TASK_CHANGED, TASKS_PORT, type RunRecord, type TasksPort } from '@neusym/contract-tasks';
-import type { EngineDefinition, StoreSlot } from '@neusym/sdk';
+import type { DriverDefinition, StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import budgetKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
-/** The memory store engine, calling `afterGet` after every `get` (to commit a concurrent write in between). */
+/** The memory store driver, calling `afterGet` after every `get` (to commit a concurrent write in between). */
 function hookedStore(
   afterGet: (store: StoreSlot, tenantId: string, collection: string, id: string, doc: { data: unknown; version: number } | undefined) => Promise<void>
-): EngineDefinition {
+): DriverDefinition {
   return {
-    ...memoryStoreEngine,
+    ...memoryStoreDriver,
     async create(env, config) {
-      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
       return new Proxy(inner, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver) as unknown;
@@ -45,7 +45,7 @@ function hookedStore(
 
 describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   for (const tc of buildBudgetContractCases(async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     return {
       budget: h.kernel.requirePort<BudgetPort>(BUDGET_PORT),
       ctx: h.kernel.createContext({ tenantId: 't1' }),
@@ -57,7 +57,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   }
 
   it('enforces step/action/delegation budgets, kill switch, and idempotent model.called accounting', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const ctx = h.kernel.createContext({ tenantId: 't1', taskId: 'task-1' });
     await budget.setScopeBudget(ctx, 'task-1', { maxSteps: 1, maxActions: 1, maxTokens: 100 });
@@ -105,7 +105,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('reserves each step\'s tokens, so concurrent runs on one scope never spend past its limit together', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const base = h.kernel.createContext({ tenantId: 't1' });
     const runA = { ...base, taskId: 'task-a', runId: 'run-a' };
@@ -165,7 +165,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('§7 #13: reserves a call\'s estimated input with its output cap, so both together fit maxTokens', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -195,7 +195,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('§7 #13: a call whose estimated input alone exceeds what is left is refused for good, not requeued', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -223,7 +223,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('§7 #13: a second run is held back by the input the first run reserved, not only by its output', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines(), kitConfig: { maxTokensPerCall: 600 } });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers(), kitConfig: { maxTokensPerCall: 600 } });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -250,7 +250,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('§7 #13: with known prices a call reserves its cost, which caps its output and holds back a concurrent run', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -293,7 +293,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('§7 #13: without the model\'s prices no cost is reserved, as before', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -319,7 +319,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('refuses a step on a model with no known price when the scope caps cost, and only then', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const base = h.kernel.createContext({ tenantId: 't1' });
@@ -343,7 +343,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('refuses to spawn sub-tasks under the kill switch or once any limit of the scope is spent', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const ctx = h.kernel.createContext({ tenantId: 't1', taskId: 'parent' });
     const spawn = (scopeId: string) => h.kernel.runGuards(POINT_DELEGATION_SPAWN, ctx, { scopeId });
@@ -367,7 +367,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('review #13: defaultLimits cap a scope nobody set a budget for, such as timer-resumed work', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { defaultLimits: { maxSteps: 2, maxActions: 1 } },
     });
     try {
@@ -389,7 +389,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
     }
 
     // Without defaultLimits a scope with no ledger is still not limited.
-    const open = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const open = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const run = { ...open.kernel.createContext({ tenantId: 't1' }), taskId: 't-open', runId: 'r-open' };
       for (let n = 0; n < 5; n++) {
@@ -402,7 +402,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('contract review #1: an empty goalId or scopeId does not switch the budget off', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { defaultLimits: { maxSteps: 1 } },
     });
     try {
@@ -428,7 +428,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('review #63: maxTokensPerCall caps each call on a budgeted scope that has no maxTokens', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { maxTokensPerCall: 300 },
     });
     try {
@@ -449,7 +449,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('supports maxTokensPerCall slices for concurrent runs, validates limits, emits budget.exceeded on steps/actions, and skips 0-usage errors', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { maxTokensPerCall: 400 },
     });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
@@ -511,9 +511,9 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
       });
     });
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
+      driverDefinitions: new Map<string, DriverDefinition>([
         ['store', store],
-        ['bus', inprocBusEngine],
+        ['bus', inprocBusDriver],
       ]),
     });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
@@ -527,7 +527,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it("frees a run's reserved tokens when its task reaches a terminal state, not when it is requeued", async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const base = h.kernel.createContext({ tenantId: 't1' });
     await budget.setScopeBudget(base, 'goal-r', { maxTokens: 1_000 });
@@ -558,7 +558,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('charges action-budget and releases task reservations under shared task scopeId', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const base = h.kernel.createContext({ tenantId: 't1' });
     await budget.setScopeBudget(base, 'shared-scope', { maxActions: 1, maxTokens: 500 });
@@ -603,7 +603,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('enforces kill switch and existing limits in shadow/simulation modes without mutating live ledgers', async () => {
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
     const live = h.kernel.createContext({ tenantId: 't1', mode: 'live' });
     await budget.setScopeBudget(live, 'scope-s', { maxSteps: 2, maxActions: 2, maxTokens: 100, maxCostUsd: 1 });
@@ -661,7 +661,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
     } as unknown as TasksPort;
 
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: tasksStub },
       kitConfig: { attemptReservationTtlSeconds: 60 },
       clock,
@@ -834,7 +834,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('refuses a fenced attempt reservation when no tasks@1 can check the run claim, instead of skipping the fence', async () => {
     // No tasks@1 bound: the kit lists it as optional.
-    const h = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = h.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1' });
@@ -867,7 +867,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
   });
 
   it('reserveAttempt fails closed with BUDGET_SCOPE_NOT_FOUND without a ledger, and materializes defaultLimits when configured', async () => {
-    const noDefault = await bootKitInIsolation(budgetKit, { engineDefinitions: engines() });
+    const noDefault = await bootKitInIsolation(budgetKit, { driverDefinitions: drivers() });
     try {
       const budget = noDefault.kernel.requirePort<BudgetPort>(BUDGET_PORT);
       const ctx = noDefault.kernel.createContext({ tenantId: 't1' });
@@ -885,7 +885,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
     }
 
     const withDefault = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { defaultLimits: { maxTokens: 1_000, maxCostUsd: 1.0 } },
     });
     try {
@@ -912,7 +912,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
   it('tracks unbudgeted scope tokens and cost across 10 concurrent usage writes by default without imposing caps', async () => {
     const h = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { maxTokensPerCall: 500 },
     });
     try {
@@ -952,7 +952,7 @@ describe('@neusym/kit-budget (standalone + budget@1 contract suite)', () => {
 
     // Opting out with trackUnbudgetedScopes: false preserves the legacy silent drop behavior.
     const disabled = await bootKitInIsolation(budgetKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { trackUnbudgetedScopes: false },
     });
     try {

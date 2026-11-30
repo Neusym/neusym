@@ -6,7 +6,7 @@ export const IDENTITY_PORT = 'identity@1' as const;
 
 export const IDENTITY_CONTRACT: PortContract = {
   port: IDENTITY_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -39,7 +39,7 @@ export type WebhookVerifyResult =
   | { readonly valid: true; readonly tenantId: string; readonly actorId?: string; readonly eventId: string }
   | { readonly valid: false; readonly code: string; readonly reason: string };
 
-export interface IdentityEngine {
+export interface IdentityDriver {
   verifyBearer(token: string): Promise<BearerAuthResult>;
   /**
    * Verifies a signed delivery and, when it is genuine and new, records its event id so a repeat is
@@ -63,7 +63,7 @@ export interface WebhookReplayRecord {
 }
 
 /**
- * The replay record identity engines share (contract review #7). A delivery is fresh while its
+ * The replay record identity drivers share (contract review #7). A delivery is fresh while its
  * timestamp is within `windowMs` of now, so its event id is kept until `timestampMs + windowMs`, not
  * `receivedAt + windowMs`: a delivery dated ahead of the receiver stays refused for as long as it
  * stays fresh. Each source holds at most `maxEntriesPerSource` live ids; when a source's record is
@@ -92,7 +92,7 @@ export function createWebhookReplayRecord(options: { windowMs: number; maxEntrie
 }
 
 export interface IdentityContractFixture {
-  identity: IdentityEngine;
+  identity: IdentityDriver;
   validToken: string;
   expectedPrincipal: IdentityPrincipal;
   webhookSource: string;

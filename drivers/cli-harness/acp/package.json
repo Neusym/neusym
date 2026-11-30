@@ -1,0 +1,42 @@
+{
+  "name": "@neusym/driver-cli-harness-acp",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "description": "Bidirectional JSON-RPC 2.0 Agent Client Protocol (ACP v2/v1) CLI harness driver over fenced runner interactive sessions.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-cli-harness": "^0.1.0",
+    "@neusym/contract-runner": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/contract-artifacts": "^0.1.0",
+    "@neusym/contract-tasks": "^0.1.0",
+    "@neusym/driver-blobs-memory": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/driver-runner-docker": "^0.1.0",
+    "@neusym/driver-runner-process": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/kit-artifacts": "^0.1.0",
+    "@neusym/kit-cli-executor": "^0.1.0",
+    "@neusym/kit-tasks": "^0.1.0",
+    "@neusym/testkit": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

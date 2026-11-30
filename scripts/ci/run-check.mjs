@@ -125,7 +125,7 @@ function validateConfigValueAgainstSchema(configSchema, value, filePath, ptr) {
 const schemas = {
   kit: readJson('schemas/kit.manifest.schema.json'),
   connector: readJson('schemas/connector.schema.json'),
-  engine: readJson('schemas/engine.schema.json'),
+  driver: readJson('schemas/driver.schema.json'),
   profile: readJson('schemas/profile.schema.json'),
   pack: readJson('schemas/pack.schema.json'),
   workspace: readJson('schemas/workspace.schema.json'),
@@ -192,7 +192,7 @@ for (const pat of rootPkg.workspaces) {
 }
 
 // -------------------------------------------------------------------------
-// GATE 3: Contracts (ports, points, events), Engines, Kits, Profiles, Examples & SQL
+// GATE 3: Contracts (ports, points, events), Drivers, Kits, Profiles, Examples & SQL
 // -------------------------------------------------------------------------
 const KIT_SECTIONS = [
   'runtime',
@@ -214,14 +214,14 @@ if (JSON.stringify(actualSections) !== JSON.stringify([...KIT_SECTIONS].sort()))
 }
 
 // Load contracts: ports, and the extension points and events each contract owns
-const CONTRACT_KINDS = new Set(['engine', 'kit', 'points', 'events', 'levels']);
+const CONTRACT_KINDS = new Set(['driver', 'kit', 'points', 'events', 'levels']);
 const contractMap = new Map();
 const portContractBySpec = new Map();
 for (const c of listDirs('contracts')) {
   const cjRel = `contracts/${c}/contract.json`;
   const cj = readJson(cjRel);
   contractMap.set(c, cj);
-  if (cj.kind === 'engine' || cj.kind === 'kit') {
+  if (cj.kind === 'driver' || cj.kind === 'kit') {
     portContractBySpec.set(cj.port, cj);
     if (cj.port !== `${c}@1`) fail(`${cjRel}: port "${cj.port}" does not match folder "${c}@1"`);
   } else if (!CONTRACT_KINDS.has(cj.kind)) {
@@ -299,21 +299,21 @@ for (const [c, cj] of contractMap) {
 
 const providedPorts = new Set();
 for (const c of contractMap.values()) {
-  if (c.kind === 'engine') providedPorts.add(c.port);
+  if (c.kind === 'driver') providedPorts.add(c.port);
 }
 
-// Engines manifest, capability, configSchema & exports validation
-const engineByPkg = new Map();
-const engineById = new Map();
-for (const port of listDirs('engines')) {
-  if (!contractNames.has(port)) fail(`engines/${port} has no matching contracts/${port}/`);
+// Drivers manifest, capability, configSchema & exports validation
+const driverByPkg = new Map();
+const driverById = new Map();
+for (const port of listDirs('drivers')) {
+  if (!contractNames.has(port)) fail(`drivers/${port} has no matching contracts/${port}/`);
   const portContract = contractMap.get(port);
   const allowedCaps = new Set(portContract?.capabilities || []);
-  for (const driver of listDirs(`engines/${port}`)) {
-    const dirRel = `engines/${port}/${driver}`;
-    const rel = `${dirRel}/engine.json`;
+  for (const driver of listDirs(`drivers/${port}`)) {
+    const dirRel = `drivers/${port}/${driver}`;
+    const rel = `${dirRel}/driver.json`;
     const e = readJson(rel);
-    validateSchema(schemas.engine, e, rel);
+    validateSchema(schemas.driver, e, rel);
     validateConfigSchemaDefaults(e.configSchema, rel);
     if (e.port !== `${port}@1`) {
       fail(`${rel}: port "${e.port}" does not match folder "${port}@1"`);
@@ -325,8 +325,8 @@ for (const port of listDirs('engines')) {
     }
     for (const reqPort of e.requires || []) {
       const reqContract = portContractBySpec.get(reqPort);
-      if (!reqContract || reqContract.kind !== 'engine') {
-        fail(`${rel}: requires unknown engine port "${reqPort}"`);
+      if (!reqContract || reqContract.kind !== 'driver') {
+        fail(`${rel}: requires unknown driver port "${reqPort}"`);
       }
     }
     for (const [reqPort, reqCaps] of Object.entries(e.requiresCapabilities || {})) {
@@ -345,21 +345,21 @@ for (const port of listDirs('engines')) {
 
     const pkgRel = `${dirRel}/package.json`;
     const pkg = readJson(pkgRel);
-    if (!pkg.exports || !pkg.exports['./engine.json']) {
-      fail(`${pkgRel}: must export "./engine.json" for package-name loading`);
+    if (!pkg.exports || !pkg.exports['./driver.json']) {
+      fail(`${pkgRel}: must export "./driver.json" for package-name loading`);
     }
     const built = existsSync(join(ROOT, dirRel, 'src'));
     if (built) {
       const idxPath = join(ROOT, dirRel, 'src/index.ts');
       const src = existsSync(idxPath) ? readFileSync(idxPath, 'utf8') : '';
       if (!/\bexport\s+default\b/.test(src)) {
-        fail(`${dirRel}/src/index.ts must default-export an EngineDefinition (Rule 1)`);
+        fail(`${dirRel}/src/index.ts must default-export a DriverDefinition (Rule 1)`);
       }
     }
 
     const entry = { port, driver, manifest: e, rel, pkgName: pkg.name, built };
-    engineByPkg.set(pkg.name, entry);
-    engineById.set(e.id, entry);
+    driverByPkg.set(pkg.name, entry);
+    driverById.set(e.id, entry);
   }
 }
 
@@ -452,7 +452,7 @@ for (const [, { manifest: m, rel, pkg, pkgRel }] of kitMap) {
 
   for (const reqPort of m.requires) {
     if (!providedPorts.has(reqPort)) {
-      fail(`${rel} requires unresolved port "${reqPort}" (not provided by any engine or kit)`);
+      fail(`${rel} requires unresolved port "${reqPort}" (not provided by any driver or kit)`);
     }
   }
   for (const optPort of m.optional) {
@@ -551,7 +551,7 @@ for (const s of [...catalog.scenarios, ...(catalog.platformProofs || [])]) {
   }
 }
 
-// Validate profiles against schemas, engine packages, capabilities, and engine configSchema (Rules 9, 10, 11)
+// Validate profiles against schemas, driver packages, capabilities, and driver configSchema (Rules 9, 10, 11)
 const profileDirs = ['profiles', 'profiles-ee'].filter((d) => existsSync(join(ROOT, d)));
 for (const profileDir of profileDirs) {
   for (const pf of readdirSync(join(ROOT, profileDir)).filter((f) => f.endsWith('.profile.json'))) {
@@ -559,17 +559,17 @@ for (const profileDir of profileDirs) {
     const prof = readJson(rel);
     validateSchema(schemas.profile, prof, rel);
     if ('extraKits' in prof || 'extraParts' in prof) {
-      fail(`${rel} must not load kits: a workspace lists its kits, a profile only binds engines`);
+      fail(`${rel} must not load kits: a workspace lists its kits, a profile only binds drivers`);
     }
     const boundByVersionedPort = new Map();
     for (const [port, binding] of Object.entries(prof.bindings)) {
-      const eng = engineByPkg.get(binding.driver);
+      const eng = driverByPkg.get(binding.driver);
       if (!eng) {
-        fail(`${rel} binds "${port}" to unknown engine package "${binding.driver}"`);
+        fail(`${rel} binds "${port}" to unknown driver package "${binding.driver}"`);
         continue;
       }
       if (eng.port !== port) {
-        fail(`${rel} binds "${port}" to engine "${binding.driver}" of wrong port "${eng.port}"`);
+        fail(`${rel} binds "${port}" to driver "${binding.driver}" of wrong port "${eng.port}"`);
       }
       boundByVersionedPort.set(eng.manifest.port, eng);
       validateConfigValueAgainstSchema(
@@ -580,23 +580,23 @@ for (const profileDir of profileDirs) {
       );
     }
     for (const [, binding] of Object.entries(prof.bindings)) {
-      const eng = engineByPkg.get(binding.driver);
+      const eng = driverByPkg.get(binding.driver);
       if (!eng) continue;
       for (const reqPort of eng.manifest.requires || []) {
         if (!boundByVersionedPort.has(reqPort)) {
-          fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}", which is not bound`);
+          fail(`${rel}: driver "${eng.manifest.id}" requires "${reqPort}", which is not bound`);
         }
       }
       for (const [reqPort, reqCaps] of Object.entries(eng.manifest.requiresCapabilities || {})) {
         const target = boundByVersionedPort.get(reqPort);
         if (!target) {
-          fail(`${rel}: engine "${eng.manifest.id}" requires capabilities on unbound "${reqPort}"`);
+          fail(`${rel}: driver "${eng.manifest.id}" requires capabilities on unbound "${reqPort}"`);
           continue;
         }
         const provided = new Set(target.manifest.capabilities);
         for (const cap of reqCaps) {
           if (!provided.has(cap)) {
-            fail(`${rel}: engine "${eng.manifest.id}" requires "${reqPort}" capability "${cap}", got [${[...provided].join(', ')}]`);
+            fail(`${rel}: driver "${eng.manifest.id}" requires "${reqPort}" capability "${cap}", got [${[...provided].join(', ')}]`);
           }
         }
       }
@@ -673,7 +673,7 @@ for (const [, { rel, pkg }] of allPackages) {
   }
   if (rel.startsWith('apps/')) {
     for (const d of deps) {
-      if (d.startsWith('@neusym/kit-') || d.startsWith('@neusym/engine-')) {
+      if (d.startsWith('@neusym/kit-') || d.startsWith('@neusym/driver-')) {
         fail(`${rel} violates allow-list: app must not depend directly on "${d}"`);
       }
     }
@@ -781,7 +781,7 @@ for (const [c, cj] of contractMap) {
 
 // Verify SQLite & (when present) Postgres SQL invariants
 for (const eng of ['sqlite', 'postgres']) {
-  const sqlPath = `engines/store/${eng}/migrations/001_init.sql`;
+  const sqlPath = `drivers/store/${eng}/migrations/001_init.sql`;
   if (eng === 'postgres' && !existsSync(join(ROOT, sqlPath))) continue;
   const sql = readFileSync(join(ROOT, sqlPath), 'utf8');
   if (/\bPRAGMA\b/i.test(sql)) fail(`${sqlPath} must not contain PRAGMAs (set in connection code)`);
@@ -791,9 +791,9 @@ for (const eng of ['sqlite', 'postgres']) {
     fail(`${sqlPath} fences table must include tenant_id in PRIMARY KEY`);
   }
 }
-const sqlitePragmas = readJson('engines/store/sqlite/connection-pragmas.json');
+const sqlitePragmas = readJson('drivers/store/sqlite/connection-pragmas.json');
 if (!sqlitePragmas.pragmas.some((p) => /synchronous\s*=\s*FULL/i.test(p))) {
-  fail('engines/store/sqlite/connection-pragmas.json must enforce PRAGMA synchronous = FULL');
+  fail('drivers/store/sqlite/connection-pragmas.json must enforce PRAGMA synchronous = FULL');
 }
 
 // -------------------------------------------------------------------------
@@ -818,7 +818,7 @@ function matchLayerRule(pkgRel) {
   if (pkgRel === 'core/operator') return boundaryRules.layers['core/operator'];
   if (pkgRel === 'core/testkit') return boundaryRules.layers['core/testkit'];
   if (pkgRel.startsWith('contracts/')) return boundaryRules.layers['contracts/*'];
-  if (pkgRel.startsWith('engines/')) return boundaryRules.layers['engines/*/*'];
+  if (pkgRel.startsWith('drivers/')) return boundaryRules.layers['drivers/*/*'];
   if (pkgRel.startsWith('kits/')) return boundaryRules.layers['kits/*/*'];
   if (pkgRel.startsWith('apps/')) return boundaryRules.layers['apps/*'];
   if (pkgRel.startsWith('examples/')) return boundaryRules.layers['examples/**'];
@@ -826,7 +826,7 @@ function matchLayerRule(pkgRel) {
 }
 
 function manifestAllowsNetwork(pkgRel) {
-  for (const file of ['engine.json', 'manifest.json', 'kit.json']) {
+  for (const file of ['driver.json', 'manifest.json', 'kit.json']) {
     const full = join(ROOT, pkgRel, file);
     if (existsSync(full)) {
       const m = JSON.parse(readFileSync(full, 'utf8'));

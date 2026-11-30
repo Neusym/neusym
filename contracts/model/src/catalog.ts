@@ -145,7 +145,7 @@ function frozenCatalog(entries: Record<string, ModelCatalogEntry>): Readonly<Rec
 
 /**
  * Offline reference catalog of model list prices (USD per 1M tokens), context windows, and wire
- * capabilities. Used as a deterministic fallback when an engine or gateway does not report them.
+ * capabilities. Used as a deterministic fallback when a driver or gateway does not report them.
  * Entries are frozen; a model it does not list resolves to no price rather than a relative's.
  */
 export const MODEL_CATALOG: Readonly<Record<string, ModelCatalogEntry>> = frozenCatalog({
@@ -589,7 +589,7 @@ function lookupConfiguredModelPricing(
 /**
  * Resolves effective token pricing:
  * 1. Explicit per-model `modelPricing[modelId]` (even when `$0`, supporting free/local overrides),
- * 2. Engine-wide positive `inputUsdPerMillion` / `outputUsdPerMillion`,
+ * 2. Driver-wide positive `inputUsdPerMillion` / `outputUsdPerMillion`,
  * 3. Offline `MODEL_CATALOG` list prices,
  * 4. Otherwise `unknown` ($0).
  */
@@ -660,7 +660,7 @@ export function estimateTokenCostUsd(
   return (inputTokens * pricing.inputUsdPerMillion + outputTokens * pricing.outputUsdPerMillion) / 1_000_000;
 }
 
-/** Builds a `ModelDescriptor` from the catalog and any engine-configured pricing overrides. */
+/** Builds a `ModelDescriptor` from the catalog and any driver-configured pricing overrides. */
 export function buildModelDescriptor(
   modelId: string,
   configured?: PricingResolutionConfig,

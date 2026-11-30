@@ -11,13 +11,13 @@ import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TOOLS_PORT, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -28,7 +28,7 @@ import goalsKit from '@neusym/kit-goals';
 import operationJournalKit from '@neusym/kit-operation-journal';
 import validatorsKit from '@neusym/kit-validators';
 import rulesKit from '@neusym/kit-rules';
-import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -53,14 +53,14 @@ async function bootCommit(
       ...(opts.kits ?? []),
     ],
     ...(opts.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['vault', envVaultEngine],
-      ['blobs', memoryBlobsEngine],
-      ['model', scriptedModelEngine],
-      ['telemetry', memoryTelemetryEngine],
-      ['notifier', cliNotifierEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['vault', envVaultDriver],
+      ['blobs', memoryBlobsDriver],
+      ['model', scriptedModelDriver],
+      ['telemetry', memoryTelemetryDriver],
+      ['notifier', cliNotifierDriver],
     ]),
     levelRules: PLATFORM_LEVEL_RULES,
     grants: { systemStore: ['tenancy'] },

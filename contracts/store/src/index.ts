@@ -59,20 +59,20 @@ export {
 } from './postgres-dialect.js';
 
 export const STORE_PORT = 'store@1' as const;
-export type StoreEngine = StoreSlot;
+export type StoreDriver = StoreSlot;
 
 /**
  * Z9 — Store contract rule (owned by `contracts/store`):
- * 1. Any kit declaring `needs.capabilities['store@1']` requires the bound `store@1` engine to advertise them.
+ * 1. Any kit declaring `needs.capabilities['store@1']` requires the bound `store@1` driver to advertise them.
  * 2. Every declared collection index must list at least one field.
  */
 export const Z9_STORE_RULE: CompositionRule = {
   id: 'Z9',
-  description: 'Bound store@1 engine must satisfy kit store capabilities and valid collection index definitions.',
+  description: 'Bound store@1 driver must satisfy kit store capabilities and valid collection index definitions.',
   check(plan) {
     const diags: CompositionDiagnostic[] = [];
-    const storeEngine = plan.engines.get('store');
-    const caps = new Set(storeEngine?.manifest.capabilities ?? []);
+    const storeDriver = plan.drivers.get('store');
+    const caps = new Set(storeDriver?.manifest.capabilities ?? []);
 
     for (const kit of plan.kits) {
       for (const reqCap of kit.needs.capabilities?.[STORE_PORT] ?? []) {
@@ -81,7 +81,7 @@ export const Z9_STORE_RULE: CompositionRule = {
             rule: 'Z9',
             severity: 'error',
             subject: kit.id,
-            message: `Kit "${kit.id}" requires store capability "${reqCap}", but bound store "${storeEngine?.manifest.id ?? 'none'}" only provides [${[...caps].join(', ')}].`,
+            message: `Kit "${kit.id}" requires store capability "${reqCap}", but bound store "${storeDriver?.manifest.id ?? 'none'}" only provides [${[...caps].join(', ')}].`,
           });
         }
       }
@@ -111,14 +111,14 @@ export const CONTRACT_RULES: readonly CompositionRule[] = [Z9_STORE_RULE];
 
 export const STORE_CONTRACT: PortContract = {
   port: STORE_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: STORE_CAPABILITIES,
   rules: CONTRACT_RULES,
   description: contractJson.description,
 };
 
 export interface StoreContractFixture {
-  store: StoreEngine;
+  store: StoreDriver;
   clock: Clock & { advance(ms: number): void };
   ids: IdGenerator;
   cleanup?: () => Promise<void> | void;
@@ -152,7 +152,7 @@ async function expectStoreError(fn: () => Promise<unknown>, expectedCode: string
 }
 
 /**
- * Reusable engine-agnostic contract suite for every `engines/store/*` driver.
+ * Reusable driver-agnostic contract suite for every `drivers/store/*` driver.
  */
 export function buildStoreContractCases(createFixture: StoreContractFixtureBuilder): readonly ContractCase[] {
   const withFixture = async (body: (f: StoreContractFixture) => Promise<void>): Promise<void> => {

@@ -1,6 +1,6 @@
 {
   "port": "vault@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Short-lived scoped credential leases and output/trace secret redaction.",

@@ -1,4 +1,4 @@
-import { cosineSimilarity, EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@neusym/contract-embedding';
+import { cosineSimilarity, EMBEDDING_PORT, normalizeVector, type EmbeddingDriver } from '@neusym/contract-embedding';
 import { isDocumentVisibleToScope } from '@neusym/contract-index';
 import { compareText, type ContextItem, type RuntimeContext } from '@neusym/sdk';
 import { COLLECTION, DEFAULT_LIMIT, SEARCH_VECTOR_KIT } from './constants.js';
@@ -29,7 +29,7 @@ export const executeVectorSearch = async (
     options.sourceIds?.length === 1
       ? { index: 'by_source', values: [options.sourceIds[0]!] }
       : { index: 'by_tenant', values: [ctx.tenantId] };
-  const embedding = handles.requirePort<EmbeddingEngine>(EMBEDDING_PORT);
+  const embedding = handles.requirePort<EmbeddingDriver>(EMBEDDING_PORT);
   let queryVec: number[] | undefined;
   const scored: Array<{ readonly doc: VectorEmbeddingDoc; readonly score: number }> = [];
   const byRank = (a: { doc: VectorEmbeddingDoc; score: number }, b: { doc: VectorEmbeddingDoc; score: number }) =>

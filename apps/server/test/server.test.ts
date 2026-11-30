@@ -4,13 +4,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { describe, it } from 'node:test';
 import { APPROVALS_PORT, type ApprovalsPort } from '@neusym/contract-approvals';
-import { IDENTITY_PORT, type IdentityEngine } from '@neusym/contract-identity';
+import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/contract-scheduler';
 import { SUPPLY_CHAIN_PORT, type SupplyChainPort } from '@neusym/contract-supply-chain';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import { createLocalTokenIdentityEngine } from '@neusym/engine-identity-local-token';
+import { createLocalTokenIdentityDriver } from '@neusym/driver-identity-local-token';
 import { computePackageDigest } from '@neusym/loader';
 import {
   assertServerAuthConfigured,
@@ -443,10 +443,10 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     }
   });
 
-  it('authenticates Bearer requests through @neusym/engine-identity-local-token (identity@1)', async () => {
+  it('authenticates Bearer requests through @neusym/driver-identity-local-token (identity@1)', async () => {
     const wsDir = createTempCommitWorkspace();
     const ws = await openServerWorkspace(wsDir, { fallbackRoot: repoRoot });
-    const identity = createLocalTokenIdentityEngine({
+    const identity = createLocalTokenIdentityDriver({
       tokens: {
         'id-tok-1': {
           tenantId: 'tenant-id',
@@ -795,7 +795,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
       },
     });
     // identity@1 is loaded on kernel even though no kit requires it (no resilience kit loaded).
-    assert.ok(ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT), 'expected openServerWorkspace to load identity@1');
+    assert.ok(ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT), 'expected openServerWorkspace to load identity@1');
 
     const intake = ws.kernel.requirePort<IntakePort>(INTAKE_PORT);
     intake.registerTrustedProducer('stripe', 'prod_stripe');
@@ -803,7 +803,7 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
     const srv = createOperatorServer({
       kernel: ws.kernel,
       clock: fakeClock,
-      // No static tokens and no inline webhook secret: both delegate to kernel's identity@1 engine.
+      // No static tokens and no inline webhook secret: both delegate to kernel's identity@1 driver.
       webhooks: {
         stripe: { tenantId: 'tenant-id', producerToken: 'prod_stripe' },
       },
@@ -969,26 +969,26 @@ describe('@neusym/server (HTTP approval API, session binding, and signed webhook
 
   it('allows operators to run client-owned tasks under the task actor, enforces rate limits/prompt cap, and validates CLI auth & webhooks', async () => {
     // 1. CLI startup auth guard rejects empty local-token boot but permits OIDC or set tokens
-    const dummyIdentity = createLocalTokenIdentityEngine({});
+    const dummyIdentity = createLocalTokenIdentityDriver({});
     assert.throws(
       () =>
         assertServerAuthConfigured({
           identity: dummyIdentity,
-          identityDriver: '@neusym/engine-identity-local-token',
+          identityDriver: '@neusym/driver-identity-local-token',
         }),
       /NEUSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN/
     );
     assert.doesNotThrow(() =>
       assertServerAuthConfigured({
         identity: dummyIdentity,
-        identityDriver: '@neusym/engine-identity-local-token',
+        identityDriver: '@neusym/driver-identity-local-token',
         localApiToken: 'local-secret',
       })
     );
     assert.doesNotThrow(() =>
       assertServerAuthConfigured({
         identity: dummyIdentity,
-        identityDriver: '@neusym/engine-identity-oidc',
+        identityDriver: '@neusym/driver-identity-oidc',
       })
     );
 

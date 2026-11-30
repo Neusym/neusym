@@ -19,7 +19,7 @@ flowchart LR
 
     subgraph NEUSYM["Installed @neusym/* Packages (Zero Core Edits)"]
         LOADER["@neusym/loader (YAML 1.2 + Digest Verifier)"]
-        KERNEL["@neusym/kernel + Selected Kits + Engines"]
+        KERNEL["@neusym/kernel + Selected Kits + Drivers"]
         HOSTS["@neusym/cli · @neusym/server"]
     end
 
@@ -135,7 +135,7 @@ An environment is a world to work in, the rules for working there, and checks th
 
 | Part | What it is | Where it is declared |
 |---|---|---|
-| World | A folder holding the starting state. Every attempt gets a fresh copy in an offline session. | A named `workspaces` entry on the `runner@1` engine binding |
+| World | A folder holding the starting state. Every attempt gets a fresh copy in an offline session. | A named `workspaces` entry on the `runner@1` driver binding |
 | Rules | The authority level and the kits that enforce it | `workspace.yaml`: `level`, `kits`, `grants` |
 | Tools | How the worker reads and changes the world | Connectors, `mcp-bridge` tools, `sandbox.exec` |
 | Task | A prompt, context and an output shape | A case's `input` |
@@ -185,7 +185,7 @@ Cases keep prompts and expected text, so seeding them needs capture `content`. `
 
 ## 3. Connecting External MCP Servers (`@neusym/kit-mcp-bridge`)
 
-Neusym connects to local (`@neusym/engine-mcp-transport-stdio`) and remote Streamable HTTP/SSE (`@neusym/engine-mcp-transport-http`) MCP servers with production hardening:
+Neusym connects to local (`@neusym/driver-mcp-transport-stdio`) and remote Streamable HTTP/SSE (`@neusym/driver-mcp-transport-http`) MCP servers with production hardening:
 
 - **Canonical schema pinning (`schemaSha256`):** Before executing a remote write tool, `mcp-bridge` checks the remote server's tool JSON Schema digest against your pinned `schemaSha256` and fails closed on drift (`MCP_SCHEMA_DRIFT`).
 - **Fail-closed `isError: true` handling:** Remote MCP error frames fail with `CODE_MCP_TOOL_ERROR` and transition `operation-journal` writes to `UNKNOWN` (or `REJECTED` when `isErrorOutcome: "rejected"`), never `CONFIRMED`.
@@ -199,7 +199,7 @@ kits:
 
 bindingOverrides:
   mcp-transport:
-    driver: "@neusym/engine-mcp-transport-http"
+    driver: "@neusym/driver-mcp-transport-http"
     config:
       servers:
         erp:

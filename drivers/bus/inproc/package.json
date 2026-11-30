@@ -1,0 +1,33 @@
+{
+  "name": "@neusym/driver-bus-inproc",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "description": "In-process delivery over the store event log with per-subscriber cursors and boot replay.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-bus": "^0.1.0",
+    "@neusym/contract-store": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-store-sqlite": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

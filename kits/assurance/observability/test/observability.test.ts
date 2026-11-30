@@ -9,24 +9,24 @@ import {
   type TelemetryKitPort,
   type TelemetrySpan,
 } from '@neusym/contract-telemetry';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine, { type MemoryTelemetry } from '@neusym/engine-telemetry-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver, { type MemoryTelemetry } from '@neusym/driver-telemetry-memory';
 import {
   DEFAULT_MAX_DELIVERY_ATTEMPTS,
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeHandles,
 } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import observabilityKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['telemetry', memoryTelemetryEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 }
 
@@ -54,7 +54,7 @@ describe('@neusym/kit-observability (standalone)', () => {
         return {};
       },
     };
-    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines(), extraKits: [probeKit] });
+    const h = await bootKitInIsolation(observabilityKit, { driverDefinitions: drivers(), extraKits: [probeKit] });
     try {
       const raw = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
       const telemetry = probe.requirePort<TelemetryKitPort>(TELEMETRY_PORT);
@@ -119,7 +119,7 @@ describe('@neusym/kit-observability (standalone)', () => {
     };
 
     const h = await bootKitInIsolation(observabilityKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: fakeSecrets },
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
@@ -153,13 +153,13 @@ describe('@neusym/kit-observability (standalone)', () => {
     await h.stop();
   });
 
-  it('sets aside an event the telemetry engine keeps refusing, and keeps exporting the ones after it', async () => {
+  it('sets aside an event the telemetry driver keeps refusing, and keeps exporting the ones after it', async () => {
     // Telemetry is best-effort: the kit's consumer dead-letters instead of holding every later event.
-    const flaky: EngineDefinition = {
-      manifest: memoryTelemetryEngine.manifest,
-      contract: memoryTelemetryEngine.contract,
+    const flaky: DriverDefinition = {
+      manifest: memoryTelemetryDriver.manifest,
+      contract: memoryTelemetryDriver.contract,
       async create(env, config) {
-        const inner = (await memoryTelemetryEngine.create(env, config)) as MemoryTelemetry;
+        const inner = (await memoryTelemetryDriver.create(env, config)) as MemoryTelemetry;
         return new Proxy(inner, {
           get(target, prop) {
             if (prop === 'recordEvent') {
@@ -175,7 +175,7 @@ describe('@neusym/kit-observability (standalone)', () => {
       },
     };
     const h = await bootKitInIsolation(observabilityKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['telemetry', flaky]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['telemetry', flaky]]),
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     const called = (traceId: string) => ({
@@ -203,11 +203,11 @@ describe('@neusym/kit-observability (standalone)', () => {
   it('records a model call cost once, however often the event export fails and is retried', async () => {
     let eventFailures = 2;
     let costFailures = 1;
-    const flaky: EngineDefinition = {
-      manifest: memoryTelemetryEngine.manifest,
-      contract: memoryTelemetryEngine.contract,
+    const flaky: DriverDefinition = {
+      manifest: memoryTelemetryDriver.manifest,
+      contract: memoryTelemetryDriver.contract,
       async create(env, config) {
-        const inner = (await memoryTelemetryEngine.create(env, config)) as MemoryTelemetry;
+        const inner = (await memoryTelemetryDriver.create(env, config)) as MemoryTelemetry;
         return new Proxy(inner, {
           get(target, prop) {
             if (prop === 'recordEvent') {
@@ -229,7 +229,7 @@ describe('@neusym/kit-observability (standalone)', () => {
       },
     };
     const h = await bootKitInIsolation(observabilityKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['telemetry', flaky]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['telemetry', flaky]]),
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     const called = (traceId: string, costUsd: number) => ({
@@ -270,7 +270,7 @@ describe('@neusym/kit-observability (standalone)', () => {
       containsSecret: (_ctx, s) => [...known].some((v) => s.includes(v)),
     };
     const h = await bootKitInIsolation(observabilityKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: coldSecrets },
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
@@ -289,7 +289,7 @@ describe('@neusym/kit-observability (standalone)', () => {
   });
 
   it('works cleanly when optional secrets@1 is absent', async () => {
-    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(observabilityKit, { driverDefinitions: drivers() });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     await h.store.commit({
       tenantId: 't1',
@@ -302,7 +302,7 @@ describe('@neusym/kit-observability (standalone)', () => {
   });
 
   it('exports by the capture each event carries: payloads only at content, ids and cost at metadata, nothing at none', async () => {
-    const h = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines() });
+    const h = await bootKitInIsolation(observabilityKit, { driverDefinitions: drivers() });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     const called = (traceId: string, capture?: 'metadata' | 'none') => ({
       type: EVENT_MODEL_CALLED,
@@ -326,7 +326,7 @@ describe('@neusym/kit-observability (standalone)', () => {
 
   it('can export without payloads, without events, or without cost', async () => {
     const h = await bootKitInIsolation(observabilityKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { eventPayloads: false, recordCost: false },
     });
     const telemetry = h.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
@@ -340,7 +340,7 @@ describe('@neusym/kit-observability (standalone)', () => {
     assert.equal(telemetry.getCosts().length, 0);
     await h.stop();
 
-    const off = await bootKitInIsolation(observabilityKit, { engineDefinitions: engines(), kitConfig: { forwardEvents: false } });
+    const off = await bootKitInIsolation(observabilityKit, { driverDefinitions: drivers(), kitConfig: { forwardEvents: false } });
     const quiet = off.kernel.requirePort<MemoryTelemetry>(TELEMETRY_PORT);
     await off.store.commit({ tenantId: 't1', events: [{ type: 'x.happened', source: 'harness', traceId: 'tr-1', payload: {} }] });
     await off.kernel.drainEvents('t1');

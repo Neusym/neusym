@@ -165,7 +165,7 @@ export interface RuntimeHandles {
     attributes?: SpanAttributes
   ): Promise<T>;
   /**
-   * What this workspace runs: its level and every loaded kit and bound engine, by version. Read-only,
+   * What this workspace runs: its level and every loaded kit and bound driver, by version. Read-only,
    * so a kit can pin it (for example in a run manifest) and runs can be grouped by deployment.
    */
   readonly deployment: DeploymentInfo;
@@ -195,10 +195,10 @@ export interface IssueContextInput {
   readonly capture?: CaptureLevel;
 }
 
-/** A workspace's level and the kits and engines it loaded, by version (sorted, frozen). */
+/** A workspace's level and the kits and drivers it loaded, by version (sorted, frozen). */
 export interface DeploymentInfo {
   readonly level: WorkspaceLevel;
   readonly kits: readonly { readonly id: string; readonly version: string }[];
-  /** One per bound engine port, for example `{ port: 'store@1', id: 'store-sqlite', version: '0.1.0' }`. */
-  readonly engines: readonly { readonly port: string; readonly id: string; readonly version: string }[];
+  /** One per bound driver port, for example `{ port: 'store@1', id: 'store-sqlite', version: '0.1.0' }`. */
+  readonly drivers: readonly { readonly port: string; readonly id: string; readonly version: string }[];
 }

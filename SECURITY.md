@@ -23,7 +23,7 @@ High-priority security areas in the Open Source runtime include:
 - **Prompt injection & taint tracking:** Untrusted inputs triggering unauthorized writes or bypassing `injection-guard`
 - **Secret & cross-tenant DLP leakage:** Secret values escaping `secrets@1` redaction or crossing tenant boundaries in `output.release` / `context.build`
 - **Write-ahead journaling & bound approvals:** Duplicate writes on timeout, argument tampering (`ACTION_ARGS_CHANGED`), or self-approval bypasses
-- **Supply-chain & sandbox boundaries:** Digest lock (`neusym.lock.json`) / symlink bypasses in `@neusym/loader`, or container/secret escapes in `@neusym/engine-runner-docker` / `@neusym/kit-sandbox`
+- **Supply-chain & sandbox boundaries:** Digest lock (`neusym.lock.json`) / symlink bypasses in `@neusym/loader`, or container/secret escapes in `@neusym/driver-runner-docker` / `@neusym/kit-sandbox`
 - **Memory governance (`Z14`):** Candidate or untrusted memory influencing authorization guards
 
 ## Disclosure Policy

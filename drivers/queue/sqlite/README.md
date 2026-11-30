@@ -1,0 +1,36 @@
+# @neusym/driver-queue-sqlite
+
+Durable leased work queue kept in the local store database: jobs are store documents changed by compare-and-set, so workers and processes sharing the file never both hold one job.
+
+## Manifest Overview
+
+| Field | Value |
+|---|---|
+| **Driver ID** | `queue-sqlite` |
+| **Package** | `@neusym/driver-queue-sqlite@0.1.0` |
+| **Port** | `queue@1` |
+| **Target Profile** | `local` |
+| **Status** | Built |
+| **Edition** | Open Source (`Apache-2.0`) |
+| **Network Access** | No (`network: false`) |
+| **Capabilities** | `durable`, `lease`, `fencing`, `priority`, `fair-lease`, `push-notify` |
+| **Requires Ports** | `store@1` |
+| **Requires Capabilities** | `store@1`: `dialect:sqlite` |
+
+## Configuration (`configSchema`)
+
+| Option | Type | Default | Required | Description |
+|---|---|---|---|---|
+| `leaseMs` | `integer` | `60000` | No | *(min: 1)* |
+
+## Profile / Override Binding
+
+```json
+{
+  "queue": {
+    "driver": "@neusym/driver-queue-sqlite",
+    "config": {},
+    "secrets": {}
+  }
+}
+```

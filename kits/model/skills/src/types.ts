@@ -1,6 +1,6 @@
-import type { RunnerEngine } from '@neusym/contract-runner';
+import type { RunnerDriver } from '@neusym/contract-runner';
 import type { SkillPackageConfig, SkillVersionRecord } from '@neusym/contract-skills';
-import type { KitEnginePort, RuntimeHandles } from '@neusym/sdk';
+import type { KitDriverPort, RuntimeHandles } from '@neusym/sdk';
 
 export interface StoredSkillHead {
   readonly kind: 'head';
@@ -28,7 +28,7 @@ export interface SkillsRuntime {
   readonly handles: RuntimeHandles;
   readonly allowScriptsWithoutRunner: boolean;
   readonly packages: readonly SkillPackageConfig[];
-  readonly runner: KitEnginePort<RunnerEngine> | undefined;
+  readonly runner: KitDriverPort<RunnerDriver> | undefined;
   readonly shadowOverrides: Map<string, string>;
   /** Tool names this kit registered at start (so a playbook only names a tool that runs its script). */
   readonly ownedTools: Set<string>;

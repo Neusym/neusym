@@ -63,19 +63,19 @@
       "path": "../contracts/evals"
     },
     {
-      "path": "../engines/bus/inproc"
+      "path": "../drivers/bus/inproc"
     },
     {
-      "path": "../engines/bus/postgres"
+      "path": "../drivers/bus/postgres"
     },
     {
-      "path": "../engines/model/scripted"
+      "path": "../drivers/model/scripted"
     },
     {
-      "path": "../engines/model/openai-compat"
+      "path": "../drivers/model/openai-compat"
     },
     {
-      "path": "../engines/model/ai-sdk"
+      "path": "../drivers/model/ai-sdk"
     },
     {
       "path": "../kits/model/model-router"
@@ -87,25 +87,25 @@
       "path": "../kits/model/model-registry"
     },
     {
-      "path": "../engines/store/memory"
+      "path": "../drivers/store/memory"
     },
     {
-      "path": "../engines/store/sqlite"
+      "path": "../drivers/store/sqlite"
     },
     {
-      "path": "../engines/store/postgres"
+      "path": "../drivers/store/postgres"
     },
     {
-      "path": "../engines/telemetry/memory"
+      "path": "../drivers/telemetry/memory"
     },
     {
-      "path": "../engines/telemetry/otel-genai"
+      "path": "../drivers/telemetry/otel-genai"
     },
     {
-      "path": "../engines/vault/env"
+      "path": "../drivers/vault/env"
     },
     {
-      "path": "../engines/vault/openbao"
+      "path": "../drivers/vault/openbao"
     },
     {
       "path": "../kits/permissions/budget"
@@ -153,7 +153,7 @@
       "path": "../contracts/workers"
     },
     {
-      "path": "../engines/queue/memory"
+      "path": "../drivers/queue/memory"
     },
     {
       "path": "../kits/runtime/worker-pool"
@@ -168,10 +168,10 @@
       "path": "../contracts/artifacts"
     },
     {
-      "path": "../engines/blobs/memory"
+      "path": "../drivers/blobs/memory"
     },
     {
-      "path": "../engines/blobs/fs"
+      "path": "../drivers/blobs/fs"
     },
     {
       "path": "../kits/tasks/goals"
@@ -210,7 +210,7 @@
       "path": "../contracts/approvals"
     },
     {
-      "path": "../engines/notifier/cli"
+      "path": "../drivers/notifier/cli"
     },
     {
       "path": "../kits/permissions/approvals"
@@ -219,10 +219,10 @@
       "path": "../contracts/runner"
     },
     {
-      "path": "../engines/runner/process"
+      "path": "../drivers/runner/process"
     },
     {
-      "path": "../engines/runner/docker"
+      "path": "../drivers/runner/docker"
     },
     {
       "path": "../kits/runtime/sandbox"
@@ -255,22 +255,22 @@
       "path": "../contracts/planner"
     },
     {
-      "path": "../engines/identity/local-token"
+      "path": "../drivers/identity/local-token"
     },
     {
-      "path": "../engines/queue/sqlite"
+      "path": "../drivers/queue/sqlite"
     },
     {
-      "path": "../engines/queue/postgres"
+      "path": "../drivers/queue/postgres"
     },
     {
-      "path": "../engines/blobs/s3"
+      "path": "../drivers/blobs/s3"
     },
     {
-      "path": "../engines/identity/oidc"
+      "path": "../drivers/identity/oidc"
     },
     {
-      "path": "../engines/notifier/webhook"
+      "path": "../drivers/notifier/webhook"
     },
     {
       "path": "../kits/collaboration/delegation"
@@ -324,13 +324,13 @@
       "path": "../contracts/workspace-ui"
     },
     {
-      "path": "../engines/index/memory"
+      "path": "../drivers/index/memory"
     },
     {
-      "path": "../engines/index/local-fts"
+      "path": "../drivers/index/local-fts"
     },
     {
-      "path": "../engines/index/postgres"
+      "path": "../drivers/index/postgres"
     },
     {
       "path": "../kits/knowledge/ingestion"
@@ -372,7 +372,7 @@
       "path": "../contracts/cli-harness"
     },
     {
-      "path": "../engines/cli-harness/scripted"
+      "path": "../drivers/cli-harness/scripted"
     },
     {
       "path": "../kits/runtime/cli-executor"
@@ -390,7 +390,7 @@
       "path": "../contracts/mcp-transport"
     },
     {
-      "path": "../engines/mcp-transport/scripted"
+      "path": "../drivers/mcp-transport/scripted"
     },
     {
       "path": "../kits/tools/mcp-bridge"
@@ -435,10 +435,10 @@
       "path": "../contracts/saga"
     },
     {
-      "path": "../engines/a2a-transport/scripted"
+      "path": "../drivers/a2a-transport/scripted"
     },
     {
-      "path": "../engines/cli-harness/acp"
+      "path": "../drivers/cli-harness/acp"
     },
     {
       "path": "../kits/collaboration/a2a-bridge"

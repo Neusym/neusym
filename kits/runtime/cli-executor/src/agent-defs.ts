@@ -219,7 +219,7 @@ export const pinRunManifest = async (
   const setup = {
     deployment: handles.deployment,
     harnessVersion: CLI_EXECUTOR_KIT.version,
-    modelEngine: `cli-harness:${adapter}`,
+    modelDriver: `cli-harness:${adapter}`,
     config: { maxSteps: 1, loopRepeatThreshold: 1 },
     tools: [] as readonly { name: string; effect: string; specHash: string }[],
     adapter,

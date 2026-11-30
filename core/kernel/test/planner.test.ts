@@ -4,14 +4,14 @@ import {
   checkNoMemoryInGuards,
   EMPTY_CONFIG_SCHEMA,
   type CompositionRule,
-  type EngineManifest,
+  type DriverManifest,
   type EventContract,
   type ExtensionPointContract,
   type KitManifest,
   type PortContract,
   type ProfileManifest,
 } from '@neusym/sdk';
-import { CompositionError, mergeContractBundles, orderEnginesByDependencies, planWorkspace } from '../src/index.js';
+import { CompositionError, mergeContractBundles, orderDriversByDependencies, planWorkspace } from '../src/index.js';
 
 const TEST_PROFILE: ProfileManifest = {
   id: 'test',
@@ -32,8 +32,8 @@ const TEST_EVENTS = new Map<string, EventContract>([
 ]);
 
 const TEST_PORT_CONTRACTS = new Map<string, PortContract>([
-  ['store@1', { port: 'store@1', kind: 'engine', capabilities: ['durable', 'fencing', 'dialect:sqlite', 'dialect:postgres'] }],
-  ['bus@1', { port: 'bus@1', kind: 'engine', capabilities: ['replay', 'multi-process'] }],
+  ['store@1', { port: 'store@1', kind: 'driver', capabilities: ['durable', 'fencing', 'dialect:sqlite', 'dialect:postgres'] }],
+  ['bus@1', { port: 'bus@1', kind: 'driver', capabilities: ['replay', 'multi-process'] }],
 ]);
 
 function makeKit(overrides: Partial<KitManifest> & { id: string }): KitManifest {
@@ -53,11 +53,11 @@ function makeKit(overrides: Partial<KitManifest> & { id: string }): KitManifest 
   };
 }
 
-function makeEngine(
+function makeDriver(
   port: string,
   id: string,
   opts: { capabilities?: string[]; requires?: string[]; requiresCapabilities?: Record<string, string[]> } = {}
-): EngineManifest {
+): DriverManifest {
   return {
     id,
     version: '0.1.0',
@@ -80,7 +80,7 @@ function plan(
     level: kits.length === 0 ? 'empty' : 'review',
     profile: TEST_PROFILE,
     kits,
-    engines: new Map(),
+    drivers: new Map(),
     portContracts: TEST_PORT_CONTRACTS,
     points: TEST_POINTS,
     events: TEST_EVENTS,
@@ -189,20 +189,20 @@ describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () 
     );
   });
 
-  it('Rule 10: always checks kit and engine capabilities against bound providers (no extraRules needed)', () => {
-    const memStore = makeEngine('store', 'store-memory', { capabilities: ['fencing'] });
-    const pgBus = makeEngine('bus', 'bus-postgres', {
+  it('Rule 10: always checks kit and driver capabilities against bound providers (no extraRules needed)', () => {
+    const memStore = makeDriver('store', 'store-memory', { capabilities: ['fencing'] });
+    const pgBus = makeDriver('bus', 'bus-postgres', {
       capabilities: ['replay'],
       requires: ['store@1'],
       requiresCapabilities: { 'store@1': ['dialect:postgres'] },
     });
 
-    // Engine requires dialect:postgres, got store-memory
+    // Driver requires dialect:postgres, got store-memory
     assert.throws(
       () =>
         plan([], {
           level: 'empty',
-          engines: new Map([
+          drivers: new Map([
             ['store', memStore],
             ['bus', pgBus],
           ]),
@@ -214,15 +214,15 @@ describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () 
     assert.throws(
       () =>
         plan([makeKit({ id: 'k-durable', needs: { minLevel: 'review', capabilities: { 'store@1': ['durable'] } } })], {
-          engines: new Map([['store', memStore]]),
+          drivers: new Map([['store', memStore]]),
         }),
       failsWith('Z4', 'k-durable')
     );
 
     // Unknown advertised capability rejected against port contract
-    const badEng = makeEngine('store', 'store-typo', { capabilities: ['durabel'] });
+    const badEng = makeDriver('store', 'store-typo', { capabilities: ['durabel'] });
     assert.throws(
-      () => plan([], { level: 'empty', engines: new Map([['store', badEng]]) }),
+      () => plan([], { level: 'empty', drivers: new Map([['store', badEng]]) }),
       failsWith('Z4', 'store-typo')
     );
   });
@@ -285,12 +285,12 @@ describe('@neusym/kernel planner (Rules 1-11) and package manifest loaders', () 
     );
   });
 
-  it('orders engines by dependencies (vault first, store before bus)', () => {
-    const order = orderEnginesByDependencies(
+  it('orders drivers by dependencies (vault first, store before bus)', () => {
+    const order = orderDriversByDependencies(
       new Map([
-        ['bus', makeEngine('bus', 'bus-inproc', { requires: ['store@1'] })],
-        ['store', makeEngine('store', 'store-memory')],
-        ['vault', makeEngine('vault', 'vault-env')],
+        ['bus', makeDriver('bus', 'bus-inproc', { requires: ['store@1'] })],
+        ['store', makeDriver('store', 'store-memory')],
+        ['vault', makeDriver('vault', 'vault-env')],
       ])
     );
     assert.equal(order[0], 'vault');

@@ -1,6 +1,6 @@
 import type { EventHandler } from './bus.js';
 import type { ActionEffectKind, RuntimeContext, RuntimeHandles } from './context.js';
-import type { ConnectorManifest, EngineManifest, KitManifest } from './manifests.js';
+import type { ConnectorManifest, DriverManifest, KitManifest } from './manifests.js';
 import type { ContractBundle, PortContract } from './rules.js';
 import type { EventInput, ReadOnlyTenantStoreView, TenantStoreView, WriteOp } from './store.js';
 import type { Clock, IdGenerator } from './time.js';
@@ -168,32 +168,32 @@ export interface KitDefinition {
   create(handles: RuntimeHandles, config: Record<string, unknown>): KitInstance | Promise<KitInstance>;
 }
 
-/** Runtime environment passed by the engine loader when instantiating an engine driver. */
-export interface EngineCreateEnv {
+/** Runtime environment passed by the driver loader when instantiating a driver driver. */
+export interface DriverCreateEnv {
   readonly clock: Clock;
   readonly ids: IdGenerator;
-  /** Lookup for versioned engine ports declared in `manifest.requires` (e.g. `store@1`). */
-  requireEngine<T = unknown>(port: string): T;
-  getEngine<T = unknown>(port: string): T | undefined;
+  /** Lookup for versioned driver ports declared in `manifest.requires` (e.g. `store@1`). */
+  requireDriver<T = unknown>(port: string): T;
+  getDriver<T = unknown>(port: string): T | undefined;
   /** Secrets resolved from the profile binding's `secrets` map. */
   readonly secrets: Readonly<Record<string, string>>;
   /** Non-serializable runtime/test injections (e.g. `fetchFn`, `env`, scripted `turns`). */
   readonly runtime?: Readonly<Record<string, unknown>>;
 }
 
-export interface EngineInstance {
+export interface DriverInstance {
   flush?(): Promise<void> | void;
   close?(): Promise<void> | void;
 }
 
 /**
- * An engine driver package's default export: its manifest (`engine.json`), its port contract,
- * and a uniform constructor built by the engine loader from a profile binding.
+ * A driver driver package's default export: its manifest (`driver.json`), its port contract,
+ * and a uniform constructor built by the driver loader from a profile binding.
  */
-export interface EngineDefinition<TInstance = unknown> {
-  readonly manifest: EngineManifest;
+export interface DriverDefinition<TInstance = unknown> {
+  readonly manifest: DriverManifest;
   readonly contract?: PortContract;
-  create(env: EngineCreateEnv, config: Record<string, unknown>): TInstance | Promise<TInstance>;
+  create(env: DriverCreateEnv, config: Record<string, unknown>): TInstance | Promise<TInstance>;
 }
 
 /**

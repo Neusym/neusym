@@ -22,8 +22,8 @@
     "@neusym/contract-store": "^0.1.0",
     "@neusym/contract-tasks": "^0.1.0",
     "@neusym/contract-tools": "^0.1.0",
-    "@neusym/engine-store-memory": "^0.1.0",
-    "@neusym/engine-bus-inproc": "^0.1.0"
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0"
   },
   "license": "Apache-2.0",
   "files": [

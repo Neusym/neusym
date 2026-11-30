@@ -22,21 +22,21 @@ import {
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { TASKS_PORT, type RunRecord, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import blackboardKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['queue', memoryQueueEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['queue', memoryQueueDriver],
   ]);
 }
 
@@ -63,7 +63,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   for (const tc of buildBlackboardContractCases(async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     return {
@@ -113,7 +113,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       level: 'review',
       levelRules: [],
       kits: [blackboardKit, tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     try {
       const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
@@ -247,7 +247,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
       kitConfig: { maxLeaseTtlMs: 60_000, defaultLeaseTtlMs: 30_000 },
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -296,7 +296,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('lets a caller without a run id renew or release a lease only when the lease records its task', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -334,7 +334,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('handles 20 concurrent acquireLease calls on the same resourceScope with disjoint paths without CAS_CONFLICT', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -368,7 +368,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('prevents agent tool calls from bypassing frozen contracts or overwriting system-frozen contracts', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -437,7 +437,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('a freeze never leaves another run holding a write lease on the frozen paths', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -501,7 +501,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('asks only the youngest run of a wait-for cycle to yield, and tells the agent which cycle it is in', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -553,7 +553,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('finds a wait-for cycle in a tenant crowded with other runs’ leases and stale wait edges', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -633,7 +633,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
       level: 'review',
       levelRules: [],
       kits: [blackboardKit, tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
     });
     try {
       const blackboard = h.kernel.requirePort<BlackboardPort>(BLACKBOARD_PORT);
@@ -665,7 +665,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('blackboard-live-sync feeds frozen contracts and other runs’ notes on the scopes the run leases', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -732,7 +732,7 @@ describe('@neusym/kit-blackboard (standalone + blackboard@1 contract suite)', ()
   it('publishes blackboard.contract_changed for publish, revision and invalidation, and nothing for a refused revision', async () => {
     const h = await bootKitInIsolation(blackboardKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, allowCompleteKit],
     });
     try {

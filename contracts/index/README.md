@@ -8,14 +8,14 @@ Tenant- and scope-aware full-text (and optional vector) search index.
 |---|---|
 | **Package** | `@neusym/contract-index@0.1.0` |
 | **Port** | `index@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `durable`, `fts`, `vector`, `scope-filter` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

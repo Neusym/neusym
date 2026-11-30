@@ -29,31 +29,31 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import budgetKit from '@neusym/kit-budget';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type StoreSlot,
 } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import delegationKit from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
 describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', () => {
   for (const tc of buildDelegationContractCases(async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     return {
@@ -74,7 +74,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('denies spawning when parent scope budget is spent or kill switch is enabled, and propagates taint both ways', async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
@@ -129,7 +129,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('registers delegation.delegate tool when tools@1 is bound: parks once per callId, resumes on completion, and skips in shadow mode', async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     const delegation = h.kernel.requirePort<DelegationPort>(DELEGATION_PORT);
@@ -198,10 +198,10 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     let failOnChildIndex: number | undefined;
     let taskCreateCount = 0;
 
-    const crashStoreDef: EngineDefinition = {
-      ...memoryStoreEngine,
+    const crashStoreDef: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, cfg) {
-        const inner = (await memoryStoreEngine.create(env, cfg)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, cfg)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const val = Reflect.get(target, prop, receiver) as unknown;
@@ -261,9 +261,9 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     };
 
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
+      driverDefinitions: new Map<string, DriverDefinition>([
         ['store', crashStoreDef],
-        ['bus', inprocBusEngine],
+        ['bus', inprocBusDriver],
       ]),
       extraKits: [tasksKit, budgetKit, toolGatewayKit, itemGuardKit],
     });
@@ -336,7 +336,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('a batch item the tasks kit would refuse refuses the batch before anything is written, and a refused item in an older batch fails instead of blocking its parent', async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     try {
@@ -427,10 +427,10 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('supports all/any barriers, early/raced completions, redelivery dedupe, sibling halting races, ownership checks, and dispute timeout', async () => {
     let interceptAfterBarrierCommit: (() => Promise<void>) | undefined;
-    const raceStoreDef: EngineDefinition = {
-      ...memoryStoreEngine,
+    const raceStoreDef: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, cfg) {
-        const inner = (await memoryStoreEngine.create(env, cfg)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, cfg)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const val = Reflect.get(target, prop, receiver) as unknown;
@@ -484,9 +484,9 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     const clock = new FakeClock(1_767_225_600_000);
     const h = await bootKitInIsolation(delegationKit, {
       clock,
-      engineDefinitions: new Map<string, EngineDefinition>([
+      driverDefinitions: new Map<string, DriverDefinition>([
         ['store', raceStoreDef],
-        ['bus', inprocBusEngine],
+        ['bus', inprocBusDriver],
       ]),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
       stubPorts: { [SCHEDULER_PORT]: stubScheduler },
@@ -715,7 +715,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
     const clock = new FakeClock(1_767_225_600_000);
     const h = await bootKitInIsolation(delegationKit, {
       clock,
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
       stubPorts: { [SCHEDULER_PORT]: recordingScheduler(timers) },
     });
@@ -822,7 +822,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('halting or failing a parent halts its running children, down the delegation tree', async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     try {
@@ -876,7 +876,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
         },
       };
       const h = await bootKitInIsolation(delegationKit, {
-        engineDefinitions: engines(),
+        driverDefinitions: drivers(),
         extraKits: [tasksKit, budgetKit, toolGatewayKit],
         ...(scheduler === 'failing' ? { stubPorts: { [SCHEDULER_PORT]: failing } } : {}),
       });
@@ -922,7 +922,7 @@ describe('@neusym/kit-delegation (standalone + delegation@1 contract suite)', ()
 
   it('refuses a wait deadline it cannot schedule, before anything is recorded', async () => {
     const h = await bootKitInIsolation(delegationKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, budgetKit, toolGatewayKit],
     });
     try {

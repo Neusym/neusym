@@ -1,6 +1,6 @@
 {
   "port": "a2a-transport@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "slotKind": "service-port",

@@ -8,14 +8,14 @@ import { EXECUTOR_POINTS, POINT_CONTEXT_BUILD } from '@neusym/contract-executor'
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { CODE_EVAL_SHADOW_SIDE_EFFECT_BLOCKED as CODE_SHADOW_SIDE_EFFECT_BLOCKED } from '@neusym/contract-evals';
 import { SKILLS_PORT } from '@neusym/contract-skills';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   collectStrings,
   EMPTY_CONFIG_SCHEMA,
   type ActionProposal,
   type ContextItem,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -256,9 +256,9 @@ async function bootEvals(
 ) {
   const world = createWorld();
   const h = await bootKitInIsolation(evalsKit, {
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]),
     stubPorts: { [TASKS_PORT]: world.tasksPort, ...extra.stubPorts },
     extraKits: [world.gatewayKit, ...(extra.extraKits ?? [])],

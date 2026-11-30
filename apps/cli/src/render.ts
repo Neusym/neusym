@@ -46,7 +46,7 @@ export function describeSpan(span: SpanRecord): string {
     add(`step ${attr(span, 'step') ?? '?'}`, attr(span, 'outcome'));
   } else if (span.name === 'model.call') {
     const tokens = Number(attr(span, 'inputTokens') ?? 0) + Number(attr(span, 'outputTokens') ?? 0);
-    add('model.call', attr(span, 'modelId') ?? attr(span, 'modelEngine'));
+    add('model.call', attr(span, 'modelId') ?? attr(span, 'modelDriver'));
     if (span.status !== 'error') add(`${tokens} tok`, usd(Number(attr(span, 'costUsd') ?? 0)), attr(span, 'finishReason'));
   } else if (span.name === 'tool.call') {
     const by = attr(span, 'decidedBy');
@@ -368,7 +368,7 @@ export function renderSession(
   for (const traceId of traces) {
     out.push('', `trace ${traceId}`, renderSpanTree(spans.filter((s) => s.traceId === traceId), options));
   }
-  if (spans.length === 0) out.push('', 'No spans recorded for this session (span recording off, or a telemetry engine that cannot read them back).');
+  if (spans.length === 0) out.push('', 'No spans recorded for this session (span recording off, or a telemetry driver that cannot read them back).');
   return out.join('\n');
 }
 

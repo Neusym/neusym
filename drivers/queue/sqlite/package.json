@@ -1,0 +1,33 @@
+{
+  "name": "@neusym/driver-queue-sqlite",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    },
+    "./driver.json": "./driver.json"
+  },
+  "description": "Durable leased work queue kept in the local store's database: jobs are store documents changed by compare-and-set.",
+  "dependencies": {
+    "@neusym/sdk": "^0.1.0",
+    "@neusym/contract-queue": "^0.1.0",
+    "@neusym/contract-store": "^0.1.0"
+  },
+  "devDependencies": {
+    "@neusym/driver-store-sqlite": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src",
+    "dist/driver.json",
+    "driver.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

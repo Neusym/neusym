@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import {
   EVENT_MEMORY_CHANGED,
@@ -14,19 +14,19 @@ import {
   type MemoryPort,
 } from '@neusym/contract-memory';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition, KitDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition, KitDefinition } from '@neusym/sdk';
 import { EMPTY_CONFIG_SCHEMA } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import memoryKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['index', memoryIndexEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['index', memoryIndexDriver],
   ]);
 
 function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
@@ -62,7 +62,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
   for (const tc of buildMemoryContractCases(async () => {
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'alice' });
@@ -108,7 +108,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [guardKit],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
@@ -174,7 +174,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
 
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [guardKit],
       kitConfig: { maxContextClaims: 2 },
       stubPorts: { [SCOPES_PORT]: scopes },
@@ -184,7 +184,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
       const bobCtx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'bob' });
       await scopes.grantScope(aliceCtx, { id: 'sc:alice', tenantId: 'tenant-a', actorId: 'alice' });
       const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
 
       // Guard blocks banned claim before persistence
       const refused = await memory.admitClaim(aliceCtx, {
@@ -299,7 +299,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
   it('review #77: a context with no actor never sees actor-private claims', async () => {
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { includeCandidateClaimsInContext: true },
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
@@ -353,7 +353,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
   it('review #15 follow-up: only a caller who can read a claim may verify it, and invalidating one it cannot read reveals nothing', async () => {
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     try {
@@ -388,7 +388,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     try {
@@ -441,7 +441,7 @@ describe('@neusym/kit-memory (standalone isolation)', () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(memoryKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     try {

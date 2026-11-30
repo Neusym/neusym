@@ -30,13 +30,13 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../engines/queue/memory"
+      "path": "../../../drivers/queue/memory"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
       "path": "../../permissions/budget"

@@ -30,13 +30,13 @@
       "path": "../../../contracts/tasks"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../engines/mcp-transport/scripted"
+      "path": "../../../drivers/mcp-transport/scripted"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
       "path": "../../permissions/action-gate"

@@ -1,21 +1,21 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
 import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
 import { POINT_RETRIEVAL_SEARCH } from '@neusym/contract-retrieval';
 import { SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import searchKeywordKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['index', memoryIndexEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['index', memoryIndexDriver],
   ]);
 
 function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
@@ -52,7 +52,7 @@ describe('@neusym/kit-search-keyword (standalone isolation)', () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(searchKeywordKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SCOPES_PORT]: scopes },
     });
     try {
@@ -63,7 +63,7 @@ describe('@neusym/kit-search-keyword (standalone isolation)', () => {
       await scopes.grantScope(aliceCtx, { id: 'sc:finance', tenantId: 'tenant-a', actorId: 'alice' });
       await scopes.grantScope(bobCtx, { id: 'sc:eng', tenantId: 'tenant-a', actorId: 'bob' });
 
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await index.upsert([
         {
           id: 'c-fin',

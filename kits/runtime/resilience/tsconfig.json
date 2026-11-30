@@ -16,9 +16,9 @@
     { "path": "../../../contracts/tools" },
     { "path": "../../tasks/tasks" },
     { "path": "../../tools/tool-gateway" },
-    { "path": "../../../engines/store/memory" },
-    { "path": "../../../engines/bus/inproc" },
-    { "path": "../../../engines/queue/memory" }
+    { "path": "../../../drivers/store/memory" },
+    { "path": "../../../drivers/bus/inproc" },
+    { "path": "../../../drivers/queue/memory" }
   ],
   "include": [
     "src/**/*.ts",

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { INDEX_PORT, isDocumentVisibleToScope, tokenizeIndexText, type IndexEngine, type IndexKitPort } from '@neusym/contract-index';
+import { INDEX_PORT, isDocumentVisibleToScope, tokenizeIndexText, type IndexDriver, type IndexKitPort } from '@neusym/contract-index';
 import { EVENT_SOURCE_CHANGED } from '@neusym/contract-ingestion';
 import { EVENT_DERIVED_INVALIDATED } from '@neusym/contract-lineage';
 import { EVENT_MEMORY_CHANGED, memoryIndexDocId } from '@neusym/contract-memory';
@@ -16,19 +16,19 @@ import {
   type RetrievalSearchInput,
 } from '@neusym/contract-retrieval';
 import { EVENT_SCOPE_REVOKED, SCOPES_PORT, type ScopeRecord, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { CommitRequest, EngineDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { CommitRequest, DriverDefinition, KitDefinition, QueryByIndex, StoreSlot, WriteOp } from '@neusym/sdk';
 import { EMPTY_CONFIG_SCHEMA, StoreError } from '@neusym/sdk';
 import { FakeClock, bootKitInIsolation } from '@neusym/testkit';
 import retrievalKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['index', memoryIndexEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['index', memoryIndexDriver],
   ]);
 
 function fakeScopes(): ScopesPort & { revoke(tenantId: string, scopeId: string): void } {
@@ -188,7 +188,7 @@ async function retrievalContractFixture(retriever: 'keyword' | 'dense'): Promise
   const docsByTenant = new Map<string, RetrievalContractDocument[]>();
   const h = await bootKitInIsolation(retrievalKit, {
     level: 'review',
-    engineDefinitions: engines(),
+    driverDefinitions: drivers(),
     extraKits: [retriever === 'keyword' ? collectorKit() : denseCollectorKit(docsByTenant)],
     stubPorts: { [SCOPES_PORT]: scopes },
   });
@@ -198,7 +198,7 @@ async function retrievalContractFixture(retriever: 'keyword' | 'dense'): Promise
   const scopeId = 'sc:ops';
   await scopes.grantScope(grantedCtx, { id: scopeId, tenantId: 'tenant-a', actorId: 'alice' });
   await scopes.grantScope(ungrantedCtx, { id: 'sc:other', tenantId: 'tenant-a', actorId: 'bob' });
-  const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+  const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
   const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
   return {
     retrieval,
@@ -230,7 +230,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: scopes },
     });
@@ -240,7 +240,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
       await scopes.grantScope(aliceCtx, { id: 'sc:ops', tenantId: 'tenant-a', actorId: 'alice' });
 
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await index.upsert([
         {
           id: 'c-ops',
@@ -338,14 +338,14 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
   it('review #74: a memory claim changed or invalidated through memory@1 evicts the results that cached it', async () => {
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       // memory@1 indexes claim "claim-1" under its own document id.
       await index.upsert([
         { id: memoryIndexDocId('claim-1'), tenantId: 'tenant-a', kind: 'memory_claim', text: 'rollback window rule' },
@@ -377,7 +377,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     const clock = new FakeClock(1_700_000_000_000);
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
       kitConfig: { cacheTtlSeconds: 60, maxCacheEntries: 3 },
@@ -386,7 +386,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
 
       // A search cached as empty is not served once a matching source is added.
       assert.equal((await retrieval.search(ctx, { query: 'escalation policy' })).hits.length, 0);
@@ -468,7 +468,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     const scopes = fakeScopes();
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [leaky],
       stubPorts: { [SCOPES_PORT]: scopes },
     });
@@ -486,13 +486,13 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
   it('review #73: unverified memory stays out of context, including documents indexed before the candidate flag', async () => {
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
     });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const doc = (id: string, metadata: Record<string, unknown>) => ({
         id,
         tenantId: 'tenant-a',
@@ -522,7 +522,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     let duringSearch: (() => Promise<void>) | undefined;
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [
         collectorKit({
           afterSearch: async () => {
@@ -538,7 +538,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await index.upsert([{ id: 'c-old', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-old', text: 'legacy payroll runbook' }]);
 
       // The source is deleted, and its source.changed invalidation runs, after this search read the
@@ -564,10 +564,10 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
 
   it('cache upkeep touches only the documents of the searches involved, not the whole tenant cache', async () => {
     const seen = { tenantScans: 0, writes: [] as WriteOp[] };
-    const countingStore: EngineDefinition = {
-      ...memoryStoreEngine,
+    const countingStore: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, config) {
-        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -592,7 +592,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['store', countingStore]]),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
       kitConfig: { cacheTtlSeconds: 0, maxCacheEntries: 50 },
@@ -600,7 +600,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await index.upsert([{ id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'release checklist' }]);
       for (let i = 0; i < 20; i++) await retrieval.search(ctx, { query: `release checklist ${i}` });
       const reset = () => {
@@ -649,10 +649,10 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
   it('review #75: a search that loses the race to write or evict cache entries still returns its hits', async () => {
     // Another search commits the same cache documents between this search's read and its write.
     let loseNextCacheWrite = false;
-    const racingStore: EngineDefinition = {
-      ...memoryStoreEngine,
+    const racingStore: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, config) {
-        const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const value = Reflect.get(target, prop, receiver) as unknown;
@@ -675,7 +675,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     };
     const h = await bootKitInIsolation(retrievalKit, {
       level: 'review',
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', racingStore]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['store', racingStore]]),
       extraKits: [collectorKit()],
       stubPorts: { [SCOPES_PORT]: fakeScopes() },
       kitConfig: { maxCacheEntries: 1 },
@@ -683,7 +683,7 @@ describe('@neusym/kit-retrieval (standalone isolation)', () => {
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
       const retrieval = h.kernel.requirePort<RetrievalPort>(RETRIEVAL_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       await index.upsert([{ id: 'c-1', tenantId: 'tenant-a', kind: 'chunk', sourceId: 'src-1', text: 'rollback runbook' }]);
       await retrieval.search(ctx, { query: 'warm' });
       loseNextCacheWrite = true;

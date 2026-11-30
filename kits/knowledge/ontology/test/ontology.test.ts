@@ -2,23 +2,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import ontologyKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-ontology (standalone isolation)', () => {
   it('validates memory claims against declared terms/aliases and collects trusted ontology glossary', async () => {
     const h = await bootKitInIsolation(ontologyKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         strictEntityTypes: true,
         terms: [
@@ -117,7 +117,7 @@ describe('@neusym/kit-ontology (standalone isolation)', () => {
   it('enforces declared fieldTypes and exposes allowedRelations in the ontology glossary', async () => {
     const h = await bootKitInIsolation(ontologyKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: {
         strictEntityTypes: true,
         terms: [

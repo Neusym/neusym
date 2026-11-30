@@ -15,13 +15,13 @@ import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel } from '@neusym/engine-model-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel } from '@neusym/driver-model-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import type { Kernel } from '@neusym/kernel';
 import artifactsKit from '@neusym/kit-artifacts';
 import completionGateKit from '@neusym/kit-completion-gate';
@@ -30,7 +30,7 @@ import plannerKit from '@neusym/kit-planner';
 import schedulerKit from '@neusym/kit-scheduler';
 import validatorsKit from '@neusym/kit-validators';
 import workerPoolKit from '@neusym/kit-worker-pool';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -61,14 +61,14 @@ describe('Planner acceptance scenarios (M6 · v5-20)', () => {
         schedulerKit,
         plannerKit,
       ],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: {
@@ -197,13 +197,13 @@ describe('Planner acceptance scenarios (M6 · v5-20)', () => {
     const h = await createBaseplateHarness({
       level: 'review',
       kits: [...createReviewKits(), schedulerKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
@@ -287,14 +287,14 @@ describe('Planner acceptance scenarios (M6 · v5-20)', () => {
         schedulerKit,
         plannerKit,
       ],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: {

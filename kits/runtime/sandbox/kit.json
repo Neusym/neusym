@@ -73,7 +73,7 @@
         "default": false
       },
       "allowBaseDir": {
-        "description": "Allows sandbox.verify_archive to accept a dynamic baseDir (validated against the runner engine's allowedMountRoots) instead of a named workspace.",
+        "description": "Allows sandbox.verify_archive to accept a dynamic baseDir (validated against the runner driver's allowedMountRoots) instead of a named workspace.",
         "type": "boolean",
         "default": false
       },

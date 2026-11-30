@@ -8,7 +8,7 @@ Event delivery from append-only event log with per-subscriber cursors and boot r
 |---|---|
 | **Package** | `@neusym/contract-bus@0.1.0` |
 | **Port** | `bus@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `kernel-slot` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |

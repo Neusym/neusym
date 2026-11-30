@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { BLOBS_PORT, type BlobsDriver } from '@neusym/contract-blobs';
 import {
   CONTEXT_KIND_ATTACHMENT,
   EXECUTOR_PORT,
@@ -23,20 +23,20 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import harnessKit from '../src/index.js';
 
-function makeEngines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['model', scriptedModelEngine],
-    ['blobs', memoryBlobsEngine],
+function makeDrivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['model', scriptedModelDriver],
+    ['blobs', memoryBlobsDriver],
   ]);
 }
 
@@ -175,13 +175,13 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
     const stubs = makeStubs();
     const turns: ScriptedTurn[] = [{ text: 'Invoice #42 total is $199.' }];
     const h = await bootKitInIsolation(harnessKit, {
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [SECRETS_PORT]: stubs.secretsPort },
       runtimeOverrides: { model: { turns } },
     });
     stubs.bind(h);
 
-    const blobs = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+    const blobs = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
     const pdfPayload = new TextEncoder().encode('%PDF-1.7 fake invoice binary payload');
     const stored = await blobs.put('t1', pdfPayload, { contentType: 'application/pdf' });
 
@@ -251,14 +251,14 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
   it('rejects oversized blob attachments exceeding maxAttachmentBytes before calling model@1', async () => {
     const stubs = makeStubs();
     const h = await bootKitInIsolation(harnessKit, {
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort },
       kitConfig: { maxAttachmentBytes: 1024 },
       runtimeOverrides: { model: { turns: [{ text: 'should not run' }] } },
     });
     stubs.bind(h);
 
-    const blobs = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+    const blobs = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
     const stored = await blobs.put('t1', new Uint8Array(2048), { contentType: 'image/png' });
     const ctx = h.kernel.createContext({ tenantId: 't1' });
     const task = await stubs.tasksPort.createTask(ctx, {
@@ -298,7 +298,7 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
       async recordOutcome() {},
     } as unknown as ModelRouterPort;
     const h = await bootKitInIsolation(harnessKit, {
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [MODEL_ROUTER_PORT]: router },
       runtimeOverrides: { model: { turns: [{ text: 'should not run' }] } },
     });
@@ -320,7 +320,7 @@ describe('@neusym/kit-harness multimodal attachments and streaming (R1-5A)', () 
     const secretVal = 'sk-secret-token-999';
     const stubs = makeStubs({ refuseCompletion: true, redactSecret: secretVal });
     const h = await bootKitInIsolation(harnessKit, {
-      engineDefinitions: makeEngines(),
+      driverDefinitions: makeDrivers(),
       stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, [SECRETS_PORT]: stubs.secretsPort },
       runtimeOverrides: { model: { turns: [{ text: `Answer with ${secretVal} inside` }] } },
     });

@@ -5,11 +5,11 @@ import { EVENT_GUARD_REFUSED, KERNEL_EVENT_SOURCE } from '@neusym/contract-event
 import { EVENT_REVIEW_COMPLETED, REVIEW_EVENTS } from '@neusym/contract-review';
 import { EVENT_SAGA_COMPENSATION_FAILED, SAGA_EVENTS } from '@neusym/contract-saga';
 import { EVENT_TASK_CHANGED, TASKS_EVENTS } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type RuntimeContext,
   type RuntimeHandles,
@@ -45,9 +45,9 @@ function emitterKit(capture: (h: RuntimeHandles) => void): KitDefinition {
 async function bootAutoDefects(autoDefectRules: Record<string, unknown> = {}) {
   let emitter!: RuntimeHandles;
   const h = await bootKitInIsolation(diagnosticsKit, {
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]),
     extraKits: [emitterKit((x) => (emitter = x))],
     kitConfig: { autoDefectRules: { enabled: true, ...autoDefectRules } },

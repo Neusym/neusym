@@ -4,18 +4,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 import { AUDIT_PORT, parseAuditWitnessPayload, type AuditEntry, type AuditPort } from '@neusym/contract-audit';
-import { BLOBS_PORT, type BlobsEngine } from '@neusym/contract-blobs';
+import { BLOBS_PORT, type BlobsDriver } from '@neusym/contract-blobs';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
-import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import artifactsKit from '@neusym/kit-artifacts';
 import auditLedgerKit from '@neusym/kit-audit-ledger';
@@ -32,7 +32,7 @@ import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
-import { sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
+import { sha256Hex, stableJson, type DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 describe('External WORM Audit Witness & Full-Store Rewrite Detection', () => {
@@ -57,14 +57,14 @@ describe('External WORM Audit Witness & Full-Store Rewrite Detection', () => {
         harnessKit,
         observabilityKit,
       ],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['notifier', cliNotifierEngine],
-        ['vault', envVaultEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['notifier', cliNotifierDriver],
+        ['vault', envVaultDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
       grants: { systemStore: ['tenancy'] },
@@ -85,8 +85,8 @@ describe('External WORM Audit Witness & Full-Store Rewrite Detection', () => {
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
       const audit = h.kernel.requirePort<AuditPort>(AUDIT_PORT);
-      const blobs = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const blobs = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
 
       const g = await goals.createGoal(ctx, { title: 'Audit compliance target', requireEvidence: false });
       const t1 = await tasks.createTask(ctx, { prompt: 'Check ledger status', goalId: g.id });

@@ -25,18 +25,18 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDescriptor, type ToolInvocationResult, type ToolsPort } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeContext } from '@neusym/sdk';
 import { bootKitInIsolation, type BaseplateHarness } from '@neusym/testkit';
 import harnessKit, { estimateInputTokens, HALT_REQUEUE_LIMIT_EXCEEDED, type RunManifest } from '../src/index.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['model', scriptedModelEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['model', scriptedModelDriver],
   ]);
 }
 
@@ -174,7 +174,7 @@ async function bootHarness(
   } = {}
 ) {
   const h = await bootKitInIsolation(harnessKit, {
-    engineDefinitions: engines(),
+    driverDefinitions: drivers(),
     stubPorts: { [TASKS_PORT]: stubs.tasksPort, [TOOLS_PORT]: stubs.toolsPort, ...extra.stubPorts },
     runtimeOverrides: { model: { turns, ...extra.modelRuntime } },
     kitConfig: extra.kitConfig,
@@ -429,7 +429,7 @@ describe('@neusym/kit-harness (standalone)', () => {
     assert.equal(exhaustStubs.completions.length, 0);
     await exhaust.h.stop();
 
-    // A model engine that returns JSON in `text` without populating `structured` still validates and completes.
+    // A model driver that returns JSON in `text` without populating `structured` still validates and completes.
     const textJsonStubs = createStubs();
     const textJson = await bootHarness(textJsonStubs, [{ text: '{"status":"ok"}' }]);
     const t3 = await textJsonStubs.tasksPort.createTask(textJson.ctx, { prompt: 'Report status', outputSchema });
@@ -585,7 +585,7 @@ describe('@neusym/kit-harness (standalone)', () => {
     await h.stop();
   });
 
-  it('marks a step unpriced when the engine knows no price for its model, and not when it knows one', async () => {
+  it('marks a step unpriced when the driver knows no price for its model, and not when it knows one', async () => {
     const ledger: BudgetLedger = { scopeId: 's', limits: { maxTokens: 1_000 }, usedSteps: 0, usedActions: 0, usedTokens: 0, usedCostUsd: 0 };
     const budget: BudgetPort = {
       setScopeBudget: async () => ledger,
@@ -948,19 +948,19 @@ describe('@neusym/kit-harness (standalone)', () => {
     const anotherKit = await runOnce({ maxSteps: 5 }, undefined, [bystander]);
 
     assert.equal(first.calledUnder, first.manifest.manifestId);
-    assert.equal(first.manifest.modelEngine, 'model-scripted');
+    assert.equal(first.manifest.modelDriver, 'model-scripted');
     assert.deepEqual(first.manifest.config, { maxSteps: 5, loopRepeatThreshold: 3 });
     assert.deepEqual(first.manifest.tools.map((t) => [t.name, t.effect]), [['ping', 'read']]);
     assert.equal(same.manifest.manifestId, first.manifest.manifestId);
     assert.notEqual(moreSteps.manifest.manifestId, first.manifest.manifestId);
     assert.notEqual(newDescription.manifest.manifestId, first.manifest.manifestId);
-    // The deployment (level, kit and engine versions) is part of the setup.
+    // The deployment (level, kit and driver versions) is part of the setup.
     assert.equal(first.manifest.deployment.level, 'review');
     assert.deepEqual(
       first.manifest.deployment.kits.find((k) => k.id === harnessKit.manifest.id),
       { id: harnessKit.manifest.id, version: harnessKit.manifest.version }
     );
-    assert.ok(first.manifest.deployment.engines.some((e) => e.port === 'model@1' && e.id === 'model-scripted'));
+    assert.ok(first.manifest.deployment.drivers.some((e) => e.port === 'model@1' && e.id === 'model-scripted'));
     assert.ok(anotherKit.manifest.deployment.kits.some((k) => k.id === 'bystander'));
     assert.notEqual(anotherKit.manifest.manifestId, first.manifest.manifestId);
 
@@ -1581,8 +1581,8 @@ describe('@neusym/kit-harness (standalone)', () => {
     };
 
     let releaseHang: (() => void) | undefined;
-    const hangingModel: EngineDefinition = {
-      ...scriptedModelEngine,
+    const hangingModel: DriverDefinition = {
+      ...scriptedModelDriver,
       create() {
         return {
           id: 'hanging-model',
@@ -1616,9 +1616,9 @@ describe('@neusym/kit-harness (standalone)', () => {
 
     const stubs = createStubs();
     const h = await bootKitInIsolation(harnessKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['model', hangingModel],
       ]),
       kitConfig: { watchdogIntervalMs: 15 },

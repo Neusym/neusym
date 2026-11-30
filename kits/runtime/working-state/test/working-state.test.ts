@@ -11,20 +11,20 @@ import {
   buildWorkingStateContractCases,
   type WorkingStatePort,
 } from '@neusym/contract-working-state';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import harnessKit from '@neusym/kit-harness';
 import tasksKit from '@neusym/kit-tasks';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { bootKitInIsolation, createBaseplateHarness } from '@neusym/testkit';
 import workingStateKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 const allowCompleteKit: KitDefinition = {
@@ -55,7 +55,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
   const cases = buildWorkingStateContractCases(async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: {} },
     });
     return {
@@ -73,7 +73,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
   it('separates trusted operator frame from model-written ledger in context.build and records task failures', async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -119,7 +119,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
   it('treats an update as untrusted unless its caller vouches for it, including the auto-recorded task failure', async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -158,7 +158,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
   it('working_state.update from a task writes only that task\'s own scopes, never another goal\'s ledger', async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [tasksKit, toolGatewayKit, allowCompleteKit],
     });
     try {
@@ -196,7 +196,7 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
   it('a full list never drops a new entry silently: known keeps the newest, a never rule that does not fit is refused', async () => {
     const h = await bootKitInIsolation(workingStateKit, {
       level: 'review',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: {} },
       kitConfig: { maxEntries: 3 },
     });
@@ -278,10 +278,10 @@ describe('@neusym/kit-working-state (contract suite + isolation + compaction sur
           keepRecentTurns: 2,
         },
       },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['model', scriptedModelEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['model', scriptedModelDriver],
       ]),
       runtimeOverrides: { model: { turns } },
     });

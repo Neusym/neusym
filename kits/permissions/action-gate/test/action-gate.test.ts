@@ -8,21 +8,21 @@ import {
   type GrantsPort,
 } from '@neusym/contract-grants';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import actionGateKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', () => {
   for (const tc of buildGrantsContractCases(async () => {
-    const h = await bootKitInIsolation(actionGateKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(actionGateKit, { level: 'execute', driverDefinitions: drivers() });
     return {
       grants: h.kernel.requirePort<GrantsPort>(GRANTS_PORT),
       ctx: h.kernel.createContext({ tenantId: 'tenant-a' }),
@@ -36,7 +36,7 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
   }
 
   it('allows read/draft without grant, requires grant for execute, enforces maxUses and blocks after revoke', async () => {
-    const h = await bootKitInIsolation(actionGateKit, { level: 'execute', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(actionGateKit, { level: 'execute', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
       const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
@@ -91,7 +91,7 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
   });
 
   it('holds a commit with no usable grant for approval, and still denies one whose grant was revoked', async () => {
-    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
       const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
@@ -135,7 +135,7 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
     }
   });
   it('moves a used-up grant to spent and an expired one to expired, so neither stays in the active set', async () => {
-    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(actionGateKit, { level: 'commit', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
       const grants = h.kernel.requirePort<GrantsPort>(GRANTS_PORT);
@@ -187,7 +187,7 @@ describe('@neusym/kit-action-gate (standalone isolation & grants@1 contract)', (
   it('contract review #5: a standing seal never authorizes a commit, and its issue and revoke are on the log', async () => {
     const h = await bootKitInIsolation(actionGateKit, {
       level: 'execute',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       kitConfig: { standingSealMode: 'enforce' },
     });
     try {

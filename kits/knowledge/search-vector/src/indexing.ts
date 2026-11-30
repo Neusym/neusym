@@ -1,4 +1,4 @@
-import { EMBEDDING_PORT, normalizeVector, type EmbeddingEngine } from '@neusym/contract-embedding';
+import { EMBEDDING_PORT, normalizeVector, type EmbeddingDriver } from '@neusym/contract-embedding';
 import {
   INDEX_PORT,
   isDocumentVisibleToScope,
@@ -61,7 +61,7 @@ export const deleteByIds = async (rt: SearchVectorRuntime, ctx: RuntimeContext, 
 export const indexDocuments = async (rt: SearchVectorRuntime, ctx: RuntimeContext, docs: readonly IndexDocument[]): Promise<number> => {
   const { handles, configuredModel } = rt;
   if (docs.length === 0) return 0;
-  const embedding = handles.requirePort<EmbeddingEngine>(EMBEDDING_PORT);
+  const embedding = handles.requirePort<EmbeddingDriver>(EMBEDDING_PORT);
   const store = handles.storeFor(ctx);
 
   const toEmbed: Array<{

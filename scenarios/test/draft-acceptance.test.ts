@@ -8,14 +8,14 @@ import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { TASKS_POINTS, TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import fsBlobsEngine from '@neusym/engine-blobs-fs';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import sqliteStoreEngine from '@neusym/engine-store-sqlite';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import fsBlobsDriver from '@neusym/driver-blobs-fs';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import sqliteStoreDriver from '@neusym/driver-store-sqlite';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import { CompositionError } from '@neusym/kernel';
 import artifactsKit from '@neusym/kit-artifacts';
 import completionGateKit from '@neusym/kit-completion-gate';
@@ -23,7 +23,7 @@ import goalsKit from '@neusym/kit-goals';
 import validatorsKit from '@neusym/kit-validators';
 import {
   EMPTY_CONFIG_SCHEMA,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type WorkspaceLevel,
 } from '@neusym/sdk';
@@ -44,27 +44,27 @@ async function bootDraftWorkspace(opts?: {
 }) {
   const level = opts?.level ?? 'draft';
   const kits = opts?.kits ?? createDraftKits();
-  const engineDefinitions = new Map<string, EngineDefinition>([
-    ['store', opts?.sqlitePath ? sqliteStoreEngine : memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['vault', envVaultEngine],
-    ['blobs', opts?.blobsDir ? fsBlobsEngine : memoryBlobsEngine],
-    ['model', scriptedModelEngine],
-    ['telemetry', memoryTelemetryEngine],
+  const driverDefinitions = new Map<string, DriverDefinition>([
+    ['store', opts?.sqlitePath ? sqliteStoreDriver : memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['vault', envVaultDriver],
+    ['blobs', opts?.blobsDir ? fsBlobsDriver : memoryBlobsDriver],
+    ['model', scriptedModelDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 
   const bindingOverrides: Record<string, { driver: string; config: Record<string, unknown> }> = {};
   if (opts?.sqlitePath) {
-    bindingOverrides.store = { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } };
+    bindingOverrides.store = { driver: '@neusym/driver-store-sqlite', config: { path: opts.sqlitePath } };
   }
   if (opts?.blobsDir) {
-    bindingOverrides.blobs = { driver: '@neusym/engine-blobs-fs', config: { rootDir: opts.blobsDir } };
+    bindingOverrides.blobs = { driver: '@neusym/driver-blobs-fs', config: { rootDir: opts.blobsDir } };
   }
 
   return createBaseplateHarness({
     level,
     kits,
-    engineDefinitions,
+    driverDefinitions,
     levelRules: PLATFORM_LEVEL_RULES,
     grants: { systemStore: ['tenancy'] },
     ...(opts?.kitConfigs ? { kitConfigs: opts.kitConfigs } : {}),
@@ -98,9 +98,9 @@ describe('M2 Draft Level Acceptance Scenarios (v5-22, v5-26, v5-31) & Proofs', (
     const empty = await createBaseplateHarness({
       level: 'empty',
       kits: [],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
       ]),
       levelRules: PLATFORM_LEVEL_RULES,
     });

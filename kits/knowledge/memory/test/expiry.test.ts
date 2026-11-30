@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
-import { INDEX_PORT, type IndexEngine } from '@neusym/contract-index';
+import { INDEX_PORT, type IndexDriver } from '@neusym/contract-index';
 import { EVENT_MEMORY_CHANGED, MEMORY_PORT, memoryIndexDocId, type MemoryPort } from '@neusym/contract-memory';
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryIndexEngine from '@neusym/engine-index-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryIndexDriver from '@neusym/driver-index-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import memoryKit from '../src/index.js';
 
@@ -26,10 +26,10 @@ const noScopes = {
 const boot = (kitConfig: Record<string, unknown>) =>
   bootKitInIsolation(memoryKit, {
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['index', memoryIndexEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['index', memoryIndexDriver],
     ]),
     kitConfig,
     stubPorts: { [SCOPES_PORT]: noScopes },
@@ -86,7 +86,7 @@ describe('@neusym/kit-memory expiry and decay without a host sweep', () => {
     const h = await boot({ sweepIntervalMs: 60_000 });
     try {
       const memory = h.kernel.requirePort<MemoryPort>(MEMORY_PORT);
-      const index = h.kernel.requirePort<IndexEngine>(INDEX_PORT);
+      const index = h.kernel.requirePort<IndexDriver>(INDEX_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1' });
       await memory.admitClaim(ctx, {
         id: 'maint',

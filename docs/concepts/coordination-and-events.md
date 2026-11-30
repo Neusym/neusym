@@ -8,7 +8,7 @@ Neusym is built for **continuous, parallel autonomous work** driven by both inco
 
 ## 1. The Event Backbone
 
-Every state mutation in Neusym commits its events **atomically** in the same store transaction as document writes (`events` table, strict append-only). The `bus@1` engine (`bus-inproc` OSS; `bus-postgres` Enterprise) delivers events to each listening kit via independent per-subscriber `event_cursors`:
+Every state mutation in Neusym commits its events **atomically** in the same store transaction as document writes (`events` table, strict append-only). The `bus@1` driver (`bus-inproc` OSS; `bus-postgres` Enterprise) delivers events to each listening kit via independent per-subscriber `event_cursors`:
 
 - **At-least-once, strictly in `seq` order** per tenant.
 - **One active delivery per tenant** (across processes via `bus:delivery` store fencing and `LISTEN/NOTIFY` on Postgres).
@@ -69,7 +69,7 @@ Neusym owns the outer governance, coordination, and verification loops while let
 |---|---|---|---|
 | **Zero-LLM Deterministic** | `@neusym/kit-procedure-executor` | Preflight checks, schema validations, archive verification, deterministic commits | Runs registered tools directly from `procedureInput` at ~\$0 LLM cost; mints `trusted: true` evidence artifacts. |
 | **API-Model Operational Loop** | `@neusym/kit-harness` | High-volume parallel triage, investigation, drafting, tool workflows | Multimodal `ModelMessage`, streaming, token-budget compaction (`trim.ts`), `parallelSafe` read batching, loop detection (`v5-10`), run-manifest pinning (`v5-09`). |
-| **External CLI Agent Harnesses** | `@neusym/kit-cli-executor` + `cli-harness@1` (`@neusym/engine-cli-harness-acp`) | Deep multi-step inner loops inside isolated containers/microVMs | Bidirectional ACP v2/v1 JSON-RPC 2.0 over `runner.spawnInSession`, `blackboard@1` lease enforcement, zero-secret Host Relay Proxy, forensic archive capture. |
+| **External CLI Agent Harnesses** | `@neusym/kit-cli-executor` + `cli-harness@1` (`@neusym/driver-cli-harness-acp`) | Deep multi-step inner loops inside isolated containers/microVMs | Bidirectional ACP v2/v1 JSON-RPC 2.0 over `runner.spawnInSession`, `blackboard@1` lease enforcement, zero-secret Host Relay Proxy, forensic archive capture. |
 
 ---
 
@@ -126,7 +126,7 @@ await saga.registerStep(ctx, record.id, {
 // kit-saga executes registered compensations in reverse order (N -> 1).
 ```
 
-### Governed A2A v1.0 Federation (`@neusym/kit-a2a-bridge` + `@neusym/engine-a2a-transport-http` — Enterprise)
+### Governed A2A v1.0 Federation (`@neusym/kit-a2a-bridge` + `@neusym/driver-a2a-transport-http` — Enterprise)
 Exposes authenticated Agent Card discovery (`GET /.well-known/agent-card.json`) and JSON-RPC 2.0 endpoints (`POST /a2a/v1/rpc`: `message/send`, `tasks/get`, `tasks/cancel`) where:
 - **Inbound peer tasks** are admitted idempotently and marked `tainted: true` by construction.
 - **Outbound peer delegation** verifies pinned Agent Card SHA-256 hashes (`cardSha256`), enforces strict HTTPS peer allowlists and per-peer budget caps, leases auth headers from `vault@1`, and journals outbound calls idempotently.

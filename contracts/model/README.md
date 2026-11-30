@@ -8,14 +8,14 @@ LLM proposal interface (structured output + tool-call proposals; applies nothing
 |---|---|
 | **Package** | `@neusym/contract-model@0.1.0` |
 | **Port** | `model@1` |
-| **Kind** | `engine` |
+| **Kind** | `driver` |
 | **Slot Kind** | `service-port` |
 | **Edition** | Open Source (`Apache-2.0`) |
 | **Composition Rules** | — |
 | **Capabilities** | `tool-calling`, `deterministic`, `multi-provider`, `structured-output`, `streaming`, `multimodal` |
 | **Contract Suite** | Yes (`build*ContractCases`) |
 
-## Engine Port Members & Tenant Binding
+## Driver Port Members & Tenant Binding
 
 | Member | Allowed in Guard Phase 1 (`readMembers`) | Tenant Binding (`tenantBinding`) |
 |---|---|---|

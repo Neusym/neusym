@@ -8,13 +8,13 @@ import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedCliHarnessEngine from '@neusym/engine-cli-harness-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import processRunnerEngine from '@neusym/engine-runner-process';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedCliHarnessDriver from '@neusym/driver-cli-harness-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import processRunnerDriver from '@neusym/driver-runner-process';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import artifactsKit from '@neusym/kit-artifacts';
 import budgetKit from '@neusym/kit-budget';
 import cliExecutorKit from '@neusym/kit-cli-executor';
@@ -28,7 +28,7 @@ import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
 import workerPoolKit from '@neusym/kit-worker-pool';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 // Parallel runs of one goal share its budget scope, so every run's `harness.step` guard updates the
@@ -44,14 +44,14 @@ describe('parallel runs sharing one budget scope', () => {
     fs.writeFileSync(path.join(baseDir, 'README.md'), 'base\n');
     const h = await createBaseplateHarness({
       level: 'draft',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
-        ['runner', processRunnerEngine],
-        ['cli-harness', scriptedCliHarnessEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
+        ['runner', processRunnerDriver],
+        ['cli-harness', scriptedCliHarnessDriver],
       ]),
       bindingOverrides: {
         runner: { config: { testOnly: true, sessionRootDir: path.join(tmp, 'sessions'), workspaces: { repo: { baseDir } } } },
@@ -112,12 +112,12 @@ describe('parallel runs sharing one budget scope', () => {
     const N = 6;
     const h = await createBaseplateHarness({
       level: 'draft',
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['blobs', memoryBlobsEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['blobs', memoryBlobsDriver],
       ]),
       kits: [
         tenancyKit,

@@ -4,16 +4,16 @@ import { POINT_TRIGGER_ADMIT } from '@neusym/contract-intake';
 import { RULES_PORT, type DeclarativeRule, type RulesPort } from '@neusym/contract-rules';
 import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import rulesKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 const rule = (point: string, when: Record<string, unknown>): DeclarativeRule =>
@@ -21,7 +21,7 @@ const rule = (point: string, when: Record<string, unknown>): DeclarativeRule =>
 
 describe('@neusym/kit-rules condition keys per point', () => {
   it('refuses a registered rule whose condition names a key its point never checks', async () => {
-    const h = await bootKitInIsolation(rulesKit, { level: 'review', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(rulesKit, { level: 'review', driverDefinitions: drivers() });
     try {
       const rules = h.kernel.requirePort<RulesPort>(RULES_PORT);
       const ctx = h.kernel.createContext({ tenantId: 't1', actorId: 'op' });
@@ -47,7 +47,7 @@ describe('@neusym/kit-rules condition keys per point', () => {
     await assert.rejects(
       bootKitInIsolation(rulesKit, {
         level: 'review',
-        engineDefinitions: engines(),
+        driverDefinitions: drivers(),
         kitConfig: { tables: [{ id: 'cfg', domain: 'd', rules: [rule(POINT_TASK_COMPLETE, { toolName: 'db.drop' })] }] },
       }),
       /point/

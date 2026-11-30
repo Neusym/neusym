@@ -133,7 +133,7 @@ const eeProvidedPorts = new Set();
 for (const { dir, pkg } of ossPackages) {
   if (pkg.private === true) continue;
   const kitJson = join(dir, 'kit.json');
-  const engJson = join(dir, 'engine.json');
+  const engJson = join(dir, 'driver.json');
   if (existsSync(kitJson)) {
     const m = JSON.parse(readFileSync(kitJson, 'utf8'));
     if (!m.status) for (const p of m.provides ?? []) ossProvidedPorts.add(p);
@@ -144,7 +144,7 @@ for (const { dir, pkg } of ossPackages) {
 }
 for (const { dir } of eePackages) {
   const kitJson = join(dir, 'kit.json');
-  const engJson = join(dir, 'engine.json');
+  const engJson = join(dir, 'driver.json');
   if (existsSync(kitJson)) {
     const m = JSON.parse(readFileSync(kitJson, 'utf8'));
     if (!m.status) for (const p of m.provides ?? []) eeProvidedPorts.add(p);
@@ -164,14 +164,14 @@ for (const { dir, rel } of ossPackages) {
   }
 }
 
-// 5. Enforce OSS profiles bind ONLY OSS engines
+// 5. Enforce OSS profiles bind ONLY OSS drivers
 const profilesDir = join(ROOT, 'profiles');
 if (existsSync(profilesDir)) {
   for (const f of readdirSync(profilesDir).filter((n) => n.endsWith('.profile.json'))) {
     const prof = JSON.parse(readFileSync(join(profilesDir, f), 'utf8'));
     for (const [port, binding] of Object.entries(prof.bindings ?? {})) {
       if (eePkgNames.has(binding.driver)) {
-        fail(`OSS profile profiles/${f} binds "${port}" to EE engine "${binding.driver}".`);
+        fail(`OSS profile profiles/${f} binds "${port}" to EE driver "${binding.driver}".`);
       }
     }
   }

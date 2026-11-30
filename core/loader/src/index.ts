@@ -4,8 +4,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:pat
 import { pathToFileURL } from 'node:url';
 import {
   mergeContractBundles,
-  orderEnginesByDependencies,
-  type BoundEngineEntry,
+  orderDriversByDependencies,
+  type BoundDriverEntry,
   type ContractSource,
   type MergedContracts,
 } from '@neusym/kernel';
@@ -20,10 +20,10 @@ import {
   type CompositionRule,
   type ConnectorDefinition,
   type ConnectorManifest,
-  type EngineCreateEnv,
-  type EngineDefinition,
-  type EngineInstance,
-  type EngineManifest,
+  type DriverCreateEnv,
+  type DriverDefinition,
+  type DriverInstance,
+  type DriverManifest,
   type EventContract,
   type ExtensionPointContract,
   type IdGenerator,
@@ -272,8 +272,8 @@ export function loadKitManifest(kitDir: string): KitManifest {
   return readJsonFile<KitManifest>(join(kitDir, 'kit.json'));
 }
 
-export function loadEngineManifest(engineDir: string): EngineManifest {
-  return readJsonFile<EngineManifest>(join(engineDir, 'engine.json'));
+export function loadDriverManifest(driverDir: string): DriverManifest {
+  return readJsonFile<DriverManifest>(join(driverDir, 'driver.json'));
 }
 
 export interface PackageSpec {
@@ -370,7 +370,7 @@ export function assertSpecVersion(spec: string, actualVersion: string | undefine
 }
 
 /**
- * Resolves a package (or package subpath such as `kit.json` / `engine.json`) by package name
+ * Resolves a package (or package subpath such as `kit.json` / `driver.json`) by package name
  * using Node's module resolution, checking `fromDir` first and optional fallback roots second.
  */
 export function resolvePackagePath(
@@ -428,13 +428,13 @@ export function loadKitManifestByPackage(
   return manifest;
 }
 
-export function loadEngineManifestByPackage(
+export function loadDriverManifestByPackage(
   spec: string,
   fromDir: string,
   fallbackDirs: readonly string[] = []
-): EngineManifest {
-  const manifest = readJsonFile<EngineManifest>(resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs));
-  assertSpecVersion(spec, manifest.version, 'Engine');
+): DriverManifest {
+  const manifest = readJsonFile<DriverManifest>(resolvePackagePath(spec, 'driver.json', fromDir, fallbackDirs));
+  assertSpecVersion(spec, manifest.version, 'Driver');
   return manifest;
 }
 
@@ -588,7 +588,7 @@ async function readContractPackage(
   const { contractPath } = verified;
   const cj = readJsonFile<ContractJsonFile>(contractPath);
   const ports: PortContract[] = [];
-  if (cj.port && (cj.kind === 'engine' || cj.kind === 'kit')) {
+  if (cj.port && (cj.kind === 'driver' || cj.kind === 'kit')) {
     const declared = [...(cj.rules ?? [])].sort();
     let rules: readonly CompositionRule[] = [];
     if (declared.length > 0) {
@@ -624,8 +624,8 @@ async function readContractPackage(
 export interface LoadWorkspaceContractsOptions {
   /** Kit package specs, as `workspace.json` lists them. */
   kitSpecs: readonly string[];
-  /** Engine driver package specs (the selected profile bindings). */
-  engineSpecs: readonly string[];
+  /** Driver driver package specs (the selected profile bindings). */
+  driverSpecs: readonly string[];
   fromDir: string;
   fallbackDirs?: readonly string[];
   /** Optional pre-import verifier invoked on every contract package before any code runs. */
@@ -634,7 +634,7 @@ export interface LoadWorkspaceContractsOptions {
 
 /**
  * The contracts (ports, extension points, events) of a workspace, read from the contract packages
- * its kits and engines declare as dependencies: no central registry and no naming convention, so a
+ * its kits and drivers declare as dependencies: no central registry and no naming convention, so a
  * third-party kit brings its own points and events in its own contract package. Merged by the same
  * rules the kernel uses at boot (`mergeContractBundles`): two different definitions of one port,
  * point or event are refused.
@@ -644,7 +644,7 @@ export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOpti
   const sources: ContractSource[] = [];
   const seen = new Set<string>();
   const verifiedContracts = new Set<string>();
-  const visit = async (spec: string, manifest: 'kit.json' | 'engine.json'): Promise<void> => {
+  const visit = async (spec: string, manifest: 'kit.json' | 'driver.json'): Promise<void> => {
     const pkgDir = dirname(resolvePackagePath(spec, manifest, options.fromDir, fallbackDirs));
     const pkg = readJsonFile<{ dependencies?: Record<string, string> }>(join(pkgDir, 'package.json'));
     for (const dep of Object.keys(pkg.dependencies ?? {})) {
@@ -655,7 +655,7 @@ export async function loadWorkspaceContracts(options: LoadWorkspaceContractsOpti
     }
   };
   for (const spec of options.kitSpecs) await visit(spec, 'kit.json');
-  for (const spec of options.engineSpecs) await visit(spec, 'engine.json');
+  for (const spec of options.driverSpecs) await visit(spec, 'driver.json');
   return mergeContractBundles(sources);
 }
 
@@ -669,7 +669,7 @@ export const CODE_DOMAIN_FILE_NOT_IN_LOCK = 'DOMAIN_FILE_NOT_IN_LOCK' as const;
 export const CODE_DOMAIN_FILE_DIGEST_MISMATCH = 'DOMAIN_FILE_DIGEST_MISMATCH' as const;
 
 export interface PackageVerificationInput {
-  readonly kind: 'kit' | 'engine' | 'connector' | 'contract' | 'pack';
+  readonly kind: 'kit' | 'driver' | 'connector' | 'contract' | 'pack';
   readonly packageName: string;
   readonly version: string;
   /** Deterministic `sha256:<64 hex>` digest computed from package files BEFORE dynamic `import()`. */
@@ -982,7 +982,7 @@ async function runPackageVerification(
 }
 
 function assertManifestParity(
-  kind: 'Kit' | 'Engine' | 'Connector',
+  kind: 'Kit' | 'Driver' | 'Connector',
   spec: string,
   jsonManifest: unknown,
   exportedManifest: unknown
@@ -1054,22 +1054,22 @@ export async function loadKitDefinition(
   return def as KitDefinition;
 }
 
-export async function loadEngineDefinition(
+export async function loadDriverDefinition(
   spec: string,
   fromDir: string,
   fallbackDirs: readonly string[] = [],
   options: LoadPackageOptions = {}
-): Promise<EngineDefinition> {
+): Promise<DriverDefinition> {
   // Always read the JSON manifest and verify before importing so untrusted or mismatched code never executes.
-  const manifestPath = resolvePackagePath(spec, 'engine.json', fromDir, fallbackDirs);
-  const manifest = readJsonFile<EngineManifest>(manifestPath);
-  assertSpecVersion(spec, manifest.version, 'Engine');
-  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Engine');
+  const manifestPath = resolvePackagePath(spec, 'driver.json', fromDir, fallbackDirs);
+  const manifest = readJsonFile<DriverManifest>(manifestPath);
+  assertSpecVersion(spec, manifest.version, 'Driver');
+  const entry = resolvePackageEntry(spec, fromDir, fallbackDirs, 'Driver');
   if (options.verifyPackage) {
     const pkgDir = dirname(manifestPath);
     await verifyContractDependencies(pkgDir, options.verifyPackage, options.verifiedContracts ?? new Set());
     await runPackageVerification(options.verifyPackage, {
-      kind: 'engine',
+      kind: 'driver',
       packageName: parsePackageSpec(spec).name,
       version: manifest.version,
       digest: computePackageDigest(pkgDir, entry),
@@ -1077,13 +1077,13 @@ export async function loadEngineDefinition(
     });
   }
   const mod = (await import(pathToFileURL(entry).href)) as { default?: unknown };
-  const def = mod.default as Partial<EngineDefinition> | undefined;
+  const def = mod.default as Partial<DriverDefinition> | undefined;
   if (!def || typeof def !== 'object' || !def.manifest || typeof def.create !== 'function') {
-    throw new Error(`Engine package "${spec}" must default-export an EngineDefinition ({ manifest, create }).`);
+    throw new Error(`Driver package "${spec}" must default-export a DriverDefinition ({ manifest, create }).`);
   }
-  assertSpecVersion(spec, def.manifest.version, 'Engine');
-  assertManifestParity('Engine', spec, manifest, def.manifest);
-  return def as EngineDefinition;
+  assertSpecVersion(spec, def.manifest.version, 'Driver');
+  assertManifestParity('Driver', spec, manifest, def.manifest);
+  return def as DriverDefinition;
 }
 
 function isInsideDir(parentDir: string, childPath: string): boolean {
@@ -1367,17 +1367,17 @@ export function mergeProfileBinding(
   };
 }
 
-/** Config keys in engine manifests that hold filesystem paths relative to the workspace directory. */
-const ENGINE_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir', 'sessionRootDir'];
+/** Config keys in driver manifests that hold filesystem paths relative to the workspace directory. */
+const DRIVER_PATH_CONFIG_KEYS: readonly string[] = ['path', 'file', 'rootDir', 'sessionRootDir'];
 
-function resolveEngineConfigPaths(
+function resolveDriverConfigPaths(
   config: Record<string, unknown>,
   baseDir: string | undefined
 ): Record<string, unknown> {
   if (!baseDir) return config;
   let changed = false;
   const out: Record<string, unknown> = { ...config };
-  for (const key of ENGINE_PATH_CONFIG_KEYS) {
+  for (const key of DRIVER_PATH_CONFIG_KEYS) {
     const val = out[key];
     if (typeof val === 'string' && val.length > 0 && val !== ':memory:' && !isAbsolute(val)) {
       out[key] = resolve(baseDir, val);
@@ -1442,27 +1442,27 @@ function resolveEngineConfigPaths(
 }
 
 /**
- * Selects only the engine ports needed by a workspace (demand-driven):
+ * Selects only the driver ports needed by a workspace (demand-driven):
  * - Always `store` and `bus` (kernel slots)
- * - Engine ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
- * - Engine ports required by the workspace's authority level (from the level policy)
+ * - Driver ports referenced by any loaded kit's `requires`, or `optional` (if bound in profile)
+ * - Driver ports required by the workspace's authority level (from the level policy)
  * - `telemetry` when explicitly requested via `bindingOverrides.telemetry` or `observe.spans` (other than `'off'`)
- * - Transitive engine dependencies (`manifest.requires`)
+ * - Transitive driver dependencies (`manifest.requires`)
  * - `vault` whenever any selected non-vault binding references a `vault:*` or `vault?:*` secret
  */
-export function selectNeededEnginePorts(options: {
+export function selectNeededDriverPorts(options: {
   profile: ProfileManifest;
   level: WorkspaceLevel;
   /** The level policy whose ports the workspace's level requires (for example `PLATFORM_LEVEL_POLICY`). */
   levelPolicy: LevelPolicy;
   kits: readonly KitManifest[];
-  getEngineManifest: (port: string, driverSpec: string) => EngineManifest;
+  getDriverManifest: (port: string, driverSpec: string) => DriverManifest;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   observe?: ObserveSettings;
-  /** Additional host-requested engine ports to load when bound in the profile (e.g. `['identity']`). */
+  /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
-}): ReadonlyMap<string, EngineManifest> {
-  const { profile, level, levelPolicy, kits, getEngineManifest, bindingOverrides, observe, extraPorts } = options;
+}): ReadonlyMap<string, DriverManifest> {
+  const { profile, level, levelPolicy, kits, getDriverManifest, bindingOverrides, observe, extraPorts } = options;
   const boundPorts = new Set([
     ...Object.keys(profile.bindings),
     ...Object.keys(bindingOverrides ?? {}),
@@ -1480,7 +1480,7 @@ export function selectNeededEnginePorts(options: {
   enqueueIfBound('store', true);
   enqueueIfBound('bus', true);
 
-  // Engines are loaded on demand: telemetry comes in when a kit needs it, or when the workspace asks
+  // Drivers are loaded on demand: telemetry comes in when a kit needs it, or when the workspace asks
   // for spans explicitly. Without either, spans stay in memory for the invocation (the kernel's
   // default 'stages' detail) and are not persisted across invocations.
   if (bindingOverrides?.telemetry !== undefined || (observe?.spans !== undefined && observe.spans !== 'off')) {
@@ -1504,7 +1504,7 @@ export function selectNeededEnginePorts(options: {
     enqueueIfBound(portSpec.split('@')[0]!, false);
   }
 
-  const selected = new Map<string, EngineManifest>();
+  const selected = new Map<string, DriverManifest>();
   while (queue.length > 0) {
     const port = queue.shift()!;
     if (selected.has(port)) continue;
@@ -1512,10 +1512,10 @@ export function selectNeededEnginePorts(options: {
     const driver = merged.driver;
     if (!driver) continue;
 
-    const manifest = getEngineManifest(port, driver);
+    const manifest = getDriverManifest(port, driver);
     selected.set(port, manifest);
 
-    // Transitive engine dependencies
+    // Transitive driver dependencies
     for (const reqPortSpec of manifest.requires) {
       const reqPort = reqPortSpec.split('@')[0]!;
       if (!selected.has(reqPort) && boundPorts.has(reqPort)) {
@@ -1534,12 +1534,12 @@ export function selectNeededEnginePorts(options: {
   return selected;
 }
 
-export interface InstantiateEnginesOptions {
+export interface InstantiateDriversOptions {
   profile: ProfileManifest;
-  /** Engine definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
-  definitions: ReadonlyMap<string, EngineDefinition>;
+  /** Driver definitions keyed by short port name (e.g. `store`, `bus`, `vault`, `model`). */
+  definitions: ReadonlyMap<string, DriverDefinition>;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
-  /** Workspace root used to resolve relative filesystem paths (`path`, `file`, `rootDir`) in engine configs. */
+  /** Workspace root used to resolve relative filesystem paths (`path`, `file`, `rootDir`) in driver configs. */
   baseDir?: string;
   clock: Clock;
   ids: IdGenerator;
@@ -1549,8 +1549,8 @@ export interface InstantiateEnginesOptions {
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
 }
 
-export interface LoadedEngines {
-  readonly engines: ReadonlyMap<string, BoundEngineEntry>;
+export interface LoadedDrivers {
+  readonly drivers: ReadonlyMap<string, BoundDriverEntry>;
   readonly orderedPorts: readonly string[];
   stop(): Promise<void>;
 }
@@ -1560,24 +1560,24 @@ interface VaultLike {
 }
 
 /**
- * Instantiates engines from a profile binding map in dependency order (Rule 9):
- * - Validates every engine's binding config against its own `engine.json` `configSchema` (Rule 11)
- * - Resolves `vault:*` secrets through the booted `vault` engine and `env:*` from bootstrap secrets
- * - Confines `env.requireEngine` to `manifest.requires`
- * - Stops all engines (`flush?.()` then `close?.()`) in reverse dependency order
+ * Instantiates drivers from a profile binding map in dependency order (Rule 9):
+ * - Validates every driver's binding config against its own `driver.json` `configSchema` (Rule 11)
+ * - Resolves `vault:*` secrets through the booted `vault` driver and `env:*` from bootstrap secrets
+ * - Confines `env.requireDriver` to `manifest.requires`
+ * - Stops all drivers (`flush?.()` then `close?.()`) in reverse dependency order
  */
-export async function instantiateEnginesFromProfile(
-  options: InstantiateEnginesOptions
-): Promise<LoadedEngines> {
-  const manifests = new Map<string, EngineManifest>();
+export async function instantiateDriversFromProfile(
+  options: InstantiateDriversOptions
+): Promise<LoadedDrivers> {
+  const manifests = new Map<string, DriverManifest>();
   for (const [portName, def] of options.definitions) {
     manifests.set(portName, def.manifest);
   }
 
-  const orderedPorts = orderEnginesByDependencies(manifests);
+  const orderedPorts = orderDriversByDependencies(manifests);
   const bootstrapEnv = options.bootstrapSecrets ?? process.env;
   const instancesByVersionedPort = new Map<string, unknown>();
-  const bound = new Map<string, BoundEngineEntry>();
+  const bound = new Map<string, BoundDriverEntry>();
   const createdPorts: string[] = [];
 
   try {
@@ -1593,7 +1593,7 @@ export async function instantiateEnginesFromProfile(
         `${def.manifest.id}.configSchema`
       );
       if (schemaDefaultErrors.length > 0) {
-        throw new Error(`Invalid engine configSchema for "${def.manifest.id}": ${schemaDefaultErrors.join('; ')}`);
+        throw new Error(`Invalid driver configSchema for "${def.manifest.id}": ${schemaDefaultErrors.join('; ')}`);
       }
       const cfgResult = validateConfig(
         def.manifest.configSchema,
@@ -1602,10 +1602,10 @@ export async function instantiateEnginesFromProfile(
       );
       if (!cfgResult.ok) {
         throw new Error(
-          `Invalid config for engine "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
+          `Invalid config for driver "${def.manifest.id}" (${portName}): ${cfgResult.errors.join('; ')}`
         );
       }
-      const resolvedConfig = resolveEngineConfigPaths(cfgResult.value, options.baseDir);
+      const resolvedConfig = resolveDriverConfigPaths(cfgResult.value, options.baseDir);
 
       // Resolve declared secrets (`vault:KEY` required, `vault?:KEY` optional, `env:KEY` optional)
       const resolvedSecrets: Record<string, string> = {};
@@ -1622,9 +1622,9 @@ export async function instantiateEnginesFromProfile(
             if (val !== undefined && val.length > 0) {
               resolvedSecrets[secretName] = val;
             } else if (!optional) {
-              // review #27: the vault engine's own required bootstrap secret fails boot when absent.
+              // review #27: the vault driver's own required bootstrap secret fails boot when absent.
               throw new Error(
-                `Engine "${def.manifest.id}" requires bootstrap secret "${vaultKey}" (${ref}), which is not set.`
+                `Driver "${def.manifest.id}" requires bootstrap secret "${vaultKey}" (${ref}), which is not set.`
               );
             }
           } else {
@@ -1632,7 +1632,7 @@ export async function instantiateEnginesFromProfile(
             if (!vaultInstance) {
               if (optional) continue;
               throw new Error(
-                `Engine "${def.manifest.id}" references secret "${ref}", but no vault@1 engine is bound.`
+                `Driver "${def.manifest.id}" references secret "${ref}", but no vault@1 driver is bound.`
               );
             }
             try {
@@ -1650,26 +1650,26 @@ export async function instantiateEnginesFromProfile(
       }
 
       const declaredReqs = new Set(def.manifest.requires);
-      const env: EngineCreateEnv = {
+      const env: DriverCreateEnv = {
         clock: options.clock,
         ids: options.ids,
-        requireEngine: <T = unknown>(reqPort: string): T => {
+        requireDriver: <T = unknown>(reqPort: string): T => {
           if (!declaredReqs.has(reqPort)) {
             throw new Error(
-              `Engine "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
+              `Driver "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
             );
           }
           if (!instancesByVersionedPort.has(reqPort)) {
             throw new Error(
-              `Engine "${def.manifest.id}" requires "${reqPort}", which has not been instantiated.`
+              `Driver "${def.manifest.id}" requires "${reqPort}", which has not been instantiated.`
             );
           }
           return instancesByVersionedPort.get(reqPort) as T;
         },
-        getEngine: <T = unknown>(reqPort: string): T | undefined => {
+        getDriver: <T = unknown>(reqPort: string): T | undefined => {
           if (!declaredReqs.has(reqPort)) {
             throw new Error(
-              `Engine "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
+              `Driver "${def.manifest.id}" requested "${reqPort}" without declaring it in manifest.requires.`
             );
           }
           return instancesByVersionedPort.get(reqPort) as T | undefined;
@@ -1688,10 +1688,10 @@ export async function instantiateEnginesFromProfile(
       createdPorts.push(portName);
     }
   } catch (err) {
-    // Clean up any already-created engines in reverse order if boot fails midway
+    // Clean up any already-created drivers in reverse order if boot fails midway
     for (const portName of [...createdPorts].reverse()) {
-      const inst = bound.get(portName)?.instance as EngineInstance | undefined;
-      // Best-effort cleanup on failed boot: a failed flush still closes the engine.
+      const inst = bound.get(portName)?.instance as DriverInstance | undefined;
+      // Best-effort cleanup on failed boot: a failed flush still closes the driver.
       try {
         await inst?.flush?.();
       } catch {
@@ -1707,14 +1707,14 @@ export async function instantiateEnginesFromProfile(
   }
 
   return {
-    engines: bound,
+    drivers: bound,
     orderedPorts,
-    // review #22: one engine failing to flush or close never keeps the others (the store, closed
-    // last) open; every failure is reported together once all engines were asked to stop.
+    // review #22: one driver failing to flush or close never keeps the others (the store, closed
+    // last) open; every failure is reported together once all drivers were asked to stop.
     async stop() {
       const errors: unknown[] = [];
       for (const portName of [...orderedPorts].reverse()) {
-        const inst = bound.get(portName)?.instance as EngineInstance | undefined;
+        const inst = bound.get(portName)?.instance as DriverInstance | undefined;
         try {
           await inst?.flush?.();
         } catch (err) {
@@ -1727,12 +1727,12 @@ export async function instantiateEnginesFromProfile(
         }
       }
       if (errors.length === 1) throw errors[0];
-      if (errors.length > 1) throw new AggregateError(errors, `${errors.length} engines failed to stop.`);
+      if (errors.length > 1) throw new AggregateError(errors, `${errors.length} drivers failed to stop.`);
     },
   };
 }
 
-export interface LoadEnginesFromProfileOptions {
+export interface LoadDriversFromProfileOptions {
   profile: ProfileManifest;
   level: WorkspaceLevel;
   levelPolicy: LevelPolicy;
@@ -1741,13 +1741,13 @@ export interface LoadEnginesFromProfileOptions {
   fallbackDirs?: readonly string[];
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   observe?: ObserveSettings;
-  /** Additional host-requested engine ports to load when bound in the profile (e.g. `['identity']`). */
+  /** Additional host-requested driver ports to load when bound in the profile (e.g. `['identity']`). */
   extraPorts?: readonly string[];
   clock: Clock;
   ids: IdGenerator;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
-  /** Optional pre-import verifier invoked before each engine driver package is imported. */
+  /** Optional pre-import verifier invoked before each driver driver package is imported. */
   verifyPackage?: VerifyPackageFn;
   /**
    * Shared set of verified `contract.json` paths so each contract is verified once per boot. A path
@@ -1757,14 +1757,14 @@ export interface LoadEnginesFromProfileOptions {
 }
 
 /**
- * End-to-end profile engine loader: resolves needed driver packages by package name,
- * imports their default `EngineDefinition`s, validates configs, and builds them in dependency order.
+ * End-to-end profile driver loader: resolves needed driver packages by package name,
+ * imports their default `DriverDefinition`s, validates configs, and builds them in dependency order.
  */
-export async function loadEnginesFromProfile(
-  options: LoadEnginesFromProfileOptions
-): Promise<LoadedEngines> {
+export async function loadDriversFromProfile(
+  options: LoadDriversFromProfileOptions
+): Promise<LoadedDrivers> {
   const fallbackDirs = options.fallbackDirs ?? [];
-  const selectedManifests = selectNeededEnginePorts({
+  const selectedManifests = selectNeededDriverPorts({
     profile: options.profile,
     level: options.level,
     levelPolicy: options.levelPolicy,
@@ -1772,23 +1772,23 @@ export async function loadEnginesFromProfile(
     bindingOverrides: options.bindingOverrides,
     observe: options.observe,
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
-    getEngineManifest: (_port, driverSpec) =>
-      loadEngineManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
+    getDriverManifest: (_port, driverSpec) =>
+      loadDriverManifestByPackage(driverSpec, options.fromDir, fallbackDirs),
   });
 
   const verifiedContracts = options.verifiedContracts ?? new Set<string>();
-  const definitions = new Map<string, EngineDefinition>();
+  const definitions = new Map<string, DriverDefinition>();
   for (const portName of selectedManifests.keys()) {
     const driver =
       options.bindingOverrides?.[portName]?.driver ?? options.profile.bindings[portName]!.driver;
-    const def = await loadEngineDefinition(driver, options.fromDir, fallbackDirs, {
+    const def = await loadDriverDefinition(driver, options.fromDir, fallbackDirs, {
       ...(options.verifyPackage ? { verifyPackage: options.verifyPackage } : {}),
       verifiedContracts,
     });
     definitions.set(portName, def);
   }
 
-  return instantiateEnginesFromProfile({
+  return instantiateDriversFromProfile({
     profile: options.profile,
     definitions,
     bindingOverrides: options.bindingOverrides,
@@ -1804,12 +1804,12 @@ export interface ComputeWorkspaceDigestLockOptions {
   readonly workspaceDir: string;
   readonly levelPolicy: LevelPolicy;
   readonly fallbackDirs?: readonly string[];
-  /** Extra optional engine ports to include if bound in the profile (e.g. `['identity']`). */
+  /** Extra optional driver ports to include if bound in the profile (e.g. `['identity']`). */
   readonly extraPorts?: readonly string[];
 }
 
 /**
- * Computes the deterministic `PackageDigestLock` covering every kit, selected engine, contract
+ * Computes the deterministic `PackageDigestLock` covering every kit, selected driver, contract
  * dependency, and pack connector of a workspace, without importing any code.
  */
 export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOptions): PackageDigestLock {
@@ -1861,7 +1861,7 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     kitManifests.push(manifest);
   }
 
-  const selectedEngines = selectNeededEnginePorts({
+  const selectedDrivers = selectNeededDriverPorts({
     profile,
     level: ws.level,
     levelPolicy: options.levelPolicy,
@@ -1869,16 +1869,16 @@ export function computeWorkspaceDigestLock(options: ComputeWorkspaceDigestLockOp
     bindingOverrides: ws.bindingOverrides,
     ...(ws.observe ? { observe: ws.observe } : {}),
     ...(options.extraPorts ? { extraPorts: options.extraPorts } : {}),
-    getEngineManifest: (_port, driverSpec) => loadEngineManifestByPackage(driverSpec, wsDir, fallbackDirs),
+    getDriverManifest: (_port, driverSpec) => loadDriverManifestByPackage(driverSpec, wsDir, fallbackDirs),
   });
 
-  for (const portName of selectedEngines.keys()) {
+  for (const portName of selectedDrivers.keys()) {
     const merged = mergeProfileBinding(profile.bindings[portName], ws.bindingOverrides?.[portName]);
     if (!merged.driver) continue;
-    const manifestPath = resolvePackagePath(merged.driver, 'engine.json', wsDir, fallbackDirs);
-    const manifest = readJsonFile<EngineManifest>(manifestPath);
-    assertSpecVersion(merged.driver, manifest.version, 'Engine');
-    const entry = resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Engine');
+    const manifestPath = resolvePackagePath(merged.driver, 'driver.json', wsDir, fallbackDirs);
+    const manifest = readJsonFile<DriverManifest>(manifestPath);
+    assertSpecVersion(merged.driver, manifest.version, 'Driver');
+    const entry = resolvePackageEntry(merged.driver, wsDir, fallbackDirs, 'Driver');
     const pkgDir = dirname(manifestPath);
     entries.set(`${parsePackageSpec(merged.driver).name}@${manifest.version}`, computePackageDigest(pkgDir, entry));
     recordContractDeps(pkgDir);

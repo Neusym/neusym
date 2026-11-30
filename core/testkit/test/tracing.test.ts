@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import {
   EMPTY_CONFIG_SCHEMA,
   EVENT_GUARD_REFUSED,
   KERNEL_EVENT_SOURCE,
   type ContextItem,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
@@ -95,9 +95,9 @@ const voterKit: KitDefinition = {
 async function boot(kits: readonly KitDefinition[], spanSink?: SpanSink | false) {
   return createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]),
     clock: new FakeClock(),
     ids: new SeqIdGenerator(),
@@ -335,7 +335,7 @@ describe('Kernel tracing: spans around every extension point, stage and kit unit
     await h.stop();
   });
 
-  it('hands every kit the same frozen description of the deployment: level, kits and engines by version', async () => {
+  it('hands every kit the same frozen description of the deployment: level, kits and drivers by version', async () => {
     let handles!: RuntimeHandles;
     const h = await boot([runnerKit((x) => (handles = x)), voterKit]);
     assert.deepEqual(handles.deployment, {
@@ -344,9 +344,9 @@ describe('Kernel tracing: spans around every extension point, stage and kit unit
         { id: 'runner', version: '0.1.0' },
         { id: 'voter', version: '0.1.0' },
       ],
-      engines: [
-        { port: 'bus@1', id: inprocBusEngine.manifest.id, version: inprocBusEngine.manifest.version },
-        { port: 'store@1', id: memoryStoreEngine.manifest.id, version: memoryStoreEngine.manifest.version },
+      drivers: [
+        { port: 'bus@1', id: inprocBusDriver.manifest.id, version: inprocBusDriver.manifest.version },
+        { port: 'store@1', id: memoryStoreDriver.manifest.id, version: memoryStoreDriver.manifest.version },
       ],
     });
     assert.equal(h.kernel.deployment, handles.deployment);

@@ -56,8 +56,8 @@ export interface WorkspaceRunView {
   readonly feedback: readonly FeedbackRecord[];
   readonly spans: readonly TelemetrySpan[];
   /**
-   * True when the bound `telemetry@1` engine supports reading spans back (`readSpans`).
-   * False under export-only backends (such as `telemetry-otel-genai`) or when no telemetry engine is loaded.
+   * True when the bound `telemetry@1` driver supports reading spans back (`readSpans`).
+   * False under export-only backends (such as `telemetry-otel-genai`) or when no telemetry driver is loaded.
    */
   readonly spansAvailable: boolean;
   readonly activity: readonly WorkspaceTaskActivityRecord[];

@@ -8,7 +8,7 @@ import {
 } from '@neusym/sdk';
 import { CompositionError } from './planner.js';
 
-/** One place contracts came from: a kit's or engine's bundle, a contract package, or the host. */
+/** One place contracts came from: a kit's or driver's bundle, a contract package, or the host. */
 export interface ContractSource {
   /** Named in conflict messages, for example `kit:tasks` or `@neusym/contract-tools`. */
   readonly source: string;
@@ -39,7 +39,7 @@ function portIdentity(pc: PortContract): string {
 
 /**
  * Merges the contracts every source carries into one registry, the same way at plan time (contract
- * packages read from disk) and at boot (bundles carried by kits and engines). The same definition
+ * packages read from disk) and at boot (bundles carried by kits and drivers). The same definition
  * from several sources is fine; two different definitions of one port, point or event are refused,
  * so no source can quietly redefine what another relies on (an extra phase, a dropped authority).
  */

@@ -1,13 +1,13 @@
 import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import {
   bootKernel,
-  type BoundEngineEntry,
+  type BoundDriverEntry,
   type DeliveryIssue,
   type DeliveryRetryOptions,
   type EventDeliveryMode,
   type Kernel,
 } from '@neusym/kernel';
-import { instantiateEnginesFromProfile } from '@neusym/loader';
+import { instantiateDriversFromProfile } from '@neusym/loader';
 import {
   compareWorkspaceLevel,
   EMPTY_CONFIG_SCHEMA,
@@ -15,7 +15,7 @@ import {
   type CompositionRule,
   type ContractBundle,
   type ContributionSpec,
-  type EngineDefinition,
+  type DriverDefinition,
   type ExtensionPointContract,
   type GuardHandler,
   type KitDefinition,
@@ -36,10 +36,10 @@ export interface BaseplateHarnessOptions {
   level?: WorkspaceLevel;
   profile?: ProfileManifest;
   kits?: readonly KitDefinition[];
-  /** Pre-built bound engines (must include `store` and `bus`), OR pass `engineDefinitions`. */
-  engines?: ReadonlyMap<string, BoundEngineEntry>;
-  /** Engine definitions instantiated via the profile engine loader in dependency order. */
-  engineDefinitions?: ReadonlyMap<string, EngineDefinition>;
+  /** Pre-built bound drivers (must include `store` and `bus`), OR pass `driverDefinitions`. */
+  drivers?: ReadonlyMap<string, BoundDriverEntry>;
+  /** Driver definitions instantiated via the profile driver loader in dependency order. */
+  driverDefinitions?: ReadonlyMap<string, DriverDefinition>;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
@@ -52,7 +52,7 @@ export interface BaseplateHarnessOptions {
   extraRules?: readonly CompositionRule[];
   grants?: WorkspaceGrants;
   kitConfigs?: Readonly<Record<string, Record<string, unknown>>>;
-  /** Where the kernel sends spans (defaults to the bound telemetry engine; `false` records none). */
+  /** Where the kernel sends spans (defaults to the bound telemetry driver; `false` records none). */
   spanSink?: SpanSink | false;
   /** How long `stop()` waits for in-flight span writes (see the kernel option). */
   spanFlushTimeoutMs?: number;
@@ -93,33 +93,33 @@ export async function createBaseplateHarness(
   const kits = options.kits ?? [];
   const level: WorkspaceLevel = options.level ?? (kits.length === 0 ? 'empty' : 'review');
 
-  let engines = options.engines;
-  let engineOrder: readonly string[] | undefined;
+  let drivers = options.drivers;
+  let driverOrder: readonly string[] | undefined;
   let loadedToClose: { stop(): Promise<void> } | undefined;
 
-  if (!engines) {
-    if (!options.engineDefinitions) {
-      throw new Error('createBaseplateHarness requires either `engines` or `engineDefinitions`.');
+  if (!drivers) {
+    if (!options.driverDefinitions) {
+      throw new Error('createBaseplateHarness requires either `drivers` or `driverDefinitions`.');
     }
-    const loaded = await instantiateEnginesFromProfile({
+    const loaded = await instantiateDriversFromProfile({
       profile,
-      definitions: options.engineDefinitions,
+      definitions: options.driverDefinitions,
       bindingOverrides: options.bindingOverrides,
       clock,
       ids,
       bootstrapSecrets: options.bootstrapSecrets,
       runtimeOverrides: options.runtimeOverrides,
     });
-    engines = loaded.engines;
-    engineOrder = loaded.orderedPorts;
+    drivers = loaded.drivers;
+    driverOrder = loaded.orderedPorts;
     loadedToClose = loaded;
   }
 
-  const store = engines.get('store')?.instance as StoreSlot | undefined;
-  const bus = engines.get('bus')?.instance as BusSlot | undefined;
+  const store = drivers.get('store')?.instance as StoreSlot | undefined;
+  const bus = drivers.get('bus')?.instance as BusSlot | undefined;
   if (!store || !bus) {
     await loadedToClose?.stop().catch(() => undefined);
-    throw new Error('createBaseplateHarness requires bound `store` and `bus` engines.');
+    throw new Error('createBaseplateHarness requires bound `store` and `bus` drivers.');
   }
 
   let kernel: Kernel;
@@ -128,8 +128,8 @@ export async function createBaseplateHarness(
       level,
       profile,
       kits,
-      engines,
-      engineOrder,
+      drivers,
+      driverOrder,
       clock,
       ids,
       contracts: options.contracts,
@@ -162,10 +162,10 @@ export async function createBaseplateHarness(
 }
 
 export interface IsolatedKitOptions {
-  /** Engine definitions to build via the engine loader (must include `store` and `bus`). */
-  engineDefinitions?: ReadonlyMap<string, EngineDefinition>;
-  /** Or pre-built bound engines (must include `store` and `bus`). */
-  engines?: ReadonlyMap<string, BoundEngineEntry>;
+  /** Driver definitions to build via the driver loader (must include `store` and `bus`). */
+  driverDefinitions?: ReadonlyMap<string, DriverDefinition>;
+  /** Or pre-built bound drivers (must include `store` and `bus`). */
+  drivers?: ReadonlyMap<string, BoundDriverEntry>;
   profile?: ProfileManifest;
   bindingOverrides?: Readonly<Record<string, Partial<ProfileBinding>>>;
   bootstrapSecrets?: Readonly<Record<string, string | undefined>>;
@@ -274,8 +274,8 @@ export async function bootKitInIsolation(
     level,
     profile: options.profile,
     kits,
-    engines: options.engines,
-    engineDefinitions: options.engineDefinitions,
+    drivers: options.drivers,
+    driverDefinitions: options.driverDefinitions,
     bindingOverrides: options.bindingOverrides,
     bootstrapSecrets: options.bootstrapSecrets,
     runtimeOverrides: options.runtimeOverrides,

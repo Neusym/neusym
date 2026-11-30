@@ -14,19 +14,19 @@ import {
 import { REVIEW_PORT } from '@neusym/contract-review';
 import { POINT_TASK_COMPLETE, TASKS_PORT } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE, TOOLS_PORT } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import reversibilityGateKit from '../src/index.js';
 
 // Characterization tests: they pin the current behavior of every port method and every decision
 // path of the `undo-tier-gate` guard, so a structural refactor of the kit can be checked against them.
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 const TREE_DELTA = 'application/vnd.neusym.tree-delta+json';
@@ -61,7 +61,7 @@ function artifactsStub(items: readonly StubArtifact[]) {
 async function boot(kitConfig: Record<string, unknown>, stubs: Record<string, unknown> = {}) {
   return bootKitInIsolation(reversibilityGateKit, {
     level: 'execute',
-    engineDefinitions: engines(),
+    driverDefinitions: drivers(),
     kitConfig,
     stubPorts: { [TOOLS_PORT]: {}, [TASKS_PORT]: {}, ...stubs },
   });

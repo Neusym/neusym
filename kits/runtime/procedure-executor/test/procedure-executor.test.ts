@@ -23,11 +23,11 @@ import {
   type TasksPort,
 } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -42,18 +42,18 @@ import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type WorkspaceLevel } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type WorkspaceLevel } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock } from '@neusym/testkit';
 import procedureExecutorKit, { CODE_PROCEDURE_NOT_CONFIGURED } from '../src/index.js';
 
-/** Note: ZERO model engine bound in any of these tests. */
-function makeNoModelEngines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
-    ['vault', envVaultEngine],
-    ['notifier', cliNotifierEngine],
+/** Note: ZERO model driver bound in any of these tests. */
+function makeNoModelDrivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
+    ['vault', envVaultDriver],
+    ['notifier', cliNotifierDriver],
   ]);
 }
 
@@ -192,7 +192,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     const h = await createBaseplateHarness({
       level: 'review',
       levelRules: [],
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: [stubTasksKit, toolGatewayKit, procedureExecutorKit, stepGuardKit],
       kitConfigs: { 'procedure-executor': { defaultTool: 'proc.check' } },
     });
@@ -217,7 +217,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       executor,
       ctx,
       otherTenantCtx,
-      usesModelEngine: false,
+      usesModelDriver: false,
       failWork() {
         shouldFail = true;
       },
@@ -261,10 +261,10 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     it(`contract: ${tc.name}`, () => tc.run());
   }
 
-  it('plans and boots a full execute-level workspace with goals and no harness or model engine', async () => {
+  it('plans and boots a full execute-level workspace with goals and no harness or model driver', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: makeFullCommitKits('execute'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -346,7 +346,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     };
     const h = await createBaseplateHarness({
       level: 'draft',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: [...makeFullCommitKits('draft'), conflictKit],
       grants: { systemStore: ['tenancy'] },
       kitConfigs: { 'procedure-executor': { defaultTool: 'tool.once' } },
@@ -396,7 +396,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
   it('marks artifact trusted only when tool returns untrusted: false, and fails on unconfigured role', async () => {
     const h = await createBaseplateHarness({
       level: 'draft',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: makeFullCommitKits('draft'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -461,7 +461,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
   it('reconciles execute tools after unknown outcome (CONFIRMED and REJECTED) without running the tool twice', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: makeFullCommitKits('execute'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -537,7 +537,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
   it('a result settled through reconcile never becomes trusted evidence, even when it claims untrusted: false', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: makeFullCommitKits('execute'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: { 'procedure-executor': { defaultTool: 'ext.verify' } },
@@ -640,7 +640,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
 
     const h = await createBaseplateHarness({
       level: 'draft',
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: [...makeFullCommitKits('draft'), stubOperationsKit],
       grants: { systemStore: ['tenancy'] },
       kitConfigs: { 'procedure-executor': { defaultTool: 'ext.legacy' } },
@@ -689,7 +689,7 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     const h = await createBaseplateHarness({
       level: 'commit',
       clock,
-      engineDefinitions: makeNoModelEngines(),
+      driverDefinitions: makeNoModelDrivers(),
       kits: makeFullCommitKits('commit'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: {
@@ -775,10 +775,10 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
     let toolCalls = 0;
 
     // Hook store.commit to simulate a process crash right when the post-tool checkpoint (step: 1) is written.
-    const crashingStoreDef: EngineDefinition = {
-      ...memoryStoreEngine,
+    const crashingStoreDef: DriverDefinition = {
+      ...memoryStoreDriver,
       async create(env, cfg) {
-        const inner = (await memoryStoreEngine.create(env, cfg)) as import('@neusym/sdk').StoreSlot;
+        const inner = (await memoryStoreDriver.create(env, cfg)) as import('@neusym/sdk').StoreSlot;
         return new Proxy(inner, {
           get(target, prop, receiver) {
             const val = Reflect.get(target, prop, receiver) as unknown;
@@ -805,12 +805,12 @@ describe('@neusym/kit-procedure-executor (executor@1 contract suite + model-free
       },
     };
 
-    const engines = makeNoModelEngines();
-    engines.set('store', crashingStoreDef);
+    const drivers = makeNoModelDrivers();
+    drivers.set('store', crashingStoreDef);
 
     const h = await createBaseplateHarness({
       level: 'execute',
-      engineDefinitions: engines,
+      driverDefinitions: drivers,
       kits: makeFullCommitKits('execute'),
       grants: { systemStore: ['tenancy'] },
       kitConfigs: { 'procedure-executor': { defaultTool: 'ext.once' } },

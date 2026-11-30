@@ -1,6 +1,6 @@
 {
   "port": "cli-harness@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "slotKind": "service-port",

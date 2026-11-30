@@ -1,6 +1,6 @@
 {
   "port": "index@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Tenant- and scope-aware full-text (and optional vector) search index.",

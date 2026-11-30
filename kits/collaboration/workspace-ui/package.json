@@ -28,9 +28,9 @@
     "@neusym/contract-workspace-ui": "^0.1.0"
   },
   "devDependencies": {
-    "@neusym/engine-bus-inproc": "^0.1.0",
-    "@neusym/engine-store-memory": "^0.1.0",
-    "@neusym/engine-telemetry-memory": "^0.1.0",
+    "@neusym/driver-bus-inproc": "^0.1.0",
+    "@neusym/driver-store-memory": "^0.1.0",
+    "@neusym/driver-telemetry-memory": "^0.1.0",
     "@neusym/testkit": "^0.1.0"
   },
   "license": "Apache-2.0",

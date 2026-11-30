@@ -5,26 +5,26 @@ import {
   buildArtifactsContractCases,
   type ArtifactsPort,
 } from '@neusym/contract-artifacts';
-import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsEngine, type BlobsKitPort } from '@neusym/contract-blobs';
+import { BLOBS_CONTRACT, BLOBS_PORT, type BlobsDriver, type BlobsKitPort } from '@neusym/contract-blobs';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition, type RuntimeHandles } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import artifactsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['blobs', memoryBlobsEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['blobs', memoryBlobsDriver],
   ]);
 
 describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', () => {
   for (const tc of buildArtifactsContractCases(async () => {
-    const h = await bootKitInIsolation(artifactsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(artifactsKit, { level: 'draft', driverDefinitions: drivers() });
     return {
       artifacts: h.kernel.requirePort<ArtifactsPort>(ARTIFACTS_PORT),
       ctx: h.kernel.createContext({ tenantId: 'tenant-a' }),
@@ -45,7 +45,7 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
     } as unknown as ToolsPort;
     const h = await bootKitInIsolation(artifactsKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TOOLS_PORT]: toolsStub },
     });
     try {
@@ -88,7 +88,7 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
     };
     const h = await bootKitInIsolation(artifactsKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [SECRETS_PORT]: stubSecrets },
     });
     try {
@@ -148,7 +148,7 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
     };
     const h = await bootKitInIsolation(artifactsKit, {
       level: 'draft',
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       extraKits: [probeKit],
     });
     try {
@@ -159,12 +159,12 @@ describe('@neusym/kit-artifacts (standalone isolation & artifacts@1 contract)', 
         .requirePort<ArtifactsPort>(ARTIFACTS_PORT)
         .saveArtifact(tenantA, { key: 'reports/q3.md', content: 'tenant A quarterly numbers' });
       const digest = saved.artifact.sha256;
-      const host = h.kernel.requirePort<BlobsEngine>(BLOBS_PORT);
+      const host = h.kernel.requirePort<BlobsDriver>(BLOBS_PORT);
       assert.equal(await host.has('tenant-a', digest), true);
 
       const port = probe.requirePort<BlobsKitPort>(BLOBS_PORT);
       const mismatch = (err: unknown) => (err as { code?: unknown }).code === 'CONTEXT_TENANT_MISMATCH';
-      // Naming tenant A from a tenant B context is refused before the engine is called.
+      // Naming tenant A from a tenant B context is refused before the driver is called.
       await assert.rejects(async () => port.get(tenantB, 'tenant-a', digest), mismatch);
       await assert.rejects(async () => port.has(tenantB, 'tenant-a', digest), mismatch);
       await assert.rejects(async () => port.delete(tenantB, 'tenant-a', digest), mismatch);

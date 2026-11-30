@@ -5,7 +5,7 @@ import {
   supplyChainInstallCheck,
   type SupplyChainPort,
 } from '@neusym/contract-supply-chain';
-import { selectSpans, type SpanQuery, type TelemetryEngine } from '@neusym/contract-telemetry';
+import { selectSpans, type SpanQuery, type TelemetryDriver } from '@neusym/contract-telemetry';
 import { TOOLS_PORT, type ToolDefinition, type ToolsPort } from '@neusym/contract-tools';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { bootKernel, type DeliveryIssue, type Kernel } from '@neusym/kernel';
@@ -13,7 +13,7 @@ import {
   collectWorkspaceDomainLockFiles,
   composePackageVerifiers,
   createDigestLockVerifier,
-  loadEnginesFromProfile,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -63,7 +63,7 @@ export interface OpenWorkspaceOptions {
   /** Extra directory to resolve packages from (the repository root when run from a checkout). */
   fallbackRoot?: string;
   tenantId?: string;
-  /** Non-serializable engine injections, merged per engine port (for example a scripted model's `turns`). */
+  /** Non-serializable driver injections, merged per driver port (for example a scripted model's `turns`). */
   runtimeOverrides?: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Where `env:*` and the env vault read secrets (default `process.env`). */
   env?: Readonly<Record<string, string | undefined>>;
@@ -74,7 +74,7 @@ export interface OpenWorkspaceOptions {
    * workspace's `observe` settings allow, never raise it.
    */
   capture?: CaptureLevel;
-  /** Optional pre-import supply-chain verifier for kits, engines, contracts, and pack connectors. */
+  /** Optional pre-import supply-chain verifier for kits, drivers, contracts, and pack connectors. */
   verifyPackage?: VerifyPackageFn;
   /** Path to a `PackageDigestLock` JSON file (also read from `NEUSYM_PACKAGE_LOCK`). */
   packageLockPath?: string;
@@ -96,7 +96,7 @@ export interface WorkspaceSession {
   readonly kitConfigs: Readonly<Record<string, Readonly<Record<string, unknown>>>>;
   /** Declarative domain bootstrap seeds resolved from packs and workspace.domain. */
   readonly seeds: ResolvedDomainSeeds;
-  /** Every span recorded while the session was open (also sent on to the bound telemetry engine). */
+  /** Every span recorded while the session was open (also sent on to the bound telemetry driver). */
   readonly spans: readonly SpanRecord[];
   /**
    * A context for one operation, with its own trace id, in `sessionId`'s session when one is given
@@ -107,7 +107,7 @@ export interface WorkspaceSession {
   /** A new session id, or none when the workspace turns sessions off. */
   newSessionId(): string | undefined;
   /**
-   * Recorded spans of this tenant, also those of earlier invocations when the bound telemetry engine
+   * Recorded spans of this tenant, also those of earlier invocations when the bound telemetry driver
    * can read (`read` capability); otherwise only the spans recorded while this session was open.
    */
   readSpans(query: Omit<SpanQuery, 'tenantId'>): Promise<readonly SpanRecord[]>;
@@ -126,9 +126,9 @@ export interface WorkspaceSession {
 }
 
 /**
- * Boots a workspace directory the way a host does: kits and engines by package name (never by
+ * Boots a workspace directory the way a host does: kits and drivers by package name (never by
  * folder), connectors of its packs registered as tools, and a span sink that keeps the session's
- * spans for display while forwarding them to the bound telemetry engine.
+ * spans for display while forwarding them to the bound telemetry driver.
  */
 export async function openWorkspace(workspaceDir: string, options: OpenWorkspaceOptions = {}): Promise<WorkspaceSession> {
   const wsDir = resolve(workspaceDir);
@@ -171,7 +171,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   const clock = options.clock ?? systemClock;
   const ids = options.ids ?? createProcessIds();
 
-  const loaded = await loadEnginesFromProfile({
+  const loaded = await loadDriversFromProfile({
     profile,
     level: ws.level,
     levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -191,7 +191,7 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
   });
 
   const spans: SpanRecord[] = [];
-  const telemetry = loaded.engines.get('telemetry')?.instance as (Partial<SpanSink> & Partial<Pick<TelemetryEngine, 'readSpans'>>) | undefined;
+  const telemetry = loaded.drivers.get('telemetry')?.instance as (Partial<SpanSink> & Partial<Pick<TelemetryDriver, 'readSpans'>>) | undefined;
   const spanSink: SpanSink = {
     recordSpan(span) {
       spans.push(span);
@@ -207,8 +207,8 @@ export async function openWorkspace(workspaceDir: string, options: OpenWorkspace
       level: ws.level,
       profile,
       kits,
-      engines: loaded.engines,
-      engineOrder: loaded.orderedPorts,
+      drivers: loaded.drivers,
+      driverOrder: loaded.orderedPorts,
       clock,
       ids,
       ...(ws.grants ? { grants: ws.grants } : {}),

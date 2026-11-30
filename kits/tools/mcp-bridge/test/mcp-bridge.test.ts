@@ -23,15 +23,15 @@ import {
   TOOLS_PORT,
   type ToolsPort,
 } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedMcpTransportEngine from '@neusym/engine-mcp-transport-scripted';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedMcpTransportDriver from '@neusym/driver-mcp-transport-scripted';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import injectionGuardKit from '@neusym/kit-injection-guard';
 import operationJournalKit from '@neusym/kit-operation-journal';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
-import { EMPTY_CONFIG_SCHEMA, type ContextItem, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type ContextItem, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import mcpBridgeKit, { CODE_MCP_DECLASSIFY_EXTRACT_FAILED } from '../src/index.js';
 
@@ -69,10 +69,10 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'draft',
       levelRules: [],
       kits: [toolGatewayKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['mcp-transport', scriptedMcpTransportEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['mcp-transport', scriptedMcpTransportDriver],
       ]),
       runtimeOverrides: {
         'mcp-transport': {
@@ -155,10 +155,10 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'draft',
       levelRules: [],
       kits: [toolGatewayKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['mcp-transport', scriptedMcpTransportEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['mcp-transport', scriptedMcpTransportDriver],
       ]),
       runtimeOverrides: {
         'mcp-transport': {
@@ -261,8 +261,8 @@ describe('@neusym/kit-mcp-bridge', () => {
       },
     };
 
-    const dynamicTransport: EngineDefinition = {
-      ...scriptedMcpTransportEngine,
+    const dynamicTransport: DriverDefinition = {
+      ...scriptedMcpTransportDriver,
       create() {
         return {
           async listTools() {
@@ -286,9 +286,9 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'execute',
       levelRules: [],
       kits: [toolGatewayKit, journalSpyKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['mcp-transport', dynamicTransport],
       ]),
       kitConfigs: {
@@ -342,10 +342,10 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'execute',
       levelRules: [],
       kits: [toolGatewayKit, actionGateKit, operationJournalKit, taskCompleteStubKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['mcp-transport', scriptedMcpTransportEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['mcp-transport', scriptedMcpTransportDriver],
       ]),
       runtimeOverrides: {
         'mcp-transport': {
@@ -470,8 +470,8 @@ describe('@neusym/kit-mcp-bridge', () => {
     let readerFails = false;
     let commitFails = false;
 
-    const dynamicTransport: EngineDefinition = {
-      ...scriptedMcpTransportEngine,
+    const dynamicTransport: DriverDefinition = {
+      ...scriptedMcpTransportDriver,
       create() {
         return {
           async listTools() {
@@ -512,9 +512,9 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'commit',
       levelRules: [],
       kits: [toolGatewayKit, actionGateKit, approvalsKit, operationJournalKit, taskCompleteStubKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
         ['mcp-transport', dynamicTransport],
       ]),
       kitConfigs: {
@@ -683,10 +683,10 @@ describe('@neusym/kit-mcp-bridge', () => {
       level: 'draft',
       levelRules: [],
       kits: [toolGatewayKit, injectionGuardKit, mcpBridgeKit],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['mcp-transport', scriptedMcpTransportEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['mcp-transport', scriptedMcpTransportDriver],
       ]),
       runtimeOverrides: {
         'mcp-transport': {
@@ -804,10 +804,10 @@ describe('@neusym/kit-mcp-bridge', () => {
         level: 'commit',
         levelRules: [],
         kits: [toolGatewayKit, actionGateKit, mcpBridgeKit],
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', memoryStoreEngine],
-          ['bus', inprocBusEngine],
-          ['mcp-transport', scriptedMcpTransportEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', memoryStoreDriver],
+          ['bus', inprocBusDriver],
+          ['mcp-transport', scriptedMcpTransportDriver],
         ]),
         kitConfigs: {
           'mcp-bridge': {

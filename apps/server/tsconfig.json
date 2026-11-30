@@ -147,7 +147,7 @@
       "path": "../../contracts/workspace-ui"
     },
     {
-      "path": "../../engines/identity/local-token"
+      "path": "../../drivers/identity/local-token"
     }
   ],
   "include": [

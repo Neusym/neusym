@@ -78,7 +78,7 @@ import {
   CODE_WEBHOOK_REPLAY_RECORD_FULL,
   createWebhookReplayRecord,
   IDENTITY_PORT,
-  type IdentityEngine,
+  type IdentityDriver,
 } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import {
@@ -135,7 +135,7 @@ import { SAGA_PORT, type SagaPort, type SagaStatus } from '@neusym/contract-saga
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { SECRETS_PORT, type SecretsPort } from '@neusym/contract-secrets';
 import { SKILLS_PORT, type SkillScriptSpec, type SkillsPort } from '@neusym/contract-skills';
-import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import {
   isTaskStatus,
   isTerminalTaskStatus,
@@ -210,7 +210,7 @@ export interface ServerPrincipal {
 export interface WebhookSourceConfig {
   /**
    * Optional inline HMAC secret. When omitted, verification (signature, timestamp window, and
-   * bounded replay tracking) is delegated to the loaded `identity@1` engine's `verifyWebhook`.
+   * bounded replay tracking) is delegated to the loaded `identity@1` driver's `verifyWebhook`.
    */
   readonly secret?: string;
   readonly tenantId: string;
@@ -271,8 +271,8 @@ export interface OperatorServerOptions {
   }>;
   /** Bearer token -> authenticated principal mapping. */
   readonly tokens?: Readonly<Record<string, ServerPrincipal>>;
-  /** Optional `identity@1` engine used when static `tokens` do not match a Bearer caller. */
-  readonly identity?: IdentityEngine;
+  /** Optional `identity@1` driver used when static `tokens` do not match a Bearer caller. */
+  readonly identity?: IdentityDriver;
   /** Optional background tick loop driving due timers + queued workers automatically. */
   readonly workerLoop?: ServerWorkerLoopOptions;
   /**
@@ -970,7 +970,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       }
     }
     if (!matched) {
-      const identity = options.identity ?? kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+      const identity = options.identity ?? kernel.getPort<IdentityDriver>(IDENTITY_PORT);
       if (identity) {
         const verified = await identity.verifyBearer(rawToken);
         if (verified.authenticated) {
@@ -1161,7 +1161,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
 
     if (cfg.secret === undefined) {
       // Delegate signature, timestamp-window, and bounded replay protection to identity@1.
-      const identity = options.identity ?? kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+      const identity = options.identity ?? kernel.getPort<IdentityDriver>(IDENTITY_PORT);
       if (!identity) {
         throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${IDENTITY_PORT}" is not loaded.`);
       }
@@ -1191,7 +1191,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
         throw new HttpError(401, 'WEBHOOK_SIGNATURE_INVALID', verified.reason);
       }
       if (verified.tenantId !== cfg.tenantId) {
-        throw new HttpError(403, 'FORBIDDEN', 'Webhook source tenant binding does not match identity engine.');
+        throw new HttpError(403, 'FORBIDDEN', 'Webhook source tenant binding does not match identity driver.');
       }
       verifiedActorId ??= verified.actorId;
     } else {
@@ -1875,7 +1875,7 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
       case 'workers.queues': {
         // Per-role queues (plan Step 1.3): a task whose role no workspace serves waits on its queue
         // for good. The depths are the caller's tenant's only.
-        const queue = kernel.getPort<QueueEngine>(QUEUE_PORT);
+        const queue = kernel.getPort<QueueDriver>(QUEUE_PORT);
         if (!queue) throw new HttpError(503, 'PORT_UNAVAILABLE', `Port "${QUEUE_PORT}" is not loaded.`);
         const asked = parsedUrl.searchParams.getAll('role');
         const bad = asked.find((role) => !WORKER_ROLE_RE.test(role));
@@ -4904,15 +4904,15 @@ export function createOperatorServer(options: OperatorServerOptions): OperatorSe
                 });
             };
 
-            const queueEngine = kernel.getPort<QueueEngine>(QUEUE_PORT);
-            if (queueEngine?.subscribe) {
+            const queueDriver = kernel.getPort<QueueDriver>(QUEUE_PORT);
+            if (queueDriver?.subscribe) {
               const watchedQueues = [
                 TASK_QUEUE,
                 ...new Set((options.queueRoles ?? []).filter((r) => r.length > 0)).values(),
               ].map((q, idx) => (idx === 0 ? q : taskQueueForRole(q)));
               for (const qName of watchedQueues) {
                 queueUnsubscribes.push(
-                  queueEngine.subscribe(qName, () => {
+                  queueDriver.subscribe(qName, () => {
                     if (closing) return;
                     currentBackoffMs = minIntervalMs;
                     if (workerTickInFlight) {

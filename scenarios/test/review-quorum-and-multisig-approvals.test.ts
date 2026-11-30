@@ -8,7 +8,7 @@ import {
 } from '@neusym/contract-approvals';
 import { ARTIFACTS_PORT, type ArtifactsPort } from '@neusym/contract-artifacts';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import {
   CODE_REVIEW_DIVERSITY_UNSATISFIED,
   REVIEW_PORT,
@@ -18,14 +18,14 @@ import {
 import { SCOPES_PORT, type ScopesPort } from '@neusym/contract-scopes';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import approvalsKit from '@neusym/kit-approvals';
 import artifactsKit from '@neusym/kit-artifacts';
@@ -44,7 +44,7 @@ import tasksKit from '@neusym/kit-tasks';
 import tenancyKit from '@neusym/kit-tenancy';
 import toolGatewayKit from '@neusym/kit-tool-gateway';
 import validatorsKit from '@neusym/kit-validators';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
 describe('Quorum, Model Diversity, Review Timeout & Multi-Sig Approval Chains', () => {
@@ -71,15 +71,15 @@ describe('Quorum, Model Diversity, Review Timeout & Multi-Sig Approval Chains', 
         tasksKit,
         observabilityKit,
       ],
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['notifier', cliNotifierEngine],
-        ['queue', memoryQueueEngine],
-        ['vault', envVaultEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['notifier', cliNotifierDriver],
+        ['queue', memoryQueueDriver],
+        ['vault', envVaultDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
       ]),
       levelRules: [],
       grants: { systemStore: ['tenancy'], contextIssuer: ['scheduler'] },
@@ -138,7 +138,7 @@ describe('Quorum, Model Diversity, Review Timeout & Multi-Sig Approval Chains', 
       const goals = h.kernel.requirePort<GoalsPort>(GOALS_PORT);
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
       const timers = h.kernel.requirePort<TimersPort>(TIMERS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
       const scopes = h.kernel.requirePort<ScopesPort>(SCOPES_PORT);
       void scopes;
 

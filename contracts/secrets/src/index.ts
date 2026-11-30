@@ -17,7 +17,7 @@ export interface CredentialRef {
   vaultKey: string;
   ttlSeconds?: number;
   /**
-   * A dynamic secret: every lease issues a new credential (OpenBao database or cloud engines).
+   * A dynamic secret: every lease issues a new credential (OpenBao database or cloud drivers).
    * It is leased only for the call that needs it, never again just to learn its value after a restart.
    */
   dynamic?: boolean;

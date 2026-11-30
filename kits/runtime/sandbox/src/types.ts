@@ -1,6 +1,6 @@
 import type { BlobsKitPort } from '@neusym/contract-blobs';
-import type { RunnerEngine, RunnerMountSpec } from '@neusym/contract-runner';
-import type { KitEnginePort, RuntimeHandles } from '@neusym/sdk';
+import type { RunnerDriver, RunnerMountSpec } from '@neusym/contract-runner';
+import type { KitDriverPort, RuntimeHandles } from '@neusym/sdk';
 
 export interface SymbolDriftFinding {
   readonly producerArtifactId: string;
@@ -29,7 +29,7 @@ export interface VerifyInvocation {
 
 export interface SandboxRuntime {
   readonly handles: RuntimeHandles;
-  readonly runner: KitEnginePort<RunnerEngine>;
+  readonly runner: KitDriverPort<RunnerDriver>;
   readonly blobs: BlobsKitPort;
   readonly maxExecInlineBytes: number;
   readonly maxTimeoutMs: number;

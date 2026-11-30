@@ -2,7 +2,7 @@
 import { realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { IDENTITY_PORT, type IdentityEngine } from '@neusym/contract-identity';
+import { IDENTITY_PORT, type IdentityDriver } from '@neusym/contract-identity';
 import { INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { WORKER_ROLE_RE } from '@neusym/contract-tasks';
 import type { DeliveryIssue, Kernel } from '@neusym/kernel';
@@ -27,7 +27,7 @@ export {
   type WaitingSnapshot,
 } from '@neusym/operator';
 
-const LOCAL_TOKEN_DRIVER = '@neusym/engine-identity-local-token';
+const LOCAL_TOKEN_DRIVER = '@neusym/driver-identity-local-token';
 
 /**
  * Verifies that `neusym-server` will actually be able to authenticate at least one Bearer caller.
@@ -36,7 +36,7 @@ const LOCAL_TOKEN_DRIVER = '@neusym/engine-identity-local-token';
  */
 export function assertServerAuthConfigured(input: {
   readonly operatorToken?: string;
-  readonly identity?: IdentityEngine;
+  readonly identity?: IdentityDriver;
   readonly identityDriver?: string;
   readonly localApiToken?: string;
 }): void {
@@ -44,13 +44,13 @@ export function assertServerAuthConfigured(input: {
   if (hasOperatorToken) return;
   if (!input.identity) {
     throw new Error(
-      'NEUSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 engine bound in the workspace profile) to start neusym-server.'
+      'NEUSYM_OPERATOR_TOKEN environment variable must be set (or an identity@1 driver bound in the workspace profile) to start neusym-server.'
     );
   }
   const hasLocalToken = typeof input.localApiToken === 'string' && input.localApiToken.trim().length > 0;
   if (input.identityDriver === LOCAL_TOKEN_DRIVER && !hasLocalToken) {
     throw new Error(
-      'NEUSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN must be set when starting neusym-server with @neusym/engine-identity-local-token.'
+      'NEUSYM_OPERATOR_TOKEN or LOCAL_API_TOKEN must be set when starting neusym-server with @neusym/driver-identity-local-token.'
     );
   }
 }
@@ -245,7 +245,7 @@ async function main(): Promise<void> {
   });
 
   const token = process.env.NEUSYM_OPERATOR_TOKEN?.trim();
-  const identity = ws.kernel.getPort<IdentityEngine>(IDENTITY_PORT);
+  const identity = ws.kernel.getPort<IdentityDriver>(IDENTITY_PORT);
   try {
     assertServerAuthConfigured({
       operatorToken: token,

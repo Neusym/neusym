@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { GRANTS_PORT, type GrantsPort } from '@neusym/contract-grants';
 import { GOALS_PORT, type GoalsPort } from '@neusym/contract-goals';
-import { NOTIFIER_PORT, type NotifierEngine } from '@neusym/contract-notifier';
+import { NOTIFIER_PORT, type NotifierDriver } from '@neusym/contract-notifier';
 import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operations';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import cliNotifierEngine from '@neusym/engine-notifier-cli';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import cliNotifierDriver from '@neusym/driver-notifier-cli';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import artifactsKit from '@neusym/kit-artifacts';
 import auditLedgerKit from '@neusym/kit-audit-ledger';
@@ -20,7 +20,7 @@ import completionGateKit from '@neusym/kit-completion-gate';
 import goalsKit from '@neusym/kit-goals';
 import operationJournalKit from '@neusym/kit-operation-journal';
 import validatorsKit from '@neusym/kit-validators';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -52,14 +52,14 @@ describe('Autonomous UNKNOWN Operation Reconciliation via probeOperation', () =>
           declassificationAllowlist: ['ledger.post_declassified'],
         },
       },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', inprocBusEngine],
-        ['blobs', memoryBlobsEngine],
-        ['notifier', cliNotifierEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
-        ['vault', envVaultEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', inprocBusDriver],
+        ['blobs', memoryBlobsDriver],
+        ['notifier', cliNotifierDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
+        ['vault', envVaultDriver],
       ]),
     });
 
@@ -70,7 +70,7 @@ describe('Autonomous UNKNOWN Operation Reconciliation via probeOperation', () =>
       const tasks = h.kernel.requirePort<TasksPort>(TASKS_PORT);
       const tools = h.kernel.requirePort<ToolsPort>(TOOLS_PORT);
       const operations = h.kernel.requirePort<OperationsPort>(OPERATIONS_PORT);
-      const notifier = h.kernel.requirePort<NotifierEngine>(NOTIFIER_PORT);
+      const notifier = h.kernel.requirePort<NotifierDriver>(NOTIFIER_PORT);
 
       const goal = await goals.createGoal(ctx, {
         id: 'goal-reconcile',

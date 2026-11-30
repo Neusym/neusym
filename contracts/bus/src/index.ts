@@ -13,20 +13,20 @@ export type {
 } from '@neusym/sdk';
 
 export const BUS_PORT = 'bus@1' as const;
-export type BusEngine = BusSlot;
+export type BusDriver = BusSlot;
 
 export const BUS_CONTRACT: PortContract = {
   port: BUS_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   description: contractJson.description,
 };
 
 export interface BusContractFixture {
   store: StoreSlot;
-  bus: BusEngine;
+  bus: BusDriver;
   /** Recreates a fresh bus instance pointing at the SAME underlying store (simulates process restart). */
-  recreateBus: () => BusEngine;
+  recreateBus: () => BusDriver;
   cleanup?: () => Promise<void> | void;
 }
 
@@ -38,7 +38,7 @@ export interface BusContractCase {
 }
 
 /**
- * Reusable engine-agnostic contract suite for every `engines/bus/*` driver.
+ * Reusable driver-agnostic contract suite for every `drivers/bus/*` driver.
  */
 export function buildBusContractCases(createFixture: BusContractFixtureBuilder): readonly BusContractCase[] {
   const withFixture = async (body: (f: BusContractFixture) => Promise<void>): Promise<void> => {
@@ -247,7 +247,7 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
                 hold = { name, entered: () => resolveEntered(), gate };
               });
             const nameOf = (ev: StoredEvent) => (ev.payload as { name: string }).name;
-            const subscribe = (b: BusEngine, who: string) =>
+            const subscribe = (b: BusDriver, who: string) =>
               b.subscribe({
                 consumerId: 'reactor',
                 eventTypes: ['job'],
@@ -313,7 +313,7 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
       run: () =>
         withFixture(async ({ store, bus, recreateBus }) => {
           const seen: string[] = [];
-          const subscribe = (b: BusEngine) =>
+          const subscribe = (b: BusDriver) =>
             b.subscribe({
               consumerId: 'reactor',
               eventTypes: ['ping'],
@@ -564,7 +564,7 @@ export function buildBusContractCases(createFixture: BusContractFixtureBuilder):
             consumerId: 'auditor',
             eventTypes: ['*'],
             handler(ev) {
-              assert.equal(arguments.length, 1, 'bus engines must pass only the StoredEvent (kernel issues ctx)');
+              assert.equal(arguments.length, 1, 'bus drivers must pass only the StoredEvent (kernel issues ctx)');
               seenTenants.push(ev.tenantId);
             },
           });

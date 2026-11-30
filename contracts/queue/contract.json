@@ -1,6 +1,6 @@
 {
   "port": "queue@1",
-  "kind": "engine",
+  "kind": "driver",
   "rules": [],
   "hasContractSuite": true,
   "description": "Leased work queue with heartbeat renewal and rising fencing epochs.",

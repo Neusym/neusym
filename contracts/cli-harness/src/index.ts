@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { sha256Hex, type EngineInstance, type PortContract, type TenantBinding } from '@neusym/sdk';
+import { sha256Hex, type DriverInstance, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const CLI_HARNESS_PORT = 'cli-harness@1' as const;
 
 export const CLI_HARNESS_CONTRACT: PortContract = {
   port: CLI_HARNESS_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -92,13 +92,13 @@ export interface CliHarnessAdapterDescriptor {
   readonly adapterVersion: string;
 }
 
-export interface CliHarnessEngine extends EngineInstance {
+export interface CliHarnessDriver extends DriverInstance {
   run(request: CliHarnessRunRequest): Promise<CliHarnessRunResult>;
   describeAdapter(adapter: string): CliHarnessAdapterDescriptor | undefined;
 }
 
 export interface CliHarnessContractFixture {
-  readonly engine: CliHarnessEngine;
+  readonly driver: CliHarnessDriver;
   readonly adapter: string;
   openSession(tenantId: string, sessionKey: string, claimEpoch: number): Promise<{ readonly sessionId: string }>;
   /**
@@ -133,7 +133,7 @@ export function buildCliHarnessContractCases(
         withFixture(async (f) => {
           const { sessionId } = await f.openSession('t1', 'k-hash', 1);
           await assert.rejects(
-            f.engine.run({
+            f.driver.run({
               tenantId: 't1',
               adapter: f.adapter,
               sessionId,
@@ -151,16 +151,16 @@ export function buildCliHarnessContractCases(
       name: 'describeAdapter reports adapter metadata and run delivers events in seq order',
       run: () =>
         withFixture(async (f) => {
-          const desc = f.engine.describeAdapter(f.adapter);
+          const desc = f.driver.describeAdapter(f.adapter);
           assert.ok(desc);
           assert.equal(desc.adapter, f.adapter);
           assert.ok(desc.adapterVersion.length > 0);
-          assert.equal(f.engine.describeAdapter('__no_such_adapter__'), undefined);
+          assert.equal(f.driver.describeAdapter('__no_such_adapter__'), undefined);
 
           const { sessionId } = await f.openSession('t1', 'k-seq', 1);
           const instructions = 'follow instructions';
           const seen: number[] = [];
-          const res = await f.engine.run({
+          const res = await f.driver.run({
             tenantId: 't1',
             adapter: f.adapter,
             sessionId,
@@ -193,7 +193,7 @@ export function buildCliHarnessContractCases(
             f.prepareSlowRun(2_000);
             const timer = setTimeout(() => controller.abort('TEST_ABORT'), 30);
             try {
-              const res = await f.engine.run({
+              const res = await f.driver.run({
                 tenantId: 't1',
                 adapter: f.adapter,
                 sessionId,
@@ -210,7 +210,7 @@ export function buildCliHarnessContractCases(
             }
           } else {
             controller.abort('TEST_ABORT');
-            const res = await f.engine.run({
+            const res = await f.driver.run({
               tenantId: 't1',
               adapter: f.adapter,
               sessionId,
@@ -233,7 +233,7 @@ export function buildCliHarnessContractCases(
           const { sessionId } = await f.openSession('t1', 'k-fence', 2);
           const instructions = 'fence test';
           await assert.rejects(
-            f.engine.run({
+            f.driver.run({
               tenantId: 't1',
               adapter: f.adapter,
               sessionId,
@@ -254,7 +254,7 @@ export function buildCliHarnessContractCases(
           const { sessionId } = await f.openSession('t1', 'k-tenant', 1);
           const instructions = 'tenant test';
           await assert.rejects(
-            f.engine.run({
+            f.driver.run({
               tenantId: 't2',
               adapter: f.adapter,
               sessionId,

@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { buildIntakeContractCases, INTAKE_PORT, type IntakePort } from '@neusym/contract-intake';
 import { TASKS_PORT, type CreateTaskInput, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition, StoreSlot } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition, StoreSlot } from '@neusym/sdk';
 import { bootKitInIsolation, FakeClock } from '@neusym/testkit';
 import intakeKit from '../src/index.js';
 import { matchesTrigger, parseTriggerRules } from '../src/triggers.js';
 
-function engines(): Map<string, EngineDefinition> {
-  return new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+function drivers(): Map<string, DriverDefinition> {
+  return new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 }
 
@@ -65,7 +65,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
   for (const tc of buildIntakeContractCases(async (options) => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: {
         trustedContextProducers: ['ops'],
@@ -86,7 +86,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
   it('stamps untrusted context items unless producer is in trustedContextProducers', async () => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { trustedContextProducers: ['ops'] },
     });
@@ -121,7 +121,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
     const clock = new FakeClock();
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       clock,
       kitConfig: { requireTrustedProducer: false },
@@ -147,7 +147,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
   it('keeps declared context only from a trusted producer that authenticated, not from its name alone', async () => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       // Unregistered producers are admitted, so a name proves nothing about who sent it
       kitConfig: { trustedContextProducers: ['crm-sync'], requireTrustedProducer: false },
@@ -171,7 +171,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
     await assert.rejects(
       () =>
         bootKitInIsolation(intakeKit, {
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           stubPorts: { [TASKS_PORT]: fakeTasks.port },
           kitConfig: { triggers: [{ id: 't1', on: 'x', prompt: 'Hello {{payload.user}}' }] },
         }),
@@ -180,7 +180,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
     await assert.rejects(
       () =>
         bootKitInIsolation(intakeKit, {
-          engineDefinitions: engines(),
+          driverDefinitions: drivers(),
           stubPorts: { [TASKS_PORT]: fakeTasks.port },
           kitConfig: { trustedContextProducers: ['event:bad'] },
         }),
@@ -188,7 +188,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
     );
 
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { requireTrustedProducer: false },
     });
@@ -231,7 +231,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
       return origCreate(ctx, input);
     };
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: {
         requireTrustedProducer: false,
@@ -292,7 +292,7 @@ describe('@neusym/kit-intake (standalone + intake@1 contract suite)', () => {
       return origCreate(ctx, input);
     };
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { requireTrustedProducer: false },
     });
@@ -356,7 +356,7 @@ describe('@neusym/kit-intake trigger throttles', () => {
 
   const boot = async (fakeTasks: ReturnType<typeof makeFakeTasksPort>) => {
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { requireTrustedProducer: false, triggers: [followUpRule] },
     });
@@ -456,10 +456,10 @@ describe('@neusym/kit-intake trigger throttles', () => {
 
 describe('@neusym/kit-intake intent ordering cost', () => {
   /** A memory store that counts reads of an intent's records (the `by_intent` index). */
-  const countingStore = (counter: { intentQueries: number }): EngineDefinition => ({
-    ...memoryStoreEngine,
+  const countingStore = (counter: { intentQueries: number }): DriverDefinition => ({
+    ...memoryStoreDriver,
     async create(env, config) {
-      const inner = (await memoryStoreEngine.create(env, config)) as StoreSlot;
+      const inner = (await memoryStoreDriver.create(env, config)) as StoreSlot;
       return new Proxy(inner, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver) as unknown;
@@ -479,7 +479,7 @@ describe('@neusym/kit-intake intent ordering cost', () => {
     const counter = { intentQueries: 0 };
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: new Map<string, EngineDefinition>([...engines(), ['store', countingStore(counter)]]),
+      driverDefinitions: new Map<string, DriverDefinition>([...drivers(), ['store', countingStore(counter)]]),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { requireTrustedProducer: false },
     });
@@ -546,7 +546,7 @@ describe('@neusym/kit-intake intent ordering cost', () => {
   it('still orders an intent against records stored before intent heads existed', async () => {
     const fakeTasks = makeFakeTasksPort();
     const h = await bootKitInIsolation(intakeKit, {
-      engineDefinitions: engines(),
+      driverDefinitions: drivers(),
       stubPorts: { [TASKS_PORT]: fakeTasks.port },
       kitConfig: { requireTrustedProducer: false },
     });

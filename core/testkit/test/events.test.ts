@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine, { createMemoryStore } from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver, { createMemoryStore } from '@neusym/driver-store-memory';
 import type { DeliveryIssue } from '@neusym/kernel';
 import {
   EMPTY_CONFIG_SCHEMA,
   type BusSlot,
   type BusWatchOptions,
-  type EngineDefinition,
+  type DriverDefinition,
   type KitDefinition,
   type KitManifest,
   type RuntimeContext,
@@ -140,9 +140,9 @@ function boot(kits: readonly KitDefinition[], options: Partial<BaseplateHarnessO
   const { store, ...rest } = options;
   return createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', store ? { manifest: memoryStoreEngine.manifest, contract: memoryStoreEngine.contract, create: () => store } : memoryStoreEngine],
-      ['bus', inprocBusEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', store ? { manifest: memoryStoreDriver.manifest, contract: memoryStoreDriver.contract, create: () => store } : memoryStoreDriver],
+      ['bus', inprocBusDriver],
     ]),
     clock: new FakeClock(),
     ids: new SeqIdGenerator(),
@@ -507,11 +507,11 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
     let watchStops = 0;
     let capturedWatchOpts: BusWatchOptions | undefined;
 
-    const makeWatchBusEngine = (): EngineDefinition => ({
-      manifest: inprocBusEngine.manifest,
-      contract: inprocBusEngine.contract,
+    const makeWatchBusDriver = (): DriverDefinition => ({
+      manifest: inprocBusDriver.manifest,
+      contract: inprocBusDriver.contract,
       async create(config, env) {
-        const inner = (await inprocBusEngine.create(config, env)) as BusSlot;
+        const inner = (await inprocBusDriver.create(config, env)) as BusSlot;
         const wrapped: BusSlot = {
           subscribe: (s) => inner.subscribe(s),
           start: () => inner.start?.() ?? Promise.resolve(),
@@ -537,9 +537,9 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
       kits: [],
       levelRules: [],
       contracts: { events: EVENTS, points: POINTS },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', makeWatchBusEngine()],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', makeWatchBusDriver()],
       ]),
       eventDelivery: 'manual',
     });
@@ -554,9 +554,9 @@ describe('Kernel event backbone: who and what caused every event, loop limits, d
       kits: [],
       levelRules: [],
       contracts: { events: EVENTS, points: POINTS },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', memoryStoreEngine],
-        ['bus', makeWatchBusEngine()],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', memoryStoreDriver],
+        ['bus', makeWatchBusDriver()],
       ]),
       eventDelivery: 'auto',
       deliveryRetry: { baseMs: 60_000 },

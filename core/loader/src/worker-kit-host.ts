@@ -192,7 +192,7 @@ export function createWorkerIsolatedKitDefinition(
                 });
               }
               if (frame.guardStore) {
-                // Ensure host-side Phase 1 guard engine checks apply if called outside guard AsyncLocalStorage!
+                // Ensure host-side Phase 1 guard driver checks apply if called outside guard AsyncLocalStorage!
               }
               result = await fn.call(targetPort, frame.ctx, ...(msg.args as unknown[]));
             } else {

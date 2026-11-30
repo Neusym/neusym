@@ -23,7 +23,7 @@ function basePlan(): CompositionPlan {
         configSchema: EMPTY_CONFIG_SCHEMA,
       },
     ],
-    engines: new Map([
+    drivers: new Map([
       [
         'store',
         {
@@ -57,7 +57,7 @@ function basePlan(): CompositionPlan {
 }
 
 describe('@neusym/contract-store Z9 rule', () => {
-  it('fails when a kit requires a store capability missing from the bound store engine', () => {
+  it('fails when a kit requires a store capability missing from the bound store driver', () => {
     const diags = Z9_STORE_RULE.check(basePlan());
     assert.equal(diags.length, 1);
     assert.equal(diags[0]!.rule, 'Z9');
@@ -66,8 +66,8 @@ describe('@neusym/contract-store Z9 rule', () => {
 
   it('passes when the bound store satisfies all required capabilities and valid indexes', () => {
     const plan = basePlan();
-    plan.engines.get('store')!.manifest = {
-      ...plan.engines.get('store')!.manifest,
+    plan.drivers.get('store')!.manifest = {
+      ...plan.drivers.get('store')!.manifest,
       capabilities: ['durable', 'fencing'],
     };
     assert.deepEqual(Z9_STORE_RULE.check(plan), []);

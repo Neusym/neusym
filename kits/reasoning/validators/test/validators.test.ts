@@ -3,21 +3,21 @@ import { describe, it } from 'node:test';
 import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
 import { POINT_TASK_COMPLETE } from '@neusym/contract-tasks';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import type { EngineDefinition } from '@neusym/sdk';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import type { DriverDefinition } from '@neusym/sdk';
 import { bootKitInIsolation } from '@neusym/testkit';
 import validatorsKit from '../src/index.js';
 
-const engines = (): Map<string, EngineDefinition> =>
-  new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
+const drivers = (): Map<string, DriverDefinition> =>
+  new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
   ]);
 
 describe('@neusym/kit-validators (standalone isolation)', () => {
   it('enforces action.authorize invariants (args, goalRevision, opKey)', async () => {
-    const h = await bootKitInIsolation(validatorsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(validatorsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
 
@@ -69,7 +69,7 @@ describe('@neusym/kit-validators (standalone isolation)', () => {
   });
 
   it('enforces task.complete and memory.admit invariants', async () => {
-    const h = await bootKitInIsolation(validatorsKit, { level: 'draft', engineDefinitions: engines() });
+    const h = await bootKitInIsolation(validatorsKit, { level: 'draft', driverDefinitions: drivers() });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a' });
 

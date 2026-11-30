@@ -36,19 +36,19 @@
       "path": "../../../core/testkit"
     },
     {
-      "path": "../../../engines/store/memory"
+      "path": "../../../drivers/store/memory"
     },
     {
-      "path": "../../../engines/bus/inproc"
+      "path": "../../../drivers/bus/inproc"
     },
     {
-      "path": "../../../engines/blobs/memory"
+      "path": "../../../drivers/blobs/memory"
     },
     {
-      "path": "../../../engines/runner/process"
+      "path": "../../../drivers/runner/process"
     },
     {
-      "path": "../../../engines/cli-harness/scripted"
+      "path": "../../../drivers/cli-harness/scripted"
     },
     {
       "path": "../../../kits/collaboration/artifacts"

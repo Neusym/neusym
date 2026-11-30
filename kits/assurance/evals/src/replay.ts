@@ -1,5 +1,5 @@
 import type { EvalAttempt, EvalCase, EvalScorerResult } from '@neusym/contract-evals';
-import { MODEL_PORT, type ModelEngine } from '@neusym/contract-model';
+import { MODEL_PORT, type ModelDriver } from '@neusym/contract-model';
 import { isTerminalTaskStatus, TASKS_PORT, type TaskRecord, type TasksPort } from '@neusym/contract-tasks';
 import { stableHash, type RuntimeContext } from '@neusym/sdk';
 import { BINDINGS } from './constants.js';
@@ -111,7 +111,7 @@ export const replay = async (
                   judgeCostUsd: 0,
                 };
         } else {
-          const model = handles.getPort<ModelEngine>(MODEL_PORT);
+          const model = handles.getPort<ModelDriver>(MODEL_PORT);
           scorerResult = await evaluateAnswerScorer(
             shadow,
             { prompt: evalCase.input.prompt, answer: outcome.output ?? '', expect: evalCase.expect },

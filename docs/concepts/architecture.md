@@ -1,6 +1,6 @@
 # Modular Neuro-Symbolic Architecture
 
-> **In Plain English:** Think of Neusym like a clean Lego baseplate. The core kernel is tiny and touches no files or networks. Every capability (memory, budget, approvals, sandboxes) is an independent plug-in **Kit** that talks only through standard **Contracts**, while databases and cloud services are swappable **Engines**. Because no kit directly imports another kit, you can add, remove, or swap pieces without breaking the rest of the system.
+> **In Plain English:** Think of Neusym like a clean Lego baseplate. The core kernel is tiny and touches no files or networks. Every capability (memory, budget, approvals, sandboxes) is an independent plug-in **Kit** that talks only through standard **Contracts**, while databases and cloud services are swappable **Drivers**. Because no kit directly imports another kit, you can add, remove, or swap pieces without breaking the rest of the system.
 
 Neusym is designed around a single structural principle: **probabilistic intelligence (models and external harnesses) proposes; deterministic symbolic architecture disposes**.
 
@@ -15,11 +15,11 @@ Every layer in the repository may import **only** what is explicitly permitted i
 ```mermaid
 flowchart TB
     EX["External Product Repos & Examples<br/>workspace.yaml · pack.yaml · connectors/*"]
-    APPS["apps/<br/>@neusym/cli · @neusym/server<br/>(NEVER imports kits or engines directly)"]
+    APPS["apps/<br/>@neusym/cli · @neusym/server<br/>(NEVER imports kits or drivers directly)"]
     CORE_OP["core/operator (@neusym/operator)<br/>Shared seeds · retention · waiting snapshot (no I/O)"]
     KITS["kits/&lt;section&gt;/&lt;kit-id&gt;/ (62 Kits across 9 Sections)<br/>Deterministic · No network · No cross-kit imports"]
     PROF["profiles/ & profiles-ee/<br/>@neusym/profiles (test, local) · @neusym-ee/profiles (self-host)"]
-    ENG["engines/&lt;port&gt;/&lt;driver&gt;/ (37 Built Drivers · 15 Ports)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
+    ENG["drivers/&lt;port&gt;/&lt;driver&gt;/ (37 Built Drivers · 15 Ports)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
     CON["contracts/ (65 Built Packages · Apache-2.0)<br/>Ports · Extension Points · Events · Rules Z1-Z14 · Contract Suites"]
     CORE["core/<br/>sdk (0 deps) · kernel (sdk only, no I/O)<br/>loader (fs/module I/O) · testkit"]
 
@@ -47,8 +47,8 @@ flowchart TB
 | Package | Dependencies | Responsibility |
 |---|---|---|
 | `@neusym/sdk` | **Zero** | Core types, pure FIPS 180-4 SHA-256 hashing, deterministic canonical JSON (`stableJson`), config schema validation, event predicate evaluator, capture scale (`none`/`metadata`/`content`), trace types. |
-| `@neusym/kernel` | `@neusym/sdk`, `node:async_hooks` | Pure I/O-free composition planner (`planWorkspace`), runtime kernel (`Kernel`), two-phase guard executor, extension-point runner, tenant-bound store/engine facade factory, span tracer, event context stamper. |
-| `@neusym/loader` | `@neusym/sdk`, `@neusym/kernel`, Node fs/module | Only core package touching disk or importing modules: resolves kits/engines/contracts/packs by package name, parses YAML 1.2 without dependencies, merges declarative Domain Packs, enforces `neusym.lock.json` full-file digests (refusing symlinks), and boots/stops engines in topological order. |
+| `@neusym/kernel` | `@neusym/sdk`, `node:async_hooks` | Pure I/O-free composition planner (`planWorkspace`), runtime kernel (`Kernel`), two-phase guard executor, extension-point runner, tenant-bound store/driver facade factory, span tracer, event context stamper. |
+| `@neusym/loader` | `@neusym/sdk`, `@neusym/kernel`, Node fs/module | Only core package touching disk or importing modules: resolves kits/drivers/contracts/packs by package name, parses YAML 1.2 without dependencies, merges declarative Domain Packs, enforces `neusym.lock.json` full-file digests (refusing symlinks), and boots/stops drivers in topological order. |
 | `@neusym/operator` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Shared operator services (`applyDomainSeeds`, `pruneRetention`, `collectWaitingSnapshot`) with zero I/O of its own so CLI and Server never drift. |
 | `@neusym/testkit` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Deterministic fake clocks, ID generators, fault injectors, `createBaseplateHarness`, and `bootKitInIsolation`. |
 
@@ -56,7 +56,7 @@ flowchart TB
 
 ## 2. The Three Connection Primitives (Contracts)
 
-Kits **never** import other kits, and apps **never** import kits or engines. Pieces connect strictly through **65 open Apache-2.0 contract packages** (`contracts/*`) defining three primitives:
+Kits **never** import other kits, and apps **never** import kits or drivers. Pieces connect strictly through **65 open Apache-2.0 contract packages** (`contracts/*`) defining three primitives:
 
 1. **Ports (`<name>@1`):** Typed interfaces with explicit `members`, `readMembers` (allowed during Guard Phase 1), `audience` (`kits` vs `host`), `hostMembers` (host-only privileged methods such as `scopes.grantScope` or `evals.configureSuite`), and `tenantBinding` rules.
 2. **Extension Points (`point`):** Named hooks owned by a single port contract with ordered **named phases** (never magic priority numbers) across four kinds:
@@ -104,7 +104,7 @@ sequenceDiagram
 ```
 
 Key guarantees:
-- **Zero side effects on refusal:** During Phase 1, any direct write through `storeFor` or a non-`readMembers` engine method throws `PHASE1_WRITE_FORBIDDEN`. Guards instead return declarative `commitWrites` and `commitEvents` that the kernel commits atomically in Phase 2 **only if every guard passes**.
+- **Zero side effects on refusal:** During Phase 1, any direct write through `storeFor` or a non-`readMembers` driver method throws `PHASE1_WRITE_FORBIDDEN`. Guards instead return declarative `commitWrites` and `commitEvents` that the kernel commits atomically in Phase 2 **only if every guard passes**.
 - **Explicit authority:** Points marked `requiresAuthority: true` (such as `action.authorize`, `task.complete`, `delegation.spawn`) fail closed unless exactly one loaded kit claims `authorityFor` and votes `allow`.
 - **Mandatory refusal record:** Every `deny` or `require_approval` causes the kernel itself to emit the reserved `guard.refused` event (which no kit is allowed to forge).
 
@@ -116,7 +116,7 @@ Key guarantees:
 |---|---|
 | **Manifest-only state isolation** | A kit can read and write **only** its own declared `collections` in `kit.json`. Cross-tenant state requires both `requests.systemStore: true` in the manifest and explicit operator opt-in under `grants.systemStore` in `workspace.yaml`. |
 | **Kernel-issued contexts** | Every kit port method takes `ctx: RuntimeContext` first. The kernel verifies that `ctx` was issued by that kernel instance (`CONTEXT_NOT_ISSUED`), latches `tenantId` and `actorId` (`CONTEXT_TENANT_MISMATCH` / `CONTEXT_ACTOR_MISMATCH`), and enforces one-way narrowing for `mode` (`live → shadow | simulation`) and `capture` (`content → metadata → none`). |
-| **Tenant-bound engine facades** | Kits never receive raw engine objects or lifecycle methods (`close`, `start`, `stop`). The kernel wraps every engine port in a frozen context-first facade according to `contract.json` `members`, `readMembers`, and `tenantBinding` (see [engine-tenant-facades.md](../design/engine-tenant-facades.md)). |
+| **Tenant-bound driver facades** | Kits never receive raw driver objects or lifecycle methods (`close`, `start`, `stop`). The kernel wraps every driver port in a frozen context-first facade according to `contract.json` `members`, `readMembers`, and `tenantBinding` (see [driver-tenant-facades.md](../design/driver-tenant-facades.md)). |
 | **Deterministic core & kits** | `core/*`, `contracts/*`, `kits/*/*`, and `examples/**` forbid `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `performance.now`, dynamic `import()`, `require`, `eval`, and `Function` (verified by `scripts/ci/source-scan.mjs`). Kits use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`. |
 | **Domain-free platform** | `scripts/ci/domain-free.mjs` verifies that all 8 platform roots stay completely free of customer or vertical-specific vocabulary. |
 
@@ -124,15 +124,15 @@ Key guarantees:
 
 ## 5. Plug-In / Plug-Out Rules (Summary of Rules 1–12)
 
-1. **Loaded by package name:** Every kit (`kit.json`), engine (`engine.json`), and connector (`manifest.json`) is loaded by npm package name with a single `default` export — never by directory scanning.
+1. **Loaded by package name:** Every kit (`kit.json`), driver (`driver.json`), and connector (`manifest.json`) is loaded by npm package name with a single `default` export — never by directory scanning.
 2. **Manifest confinement:** Kits access only declared ports, collections, points, events, and config keys.
 3. **Single contract owner & zero raw literals:** Every point and event has exactly one owning contract package; kit source files import exported constants (never raw strings).
-4. **No cross-kit IDs:** No kit, engine, or pack names another kit or engine by ID.
+4. **No cross-kit IDs:** No kit, driver, or pack names another kit or driver by ID.
 5. **Versioned ports only:** `provides`, `requires`, and `optional` list versioned ports (`tasks@1`); `needs` lists only `minLevel` and required port capabilities.
 6. **Named phases, not numbers:** Extension-point stages run in deterministic `(phaseIndex, kitId, stage)` order.
 7. **No dead contributions:** Unknown points, kinds, or phases always fail composition.
 8. **Levels check sockets, never kit IDs:** `contracts/levels/contract.json` specifies required ports, authorities, and phases per level (`Z5–Z8`), so any conforming kit can fill a socket.
-9. **Demand-driven engine boot:** `@neusym/loader` selects only needed ports, boots `vault@1` first to resolve `vault:` secrets, constructs engines in dependency order, and flushes/closes them in reverse order.
+9. **Demand-driven driver boot:** `@neusym/loader` selects only needed ports, boots `vault@1` first to resolve `vault:` secrets, constructs drivers in dependency order, and flushes/closes them in reverse order.
 10. **Identical plan & boot rules:** Both `neusym plan` and `Kernel` enforce port capabilities and contract rules (`Z9` store, `Z10` scheduler→budget, `Z11–Z12` retrieval scopes, `Z13–Z14` policy & memory guard isolation).
 11. **Manifest-owned `configSchema`:** Defaults live exclusively in manifests; unknown keys or invalid types stop boot.
 12. **Standalone proof:** Every built kit passes `bootKitInIsolation`, every built port exports reusable contract test cases (`build*ContractCases`), and unplugging a kit never deletes persisted data.

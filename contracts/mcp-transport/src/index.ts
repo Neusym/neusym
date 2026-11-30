@@ -22,7 +22,7 @@ export const CODE_MCP_TOOL_ERROR = 'MCP_TOOL_ERROR' as const;
 
 export const MCP_TRANSPORT_CONTRACT: PortContract = {
   port: MCP_TRANSPORT_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -63,13 +63,13 @@ export interface McpCallToolResult {
   readonly isError: boolean;
 }
 
-export interface McpTransportEngine {
+export interface McpTransportDriver {
   listTools(request: McpListToolsRequest): Promise<readonly McpRemoteToolDescriptor[]>;
   callTool(request: McpCallToolRequest): Promise<McpCallToolResult>;
 }
 
 export interface McpTransportContractFixture {
-  readonly transport: McpTransportEngine;
+  readonly transport: McpTransportDriver;
   readonly tenantId: string;
   readonly server: string;
   readonly knownToolName: string;

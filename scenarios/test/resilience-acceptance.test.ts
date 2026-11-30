@@ -12,14 +12,14 @@ import { OPERATIONS_PORT, type OperationsPort } from '@neusym/contract-operation
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
-import memoryBlobsEngine from '@neusym/engine-blobs-memory';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import localTokenIdentityEngine from '@neusym/engine-identity-local-token';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import sqliteQueueEngine from '@neusym/engine-queue-sqlite';
-import sqliteStoreEngine from '@neusym/engine-store-sqlite';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import memoryBlobsDriver from '@neusym/driver-blobs-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import localTokenIdentityDriver from '@neusym/driver-identity-local-token';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import sqliteQueueDriver from '@neusym/driver-queue-sqlite';
+import sqliteStoreDriver from '@neusym/driver-store-sqlite';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import actionGateKit from '@neusym/kit-action-gate';
 import artifactsKit from '@neusym/kit-artifacts';
 import auditLedgerKit from '@neusym/kit-audit-ledger';
@@ -30,7 +30,7 @@ import resilienceKit, { CIRCUIT_OPEN_CODE } from '@neusym/kit-resilience';
 import schedulerKit from '@neusym/kit-scheduler';
 import validatorsKit from '@neusym/kit-validators';
 import workerPoolKit from '@neusym/kit-worker-pool';
-import { StoreError, type EngineDefinition } from '@neusym/sdk';
+import { StoreError, type DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -66,19 +66,19 @@ async function bootExecuteWorkerNode(opts: {
       schedulerKit,
       resilienceKit,
     ],
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', sqliteStoreEngine],
-      ['bus', inprocBusEngine],
-      ['queue', sqliteQueueEngine],
-      ['vault', envVaultEngine],
-      ['blobs', memoryBlobsEngine],
-      ['model', scriptedModelEngine],
-      ['telemetry', memoryTelemetryEngine],
-      ['identity', localTokenIdentityEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', sqliteStoreDriver],
+      ['bus', inprocBusDriver],
+      ['queue', sqliteQueueDriver],
+      ['vault', envVaultDriver],
+      ['blobs', memoryBlobsDriver],
+      ['model', scriptedModelDriver],
+      ['telemetry', memoryTelemetryDriver],
+      ['identity', localTokenIdentityDriver],
     ]),
     bindingOverrides: {
-      store: { driver: '@neusym/engine-store-sqlite', config: { path: opts.sqlitePath } },
-      queue: { driver: '@neusym/engine-queue-sqlite', config: { leaseMs: 5_000 } },
+      store: { driver: '@neusym/driver-store-sqlite', config: { path: opts.sqlitePath } },
+      queue: { driver: '@neusym/driver-queue-sqlite', config: { leaseMs: 5_000 } },
     },
     kitConfigs: {
       'worker-pool': { leaseMs: 5_000, maxAttempts: 3, retryAfterMs: 0 },

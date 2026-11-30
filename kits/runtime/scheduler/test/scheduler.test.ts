@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { BUDGET_CONTRACT, BUDGET_PORT } from '@neusym/contract-budget';
-import { QUEUE_PORT, type QueueEngine } from '@neusym/contract-queue';
+import { QUEUE_PORT, type QueueDriver } from '@neusym/contract-queue';
 import {
   buildSchedulerContractCases,
   EVENT_SCHEDULE_TICK,
@@ -12,11 +12,11 @@ import {
 } from '@neusym/contract-scheduler';
 import { EVENT_SIGNAL_RESOLVED, TASKS_PORT, type SignalResolvedPayload, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
 import tasksKit from '@neusym/kit-tasks';
-import { EMPTY_CONFIG_SCHEMA, type EngineDefinition, type KitDefinition } from '@neusym/sdk';
+import { EMPTY_CONFIG_SCHEMA, type DriverDefinition, type KitDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import schedulerKit, { TIMER_QUEUE } from '../src/index.js';
 
@@ -42,14 +42,14 @@ const stubBudgetKit: KitDefinition = {
 
 async function boot(
   extraKits: readonly KitDefinition[] = [],
-  opts: { budget?: boolean; grant?: boolean; queue?: EngineDefinition; config?: Record<string, unknown> } = {}
+  opts: { budget?: boolean; grant?: boolean; queue?: DriverDefinition; config?: Record<string, unknown> } = {}
 ) {
   const h = await createBaseplateHarness({
     level: 'review',
-    engineDefinitions: new Map<string, EngineDefinition>([
-      ['store', memoryStoreEngine],
-      ['bus', inprocBusEngine],
-      ['queue', opts.queue ?? memoryQueueEngine],
+    driverDefinitions: new Map<string, DriverDefinition>([
+      ['store', memoryStoreDriver],
+      ['bus', inprocBusDriver],
+      ['queue', opts.queue ?? memoryQueueDriver],
     ]),
     kits: [schedulerKit, ...(opts.budget === false ? [] : [stubBudgetKit]), ...extraKits],
     ...(opts.grant === false ? {} : { grants: { contextIssuer: ['scheduler'] } }),
@@ -74,11 +74,11 @@ interface Faults {
 }
 
 /** The memory queue with its members replaced while `faults` says so (to lose a call at a given point). */
-function faultyQueue(faults: Faults): EngineDefinition<QueueEngine> {
+function faultyQueue(faults: Faults): DriverDefinition<QueueDriver> {
   return {
-    ...(memoryQueueEngine as EngineDefinition<QueueEngine>),
+    ...(memoryQueueDriver as DriverDefinition<QueueDriver>),
     async create(env, config) {
-      const inner = await (memoryQueueEngine as EngineDefinition<QueueEngine>).create(env, config);
+      const inner = await (memoryQueueDriver as DriverDefinition<QueueDriver>).create(env, config);
       const refuse = (member: string): never => {
         throw new Error(`queue ${member} unavailable`);
       };
@@ -265,7 +265,7 @@ describe('@neusym/kit-scheduler', () => {
     const { h, scheduler, timers } = await boot([], { config: { maxAttempts: 1, retryAfterMs: 1_000 } });
     try {
       const ctx = h.kernel.createContext({ tenantId: 'tenant-a', actorId: 'agent-1' });
-      const queue = h.kernel.requirePort<QueueEngine>(QUEUE_PORT);
+      const queue = h.kernel.requirePort<QueueDriver>(QUEUE_PORT);
       await scheduler.scheduleTimer(ctx, { id: 'expiry', delayMs: 1_000, purpose: 'approval-expiry' });
       h.clock.advance(1_000);
 

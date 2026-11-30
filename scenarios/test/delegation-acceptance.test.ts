@@ -15,34 +15,34 @@ import { PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TOOLS_PORT, type ToolsPort } from '@neusym/contract-tools';
 import { WORKERS_PORT, type WorkersPort, type WorkReport } from '@neusym/contract-workers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine, { type ScriptedModel, type ScriptedTurn } from '@neusym/engine-model-scripted';
-import memoryQueueEngine from '@neusym/engine-queue-memory';
-import memoryStoreEngine from '@neusym/engine-store-memory';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver, { type ScriptedModel, type ScriptedTurn } from '@neusym/driver-model-scripted';
+import memoryQueueDriver from '@neusym/driver-queue-memory';
+import memoryStoreDriver from '@neusym/driver-store-memory';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import type { Kernel } from '@neusym/kernel';
 import delegationKit from '@neusym/kit-delegation';
 import { HALT_BUDGET_EXCEEDED } from '@neusym/kit-tasks';
 import workerPoolKit from '@neusym/kit-worker-pool';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
 async function bootDelegationWorkspace(opts: { turns?: readonly ScriptedTurn[]; kitConfigs?: Readonly<Record<string, Record<string, unknown>>> } = {}) {
-  const engineDefinitions = new Map<string, EngineDefinition>([
-    ['store', memoryStoreEngine],
-    ['bus', inprocBusEngine],
-    ['queue', memoryQueueEngine],
-    ['vault', envVaultEngine],
-    ['model', scriptedModelEngine],
-    ['telemetry', memoryTelemetryEngine],
+  const driverDefinitions = new Map<string, DriverDefinition>([
+    ['store', memoryStoreDriver],
+    ['bus', inprocBusDriver],
+    ['queue', memoryQueueDriver],
+    ['vault', envVaultDriver],
+    ['model', scriptedModelDriver],
+    ['telemetry', memoryTelemetryDriver],
   ]);
 
   const h = await createBaseplateHarness({
     level: 'review',
     kits: [...createReviewKits(), workerPoolKit, delegationKit],
-    engineDefinitions,
+    driverDefinitions,
     levelRules: PLATFORM_LEVEL_RULES,
     grants: {
       systemStore: ['tenancy'],

@@ -8,15 +8,15 @@ import { SCHEDULER_PORT, TIMER_SIGNAL_KIND, type SchedulerPort } from '@neusym/c
 import { TASKS_PORT, type TasksPort } from '@neusym/contract-tasks';
 import { TIMERS_PORT, type TimersPort } from '@neusym/contract-timers';
 import { WORKERS_PORT, type WorkersPort } from '@neusym/contract-workers';
-import inprocBusEngine from '@neusym/engine-bus-inproc';
-import scriptedModelEngine from '@neusym/engine-model-scripted';
-import sqliteQueueEngine from '@neusym/engine-queue-sqlite';
-import sqliteStoreEngine from '@neusym/engine-store-sqlite';
-import memoryTelemetryEngine from '@neusym/engine-telemetry-memory';
-import envVaultEngine from '@neusym/engine-vault-env';
+import inprocBusDriver from '@neusym/driver-bus-inproc';
+import scriptedModelDriver from '@neusym/driver-model-scripted';
+import sqliteQueueDriver from '@neusym/driver-queue-sqlite';
+import sqliteStoreDriver from '@neusym/driver-store-sqlite';
+import memoryTelemetryDriver from '@neusym/driver-telemetry-memory';
+import envVaultDriver from '@neusym/driver-vault-env';
 import schedulerKit from '@neusym/kit-scheduler';
 import workerPoolKit from '@neusym/kit-worker-pool';
-import type { EngineDefinition } from '@neusym/sdk';
+import type { DriverDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
@@ -36,13 +36,13 @@ describe('Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain
           fairness: 'tenant_round_robin',
         },
       },
-      engineDefinitions: new Map<string, EngineDefinition>([
-        ['store', sqliteStoreEngine],
-        ['bus', inprocBusEngine],
-        ['queue', sqliteQueueEngine],
-        ['model', scriptedModelEngine],
-        ['telemetry', memoryTelemetryEngine],
-        ['vault', envVaultEngine],
+      driverDefinitions: new Map<string, DriverDefinition>([
+        ['store', sqliteStoreDriver],
+        ['bus', inprocBusDriver],
+        ['queue', sqliteQueueDriver],
+        ['model', scriptedModelDriver],
+        ['telemetry', memoryTelemetryDriver],
+        ['vault', envVaultDriver],
       ]),
       bindingOverrides: {
         store: { config: { path: dbPath } },
@@ -123,13 +123,13 @@ describe('Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain
             concurrency: 2,
           },
         },
-        engineDefinitions: new Map<string, EngineDefinition>([
-          ['store', sqliteStoreEngine],
-          ['bus', inprocBusEngine],
-          ['queue', sqliteQueueEngine],
-          ['model', scriptedModelEngine],
-          ['telemetry', memoryTelemetryEngine],
-          ['vault', envVaultEngine],
+        driverDefinitions: new Map<string, DriverDefinition>([
+          ['store', sqliteStoreDriver],
+          ['bus', inprocBusDriver],
+          ['queue', sqliteQueueDriver],
+          ['model', scriptedModelDriver],
+          ['telemetry', memoryTelemetryDriver],
+          ['vault', envVaultDriver],
         ]),
         bindingOverrides: {
           store: { config: { path: dbPath } },

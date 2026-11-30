@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { StoreError, type EngineInstance, type KitEnginePort, type PortContract, type TenantBinding } from '@neusym/sdk';
+import { StoreError, type DriverInstance, type KitDriverPort, type PortContract, type TenantBinding } from '@neusym/sdk';
 import contractJson from '../contract.json' with { type: 'json' };
 
 export const NOTIFIER_PORT = 'notifier@1' as const;
 
 export const NOTIFIER_CONTRACT: PortContract = {
   port: NOTIFIER_PORT,
-  kind: 'engine',
+  kind: 'driver',
   capabilities: contractJson.capabilities,
   members: contractJson.members,
   readMembers: contractJson.readMembers,
@@ -61,7 +61,7 @@ export interface ListNoticesFilter {
  * Notices are tenant-scoped (review #2): every call names its tenant, a notice id is unique only
  * within its tenant, and no call reads or changes another tenant's notice.
  */
-export interface NotifierEngine extends EngineInstance {
+export interface NotifierDriver extends DriverInstance {
   /**
    * Stores and delivers a notice. An `id` the tenant already has names that notice: the call
    * returns it as stored and changes or delivers nothing, so a retry never reopens an acknowledged
@@ -77,11 +77,11 @@ export interface NotifierEngine extends EngineInstance {
 /**
  * `notifier@1` as kits get it (review #2): every member takes the caller's context first, and the
  * kernel refuses a call naming another tenant (`notify`'s and `listNotices`' `tenantId`, or
- * `acknowledge`'s tenant id) with `CONTEXT_TENANT_MISMATCH`. The host keeps the raw `NotifierEngine`.
+ * `acknowledge`'s tenant id) with `CONTEXT_TENANT_MISMATCH`. The host keeps the raw `NotifierDriver`.
  */
-export type NotifierKitPort = KitEnginePort<Omit<NotifierEngine, keyof EngineInstance>>;
+export type NotifierKitPort = KitDriverPort<Omit<NotifierDriver, keyof DriverInstance>>;
 
-/** Engines refuse a call that names no tenant, so a notice is never stored or read unscoped. */
+/** Drivers refuse a call that names no tenant, so a notice is never stored or read unscoped. */
 export function assertNoticeTenantId(tenantId: unknown, member: string): asserts tenantId is string {
   if (typeof tenantId !== 'string' || tenantId.trim().length === 0) {
     throw new StoreError('TENANT_REQUIRED', `notifier@1 ${member}() requires a non-empty tenantId.`, { member });
@@ -89,7 +89,7 @@ export function assertNoticeTenantId(tenantId: unknown, member: string): asserts
 }
 
 export interface NotifierContractFixture {
-  notifier: NotifierEngine;
+  notifier: NotifierDriver;
   cleanup?: () => Promise<void> | void;
 }
 

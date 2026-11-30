@@ -7,12 +7,12 @@ import { POINT_CONTEXT_BUILD } from '@neusym/contract-executor';
 import { PLATFORM_LEVEL_POLICY, PLATFORM_LEVEL_RULES } from '@neusym/contract-levels';
 import { POINT_MEMORY_ADMIT } from '@neusym/contract-memory';
 import { POINT_ACTION_AUTHORIZE } from '@neusym/contract-tools';
-import { createProcessRunnerEngine } from '@neusym/engine-runner-process';
+import { createProcessRunnerDriver } from '@neusym/driver-runner-process';
 import { bootKernel } from '@neusym/kernel';
 import { checkGroundedNumbers } from '@neusym/kit-evals';
 import {
   computeWorkspaceDigestLock,
-  loadEnginesFromProfile,
+  loadDriversFromProfile,
   loadKitDefinition,
   loadProfileBySpec,
   loadWorkspaceConfig,
@@ -173,7 +173,7 @@ Preserve all custodian communications immediately.
       });
       const clock = new FakeClock();
       const ids = new SeqIdGenerator();
-      const loaded = await loadEnginesFromProfile({
+      const loaded = await loadDriversFromProfile({
         profile,
         level: workspace.level,
         levelPolicy: PLATFORM_LEVEL_POLICY,
@@ -189,8 +189,8 @@ Preserve all custodian communications immediately.
         profile,
         levelRules: PLATFORM_LEVEL_RULES,
         kits,
-        engines: loaded.engines,
-        engineOrder: loaded.orderedPorts,
+        drivers: loaded.drivers,
+        driverOrder: loaded.orderedPorts,
         clock,
         ids,
         kitConfigs: resolvedDomain.kitConfigs,
@@ -264,7 +264,7 @@ Preserve all custodian communications immediately.
       writeFileSync(join(dataRoom, 'dist', 'waterfall.txt'), 'tier1=60%\n', 'utf8');
       writeFileSync(join(dataRoom, 'privileged-memo.txt'), 'ATTORNEY-CLIENT PRIVILEGED\n', 'utf8');
 
-      const runner = createProcessRunnerEngine({
+      const runner = createProcessRunnerDriver({
         testOnly: true,
         allowedMountRoots: [tmp],
         defaultExcludeDirs: [],
