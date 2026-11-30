@@ -131,11 +131,12 @@ observe:
 
 ### An Environment as Files (`domain.seeds.trialSuites`)
 
-An environment is a world to work in, tasks to do there, and a check that says whether a task was done. A pack declares the tasks and checks as trial suites, so the whole environment is a folder that can be shared, versioned and locked:
+An environment is a world to work in, the rules for working there, and checks that say whether a task was done ([What an Environment Is](../../README.md#what-an-environment-is)). A pack declares the tasks and checks as trial suites, so the whole environment is a folder that can be shared, versioned and locked:
 
 | Part | What it is | Where it is declared |
 |---|---|---|
 | World | A folder holding the starting state. Every attempt gets a fresh copy in an offline session. | A named `workspaces` entry on the `runner@1` engine binding |
+| Rules | The authority level and the kits that enforce it | `workspace.yaml`: `level`, `kits`, `grants` |
 | Tools | How the worker reads and changes the world | Connectors, `mcp-bridge` tools, `sandbox.exec` |
 | Task | A prompt, context and an output shape | A case's `input` |
 | Check | What a finished attempt must satisfy | A case's `check`: `expect`, `evidence`, or a `verify` task |
