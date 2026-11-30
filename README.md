@@ -44,7 +44,7 @@ neusym/
 ├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates
 ├── ARCHITECTURE.md                                           canonical specification, rules 1-12 & auto-synced manifest tables
-└── ROADMAP.md                                                delivery milestones M0-M10+, v5.0, R1 & reliability/coordination waves
+└── ROADMAP.md                                                delivery milestones M0-M10+, packaging & hardening, R1 & reliability/coordination waves
 ```
 
 ---
