@@ -85,7 +85,7 @@ You do **not** need to learn all 62 kits at once. A basic read-only workspace us
 
 ## Open Source vs. Enterprise (In 30 Seconds)
 
-- **Open Source Core (`Apache-2.0`, 139 packages — Free Forever):** Everything you need to build, run, test, and benchmark governed agents on a single machine or dev server — including the entire kernel, **all 60 open contracts**, all **4 safety levels** (`review` → `commit`), CLI, HTTP server, SQLite/Docker/MCP/ACP engines, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, and `evals`.
+- **Open Source Core (`Apache-2.0`, 145 packages — Free Forever):** Everything you need to build, run, test, and benchmark governed agents on a single machine or dev server — including the entire kernel, **all 65 open contracts**, all **4 safety levels** (`review` → `commit`), CLI, HTTP server, SQLite/Docker/MCP/ACP engines, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, and `evals`.
 - **Enterprise Edition (Commercial, 30 packages):** Multi-server high-availability cloud infrastructure (`PostgreSQL`, `S3`, `OpenBao`, `OIDC SSO`, `OpenTelemetry`, `Webhook`, `Firecracker microVMs`, `A2A HTTP`) plus enterprise-scale automation kits (`proposals`, `release-manager`, `policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `lineage`, `memory-consolidation`, `simulation`).
 
 See the full breakdown in **[Open-Core Editions](./guides/open-core-editions.md)**.
