@@ -47,4 +47,4 @@ flowchart LR
 
 ### 4. Interactive Reference & Specs
 - **Catalogs:** [Kits Catalog](../kits/README.md) · [Drivers Catalog](../drivers/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Operator Console](../apps/console/README.md)
-- **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [ROADMAP.md](../ROADMAP.md) · [Driver Tenant Facades](./design/driver-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
+- **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [Driver Tenant Facades](./design/driver-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
