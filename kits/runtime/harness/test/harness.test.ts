@@ -739,6 +739,72 @@ describe('@neusym/kit-harness (standalone)', () => {
     }
   });
 
+  it('keeps the declared facts a result has when it leaves out ones that do not apply', async () => {
+    // Shaped like sandbox.verify_archive: it declares baseFailed, archiveTaskId and logArtifactId as
+    // evidence but returns them only for some runs. The archive it checked must still be on record,
+    // since the reversibility gate reads it to accept the call as the trace for applying that archive.
+    const declared = ['passed', 'baseFailed', 'archiveArtifactId', 'archiveTaskId', 'logArtifactId'];
+    const cases: { name: string; data: Record<string, unknown>; evidence: unknown }[] = [
+      {
+        name: 'optional fields absent',
+        data: { passed: true, archiveArtifactId: 'arc-A', exitCode: 0, args: ['--test'] },
+        evidence: { passed: true, archiveArtifactId: 'arc-A' },
+      },
+      {
+        name: 'a declared field holds a non-scalar value',
+        data: { passed: true, archiveArtifactId: 'arc-A', logArtifactId: { id: 'log-1' } },
+        evidence: undefined,
+      },
+      { name: 'no declared field present', data: { exitCode: 0 }, evidence: undefined },
+    ];
+    for (const c of cases) {
+      const stubs = createStubs({ status: 'ok', data: c.data, untrusted: false }, declared);
+      const { h, ctx } = await bootHarness(stubs, [
+        { toolCalls: [{ id: 'check', toolName: 'ping', args: {} }] }, { text: 'Done' },
+      ]);
+      try {
+        const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Check' });
+        await stubs.tasksPort.runTask(ctx, task.id);
+        const observation = stubs.completions[0]!.finalCheckpoint?.observations?.[0];
+        assert.equal(observation?.status, 'ok', c.name);
+        assert.deepEqual(observation.evidence, c.evidence, c.name);
+      } finally {
+        await h.stop();
+      }
+    }
+
+    // A filter that drops an optional field still changes what the model saw, so the facts differ from
+    // the source and none are recorded.
+    const dropLog: KitDefinition = {
+      manifest: {
+        id: 'drop-log', version: '0.1.0', needs: { minLevel: 'review' },
+        provides: [], requires: [], optional: [], owns: [], collections: [], runs: [],
+        contributes: [{ point: POINT_CONTEXT_BUILD, kind: 'filter', phase: 'redact', stage: 'drop-log' }],
+        events: { publishes: [], listens: [] }, configSchema: EMPTY_CONFIG_SCHEMA,
+      },
+      contracts: { points: EXECUTOR_POINTS },
+      create: () => ({ filters: { 'drop-log': (_ctx, _input, items) => items.map((item) =>
+        item.kind === 'tool_output'
+          ? { ...item, content: { status: 'ok', data: { passed: true, archiveArtifactId: 'arc-A' }, untrusted: false } }
+          : item
+      ) } }),
+    };
+    const stubs = createStubs(
+      { status: 'ok', data: { passed: true, archiveArtifactId: 'arc-A', logArtifactId: 'log-1' }, untrusted: false },
+      declared
+    );
+    const { h, ctx } = await bootHarness(stubs, [
+      { toolCalls: [{ id: 'check', toolName: 'ping', args: {} }] }, { text: 'Done' },
+    ], { extraKits: [dropLog] });
+    try {
+      const task = await stubs.tasksPort.createTask(ctx, { prompt: 'Check' });
+      await stubs.tasksPort.runTask(ctx, task.id);
+      assert.equal(stubs.completions[0]!.finalCheckpoint?.observations?.[0]?.evidence, undefined);
+    } finally {
+      await h.stop();
+    }
+  });
+
   it('answers a tool call with its own filtered result only, never with collector context', async () => {
     let collected = 0;
     const contextKit: KitDefinition = {

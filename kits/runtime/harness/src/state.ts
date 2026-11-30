@@ -84,18 +84,25 @@ export function signalKeyOf(signal: NonNullable<TaskRecord['signal']>): string {
     : `${signal.kind}:${signal.ref}:${signal.outcome ?? ''}:${signal.resolvedBy ?? ''}`;
 }
 
-/** Retain only explicitly declared scalar facts. Missing or unsupported values leave the observation unverified. */
+/**
+ * Retain only explicitly declared scalar facts. A declared field the result leaves out is simply not
+ * recorded: tools omit fields that do not apply to a given result (sandbox.verify_archive has no
+ * `archiveTaskId` for a multi-archive run, no `logArtifactId` when there was no output), and dropping
+ * the whole record then hid the facts that were there, such as which archive was verified. A
+ * declared field holding a non-scalar value still leaves the observation unverified, since the
+ * result is not the shape the tool promised. No declared field present means no evidence.
+ */
 export function selectEvidence(fields: readonly string[] | undefined, data: unknown): ToolObservation['evidence'] {
   if (!fields?.length || !data || typeof data !== 'object' || Array.isArray(data)) return undefined;
   const entries: [string, string | number | boolean | null][] = [];
   for (const field of fields) {
+    if (!Object.hasOwn(data, field)) continue;
     const value = (data as Record<string, unknown>)[field];
-    if (!Object.hasOwn(data, field)) return undefined;
     if (value !== null && typeof value !== 'string' && typeof value !== 'boolean' &&
         !(typeof value === 'number' && Number.isFinite(value))) return undefined;
     entries.push([field, value]);
   }
-  return Object.fromEntries(entries);
+  return entries.length > 0 ? Object.fromEntries(entries) : undefined;
 }
 
 /** How many times in a row the last entry of `signatures` equals `signature`. */
