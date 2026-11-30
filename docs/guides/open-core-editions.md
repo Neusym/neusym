@@ -11,7 +11,7 @@ flowchart TB
     subgraph OSS["Open Source Core — Apache-2.0 (145 Packages)"]
         C1["Thin Core (5): sdk · kernel · loader · operator · testkit"]
         C2["ALL 65 Open Contracts (@neusym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
-        C3["Operator Apps (3): @neusym/cli · @neusym/server (131 Routes) · @neusym/console"]
+        C3["Operator Apps (3): @neusym/cli · @neusym/server (129 Routes) · @neusym/tui"]
         C4["Local & Test Profiles (@neusym/profiles) + 26 Drivers<br/>sqlite · memory · fs · local-fts · docker · openai-compat<br/>ai-sdk · mcp-transport (stdio/http) · cli-harness-acp"]
         C5["44 Core, Safety, Reliability & Knowledge Kits<br/>All 5 Authority Levels (empty -> commit) · taint declassification<br/>working-state · convergence · constraints · reversibility-gate<br/>independent-review · blackboard · planner · delegation · evals"]
     end
@@ -39,7 +39,7 @@ flowchart TB
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`sdk`, `kernel`, `loader`, `operator`, `testkit`) | 0 | 0 |
 | **Contracts (`contracts/*`)** | **65** | **65** (all 15 driver ports, 47 kit ports, `levels`, `points`, `events`) | 0 | 0 |
-| **Apps (`apps/*`)** | **3** | **3** (`@neusym/cli`, `@neusym/server`, `@neusym/console`) | 0 | 0 |
+| **Apps (`apps/*`)** | **3** | **3** (`@neusym/cli`, `@neusym/server`, `@neusym/tui`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`: `test`, `local`) | **1** (`@neusym-ee/profiles`: `self-host`) | 0 |
 | **Drivers (`drivers/*/*`)** | **37** | **26** (all built) | **11** (all built) | 0 |
 | **Kits (`kits/*/*`)** | **62** | **44** (`43` built + `1` shelved `outbox`) | **18** (all built) | 0 |
@@ -89,7 +89,7 @@ flowchart TB
 
 - **Core (5):** `core/sdk`, `core/kernel`, `core/loader`, `core/operator`, `core/testkit`
 - **Contracts (65):** Every package in `contracts/*`
-- **Apps (3):** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`), `apps/console` (`@neusym/console`)
+- **Apps (3):** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`), `apps/tui` (`@neusym/tui`)
 - **Profiles (1):** `profiles` (`@neusym/profiles`: `test`, `local`)
 - **Drivers (26):** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Built Kits (43 + 1 shelved `outbox`):**
