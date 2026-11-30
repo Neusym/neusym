@@ -2,17 +2,37 @@
 
 **An open runtime and a library of kits for building governed environments: places where AI agents do real work under rules you can check.**
 
-> **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), every open contract and every driver built (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), every kit built, closed-policy `@neusym/server` HTTP/SSE routes, full `@neusym/cli`, the `@neusym/tui` terminal operator UI, every catalog failure scenario and platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
+You do not need to learn the whole library to build one. Kits come in nine categories, each covering one kind of job: safety, tools, knowledge, checking the work, and so on. Pick how much the agent may do, plug in the kits your job needs, and leave out the ones it does not. `neusym plan` checks every change before an agent runs and names anything that is missing.
 
-Neusym (`neusym`) builds and runs **governed environments** for autonomous agents. Inside an environment, probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates. Models propose and deterministic code decides: that split is the modular neuro-symbolic design, and the runtime itself names no domain.
+## Build an Environment
 
-```mermaid
-flowchart LR
-    EXT["External Domain Packs<br/>workspace.yaml · pack.yaml<br/>MCP & Custom Connectors"] --> HOSTS["@neusym/cli · @neusym/server<br/>(Closed-Policy HTTP Routes + SSE)"]
-    HOSTS --> CORE["@neusym/kernel (I/O-Free) · @neusym/sdk · @neusym/loader<br/>65 Open Apache-2.0 Contracts (Ports · Points · Events · Z1-Z14)"]
-    CORE --> KITS["62 Modular Kits across 9 Sections<br/>Authority · Taint · Journal · Approvals · Reliability<br/>Planner · Blackboard · Knowledge · Evals · Self-Learning"]
-    CORE --> ENG["Swappable Drivers (one folder per port)<br/>Local OSS (SQLite · Docker · ACP · MCP) ↔<br/>Enterprise HA (Postgres · S3 · OpenBao · OIDC · Firecracker)"]
+The smallest environment that runs an agent is seven kits in one file:
+
+```yaml
+level: review          # read only: the agent can look and answer, not change anything
+profile: test          # in-memory backends; `local` keeps state in SQLite and files on disk
+
+kits:
+  - "@neusym/kit-harness@0.1.0"          # runs the agent loop: model, tool, model
+  - "@neusym/kit-tasks@0.1.0"            # tracks each task and run
+  - "@neusym/kit-tool-gateway@0.1.0"     # every tool call passes through here
+  - "@neusym/kit-budget@0.1.0"           # caps spend, tokens and steps
+  - "@neusym/kit-secrets@0.1.0"          # keeps keys out of prompts and answers
+  - "@neusym/kit-tenancy@0.1.0"          # keeps each tenant's data apart
+  - "@neusym/kit-injection-guard@0.1.0"  # outside text cannot trigger writes
+
+grants:
+  systemStore: [tenancy]
 ```
+
+From there you change it one line at a time:
+
+- **Unplug** a kit and `neusym plan` names the rule it was holding up. Without `budget`, nothing caps spend before a tool call or a model step, so the plan fails.
+- **Plug in** what the job needs: memory and search from `knowledge`, MCP servers from `tools`, parallel workers from `runtime`, evals from `assurance`.
+- **Swap** a part: run an external coding agent CLI instead of the built-in model loop, or move from in-memory backends to SQLite, and the other kits stay as they are.
+- **Step up** a level: `draft`, `execute` and `commit` each add a few kits. At `commit`, high-stakes actions wait until a person approves the exact details.
+
+[Build an Environment](./docs/guides/build-an-environment.md) walks through each step with real `neusym plan` output.
 
 ---
 
@@ -22,24 +42,47 @@ An environment is a world agents work in, the rules they work under, and the che
 
 | Part | What it is | Declared in |
 |---|---|---|
-| Rules | The authority level and the kits that enforce it: approvals, budgets, taint, journal, review | `workspace.yaml`: `level`, `kits`, `grants` |
-| World & tools | One domain's terms, rules, skills, connectors and MCP tools | Domain packs: `pack.yaml` and its `domain` files |
-| Checks | Tasks paired with a check each, run by the `evals` kit | Trial suites in a pack's `domain.seeds.trialSuites` |
+| Rules | The level and the kits that enforce it: budgets, approvals, untrusted-text defense, the journal, review | `workspace.yaml`: `level`, `kits`, `grants` |
+| World and tools | One domain's terms, rules, skills, connectors and MCP tools | Domain packs: `pack.yaml` and its domain files |
+| Checks | Tasks paired with a check each, run by the `evals` kit | Trial suites in a pack |
 | Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres and Firecracker in production | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
-| Lock | SHA-256 digests of every package and domain file, so the environment that runs is the one you reviewed | `neusym.lock.json`, written by `neusym lock` |
+| Lock | A SHA-256 digest of every package and domain file, so the environment that runs is the one you reviewed | `neusym.lock.json`, written by `neusym lock` |
 
-Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those are domain-specific and live in their own repositories (see [Domain Packs, MCP Servers & Custom Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds reference ones.
+Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those belong to one domain each and live in their own repositories ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds two reference ones.
 
 ---
 
-## Documentation Hub
+## How It Works
 
-Start with **[docs/README.md](./docs/README.md)** for guided reading paths, architecture diagrams, and copy-pasteable YAML, TypeScript, CLI, and HTTP examples:
+The model proposes and deterministic code decides. A model, or an external agent such as a coding CLI, suggests a plan, an edit or a tool call. Before anything happens, a small kernel with no I/O of its own runs the checks that the environment's kits register: is the action within the level, within budget, free of untrusted input, granted, approved. From the `execute` level up, writes to outside systems go through a journal first, so a timeout cannot turn into a duplicate. The runtime names no domain; everything domain-specific comes from packs.
 
-- **Getting Started:** [Quickstart & First Governed Run](./docs/getting-started/quickstart.md)
-- **Core Concepts:** [Modular Neuro-Symbolic Architecture](./docs/concepts/architecture.md) · [Graduated Authority, Safety & Trust](./docs/concepts/authority-and-safety.md) · [Event Backbone, Coordination & Reliability](./docs/concepts/coordination-and-events.md) · [Knowledge, Memory & Falsifiable Self-Learning](./docs/concepts/knowledge-and-learning.md)
-- **Guides:** [Domain Packs, MCP Servers & Custom Connectors](./docs/guides/domain-packs-and-connectors.md) · [Open-Core Editions (`Apache-2.0` vs. Enterprise)](./docs/guides/open-core-editions.md)
-- **Operations & Reference:** [Self-Host Deployment, HTTP/SSE API & CLI Playbook](./docs/operations/deployment-and-api.md) · [ARCHITECTURE.md](./ARCHITECTURE.md)
+```mermaid
+flowchart LR
+    PACKS["Domain packs<br/>terms · rules · tools · MCP"] --> HOSTS["CLI · HTTP server · terminal UI"]
+    HOSTS --> CORE["Kernel, SDK and loader<br/>open contracts: ports, extension points, events"]
+    CORE --> KITS["Kits in nine categories<br/>safety · tools · knowledge · runtime · ..."]
+    CORE --> DRIVERS["Drivers, one slot per port<br/>SQLite · Docker · MCP on a laptop<br/>Postgres · S3 · OpenBao · Firecracker in production"]
+```
+
+[Architecture](./docs/concepts/architecture.md) explains the parts, and [Authority and Safety](./docs/concepts/authority-and-safety.md) explains the checks.
+
+---
+
+## Status
+
+Every level from `review` to `commit` works end to end. The kernel, the contracts, every kit and every driver are built; the CLI, the HTTP/SSE server and the terminal UI are complete. The failure scenarios in `scenarios/` (double refunds, prompt injection, false "done", runaway spend and others) run in CI, and CI also enforces the layer boundaries, the domain-free rule and the open-core license split.
+
+---
+
+## Documentation
+
+Start with **[docs/README.md](./docs/README.md)**. In order:
+
+1. [Start Here](./docs/getting-started/start-here.md): the idea in plain words.
+2. [Quickstart](./docs/getting-started/quickstart.md): install and run a governed task offline.
+3. [Build an Environment](./docs/guides/build-an-environment.md): plug kits in and out.
+
+Then the concepts ([Architecture](./docs/concepts/architecture.md) · [Authority and Safety](./docs/concepts/authority-and-safety.md) · [Coordination and Events](./docs/concepts/coordination-and-events.md) · [Knowledge and Learning](./docs/concepts/knowledge-and-learning.md)) and the guides ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md) · [Deployment and Operations](./docs/operations/deployment-and-api.md) · [Open-Core Editions](./docs/guides/open-core-editions.md)).
 
 ---
 
@@ -59,70 +102,65 @@ neusym/
 ├── schemas/     *.schema.json                                JSON Schemas for kit, driver, contract, profile, pack, workspace, connector
 ├── scenarios/   catalog.json · test/                         35 catalog scenarios + 4 platform proofs + acceptance & swap tests
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
-├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
+├── docs/        getting-started · concepts · guides · operations · design   documentation and design records
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates
 └── ARCHITECTURE.md                                           canonical specification, rules 1-12 & auto-synced manifest tables
 ```
 
 ---
 
-## Licensing & Open-Core Editions
-
-Neusym uses a CI-enforced **Open-Core** model in which every workspace package is either `Apache-2.0` open source, commercial Enterprise, or a private test/example package — see **[Open-Core Editions Guide](./docs/guides/open-core-editions.md)** for the full package matrix:
-
-- **Open Source Core (`Apache-2.0`, [LICENSE](./LICENSE)):** All `core/*` packages, **all `contracts/*` packages**, `schemas/*`, `@neusym/cli`, headless `@neusym/server`, `@neusym/tui`, `@neusym/profiles` (`test` & `local`), the local, test and open-protocol drivers (`memory`, `sqlite`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`), the kits covering all **5 authority levels** (`empty` → `commit`), structured taint declassification, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, `blackboard` leases, `ast-merge-3way`, schema-pinned MCP, hybrid vector + FTS retrieval, locked held-out replay/trial `evals`, `examples/demo-product`, and `examples/coding-benchmark`.
-- **Enterprise Edition (Commercial, `LICENSE-EE`):** Multi-process HA VPC drivers (`@neusym/profiles-ee`, `store/bus/queue/search-index-postgres`, `blobs-s3`, `vault-openbao`, `identity-oidc`, `telemetry-otel-genai`, `notifier-webhook`, `runner-firecracker`, `a2a-transport-http`), automated closed-loop self-learning (`proposals`, `release-manager`, `memory-consolidation`), enterprise governance & multi-system coordination (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `search-graph`, `lineage`, `simulation`) and the reasoning, model-lifecycle and automation kits (`reasoner`, `solver`, `digital-twin`, `model-registry`, `browser-agent`).
-
-Zero OSS → Enterprise package dependencies or port coupling are enforced automatically by `npm run check:licensing`.
-
----
-
-## Requirements & Quick Commands
+## Requirements and Commands
 
 Requires **Node.js `>= 22.14.0`**.
 
 ```bash
 npm install             # Link all workspace packages
-npm run verify          # Run all static checks (schemas, boundaries, domain-free, licensing, docs sync) + build + full test suite
-npm run check           # Static checks only
-npm run check:licensing # Verify Apache-2.0 / Enterprise Edition package metadata and edition boundaries
 npm run build           # Compile TypeScript project references (tsc -b)
 npm test                # Build and run all node:test suites
-npm run sync:docs       # Regenerate auto-checked manifest tables in ARCHITECTURE.md
-npm run pack:oss        # Pack Apache-2.0 OSS packages only into release/oss/
-npm run pack:ee         # Pack Enterprise Edition packages only into release/ee/
-npm run pack:release    # Pack all publishable packages with git provenance & SHA-256 digests
-npm run export:oss      # Export a clean standalone Apache-2.0 repository with IP/license leak audit
+npm run check           # Static checks: schemas, boundaries, domain-free, licensing, generated docs
+npm run verify          # check + build + the full test suite
+npm run sync:docs       # Regenerate the generated tables, catalogs and counts
+npm run check:licensing # Verify the Apache-2.0 / Enterprise package split
+npm run pack:oss        # Pack the Apache-2.0 packages into release/oss/
+npm run pack:ee         # Pack the Enterprise packages into release/ee/
+npm run pack:release    # Pack all publishable packages with git provenance and SHA-256 digests
+npm run export:oss      # Export a standalone Apache-2.0 repository
 ```
 
-### Quick Smoke Run & Real-Repo Benchmark
+Plan, lock and run the demo environment, and run the coding benchmark offline:
 
 ```bash
-# Plan, digest-lock, and run the offline demo workspace
 node apps/cli/dist/src/index.js plan examples/demo-product
 node apps/cli/dist/src/index.js lock examples/demo-product --write
-
-# Run the real-repo A/B coding benchmark (offline scripted or live LLM + Docker)
 node examples/coding-benchmark/run-benchmark.mjs --mode scripted --repeats 3
 ```
 
 ---
 
-## Building External Domain Products (Consumer Quickstart)
+## Using Neusym from Your Own Repository
 
-External repositories consume Neusym strictly as standard npm packages (or packed tarballs from `npm run pack:release`) — zero monorepo checkout required:
+An environment for a real domain lives in its own repository and uses Neusym as ordinary npm packages. They are not on the npm registry yet; until they are, install the tarballs that `npm run pack:oss` writes to `release/oss/`.
 
-1. **Install packages:** Install `@neusym/cli` and/or `@neusym/server`, plus the `@neusym/kit-*` and `@neusym/driver-*` packages your workspace declares. Add `@neusym/profiles-ee` and Enterprise kits/drivers when deploying multi-process HA self-host stacks.
-2. **Author a declarative YAML workspace & Domain Pack:** Define `workspace.yaml`, `pack.yaml`, `ontologyFiles`, `ruleFiles`, `skillFiles`, `triggerFiles`, and idempotent `domain.seeds` (`agentDefs`, `defectDefinitions`, `versionedConstraintSets`, `reversibilityPolicies`, `budgetScopes`, `standingSeals`, `grants`, `actorScopes`, `trialSuites`) — zero core edits.
-3. **Connect tools & verify digests:** Wire local/remote MCP servers via `@neusym/kit-mcp-bridge` (`schemaSha256`-pinned) or custom `ConnectorDefinition` packages, pin every file with `npx neusym lock ./my-workspace --write`, and enforce `NEUSYM_PACKAGE_LOCK=./my-workspace/neusym.lock.json`.
-4. **Operate via CLI or HTTP/SSE:** Run `npx neusym-server ./my-workspace --port 8787 --watch` (closed-policy RBAC routes + `GET /events/stream` SSE) or embed programmatically via `openServerWorkspace`.
+1. **Install** `@neusym/cli` (and `@neusym/server` if you want the HTTP API), plus the `@neusym/kit-*` and `@neusym/driver-*` packages your workspace lists.
+2. **Write** `workspace.yaml` ([Build an Environment](./docs/guides/build-an-environment.md)) and a domain pack with your terms, rules, tools and trial suites ([Domain Packs and Connectors](./docs/guides/domain-packs-and-connectors.md)). No change to Neusym itself is needed.
+3. **Check and lock** it: `npx neusym plan ./my-env`, then `npx neusym lock ./my-env --write`, and run with `NEUSYM_PACKAGE_LOCK=./my-env/neusym.lock.json` so nothing changed after review can load.
+4. **Run** it from the CLI (`npx neusym run ./my-env "<task>"`) or serve it over HTTP/SSE (`npx neusym-server ./my-env`), and operate it from the terminal UI (`neusym-tui`) ([Deployment and Operations](./docs/operations/deployment-and-api.md)).
 
 ---
 
-## Catalog & Package Indexes
+## Licensing & Open-Core Editions
 
-- **Docs & Specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
+Every package is either open source or Enterprise, and CI keeps the line clean: no open-source package depends on an Enterprise one (`npm run check:licensing`). [Open-Core Editions](./docs/guides/open-core-editions.md) lists every package.
+
+- **Open source (`Apache-2.0`, [LICENSE](./LICENSE)):** the core packages, every contract, the schemas, the CLI, the server, the terminal UI, the `test` and `local` profiles with their drivers, the kits for every level from `review` to `commit`, and both examples.
+- **Enterprise Edition (commercial, `LICENSE-EE`):** the `self-host` profile and its production drivers (Postgres, S3, OpenBao, OIDC, OpenTelemetry, webhook notifier, Firecracker, A2A over HTTP), and kits for automated improvement (`proposals`, `release-manager`, `memory-consolidation`), governance and cross-system work (`policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`), richer knowledge (`knowledge-graph`, `search-graph`, `lineage`, `digital-twin`), reasoning (`reasoner`, `solver`, `simulation`), models (`model-router`, `model-registry`) and `browser-agent`.
+
+---
+
+## Catalogs and Package Indexes
+
+- **Docs and specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
 - **Catalogs:** [kits/README.md](./kits/README.md) · [drivers/README.md](./drivers/README.md) · [contracts/README.md](./contracts/README.md) · [profiles/README.md](./profiles/README.md)
-- **Core Packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
-- **Apps & Examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
-- **Design Notes:** [driver-tenant-facades.md](./docs/design/driver-tenant-facades.md) · [sandbox-evaluation.md](./docs/design/sandbox-evaluation.md)
+- **Core packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
+- **Apps and examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/tui](./apps/tui/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
+- **Design records:** [Tenant-Bound Driver Facades](./docs/design/driver-tenant-facades.md) · [Trial Runs for Evals](./docs/design/sandbox-evaluation.md)
