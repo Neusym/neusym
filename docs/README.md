@@ -1,51 +1,43 @@
-# Neusym Documentation Hub
+# Neusym Documentation
 
-**Neusym (`neusym`)** is an open runtime and kit library for building **governed environments**: places where autonomous AI agents do real work under rules you can check. An environment is one workspace folder holding the kits it runs, its domain packs and its trial suites, locked by digest ([What an Environment Is](../README.md#what-an-environment-is)).
+Neusym is an open runtime and a library of kits for building governed environments: places where AI agents do real work under rules you can check. An environment is one folder that declares a level, the kits it runs, its backends and its domain packs ([What an Environment Is](../README.md#what-an-environment-is)).
 
-In one sentence: **AI models suggest what to do; simple plug-in kits written in deterministic code check permissions, guard secrets, log receipts, pause for humans, and verify results before anything happens.**
+## Read These First
 
-> **New here?** Start with **[Start Here: How Neusym Works in Plain English](./getting-started/start-here.md)** (3-minute read, zero jargon), or jump straight into the **[Kit-by-Kit Guide](../kits/README.md)** to inspect any brick one by one.
+1. [Start Here](./getting-started/start-here.md): the idea in plain words, without code.
+2. [Quickstart](./getting-started/quickstart.md): install, then run a governed task offline.
+3. [Build an Environment](./guides/build-an-environment.md): start from seven kits, then plug kits in and out as the job needs.
 
-```mermaid
-flowchart LR
-    IN["Your App / Webhooks / CLI"] --> KERN["Thin Core Kernel + 65 Open Contracts<br/>(Apache-2.0 · Zero vendor lock-in)"]
-    KERN --> KITS["Plug-in Kits (1 Job Each)<br/>44 Open Source · 18 Enterprise"]
-    KERN --> ENG["Swappable Backends (Drivers)<br/>Local SQLite/Docker ↔ Enterprise Postgres/S3/Firecracker"]
-```
+After that, read what your work calls for.
 
----
+## Guides
 
-## Platform At a Glance
+How to do one thing, step by step.
 
-| Layer | What It Is |
-|---|---|
-| **Core Runtime (`core/`)** | Thin kernel, SDK, YAML loader, operator helpers, testkit |
-| **Open Contracts (`contracts/`)** | Typed interfaces connecting every piece (ports, events, rules) — [catalog](../contracts/README.md) |
-| **Plug-in Kits (`kits/`)** | Modular bricks across nine jobs — [catalog](../kits/README.md) |
-| **Swappable Drivers (`drivers/`)** | Databases, queues, vaults, sandboxes, LLM & MCP drivers, one folder per port — [catalog](../drivers/README.md) |
-| **Apps & Profiles** | `@neusym/cli`, `@neusym/server`, `@neusym/tui`; the `test` and `local` profiles (open source) and `self-host` (Enterprise) |
+- [Build an Environment](./guides/build-an-environment.md): choose a level, plug in kits by category, swap parts, lock the result.
+- [Domain Packs and Connectors](./guides/domain-packs-and-connectors.md): give the agent a world: your terms, rules, tools, MCP servers and trial suites.
+- [Deployment and Operations](./operations/deployment-and-api.md): profiles and backends, self-hosting, the HTTP server, day-to-day work with the CLI.
+- [Open-Core Editions](./guides/open-core-editions.md): what is open source and what is Enterprise.
 
-Which packages are open source and which are Enterprise, with counts generated from the manifests: [Open-Core Editions](./guides/open-core-editions.md#2-complete-edition-breakdown).
+## Concepts
 
----
+How Neusym works underneath.
 
-## Choose Your Path
+- [Architecture](./concepts/architecture.md): the kernel, contracts, kits and drivers, how a tool call is checked, and the rules `neusym plan` enforces.
+- [Authority and Safety](./concepts/authority-and-safety.md): levels, grants, approvals, the operation journal, untrusted text, secrets and audit.
+- [Coordination and Events](./concepts/coordination-and-events.md): how work starts and runs, workers and executors, several agents on one job, long-running work.
+- [Knowledge and Learning](./concepts/knowledge-and-learning.md): search and memory, evals, and how an environment improves.
 
-### 1. Start Simple (Plain English)
-- **[Start Here: How Neusym Works](./getting-started/start-here.md)** — The 3-minute plain-English guide: the 4-piece model, 4 safety levels, and "Without vs. With Neusym" examples.
-- **[Quickstart Tutorial](./getting-started/quickstart.md)** — Install, run your first governed task offline, and try the coding benchmark in under 10 minutes.
-- **[Open-Core Editions (Apache-2.0 vs. Enterprise)](./guides/open-core-editions.md)** — Clear list of what is free Open Source vs. Commercial Enterprise Edition.
+## Reference
 
-### 2. Understand the System (Deep Concepts)
-- **[Modular Architecture](./concepts/architecture.md)** — How the kernel isolates kits, evaluates two-phase guards, and prevents bad dependencies.
-- **[Authority, Safety & Trust](./concepts/authority-and-safety.md)** — Safety levels (`review` → `commit`), crash-safe journaling, human approvals, undo-cost tiers, and prompt-injection defense.
-- **[Coordination & Events](./concepts/coordination-and-events.md)** — Parallel workers, event routing, file locks, AST merging, long-horizon reliability, sagas, and A2A federation.
-- **[Knowledge & Self-Learning](./concepts/knowledge-and-learning.md)** — Permission-safe search, memory rules, locked evaluations, and gated rollouts.
+- Catalogs: [Kits](../kits/README.md) · [Drivers](../drivers/README.md) · [Contracts](../contracts/README.md) · [Profiles](../profiles/README.md)
+- Apps: [CLI](../apps/cli/README.md) · [HTTP/SSE server](../apps/server/README.md) · [Terminal UI](../apps/tui/README.md)
+- Examples: [demo-product](../examples/demo-product/README.md) · [coding-benchmark](../examples/coding-benchmark/README.md)
+- Specification: [ARCHITECTURE.md](../ARCHITECTURE.md) holds the full rule set and the generated manifest tables.
 
-### 3. Build & Operate
-- **[Domain Packs, MCP Servers & Connectors](./guides/domain-packs-and-connectors.md)** — Build your own product cleanly using YAML packs, MCP servers, or TypeScript connectors.
-- **[Self-Host Deployment & HTTP/SSE Control Plane](./operations/deployment-and-api.md)** — Deploy on PostgreSQL, S3, OpenBao, OIDC, OTel, and Firecracker with `@neusym/server`.
+## Design Records
 
-### 4. Interactive Reference & Specs
-- **Catalogs:** [Kits Catalog](../kits/README.md) · [Drivers Catalog](../drivers/README.md) · [Contracts Catalog](../contracts/README.md) · [HTTP/SSE API](../apps/server/README.md) · [CLI Reference](../apps/cli/README.md) · [Terminal UI](../apps/tui/README.md)
-- **Specs:** [ARCHITECTURE.md](../ARCHITECTURE.md) · [Driver Tenant Facades](./design/driver-tenant-facades.md) · [Sandbox Trial Evaluation](./design/sandbox-evaluation.md)
+Decisions written when a part was designed. Read them before changing that part.
+
+- [Tenant-Bound Driver Facades](./design/driver-tenant-facades.md): how the kernel keeps a kit from reaching another tenant's data through a driver.
+- [Trial Runs for Evals](./design/sandbox-evaluation.md): how evals run a candidate live in a sandbox, with its own budget.
