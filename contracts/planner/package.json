@@ -22,5 +22,8 @@
     "dist/src",
     "dist/contract.json",
     "contract.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
