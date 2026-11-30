@@ -39,7 +39,7 @@ Start with **[docs/README.md](./docs/README.md)** for guided reading paths, arch
 - **Getting Started:** [Quickstart & First Governed Run](./docs/getting-started/quickstart.md)
 - **Core Concepts:** [Modular Neuro-Symbolic Architecture](./docs/concepts/architecture.md) · [Graduated Authority, Safety & Trust](./docs/concepts/authority-and-safety.md) · [Event Backbone, Coordination & Reliability](./docs/concepts/coordination-and-events.md) · [Knowledge, Memory & Falsifiable Self-Learning](./docs/concepts/knowledge-and-learning.md)
 - **Guides:** [Domain Packs, MCP Servers & Custom Connectors](./docs/guides/domain-packs-and-connectors.md) · [Open-Core Editions (`Apache-2.0` vs. Enterprise)](./docs/guides/open-core-editions.md)
-- **Operations & Reference:** [Self-Host Deployment, HTTP/SSE API & CLI Playbook](./docs/operations/deployment-and-api.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [ROADMAP.md](./ROADMAP.md)
+- **Operations & Reference:** [Self-Host Deployment, HTTP/SSE API & CLI Playbook](./docs/operations/deployment-and-api.md) · [ARCHITECTURE.md](./ARCHITECTURE.md)
 
 ---
 
@@ -61,8 +61,7 @@ neusym/
 ├── examples/    demo-product · coding-benchmark              runnable reference workspace & real-repo A/B benchmark
 ├── docs/        getting-started · concepts · guides · operations · design   full documentation hub & design specs
 ├── scripts/     boundaries · ci · release                    allow-list boundary, domain-free, licensing, doc-sync, pack & OSS export gates
-├── ARCHITECTURE.md                                           canonical specification, rules 1-12 & auto-synced manifest tables
-└── ROADMAP.md                                                delivery milestones M0-M10+, packaging & hardening, R1 & reliability/coordination waves
+└── ARCHITECTURE.md                                           canonical specification, rules 1-12 & auto-synced manifest tables
 ```
 
 ---
@@ -122,7 +121,7 @@ External repositories consume Neusym strictly as standard npm packages (or packe
 
 ## Catalog & Package Indexes
 
-- **Docs & Specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [ROADMAP.md](./ROADMAP.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
+- **Docs & Specs:** [docs/README.md](./docs/README.md) · [ARCHITECTURE.md](./ARCHITECTURE.md) · [CONTRIBUTING.md](./CONTRIBUTING.md) · [SECURITY.md](./SECURITY.md)
 - **Catalogs:** [kits/README.md](./kits/README.md) (`62` kits) · [drivers/README.md](./drivers/README.md) (`37` drivers across `15` ports) · [contracts/README.md](./contracts/README.md) (`65` contracts) · [profiles/README.md](./profiles/README.md)
 - **Core Packages:** [core/sdk](./core/sdk/README.md) · [core/kernel](./core/kernel/README.md) · [core/loader](./core/loader/README.md) · [core/operator](./core/operator/README.md) · [core/testkit](./core/testkit/README.md)
 - **Apps & Examples:** [apps/cli](./apps/cli/README.md) · [apps/server](./apps/server/README.md) · [apps/console](./apps/console/README.md) · [examples/demo-product](./examples/demo-product/README.md) · [examples/coding-benchmark](./examples/coding-benchmark/README.md)
