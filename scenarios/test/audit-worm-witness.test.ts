@@ -35,7 +35,7 @@ import validatorsKit from '@neusym/kit-validators';
 import { sha256Hex, stableJson, type EngineDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
-describe('WP 3.3: External WORM Audit Witness & Full-Store Rewrite Detection', () => {
+describe('External WORM Audit Witness & Full-Store Rewrite Detection', () => {
   it('anchors verified audit heads to external blobs + notifier and detects full-chain + head recomputation attacks', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',

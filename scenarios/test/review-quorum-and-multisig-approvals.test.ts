@@ -47,7 +47,7 @@ import validatorsKit from '@neusym/kit-validators';
 import type { EngineDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 
-describe('WP 3.2: Quorum, Model Diversity, Review Timeout & Multi-Sig Approval Chains', () => {
+describe('Quorum, Model Diversity, Review Timeout & Multi-Sig Approval Chains', () => {
   it('enforces reviewer agentDef diversity, settles 2-of-3 majority quorum, escalates review timeouts, and enforces 2-of-2 role-checked multi-sig approvals with SLA escalation', async () => {
     const h = await createBaseplateHarness({
       level: 'commit',

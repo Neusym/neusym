@@ -64,8 +64,8 @@ const allowCompleteKit: KitDefinition = {
   },
 };
 
-describe('Wave 0 cross-kit hardening (W0.1–W0.5, pure OSS)', () => {
-  it('W0.1: harness completion retries recover from TASK_CRITERIA_UNMET and synthesizeOnMaxSteps refuses unmet criteria', async () => {
+describe('Cross-kit hardening (pure OSS)', () => {
+  it('harness completion retries recover from TASK_CRITERIA_UNMET and synthesizeOnMaxSteps refuses unmet criteria', async () => {
     let modelTurn = 0;
     const turns: ScriptedTurn[] = [
       async () => {
@@ -224,7 +224,7 @@ describe('Wave 0 cross-kit hardening (W0.1–W0.5, pure OSS)', () => {
     }
   });
 
-  it('W0.2: maxDurationMs halts scope once wall-clock duration elapses from firstActivityAtMs', async () => {
+  it('maxDurationMs halts scope once wall-clock duration elapses from firstActivityAtMs', async () => {
     let stepCalls = 0;
     let advanceClock!: (ms: number) => void;
     const h = await createBaseplateHarness({
@@ -290,7 +290,7 @@ describe('Wave 0 cross-kit hardening (W0.1–W0.5, pure OSS)', () => {
     }
   });
 
-  it('W0.3: clean delegation.await keeps parent untainted while tainted child taints parent', async () => {
+  it('clean delegation.await keeps parent untainted while tainted child taints parent', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',
       levelRules: [],
@@ -354,7 +354,7 @@ describe('Wave 0 cross-kit hardening (W0.1–W0.5, pure OSS)', () => {
     }
   });
 
-  it('W0.4: planner causal retry.rerun, frozen/mandatory revisePlan, conditional when, structuredField, and retryVisible:false', async () => {
+  it('planner causal retry.rerun, frozen/mandatory revisePlan, conditional when, structuredField, and retryVisible:false', async () => {
     const h = await createBaseplateHarness({
       level: 'draft',
       levelRules: [],
@@ -483,7 +483,7 @@ describe('Wave 0 cross-kit hardening (W0.1–W0.5, pure OSS)', () => {
     }
   });
 
-  it('W0.5: rules-escalated execute tool opens wakeable approval, wakes on approve, and consumes single-use grant', async () => {
+  it('rules-escalated execute tool opens wakeable approval, wakes on approve, and consumes single-use grant', async () => {
     let executedCount = 0;
     const h = await createBaseplateHarness({
       level: 'commit',

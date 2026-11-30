@@ -20,7 +20,7 @@ interface UntrustedPort {
   }>;
 }
 
-describe('WP 5.5: Worker-Thread 3rd-Party Kit Process Isolation & Capability Firewall', () => {
+describe('Worker-Thread 3rd-Party Kit Process Isolation & Capability Firewall', () => {
   it('runs untrusted 3rd-party kits in a Worker isolate over RPC while blocking fs/net/fetch/env escapes, guard writes, and tenant forging', async () => {
     const wsDir = mkdtempSync(join(tmpdir(), 'neusym-isolated-kit-'));
     const prevSecret = process.env.NEUSYM_HOST_CANARY_SECRET;

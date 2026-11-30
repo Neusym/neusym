@@ -24,7 +24,7 @@ import type { EngineDefinition } from '@neusym/sdk';
 import { createBaseplateHarness } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
-describe('WP 1.2: Autonomous UNKNOWN Operation Reconciliation via probeOperation', () => {
+describe('Autonomous UNKNOWN Operation Reconciliation via probeOperation', () => {
   it('auto-reconciles UNKNOWN to CONFIRMED/REJECTED, wakes reconciling tasks, and escalates exhausted probes', async () => {
     const h = await createBaseplateHarness({
       level: 'execute',

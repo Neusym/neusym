@@ -20,7 +20,7 @@ import type { EngineDefinition } from '@neusym/sdk';
 import { createBaseplateHarness, FakeClock, SeqIdGenerator } from '@neusym/testkit';
 import { createReviewKits } from './review-acceptance.test.js';
 
-describe('WP 1.1: Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain', () => {
+describe('Priority Queue, Tenant-Fair Leasing, Cross-Process Wake Origin & Drain', () => {
   it('jumps urgent priority-95 tasks ahead of 50 low-priority tasks and isolates noisy tenants', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'neusym-wp11-fair-'));
     const dbPath = join(dir, 'state.db');
