@@ -2,6 +2,7 @@
 
 > **Status:** all five authority levels (`empty` → `review` → `draft` → `execute` → `commit`) and plug-in/out rules 1–12 are implemented and verified across every kit, driver and contract (counts in the generated tables below; every catalog scenario and platform proof has an acceptance test).
 > Empty `src/` and `test/` directories are intentionally omitted until a package is built (CI fails on empty directories). The sections marked `AUTO` below are generated from JSON manifests via `npm run sync:docs` and verified by `npm run check` so they cannot drift from the codebase.
+> This is the specification. For the ideas behind it in plain language (the three connection primitives, two-phase guards, confinement, and a worked custom kit), read [docs/concepts/architecture.md](./docs/concepts/architecture.md).
 
 ---
 
@@ -10,7 +11,7 @@
 ```mermaid
 flowchart TB
     EX["examples/demo-product/ (or external product repos)<br/>workspace.json · pack.json · connectors/*"]
-    APPS["apps/<br/>cli · server (imports core + loader + contracts, NEVER kits or drivers)"]
+    APPS["apps/<br/>cli · server · tui (imports core + loader + contracts, NEVER kits or drivers)"]
     SCN["scenarios/<br/>catalog.json · acceptance, hardening, unplug & swap tests"]
     KITS["kits/<br/>&lt;section&gt;/&lt;kit-id&gt;/ · 9 sections, one package per kit<br/>loaded by package name, never by folder"]
     PROF["profiles/ & profiles-ee/<br/>@neusym/profiles (test · local) · @neusym-ee/profiles (self-host)"]
@@ -123,7 +124,7 @@ Workspaces declare `level`; the kernel checks cumulative level sockets (`Z5–Z8
 
 ---
 
-## 4. Drivers Across All 15 Unified Ports (Auto-Generated)
+## 4. Drivers by Port (Auto-Generated)
 
 <!-- BEGIN:AUTO:DRIVERS -->
 | Port | Drivers | Network | Driver port & capability deps | Contract rules |
