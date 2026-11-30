@@ -594,7 +594,7 @@ describe('@neusym/kit-completion-gate (standalone isolation)', () => {
     }
   });
 
-  it('W0.1: enforces requireTrustedEvidence, aggregates all unmet criteria, and checks requiredToolObservations', async () => {
+  it('enforces requireTrustedEvidence, aggregates all unmet criteria, and checks requiredToolObservations', async () => {
     const arts: ArtifactRecord[] = [
       {
         id: 'art-untrusted',
