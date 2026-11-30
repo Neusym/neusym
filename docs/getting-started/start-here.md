@@ -81,7 +81,7 @@ You do **not** need to learn every kit at once. A basic read-only workspace uses
 8. **People & Teamwork (`collaboration`)** — Versioned `artifacts`, `blackboard` locks, `delegation`, `workspace-ui`, and external `a2a-bridge`.
 9. **Testing, Audit & Learning (`assurance`)** — Traces (`observability`), `diagnostics` & defect tags, locked `evals`, `audit-ledger`, `independent-review`, `proposals`, and `release-manager`.
 
-👉 **Explore every single kit with plain-English examples in the [Kit-by-Kit Guide](../kits/README.md).**
+👉 **Explore every single kit with plain-English examples in the [Kit-by-Kit Guide](../../kits/README.md).**
 
 ---
 
@@ -90,12 +90,12 @@ You do **not** need to learn every kit at once. A basic read-only workspace uses
 - **Open Source Core (`Apache-2.0` — Free Forever):** Everything you need to build, run, test, and benchmark governed agents on a single machine or dev server — including the entire kernel, **all open contracts**, all **4 safety levels** (`review` → `commit`), CLI, HTTP server, SQLite/Docker/MCP/ACP drivers, `working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`, and `evals`.
 - **Enterprise Edition (Commercial):** Multi-server high-availability cloud infrastructure (`PostgreSQL`, `S3`, `OpenBao`, `OIDC SSO`, `OpenTelemetry`, `Webhook`, `Firecracker microVMs`, `A2A HTTP`) plus enterprise-scale automation kits (`proposals`, `release-manager`, `policy-engine`, `supply-chain`, `saga`, `a2a-bridge`, `event-router`, `model-router`, `knowledge-graph`, `lineage`, `memory-consolidation`, `simulation`).
 
-See the full breakdown in **[Open-Core Editions](./guides/open-core-editions.md)**.
+See the full breakdown in **[Open-Core Editions](../guides/open-core-editions.md)**.
 
 ---
 
 ## Where to Go Next
 
 - **Browse every kit one by one:** Open the interactive **Kit-by-Kit Guide** to read simple examples for each brick.
-- **Run Neusym in 5 minutes:** Follow the **[Quickstart Tutorial](./getting-started/quickstart.md)**.
-- **See how safety works under the hood:** Read **[Graduated Authority, Safety & Trust](./concepts/authority-and-safety.md)**.
+- **Run Neusym in 5 minutes:** Follow the **[Quickstart Tutorial](./quickstart.md)**.
+- **See how safety works under the hood:** Read **[Graduated Authority, Safety & Trust](../concepts/authority-and-safety.md)**.

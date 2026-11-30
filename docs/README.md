@@ -4,7 +4,7 @@
 
 In one sentence: **AI models suggest what to do; simple plug-in kits written in deterministic code check permissions, guard secrets, log receipts, pause for humans, and verify results before anything happens.**
 
-> **New here?** Start with **[Start Here: How Neusym Works in Plain English](./start-here.md)** (3-minute read, zero jargon), or jump straight into the **[Kit-by-Kit Guide](../kits/README.md)** to inspect any brick one by one.
+> **New here?** Start with **[Start Here: How Neusym Works in Plain English](./getting-started/start-here.md)** (3-minute read, zero jargon), or jump straight into the **[Kit-by-Kit Guide](../kits/README.md)** to inspect any brick one by one.
 
 ```mermaid
 flowchart LR
@@ -32,7 +32,7 @@ Which packages are open source and which are Enterprise, with counts generated f
 ## Choose Your Path
 
 ### 1. Start Simple (Plain English)
-- **[Start Here: How Neusym Works](./start-here.md)** — The 3-minute plain-English guide: the 4-piece model, 4 safety levels, and "Without vs. With Neusym" examples.
+- **[Start Here: How Neusym Works](./getting-started/start-here.md)** — The 3-minute plain-English guide: the 4-piece model, 4 safety levels, and "Without vs. With Neusym" examples.
 - **[Quickstart Tutorial](./getting-started/quickstart.md)** — Install, run your first governed task offline, and try the coding benchmark in under 10 minutes.
 - **[Open-Core Editions (Apache-2.0 vs. Enterprise)](./guides/open-core-editions.md)** — Clear list of what is free Open Source vs. Commercial Enterprise Edition.
 

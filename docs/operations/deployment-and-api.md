@@ -58,7 +58,7 @@ flowchart TB
 When using the Enterprise `self-host` profile locally, start the companion stack (`PostgreSQL`, `MinIO`, `OpenBao`, `Dex OIDC`, `OTel Collector`) with the compose file that ships with the Enterprise Edition:
 
 ```bash
-docker compose -f docker-compose.self-host.yml up -d
+docker compose -f profiles-ee/docker-compose.self-host.yml up -d
 ```
 
 ---
