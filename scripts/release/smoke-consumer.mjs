@@ -115,7 +115,7 @@ try {
     'utf8'
   );
 
-  // Consumer-supplied engine, connector, and pack (exercises Repo 2's M0 path under a merged lock).
+  // Consumer-supplied engine, connector, and pack (the path a consumer repository takes: its own packages merged into the lock).
   const consumerEngineDir = join(workDir, 'node_modules', '@consumer', 'engine-model-echo');
   mkdirSync(join(consumerEngineDir, 'dist', 'src'), { recursive: true });
   writeFileSync(
@@ -519,7 +519,7 @@ try {
 }
 
 // Phase 2: consumer-supplied engine, connector, and pack under a merged digest lock via openServerWorkspace.
-// First confirm that Repo 1's lock alone refuses unmerged consumer packages with PACKAGE_NOT_IN_LOCK.
+// First confirm that this repository's lock alone refuses unmerged consumer packages with PACKAGE_NOT_IN_LOCK.
 await assert.rejects(
   () => openServerWorkspace(consumerWsDir, { packageLockPath: ${JSON.stringify(digestsPath)}, clock, ids }),
   (err) => err?.code === CODE_PACKAGE_NOT_IN_LOCK

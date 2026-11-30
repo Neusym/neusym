@@ -1,4 +1,4 @@
-// Lexical scope alias, destructuring, computed-string folding, and prototype-mutation scanner (WP 5.4).
+// Lexical scope alias, destructuring, computed-string folding, and prototype-mutation scanner.
 // Built directly on `tokenize` from `./source-scan.mjs` (zero external dependencies; typescript@7 compatible).
 
 import { tokenize } from './source-scan.mjs';

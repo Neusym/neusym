@@ -375,7 +375,7 @@ const s = new WebSocket(url);
     expect: [],
   },
   {
-    name: 'AST lexical alias, destructuring, computed string folding, and prototype mutation checks (WP 5.4)',
+    name: 'AST lexical alias, destructuring, computed string folding, and prototype mutation checks',
     layer: kit,
     code: `const D = Date; export const t = D.now();
 const { random: r } = Math; export const x = r();
