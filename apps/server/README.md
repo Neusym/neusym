@@ -2,9 +2,9 @@
 
 Closed-policy, multi-tenant operator HTTP and Server-Sent Events (SSE) server entrypoint (`neusym-server`) for Neusym workspaces.
 
-> **Status: Complete (`129` closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
+> **Status: Complete (the closed-policy routes in `src/route-policy.ts`, OIDC / local-token Bearer authentication, RBAC roles plus fine-grained route permissions, `SECURITY_HEADERS`, HMAC-SHA256 replay-checked webhooks, live SSE event streaming, event ingestion & semantic event routes, defect registry, eval suite configuration & live sandbox trials, multi-target proposals & releases, memory governance, blackboard leases/contracts/notes, working-state, convergence, constraints, independent reviews, reversibility policies, durable sagas, A2A v1.0 Agent Card & JSON-RPC, retention pruning, grants & standing seals, actor scopes, external-proxy budget attempts, planner, delegation, versioned targets, `UNKNOWN`-operation and stalled-saga sweeps, worker drain, zero-downtime workspace reload (`POST /admin/reload`), and continuous `--watch` worker loop).**
 
-## Endpoints (`131` Closed-Policy Routes)
+## Endpoints (Closed-Policy Routes)
 
 ### Health & Webhooks
 - `GET /health` — minimal public readiness probe (`{"status":"ok"}`; exposes no tenant data or kit inventory)
