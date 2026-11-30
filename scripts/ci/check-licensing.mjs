@@ -56,6 +56,12 @@ if (!existsSync(licensePath)) {
 }
 
 const rootPkg = readJson('package.json');
+// The public repository every open-source package links to; the root package.json names it once.
+const PUBLIC_REPO_GIT = rootPkg.repository?.url;
+const PUBLIC_REPO = /^git\+(https:\/\/github\.com\/[^/]+\/[^/]+)\.git$/.exec(PUBLIC_REPO_GIT ?? '')?.[1];
+if (!PUBLIC_REPO) {
+  fail(`package.json must declare "repository": { "type": "git", "url": "git+https://github.com/<org>/<repo>.git" }, got ${JSON.stringify(PUBLIC_REPO_GIT)}.`);
+}
 const workspacePackages = [];
 for (const pat of rootPkg.workspaces ?? []) {
   for (const dir of expandWorkspacePattern(pat)) {
@@ -107,11 +113,25 @@ for (const { rel, pkg } of ossPackages) {
   if (pkg.publishConfig?.access !== 'public') {
     fail(`${rel}/package.json (OSS) must declare "publishConfig": { "access": "public" }.`);
   }
+  // npm links the package page to its source folder, issues and README through these fields.
+  if (pkg.repository?.url !== PUBLIC_REPO_GIT || pkg.repository?.directory !== rel) {
+    fail(`${rel}/package.json (OSS) must declare "repository": { "type": "git", "url": "${PUBLIC_REPO_GIT}", "directory": "${rel}" }.`);
+  }
+  if (pkg.homepage !== `${PUBLIC_REPO}/tree/main/${rel}#readme`) {
+    fail(`${rel}/package.json (OSS) must declare "homepage": "${PUBLIC_REPO}/tree/main/${rel}#readme".`);
+  }
+  if (pkg.bugs?.url !== `${PUBLIC_REPO}/issues`) {
+    fail(`${rel}/package.json (OSS) must declare "bugs": { "url": "${PUBLIC_REPO}/issues" }.`);
+  }
 }
 for (const { rel, pkg } of eePackages) {
   if (pkg.private === true) continue;
   if (pkg.license !== EE_LICENSE) {
     fail(`${rel}/package.json (EE) must declare "license": "${EE_LICENSE}", got ${JSON.stringify(pkg.license)}.`);
+  }
+  // EE source is not in the public repository, so a link there would lead to a missing folder.
+  if (JSON.stringify([pkg.repository, pkg.homepage, pkg.bugs]).includes(PUBLIC_REPO)) {
+    fail(`${rel}/package.json (EE) must not point repository/homepage/bugs at ${PUBLIC_REPO}; its source is not published there.`);
   }
 }
 // A publishable package without a description has a blank npm page and search entry.
