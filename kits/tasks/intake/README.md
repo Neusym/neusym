@@ -1,6 +1,8 @@
 # @neusym/kit-intake
 
-Authenticated trigger admission and event-rule router (`intake@1`) enforcing permanent `(source, eventId)` deduplication, trusted producer verification, optional durable per-producer rate limiting and debounce (`producerRateLimit`, rejecting with `RATE_LIMITED` or `DEBOUNCED`), taint stamping, and envelope-only event trigger rules (with per-rule `cooldownMs`, `debounceMs` and `rateLimit` throttles).
+Authenticated trigger admission (`intake@1`): the front door that turns a webhook, operator call or platform event into a task, enforcing permanent `(source, eventId)` deduplication, trusted producer verification, optional durable per-producer rate limiting and debounce (`producerRateLimit`, rejecting with `RATE_LIMITED` or `DEBOUNCED`), taint stamping, and envelope-only event trigger rules (with per-rule `cooldownMs`, `debounceMs` and `rateLimit` throttles).
+
+Intake admits work; it does not decide among destinations. A trigger rule matches an event's envelope and admits one task for it. Choosing where an event should go (symbolic rules plus a taint-isolated LLM check, with audited route decisions) is the Enterprise [`event-router`](../event-router/README.md) kit, which creates the task for the route it picks through `tasks@1`.
 
 ## Manifest Overview
 
