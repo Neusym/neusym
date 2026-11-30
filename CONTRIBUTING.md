@@ -9,7 +9,7 @@ Neusym uses an **Open-Core** model with strict architectural separation (see [do
 - **Open Source Core (`Apache-2.0`, `145` packages, see [LICENSE](./LICENSE)):**
   - `core/*` (`@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, `@neusym/operator`, `@neusym/testkit`)
   - All `65` `contracts/*` packages and `schemas/*`
-  - `apps/cli` (`@neusym/cli`), headless `apps/server` (`@neusym/server`, `131` closed-policy routes), and `apps/console` (`@neusym/console`, the operator console the server serves)
+  - `apps/cli` (`@neusym/cli`), headless `apps/server` (`@neusym/server`, `129` closed-policy routes), and `apps/tui` (`@neusym/tui`, the terminal operator UI, a client of the server)
   - Local/dev profiles (`test`, `local`) and `26` single-node/open-protocol drivers (`sqlite`, `memory`, `fs`, `local-fts`, `docker`, `openai-compat`, `ai-sdk`, `embedding-openai-compat`, `mcp-transport-{stdio,http,scripted}`, `cli-harness-{acp,scripted}`, `a2a-transport-scripted`)
   - `44` core runtime, task, declarative pack (`rules`, `ontology`, `skills`), knowledge, evaluation, reliability (`working-state`, `convergence`, `constraints`, `reversibility-gate`, `independent-review`), and all 5 authority-level safety kits (`empty` → `commit`)
 - **Neusym Enterprise Edition (Commercial, `30` packages, separate distribution):**
