@@ -16,6 +16,15 @@
     "./contract.json": "./contract.json"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "contracts/ingestion"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/contracts/ingestion#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/contract.json",

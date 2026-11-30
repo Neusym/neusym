@@ -17,6 +17,15 @@
     "@neusym/contract-a2a-transport": "^0.1.0"
   },
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Neusym/neusym.git",
+    "directory": "contracts/a2a"
+  },
+  "homepage": "https://github.com/Neusym/neusym/tree/main/contracts/a2a#readme",
+  "bugs": {
+    "url": "https://github.com/Neusym/neusym/issues"
+  },
   "files": [
     "dist/src",
     "dist/contract.json",
