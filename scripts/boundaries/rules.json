@@ -127,6 +127,21 @@
       "allowNonDeterminism": true,
       "description": "The terminal UI is a client of @neusym/server: it reaches a workspace only through the server's Bearer HTTP API. Its one import of the server is the launcher (main.ts), which opens a workspace and a loopback-only server for a one-process session; every other module imports nothing from neusym."
     },
+    "apps/builder": {
+      "allowImports": [
+        "@neusym/cli",
+        "@neusym/tui",
+        "@neusym/loader",
+        "@neusym/sdk",
+        "declared:@neusym/contract-*",
+        "node:fs",
+        "node:path",
+        "node:url"
+      ],
+      "allowNetwork": "from-manifest",
+      "allowNonDeterminism": true,
+      "description": "The environment builder (neusym-build) is a host: it plans drafts and boots its own builder environment through @neusym/cli, draws with @neusym/tui's screen pieces, and reads installed kit manifests and the workspace file it builds. Kits and drivers load only by package name through the loader, never by import."
+    },
     "examples/**": {
       "allowImports": [
         "@neusym/sdk",

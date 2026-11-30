@@ -1,0 +1,27 @@
+{
+  "name": "@neusym/builder",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/src/index.d.ts",
+      "default": "./dist/src/index.js"
+    }
+  },
+  "description": "Environment builder library: the installed kit catalog, the fewest kits each level needs, and the draft workspace file, written and checked by neusym plan on every change.",
+  "dependencies": {
+    "@neusym/cli": "^0.1.0",
+    "@neusym/contract-levels": "^0.1.0",
+    "@neusym/loader": "^0.1.0",
+    "@neusym/sdk": "^0.1.0"
+  },
+  "license": "Apache-2.0",
+  "files": [
+    "dist/src"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

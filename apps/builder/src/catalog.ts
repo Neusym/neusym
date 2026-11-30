@@ -1,0 +1,283 @@
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { basename, dirname, join, resolve, sep } from 'node:path';
+import { PLATFORM_LEVEL_POLICY } from '@neusym/contract-levels';
+import type { AuthorityLevel, LevelPolicy, RequiredPhaseSocket } from '@neusym/sdk';
+
+/** The kit sections, in the order the board and the written workspace file list them. */
+export const SECTIONS = ['runtime', 'tasks', 'safety', 'tools', 'knowledge', 'reasoning', 'model', 'collaboration', 'assurance', 'other'] as const;
+export type Section = (typeof SECTIONS)[number];
+
+export const LEVELS: readonly AuthorityLevel[] = ['review', 'draft', 'execute', 'commit'];
+
+/** The kits that run tasks: an environment that runs agents needs exactly one of them. */
+export const EXECUTOR_PORT = 'executor@1';
+
+const EE_LICENSE = 'SEE LICENSE IN LICENSE-EE';
+
+export interface KitConfigOption {
+  readonly name: string;
+  readonly type?: string;
+  readonly default?: unknown;
+  readonly description?: string;
+}
+
+export interface KitInfo {
+  readonly id: string;
+  readonly packageName: string;
+  readonly version: string;
+  /** What a workspace file lists: `@neusym/kit-<id>@<version>`. */
+  readonly spec: string;
+  readonly section: Section;
+  readonly edition: 'oss' | 'ee';
+  /** The package description. */
+  readonly summary: string;
+  readonly minLevel: AuthorityLevel;
+  readonly provides: readonly string[];
+  readonly requires: readonly string[];
+  readonly optional: readonly string[];
+  readonly authorityFor: readonly string[];
+  readonly contributes: readonly { readonly point: string; readonly kind: string; readonly phase: string }[];
+  /** Workspace grants the kit asks for (`systemStore`, `contextIssuer`). */
+  readonly grants: readonly GrantName[];
+  readonly config: readonly KitConfigOption[];
+  /** The package folder (real path), for reading its README. */
+  readonly dir: string;
+}
+
+export type GrantName = 'systemStore' | 'contextIssuer';
+
+export interface KitCatalog {
+  readonly kits: readonly KitInfo[];
+  byId(id: string): KitInfo | undefined;
+  /** The kit a workspace `kits` entry names (`@neusym/kit-x`, `@neusym/kit-x@0.1.0`), if installed. */
+  bySpec(spec: string): KitInfo | undefined;
+}
+
+function readJson(path: string): Record<string, unknown> {
+  return JSON.parse(readFileSync(path, 'utf8')) as Record<string, unknown>;
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
+}
+
+/** The package name of a workspace `kits` entry: `@neusym/kit-x@0.1.0` → `@neusym/kit-x`. */
+export function packageOfSpec(spec: string): string {
+  const at = spec.lastIndexOf('@');
+  return at > 0 ? spec.slice(0, at) : spec;
+}
+
+function sectionOf(realDir: string): Section {
+  // In a checkout kits live at kits/<section>/<id>; an installed package carries no section.
+  const parts = realDir.split(sep);
+  const i = parts.lastIndexOf('kits');
+  const name = i >= 0 ? parts[i + 1] : undefined;
+  return (SECTIONS as readonly string[]).includes(name ?? '') ? (name as Section) : 'other';
+}
+
+function readKit(pkgDir: string): KitInfo | undefined {
+  const kitPath = join(pkgDir, 'kit.json');
+  const pkgPath = join(pkgDir, 'package.json');
+  if (!existsSync(kitPath) || !existsSync(pkgPath)) return undefined;
+  const kit = readJson(kitPath);
+  const pkg = readJson(pkgPath);
+  if (typeof kit.id !== 'string' || typeof pkg.name !== 'string' || typeof pkg.version !== 'string') return undefined;
+  const needs = (kit.needs ?? {}) as { minLevel?: string };
+  const requests = (kit.requests ?? {}) as Record<string, unknown>;
+  const props = ((kit.configSchema as { properties?: Record<string, Record<string, unknown>> } | undefined)?.properties) ?? {};
+  const realDir = realpathSync(pkgDir);
+  return {
+    id: kit.id,
+    packageName: pkg.name,
+    version: pkg.version,
+    spec: `${pkg.name}@${pkg.version}`,
+    section: sectionOf(realDir),
+    edition: pkg.license === EE_LICENSE ? 'ee' : 'oss',
+    summary: typeof pkg.description === 'string' ? pkg.description : '',
+    minLevel: (LEVELS as readonly string[]).includes(needs.minLevel ?? '') ? (needs.minLevel as AuthorityLevel) : 'review',
+    provides: strings(kit.provides),
+    requires: strings(kit.requires),
+    optional: strings(kit.optional),
+    authorityFor: strings(kit.authorityFor),
+    contributes: (Array.isArray(kit.contributes) ? kit.contributes : [])
+      .filter((c): c is { point: string; kind: string; phase: string } =>
+        typeof c === 'object' && c !== null && typeof c.point === 'string' && typeof c.kind === 'string' && typeof c.phase === 'string')
+      .map((c) => ({ point: c.point, kind: c.kind, phase: c.phase })),
+    grants: (['systemStore', 'contextIssuer'] as const).filter((g) => requests[g] === true),
+    config: Object.entries(props).map(([name, p]) => ({
+      name,
+      ...(typeof p.type === 'string' ? { type: p.type } : {}),
+      ...('default' in p ? { default: p.default } : {}),
+      ...(typeof p.description === 'string' ? { description: p.description } : {}),
+    })),
+    dir: realDir,
+  };
+}
+
+/** Every `node_modules/@neusym` folder Node would search from `dir`: `dir` and each folder above it. */
+function scopeDirsFrom(dir: string): string[] {
+  const out: string[] = [];
+  let cur = resolve(dir);
+  for (;;) {
+    out.push(join(cur, 'node_modules', '@neusym'));
+    const up = dirname(cur);
+    if (up === cur) return out;
+    cur = up;
+  }
+}
+
+/**
+ * The kits installed where a workspace in `workspaceDir` resolves packages from (its `node_modules`
+ * folders, then each fallback root's). A catalog is discovery, so it lists folders; planning and
+ * booting still resolve each kit by package name.
+ */
+export function loadKitCatalog(workspaceDir: string, fallbackRoots: readonly string[] = []): KitCatalog {
+  const byPackage = new Map<string, KitInfo>();
+  const scopes = [...scopeDirsFrom(workspaceDir), ...fallbackRoots.map((r) => join(resolve(r), 'node_modules', '@neusym'))];
+  for (const scope of scopes) {
+    if (!existsSync(scope)) continue;
+    for (const entry of readdirSync(scope).sort()) {
+      if (!entry.startsWith('kit-')) continue;
+      const name = `@neusym/${entry}`;
+      if (byPackage.has(name)) continue;
+      const info = readKit(join(scope, entry));
+      if (info) byPackage.set(name, info);
+    }
+  }
+  return catalogOf([...byPackage.values()]);
+}
+
+export function catalogOf(list: readonly KitInfo[]): KitCatalog {
+  const kits = [...list].sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section) || a.id.localeCompare(b.id));
+  const ids = new Map(kits.map((k) => [k.id, k]));
+  const pkgs = new Map(kits.map((k) => [k.packageName, k]));
+  return {
+    kits,
+    byId: (id) => ids.get(id),
+    bySpec: (spec) => pkgs.get(packageOfSpec(spec)),
+  };
+}
+
+/** The first lines of a kit's README after its title: what the kit does, in its own words. */
+export function readKitOverview(kit: KitInfo, maxChars = 1200): string {
+  const path = join(kit.dir, 'README.md');
+  if (!existsSync(path)) return kit.summary;
+  const lines = readFileSync(path, 'utf8').split('\n');
+  const body: string[] = [];
+  for (const line of lines.slice(1)) {
+    if (line.startsWith('## ') && body.some((l) => l.trim().length > 0)) break;
+    body.push(line);
+  }
+  const text = body.join('\n').trim();
+  return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text || kit.summary;
+}
+
+/** One thing a level requires of a workspace. */
+export type LevelRequirement =
+  | { readonly kind: 'port'; readonly port: string; readonly level: AuthorityLevel }
+  | { readonly kind: 'authority'; readonly point: string; readonly level: AuthorityLevel }
+  | { readonly kind: 'phase'; readonly socket: RequiredPhaseSocket; readonly level: AuthorityLevel };
+
+export function describeRequirement(r: LevelRequirement): string {
+  if (r.kind === 'port') return `${r.level} needs port ${r.port}`;
+  if (r.kind === 'authority') return `${r.level} needs the authority for ${r.point}`;
+  return `${r.level} needs a ${r.socket.kind} in phase "${r.socket.phase}" on ${r.socket.point}`;
+}
+
+/** What `level` requires, its own sockets and those of every level below it. */
+export function levelRequirements(level: AuthorityLevel, policy: LevelPolicy = PLATFORM_LEVEL_POLICY): LevelRequirement[] {
+  const out: LevelRequirement[] = [];
+  for (const l of LEVELS.slice(0, LEVELS.indexOf(level) + 1)) {
+    const spec = policy[l];
+    for (const port of spec.ports) out.push({ kind: 'port', port, level: l });
+    for (const point of spec.authorities) out.push({ kind: 'authority', point, level: l });
+    for (const socket of spec.phases) out.push({ kind: 'phase', socket, level: l });
+  }
+  return out;
+}
+
+function satisfies(kit: KitInfo, r: LevelRequirement): boolean {
+  if (r.kind === 'port') return kit.provides.includes(r.port);
+  if (r.kind === 'authority') return kit.authorityFor.includes(r.point);
+  return kit.contributes.some((c) => c.point === r.socket.point && c.kind === r.socket.kind && c.phase === r.socket.phase);
+}
+
+export interface LevelBaseline {
+  readonly level: AuthorityLevel;
+  /** The fewest kits (Open Source first) that meet every requirement of the level, in catalog order. */
+  readonly kits: readonly KitInfo[];
+  /** Why each kit is in, keyed by kit id. */
+  readonly reasons: Readonly<Record<string, readonly string[]>>;
+  readonly grants: Readonly<Partial<Record<GrantName, readonly string[]>>>;
+  /** Requirements no installed kit meets (ports a driver may still provide are not listed). */
+  readonly unmet: readonly string[];
+}
+
+/**
+ * The smallest kit set for `level`, picked greedily from the catalog: for each requirement not yet
+ * met, the kit that meets the most open requirements (Open Source kits allowed at the level first),
+ * then the kits those kits require. `include` names kits to start from (an executor, say). Ports no
+ * kit provides are driver ports (store, bus, notifier) and are left to the profile. `neusym plan`
+ * remains the judge; this only gives it a good first draft.
+ */
+export function levelBaseline(catalog: KitCatalog, level: AuthorityLevel, include: readonly string[] = []): LevelBaseline {
+  const reqs = levelRequirements(level).filter((r) => r.kind !== 'port' || catalog.kits.some((k) => k.provides.includes(r.port)));
+  const chosen = new Map<string, KitInfo>();
+  const reasons = new Map<string, string[]>();
+  const note = (id: string, why: string) => reasons.set(id, [...(reasons.get(id) ?? []), why]);
+  for (const id of include) {
+    const kit = catalog.byId(id);
+    if (kit) {
+      chosen.set(kit.id, kit);
+      note(kit.id, 'asked for');
+    }
+  }
+  const rank = (k: KitInfo) => (k.edition === 'oss' ? 0 : 2) + (LEVELS.indexOf(k.minLevel) <= LEVELS.indexOf(level) ? 0 : 1);
+  const unmet: string[] = [];
+  const open = () => reqs.filter((r) => ![...chosen.values()].some((k) => satisfies(k, r)));
+  for (const r of reqs) {
+    if ([...chosen.values()].some((k) => satisfies(k, r))) continue;
+    const candidates = catalog.kits.filter((k) => satisfies(k, r));
+    if (candidates.length === 0) {
+      unmet.push(describeRequirement(r));
+      continue;
+    }
+    const stillOpen = open();
+    const best = [...candidates].sort(
+      (a, b) =>
+        rank(a) - rank(b) ||
+        stillOpen.filter((o) => satisfies(b, o)).length - stillOpen.filter((o) => satisfies(a, o)).length ||
+        a.id.localeCompare(b.id)
+    )[0]!;
+    chosen.set(best.id, best);
+    for (const o of stillOpen) if (satisfies(best, o)) note(best.id, describeRequirement(o));
+  }
+  // Close over required ports that kits (not drivers) provide.
+  for (let changed = true; changed; ) {
+    changed = false;
+    for (const kit of [...chosen.values()]) {
+      for (const port of kit.requires) {
+        if ([...chosen.values()].some((k) => k.provides.includes(port))) continue;
+        const provider = catalog.kits.filter((k) => k.provides.includes(port)).sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id))[0];
+        if (!provider) continue;
+        chosen.set(provider.id, provider);
+        note(provider.id, `${kit.id} requires ${port}`);
+        changed = true;
+      }
+    }
+  }
+  const kits = catalog.kits.filter((k) => chosen.has(k.id));
+  return { level, kits, reasons: Object.fromEntries(reasons), grants: grantsFor(kits), unmet };
+}
+
+/** The workspace grants a kit list needs: each kit that asks for a grant is named under it. */
+export function grantsFor(kits: readonly KitInfo[]): Partial<Record<GrantName, readonly string[]>> {
+  const out: Partial<Record<GrantName, string[]>> = {};
+  for (const kit of kits) for (const g of kit.grants) (out[g] ??= []).push(kit.id);
+  return out;
+}
+
+/** A short label for a folder, for titles: its name, or the path when the name is empty. */
+export function folderLabel(dir: string): string {
+  return basename(resolve(dir)) || resolve(dir);
+}
