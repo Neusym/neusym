@@ -1,8 +1,10 @@
-# neusym — Governed Autonomous Agent Runtime (Modular Neuro-Symbolic Architecture)
+# Neusym — Governed Environments for Autonomous Agents
+
+**An open runtime and a library of kits for building governed environments: places where AI agents do real work under rules you can check.**
 
 > **Status:** Complete across all **5** authority levels (`empty` → `review` → `draft` → `execute` → `commit`), **5** core packages (`sdk`, `kernel`, `loader`, `operator`, `testkit`), **65 / 65** built open contracts, **37 / 37** built engine drivers across **15** unified ports (including `runner-docker`, `runner-firecracker`, `cli-harness-acp`, `mcp-transport-{stdio,http}`, `a2a-transport-http`, and PostgreSQL/S3/OpenBao/OIDC/OTel self-host drivers), **61** built kits (+ **1** shelved = **62** across **9** sections), **131** closed-policy `@neusym/server` HTTP/SSE routes, full `@neusym/cli`, the `@neusym/console` operator UI, **35 / 35** catalog failure scenarios, **4 / 4** platform proofs, and CI-enforced Open-Core licensing (**145** `Apache-2.0` OSS · **30** Commercial Enterprise · **2** private).
 
-Neusym (`neusym`) is a **domain-agnostic, modular neuro-symbolic runtime** for building and operating governed autonomous agents. Probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates.
+Neusym (`neusym`) builds and runs **governed environments** for autonomous agents. Inside an environment, probabilistic models and external agent harnesses propose plans, edits, and actions; a thin, I/O-free, deterministic **symbolic kernel** and manifest-confined **kits** enforce graduated authority ceilings, write-ahead journaling, parameter/target-state-bound human approvals, taint isolation, and locked held-out evaluation gates. Models propose and deterministic code decides: that split is the modular neuro-symbolic design, and the runtime itself names no domain.
 
 ```mermaid
 flowchart LR
@@ -11,6 +13,22 @@ flowchart LR
     CORE --> KITS["62 Modular Kits across 9 Sections<br/>Authority · Taint · Journal · Approvals · Reliability<br/>Planner · Blackboard · Knowledge · Evals · Self-Learning"]
     CORE --> ENG["37 Swappable Engine Drivers (15 Ports)<br/>Local OSS (SQLite · Docker · ACP · MCP) ↔<br/>Enterprise HA (Postgres · S3 · OpenBao · OIDC · Firecracker)"]
 ```
+
+---
+
+## What an Environment Is
+
+An environment is a world agents work in, the rules they work under, and the checks that say whether the work was done. In Neusym it is one workspace folder that can be planned, locked, shared and versioned:
+
+| Part | What it is | Declared in |
+|---|---|---|
+| Rules | The authority level and the kits that enforce it: approvals, budgets, taint, journal, review | `workspace.yaml`: `level`, `kits`, `grants` |
+| World & tools | One domain's terms, rules, skills, connectors and MCP tools | Domain packs: `pack.yaml` and its `domain` files |
+| Checks | Tasks paired with a check each, run by the `evals` kit | Trial suites in a pack's `domain.seeds.trialSuites` |
+| Backends | Where state, files, secrets and sandboxes live: SQLite and Docker on a laptop, Postgres and Firecracker in production | `profile` (`test`, `local`, `self-host`) and `bindingOverrides` |
+| Lock | SHA-256 digests of every package and domain file, so the environment that runs is the one you reviewed | `neusym.lock.json`, written by `neusym lock` |
+
+Kits are the parts: each kit adds one rule or capability, and an environment loads only the kits it lists. This repository holds the runtime and the kits, not finished environments. Those are domain-specific and live in their own repositories (see [Domain Packs, MCP Servers & Custom Connectors](./docs/guides/domain-packs-and-connectors.md)); `examples/` holds reference ones.
 
 ---
 

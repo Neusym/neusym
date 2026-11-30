@@ -1,6 +1,6 @@
 # Contributing to Neusym
 
-Thank you for your interest in contributing to **Neusym**, the governed autonomous agent runtime (modular neuro-symbolic architecture).
+Thank you for your interest in contributing to **Neusym**, the open runtime and kits for building governed environments for autonomous agents.
 
 ## Open Source & Licensing Model
 
