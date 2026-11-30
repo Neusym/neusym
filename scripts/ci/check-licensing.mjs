@@ -114,6 +114,13 @@ for (const { rel, pkg } of eePackages) {
     fail(`${rel}/package.json (EE) must declare "license": "${EE_LICENSE}", got ${JSON.stringify(pkg.license)}.`);
   }
 }
+// A publishable package without a description has a blank npm page and search entry.
+for (const { rel, pkg } of [...ossPackages, ...eePackages]) {
+  if (pkg.private === true) continue;
+  if (typeof pkg.description !== 'string' || pkg.description.trim().length === 0) {
+    fail(`${rel}/package.json must declare a non-empty "description" (shown on npm).`);
+  }
+}
 
 // 3. Enforce zero OSS -> EE package dependencies
 for (const { rel, pkg } of ossPackages) {
