@@ -39,5 +39,8 @@
     "dist/src",
     "dist/kit.json",
     "kit.json"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }
