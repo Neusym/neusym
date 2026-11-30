@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Replay and sandboxed trial evaluations (evals@1): shadow playback of recorded runs, held-out and locked suites, and live metered trials.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-artifacts": "^0.1.0",

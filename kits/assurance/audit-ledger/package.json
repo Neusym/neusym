@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Append-only, hash-chained audit ledger (audit@1) of policy versions, tool executions, approvals and guard refusals, with verifiable anchors.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-audit": "^0.1.0",

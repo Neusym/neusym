@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Run and session diagnostics (diagnostics@1): failure, refusal and cost reports, feedback recording, and typed defect tags.",
   "dependencies": {
     "@neusym/contract-convergence": "^0.1.0",
     "@neusym/contract-diagnostics": "^0.1.0",
