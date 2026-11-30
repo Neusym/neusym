@@ -322,7 +322,7 @@ export function createApprovalsPort(rt: ApprovalsRuntime): ApprovalsPort {
         throw err;
       }
 
-      // Record rejection reasons as human feedback in diagnostics@1 when bound (ROADMAP M4)
+      // Record rejection reasons as human feedback in diagnostics@1 when bound
       if (input.decision === 'rejected' && diagnostics && existing.runId !== undefined) {
         await diagnostics
           .recordFeedback(ctx, {
