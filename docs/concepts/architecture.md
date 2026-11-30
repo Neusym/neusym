@@ -1,196 +1,196 @@
-# Modular Neuro-Symbolic Architecture
+# Architecture
 
-> **In Plain English:** Think of Neusym like a clean Lego baseplate. The core kernel is tiny and touches no files or networks. Every capability (memory, budget, approvals, sandboxes) is an independent plug-in **Kit** that talks only through standard **Contracts**, while databases and cloud services are swappable **Drivers**. Because no kit directly imports another kit, you can add, remove, or swap pieces without breaking the rest of the system.
+This page explains how Neusym is built: the layers, how kits connect without knowing each other, what happens when an agent calls a tool, and the rules `neusym plan` checks. Read it when you want to understand a plan error or write your own kit. The full specification is [ARCHITECTURE.md](../../ARCHITECTURE.md). In a checkout of this repository, `neusym` is `node apps/cli/dist/src/index.js`.
 
-Neusym is designed around a single structural principle: **probabilistic intelligence (models and external harnesses) proposes; deterministic symbolic architecture disposes**.
+## Layers
 
-Instead of a monolithic agent framework where prompts, tools, memory, permissions, and storage share one mutable object graph, Neusym decomposes the runtime into **strictly isolated layers** governed by allow-list import rules, declarative manifests, and kernel-enforced contracts.
+Imports go one way: kits and drivers depend on contracts and core, never the other way round, and no core package, kit or app imports a kit or a driver.
 
-This page explains the ideas. The specification (the full layer graph, the twelve plug-in / plug-out rules, the runtime invariants, and the generated kit, level and driver tables) is [ARCHITECTURE.md](../../ARCHITECTURE.md).
+| Layer | Folder | What it holds | May import |
+|---|---|---|---|
+| core | `core/` | `sdk` (types and helpers), `kernel` (plans and runs an environment), `loader` (finds packages by name and loads them), `operator` (services the CLI and server share), `testkit` | `sdk`: nothing. `kernel`: only `sdk`. `loader`: `sdk`, `kernel`, Node's file and module APIs |
+| contracts | `contracts/<name>/` | one package per port, with the extension points and events it owns | `@neusym/sdk`; other contracts for types only |
+| kits | `kits/<category>/<id>/` | one rule or capability each | `@neusym/sdk` and the contracts in its `package.json` |
+| drivers | `drivers/<port>/<id>/` | backends: in-memory, SQLite, files, Postgres (Enterprise) | `@neusym/sdk`, its contracts, its own dependencies; the network only if `driver.json` says `network: true` |
+| profiles | `profiles/`, `profiles-ee/` (Enterprise) | JSON that picks a driver for each port | no code |
+| apps | `apps/cli`, `apps/server`, `apps/tui` | the `neusym` CLI, the HTTP server, the terminal UI | core and contracts, never kits or drivers |
 
----
+The kernel reads no files and opens no connections. The loader reads the workspace file and loads each kit and driver by package name, so a kit is plugged in by a line in `workspace.yaml`, not by an import. The profile binds only the drivers the kits need: the seven-kit environment from [Build an Environment](../guides/build-an-environment.md) plans to five (`store`, `bus`, `model`, `blobs`, `vault`).
 
-## 1. Layered Allow-List Dependency Graph
+`npm run check` ([scripts/ci/run-check.mjs](../../scripts/ci/run-check.mjs)) enforces this. It compares every `package.json` with the allow-list (a kit may depend only on `@neusym/sdk` and `@neusym/contract-*`), refuses cycles between contracts, and reads every source file under `src/` as tokens ([scripts/ci/source-scan.mjs](../../scripts/ci/source-scan.mjs)) to check it against [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json): a kit that imports another kit fails with `disallowed import "@neusym/kit-budget"`, and one that writes a point name as a plain string fails with `raw connection string literal "task.complete" in kit code`. ARCHITECTURE.md has the [layer graph](../../ARCHITECTURE.md#1-repository-shape--allow-list-dependency-graph) and the [plug-in rules](../../ARCHITECTURE.md#plug-in--plug-out-rules-rules-112) behind these checks.
 
-Every layer may import **only** what [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json) permits (checked on source tokens by `npm run check`). Drivers do all file, network and database I/O; kits stay deterministic and never import each other; apps never import kits or drivers; and everything meets in the open contracts. Kits, drivers and connectors are referenced by package name and resolved at boot by `@neusym/loader`. The full layer diagram is in [ARCHITECTURE.md §1](../../ARCHITECTURE.md#1-repository-shape--allow-list-dependency-graph).
+## Contracts
 
-### Core Packages (`core/`, all Apache-2.0)
+Kits meet through contracts: packages under `contracts/` that define three kinds of connection. A **port** is a named, versioned interface, like `budget@1`. One kit or driver provides it, never two; other kits list it in `requires` (plan fails without it) or `optional` (used when present). The `budget` kit provides `budget@1`, `planner` requires it, and `harness` uses it when it is there. Port methods take the caller's context first, as in `getScopeBudget(ctx, scopeId)`, so each call acts for one tenant.
 
-| Package | Dependencies | Responsibility |
+An **extension point** is a named place where kits add stages. The kit that runs the point lists it in `runs`; the kernel then calls every stage in order. A stage has one of four kinds:
+
+| Kind | What the stage does | Example point |
 |---|---|---|
-| `@neusym/sdk` | **Zero** | Core types, pure FIPS 180-4 SHA-256 hashing, deterministic canonical JSON (`stableJson`), config schema validation, event predicate evaluator, capture scale (`none`/`metadata`/`content`), trace types. |
-| `@neusym/kernel` | `@neusym/sdk`, `node:async_hooks` | Pure I/O-free composition planner (`planWorkspace`), runtime kernel (`Kernel`), two-phase guard executor, extension-point runner, tenant-bound store/driver facade factory, span tracer, event context stamper. |
-| `@neusym/loader` | `@neusym/sdk`, `@neusym/kernel`, Node fs/module | Only core package touching disk or importing modules: resolves kits/drivers/contracts/packs by package name, parses YAML 1.2 without dependencies, merges declarative Domain Packs, enforces `neusym.lock.json` full-file digests (refusing symlinks), and boots/stops drivers in topological order. |
-| `@neusym/operator` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Shared operator services (`applyDomainSeeds`, `pruneRetention`, `collectWaitingSnapshot`) with zero I/O of its own so CLI and Server never drift. |
-| `@neusym/testkit` | `@neusym/sdk`, `@neusym/kernel`, `@neusym/loader`, contracts | Deterministic fake clocks, ID generators, fault injectors, `createBaseplateHarness`, and `bootKitInIsolation`. |
+| guard | votes `allow`, `abstain`, `deny` or `require_approval` | `action.authorize`, `task.complete` |
+| intercept | wraps the call, like middleware | `action.execute` |
+| collect | adds items to what the model sees | `context.build` |
+| filter | changes or drops those items | `context.build`: `secrets` redacts, `tenancy` isolates, `injection-guard` marks outside text |
 
----
+Each point has ordered, named phases, and a stage picks a phase instead of a priority number. In `contracts/tools/contract.json`, `action.authorize` has the guard phases `precheck`, `budget`, `taint`, `tenant`, `policy`, `authority` and `validate`, and `"requiresAuthority": "execute"`. The `budget` kit joins it with `{ "point": "action.authorize", "kind": "guard", "stage": "action-budget", "phase": "budget" }` in its `kit.json`. A point belongs to the contract of the port whose kit runs it: `tool-gateway` provides `tools@1` and runs `action.authorize`, so the point lives in `@neusym/contract-tools`. A kit from outside this repository can bring new points and events in its own contract package.
 
-## 2. The Three Connection Primitives (Contracts)
+An **event** is a record one kit publishes and others listen to. `task.changed` (in `contracts/tasks`) is published by `tasks` when a task is created or changes state; `budget`, `worker-pool` and others listen. A kit commits its events in the same store transaction as its writes, and the kernel sets each event's `source` to the kit's id. Delivery is in [Coordination and Events](./coordination-and-events.md).
 
-Kits **never** import other kits, and apps **never** import kits or drivers. Pieces connect strictly through **open Apache-2.0 contract packages** (`contracts/*`) defining three primitives:
+## How a tool call is checked
 
-1. **Ports (`<name>@1`):** Typed interfaces with explicit `members`, `readMembers` (allowed during Guard Phase 1), `audience` (`kits` vs `host`), `hostMembers` (host-only privileged methods such as `scopes.grantScope` or `evals.configureSuite`), and `tenantBinding` rules.
-2. **Extension Points (`point`):** Named hooks owned by a single port contract with ordered **named phases** (never magic priority numbers) across four kinds:
-   - `guard` — Votes `allow`, `deny`, `require_approval`, or `abstain` (two-phase isolated execution).
-   - `intercept` — Wraps execution like middleware (e.g., `operation-journal` wrapping `action.execute`, or `evals` replaying recorded tool results).
-   - `collect` — Contributes structured context items (e.g., `skills`, `working-state`, `constraints`, `goals`, `memory`).
-   - `filter` — Redacts, isolates, or marks taint on context items before model calls (`secrets`, `tenancy`, `injection-guard`).
-3. **Events (`type`):** Append-only, kernel-stamped records (`tenantId`, `actorId`, `runId`, `taskId`, `spanId`, `sessionId`, `mode`, `capture`, `causationId`, `depth`, `source`) committed atomically in the same store transaction as state mutations.
+When the model asks for a tool, `harness` hands the call to `tool-gateway`, which runs the `action.authorize` guard point. Here is the tool call from the Quickstart's `status-report` example (`neusym run examples/demo-product/status-report "Inspect item-1" --model-turns examples/demo-product/status-report/turns/matching.json --full`):
 
----
-
-## 3. Two-Phase Guard Evaluation & Atomic Commits
-
-Every high-stakes decision (`action.authorize`, `output.release`, `task.complete`, `harness.step`, `trigger.admit`, `delegation.spawn`, `memory.admit`) runs through the kernel's **two-phase guard protocol**:
-
-```mermaid
-sequenceDiagram
-    participant Caller as Runner Kit (e.g. tool-gateway)
-    participant Kernel as @neusym/kernel (Guard Phase ALS)
-    participant G1 as Guard 1 (e.g. injection-guard)
-    participant G2 as Guard 2 (e.g. budget)
-    participant Auth as Authority Guard (e.g. action-gate)
-    participant Store as store@1 (CAS + Events)
-
-    Caller->>Kernel: runGuardPoint(ctx, "action.authorize", proposal)
-    Kernel->>Kernel: Validate proposal & workspace level ceiling
-    Note over Kernel,Auth: Phase 1 — Read-Only AsyncLocalStorage Guard Scope
-    Kernel->>G1: evaluate(readOnlyStore, proposal)
-    G1-->>Kernel: { decision: "abstain" }
-    Kernel->>G2: evaluate(readOnlyStore, proposal)
-    G2-->>Kernel: { decision: "abstain", commitWrites: [...], commitEvents: [...] }
-    Kernel->>Auth: evaluate(readOnlyStore, proposal)
-    Note right of Auth: Any direct store write throws<br/>PHASE1_WRITE_FORBIDDEN
-    Auth-->>Kernel: { decision: "allow", commitWrites: [...], commitEvents: [...] }
-
-    alt Any guard voted deny or require_approval
-        Kernel->>Store: Publish kernel event guard.refused (no guard writes committed)
-        Kernel-->>Caller: { decision: "deny" | "require_approval", code, decidedBy }
-    else Unanimous non-deny + Authority allowed
-        Note over Kernel,Store: Phase 2 — Atomic Commit (retries CAS_CONFLICT up to 3x)
-        Kernel->>Store: Commit all proposed commitWrites + commitEvents atomically
-        Store-->>Kernel: Committed
-        Kernel-->>Caller: { decision: "allow", decidedBy }
-    end
+```text
+├─ tool.call demo_inspect  ok  5ms
+│  ├─ guard action.authorize  allow  1ms
+│  │  ├─ budget:action-budget  abstain  0ms
+│  │  ├─ injection-guard:taint-write-guard  abstain  1ms
+│  │  └─ tenancy:tenant-scope  abstain  0ms
+│  ├─ intercept action.execute  0ms
+│  ├─ event action.completed → intake  #5  0ms
+│  └─ event action.completed → observability  #5  0ms
 ```
 
-Key guarantees:
-- **Zero side effects on refusal:** During Phase 1, any direct write through `storeFor` or a non-`readMembers` driver method throws `PHASE1_WRITE_FORBIDDEN`. Guards instead return declarative `commitWrites` and `commitEvents` that the kernel commits atomically in Phase 2 **only if every guard passes**.
-- **Explicit authority:** Points marked `requiresAuthority: true` (such as `action.authorize`, `task.complete`, `delegation.spawn`) fail closed unless exactly one loaded kit claims `authorityFor` and votes `allow`.
-- **Mandatory refusal record:** Every `deny` or `require_approval` causes the kernel itself to emit the reserved `guard.refused` event (which no kit is allowed to forge).
+The kernel ([core/kernel/src/executor.ts](../../core/kernel/src/executor.ts)) decides in steps:
 
----
+1. Shape and level. The call must name a tool and an effect (`read`, `draft`, `execute` or `commit`), or it is denied with `MALFORMED_ACTION_PROPOSAL`. The effect must fit the level: an `execute` tool in a `review` environment is denied with `LEVEL_CEILING_DENIED`. Both happen before any guard runs.
+2. Phase 1: every guard votes, in phase order, then by kit id and stage name (above: phases `budget`, `taint`, `tenant`). Phase 1 is read-only: a guard reads only its own kit's collections, and any write fails with `PHASE1_WRITE_FORBIDDEN`. A guard that wants to record something returns `commitWrites` and `commitEvents` with its vote. A guard that throws or times out counts as `deny`.
+3. Tally. Any `deny` wins, then any `require_approval`. If a kit claims authority for the point (`authorityFor`), it must vote `allow`; otherwise no objection means `allow`.
+4. Phase 2. On `allow`, the kernel commits all the guards' writes and events in one store transaction. If another write got there first, it runs Phase 1 again, at most three attempts in all, then denies with `GUARD_COMMIT_CONFLICT`. On `deny` or `require_approval` nothing is written except a `guard.refused` event, which only the kernel publishes, naming the point, the code and who decided.
+5. Run. The `action.execute` intercepts wrap the real call, and `tool-gateway` publishes `action.completed`.
 
-## 4. Confinement, Tenant Facades & Determinism
+The other guard points use the same Phase 1, tally and Phase 2: `harness.step` before each model call, `output.release` and `task.complete` before an answer leaves, `trigger.admit`, `delegation.spawn`, `memory.admit`, and `package.install` (Enterprise `supply-chain`). These points need an authority: `action.authorize` from level `execute` (`action-gate`), `task.complete` from `draft` (`completion-gate`) and `delegation.spawn` always (`budget`). What each guard enforces is in [Authority and Safety](./authority-and-safety.md).
 
-| Guarantee | Mechanism |
+## Confinement
+
+A kit reaches everything through the `handles` its `create` function receives, and each handle checks the kit's manifest:
+
+| A kit can | Only when | Otherwise |
+|---|---|---|
+| read and write store collections (`handles.storeFor(ctx)`) | they are in its `collections` | `COLLECTION_NOT_OWNED` |
+| publish an event | its type is in `events.publishes` and it is not a kernel event | `EVENT_NOT_DECLARED`, `EVENT_RESERVED` |
+| get a port (`handles.requirePort`, `getPort`) | the port is in `requires`, `optional` or `provides` | refused |
+| run an extension point (`handles.runGuards` and the like) | the point is in `runs` | refused |
+| read its own collections across tenants (`systemStore`) or start work for any tenant (`issueContext`) | it requests the grant and the workspace gives it | the handle is missing |
+
+The store and bus ports themselves (`store@1`, `bus@1`) are never handed to a kit. Every call carries a context (`ctx`) for one tenant and one actor. The kernel accepts only contexts it issued (`CONTEXT_NOT_ISSUED`) and refuses a copy with another tenant or actor (`CONTEXT_TENANT_MISMATCH`, `CONTEXT_ACTOR_MISMATCH`). A copy may record less (`capture`) or move live work to `shadow` or `simulation`, never back.
+
+A kit never holds a driver object. It gets a frozen facade with only the methods the port contract lists in `members`, no lifecycle methods (`close`, `flush`, `start`, `stop`), and the caller's tenant bound into each call as the contract's `tenantBinding` says. During a guard, only the contract's `readMembers` can be called. See [Tenant-Bound Driver Facades](../design/driver-tenant-facades.md). Kits run in the host process; `isolation: { <kit-id>: worker }` in the workspace file runs one in its own worker thread.
+
+## Determinism
+
+Models propose; the kernel and the kits decide, and a decision must come out the same every time. So core, contracts, kits and `examples/` may not read the clock or a random source: rules.json forbids `Date.now`, `new Date()`, `Date()`, `Math.random`, `crypto.randomUUID`, `crypto.getRandomValues`, `performance.now` and `process.hrtime` there. A kit asks its context instead (`ctx.nowMs()`, `ctx.nowIso()`, `ctx.nextId()`, or `handles.clock` and `handles.ids`). The host passes the real clock; tests pass `FakeClock` from `@neusym/testkit`. Loading code is closed too: `sdk`, `kernel`, `operator`, contracts and kits may not use `import()`, `require`, `eval` or `new Function`. The loader loads kit and driver code, and only the packages the workspace file and its profile name.
+
+## What plan checks
+
+`neusym plan` reads the workspace file, finds every kit and driver by package name, and reads their manifests and contracts without running kit code. It checks that each package is installed at the requested version and built, and that driver config fits each driver's schema. Then it runs the composition rules below, prints every error at once and exits with code 1. The kernel runs the same rules again at boot. Fixing errors by plugging kits in and out is covered in [Build an Environment](../guides/build-an-environment.md). Take that guide's seven-kit environment and delete the `tool-gateway` line:
+
+```text
+Workspace composition failed with 5 error(s):
+  [Z3] Dead contribution: kit "budget" contributes "action-budget" to "action.authorize", which no loaded kit runs (mark optional: true if intended to be dormant).
+  [Z3] Dead contribution: kit "tenancy" contributes "tenant-scope" to "action.authorize", which no loaded kit runs (mark optional: true if intended to be dormant).
+  [Z3] Dead contribution: kit "injection-guard" contributes "taint-write-guard" to "action.authorize", which no loaded kit runs (mark optional: true if intended to be dormant).
+  [Z1] Kit "harness" requires port "tools@1", which has no provider in this workspace.
+  [Z5] Level "review" requires socket port "tools@1" (from "review" contract), which has no provider.
+```
+
+`tool-gateway` ran `action.authorize`, so three guards now target a point nothing runs (Z3), and both `harness` (Z1) and the `review` level (Z5) miss the tools port. The table lists every rule. Z5 to Z8 come from the level policy (data in `@neusym/contract-levels`) and add up: a `commit` environment must pass all four. Z9 to Z14 belong to a port's contract and run only when that port is in the environment.
+
+| Rule | Checked by | Plan refuses when |
+|---|---|---|
+| Z1 | kernel | a port has two providers, a port in a kit's `requires` has none, or a kit lists `store@1`, `bus@1` or a host-only port |
+| Z2 | kernel | a kit is loaded twice, two kits declare the same collection or owned record type, or a kit is planned but not built |
+| Z3 | kernel | a point or event is in no contract, a stage uses a kind or phase the point lacks, a stage targets a point nothing runs (without `optional: true`), two kits claim one point's authority, a point that needs an authority has none, or a kit publishes a kernel event |
+| Z4 | kernel | a grant goes to a kit that is not loaded or did not request it, a requested grant is missing, the level is below a kit's `needs.minLevel`, config does not fit a `configSchema` or names a kit that is not loaded, or a needed capability or driver port is missing |
+| Z5 | level policy | the `review` level's ports or phases are missing; also an unknown level, or kits at level `empty` |
+| Z6 | level policy | the `draft` level's ports, authority or phases are missing |
+| Z7 | level policy | the `execute` level's ports, authority or phases are missing |
+| Z8 | level policy | the `commit` level's ports are missing |
+| Z9 | `store@1` | the store driver lacks a capability a kit needs, or a collection index names no field |
+| Z10 | `scheduler@1` | a scheduler is loaded without a spending cap (`budget@1`) |
+| Z11 | `retrieval@1` | search runs without `scopes@1`, without a search index that filters by scope, or without listening to `scope.revoked` (and to the ingestion, lineage and memory change events when those are loaded) |
+| Z12 | `retrieval@1` | a kit adds results to `retrieval.search` without requiring `scopes@1` |
+| Z13 | `policy@1` | the policy kit (Enterprise `policy-engine`) can read memory or search results |
+| Z14 | `memory@1`, `policy@1` | a kit with a guard, intercept or filter stage can read learned memory (`memory@1`, `retrieval@1`, `search-index@1`), directly or through another kit |
+
+## Writing a kit
+
+Start from the scaffold, at the root of a Neusym checkout (`--dir <root>` writes elsewhere):
+
+```bash
+neusym kit init safety/answer-limit
+```
+
+It creates `kits/safety/answer-limit/` with `kit.json`, a `package.json` named `@neusym/kit-answer-limit`, a `tsconfig.json` that extends the repository's `tsconfig.base.json`, an empty kit in `src/index.ts`, and a test that boots the kit alone with `bootKitInIsolation`. The category (`safety`) only picks the folder. The fields of `kit.json`:
+
+| Field | What it declares |
 |---|---|
-| **Manifest-only state isolation** | A kit can read and write **only** its own declared `collections` in `kit.json`. Cross-tenant state requires both `requests.systemStore: true` in the manifest and explicit operator opt-in under `grants.systemStore` in `workspace.yaml`. |
-| **Kernel-issued contexts** | Every kit port method takes `ctx: RuntimeContext` first. The kernel verifies that `ctx` was issued by that kernel instance (`CONTEXT_NOT_ISSUED`), latches `tenantId` and `actorId` (`CONTEXT_TENANT_MISMATCH` / `CONTEXT_ACTOR_MISMATCH`), and enforces one-way narrowing for `mode` (`live → shadow | simulation`) and `capture` (`content → metadata → none`). |
-| **Tenant-bound driver facades** | Kits never receive raw driver objects or lifecycle methods (`close`, `start`, `stop`). The kernel wraps every driver port in a frozen context-first facade according to `contract.json` `members`, `readMembers`, and `tenantBinding` (see [driver-tenant-facades.md](../design/driver-tenant-facades.md)). |
-| **Deterministic core & kits** | `core/*`, `contracts/*`, `kits/*/*`, and `examples/**` forbid `Date.now`, `new Date()`, `Math.random`, `crypto.randomUUID`, `performance.now`, dynamic `import()`, `require`, `eval`, and `Function` (verified by `scripts/ci/source-scan.mjs`). Kits use `ctx.nowMs()`, `ctx.nowIso()`, and `ctx.nextId()`. |
-| **Domain-free platform** | `scripts/ci/domain-free.mjs` verifies that all 8 platform roots stay completely free of customer or vertical-specific vocabulary. |
+| `id`, `version`, `needs.minLevel` | the kit's name (used in `kitConfigs` and `grants`), its version, and the lowest level it loads at |
+| `provides`, `requires`, `optional` | ports, always with a version (`tasks@1`) |
+| `collections`, `owns` | the store collections it reads and writes, with indexes; record types only it may own |
+| `runs`, `contributes` | points it runs; stages it adds (`point`, `kind`, `phase`, `stage`, and `optional: true` if the point may be absent) |
+| `events` | event types it `publishes` and `listens` to |
+| `authorityFor`, `requests` | points where its `allow` is required; the grants it asks for (`systemStore`, `contextIssuer`), which the workspace must give |
+| `configSchema` | JSON Schema for its config; defaults live only here |
 
----
-
-## 5. Plug-In / Plug-Out Rules
-
-Every kit, driver and connector follows twelve plug-in / plug-out rules: loaded by package name, confined to what its manifest declares, never naming another kit, and provable on its own with `bootKitInIsolation`. They are specified once, with the checks that enforce each one, in [ARCHITECTURE.md](../../ARCHITECTURE.md#plug-in--plug-out-rules-rules-112).
-
----
-
-## 6. Code Example: Writing a Custom Kit
-
-A custom kit is a standalone ESM package containing `kit.json` and a default-exported `KitDefinition`. Below is the real pattern from [examples/demo-product/status-report](../../examples/demo-product/status-report):
+This kit adds one instruction to the model's context and refuses to complete a task whose answer is too long. Its `kit.json` declares:
 
 ```json
-// kit.json
-{
-  "id": "invoice-verifier",
-  "version": "0.1.0",
-  "needs": { "minLevel": "review" },
-  "provides": [],
-  "requires": ["tasks@1"],
-  "optional": [],
-  "owns": [],
-  "collections": [],
-  "runs": [],
-  "contributes": [
-    { "point": "context.build", "kind": "collect", "phase": "skills", "stage": "policy-hint" },
-    { "point": "task.complete", "kind": "guard", "phase": "validate", "stage": "verify-totals" }
-  ],
-  "events": { "publishes": [], "listens": [] },
-  "configSchema": {
-    "type": "object",
-    "additionalProperties": false,
-    "properties": {
-      "maxEvidenceAgeMs": { "type": "integer", "minimum": 0, "default": 60000 }
-    }
-  }
-}
+"contributes": [
+  { "point": "context.build", "kind": "collect", "phase": "skills", "stage": "limit-hint" },
+  { "point": "task.complete", "kind": "guard", "phase": "validate", "stage": "check-length" }
+],
+"configSchema": { "type": "object", "additionalProperties": false,
+  "properties": { "maxChars": { "type": "integer", "minimum": 1, "default": 280 } } }
 ```
 
+and `src/index.ts`:
+
 ```ts
-// src/index.ts
 import { EXECUTOR_POINTS } from '@neusym/contract-executor';
-import {
-  TASKS_CONTRACT,
-  TASKS_POINTS,
-  TASKS_PORT,
-  type TaskCompleteInput,
-  type TasksPort,
-} from '@neusym/contract-tasks';
+import { TASKS_POINTS, type TaskCompleteInput } from '@neusym/contract-tasks';
 import type { GuardVote, KitDefinition, KitManifest } from '@neusym/sdk';
 import kitJson from '../kit.json' with { type: 'json' };
 
-const deny = (code: string, reason: string): GuardVote => ({ decision: 'deny', code, reason });
-
-const invoiceVerifier: KitDefinition = {
+const answerLimit: KitDefinition = {
   manifest: kitJson as KitManifest,
-  contracts: {
-    ports: [TASKS_CONTRACT],
-    points: [...TASKS_POINTS, ...EXECUTOR_POINTS],
-  },
-  create(handles, config) {
-    const maxAgeMs = config.maxEvidenceAgeMs as number;
+  contracts: { points: [...TASKS_POINTS, ...EXECUTOR_POINTS] }, // the points it uses
+  create(_handles, config) {
+    const maxChars = config.maxChars as number; // already checked against configSchema
     return {
       collectors: {
-        'policy-hint': (ctx) => [
-          {
-            id: 'invoice-verifier:hint',
-            source: 'system',
-            kind: 'instructions',
-            tenantId: ctx.tenantId,
-            content: 'Always verify invoice totals via ledger_get before completing.',
-          },
-        ],
+        'limit-hint': (ctx) => [{
+          id: 'answer-limit:hint', source: 'system', kind: 'instructions',
+          tenantId: ctx.tenantId, content: `Answer in at most ${maxChars} characters.`,
+        }],
       },
       guards: {
-        'verify-totals': async ({ ctx }, input: TaskCompleteInput) => {
-          const tasks = handles.requirePort<TasksPort>(TASKS_PORT);
-          const task = await tasks.getTask(ctx, input.taskId);
-          const run = task?.activeRunId ? await tasks.getRun(ctx, task.activeRunId) : undefined;
-          const obs = run?.checkpoint.observations.filter((o) => o.toolName === 'ledger_get').at(-1);
-
-          if (!obs || obs.untrusted || obs.status !== 'ok' || !input.evidenceIds.includes(obs.id)) {
-            return deny('INVOICE_UNVERIFIED', 'A cited trusted ledger_get observation is required.');
-          }
-          if (obs.fetchedAtMs === undefined || ctx.nowMs() - obs.fetchedAtMs > maxAgeMs) {
-            return deny('INVOICE_STALE', 'Ledger observation exceeded freshness window.');
-          }
-          return { decision: 'abstain' };
-        },
+        'check-length': (_evalCtx, input: TaskCompleteInput): GuardVote =>
+          (input.output ?? '').length > maxChars
+            ? { decision: 'deny', code: 'ANSWER_TOO_LONG', reason: `More than ${maxChars} characters.` }
+            : { decision: 'abstain' },
       },
     };
   },
 };
 
-export default invoiceVerifier;
+export default answerLimit;
 ```
 
-Notice how the kit:
-- Uses `ctx.nowMs()` instead of `Date.now()`
-- Imports contract constants (`TASKS_PORT`, `TASKS_POINTS`) instead of string literals
-- Returns `{ decision: 'abstain' }` when passing (only the designated `authorityFor` kit votes `allow`)
-- Can be plugged into or unplugged from any `workspace.yaml` by package name with zero core edits.
+Add the two contract packages to `dependencies` in the kit's `package.json`: plan reads a kit's contracts from there, and CI allows only declared imports. Keep the `contracts` field too: without it the kit's own isolation test fails with Z3, because alone it does not know `task.complete`.
+
+The `kits/*/*` folders are npm workspaces; add the new folder to the `references` in the root `tsconfig.json` so it builds with the rest, since plan refuses a kit that is not built. `neusym kit verify kits/safety/answer-limit` checks the package name, exports, default export, config defaults and dependencies.
+
+Add `"@neusym/kit-answer-limit@0.1.0"` to the seven starter kits and `answer-limit: { maxChars: 40 }` under `kitConfigs`. A 70-character answer now fails. The trace names the stage that decided, and `1→2 items` is the instruction the collector added (lines left out are marked `…`):
+
+```text
+task task_… · run run_… · failed (ANSWER_TOO_LONG)
+session ses_…
+reason: More than 40 characters.
+…
+├─ context context.build  1→2 items  4ms
+…
+   └─ guard task.complete  deny  ANSWER_TOO_LONG  by answer-limit:check-length  0ms
+```
+
+For a kit that also reads a port, see [examples/demo-product/status-report](../../examples/demo-product/status-report): its guard reads the run through `tasks@1` and refuses an answer the tool result does not support.
