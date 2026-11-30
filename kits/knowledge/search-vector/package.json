@@ -4,6 +4,7 @@
   "type": "module",
   "main": "./dist/src/index.js",
   "types": "./dist/src/index.d.ts",
+  "description": "Dense-vector semantic search for retrieval, backed by embedding@1, with tenant-scoped embeddings and scope checks.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-embedding": "^0.1.0",

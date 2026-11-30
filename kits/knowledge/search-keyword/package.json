@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Full-text BM25 search for retrieval over index@1, with fail-closed scope intersection.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-index": "^0.1.0",

@@ -11,6 +11,7 @@
     },
     "./kit.json": "./kit.json"
   },
+  "description": "Versioned playbooks and sandboxed scripts (skills@1): portable SKILL.md packages, trigger matching, and context injection.",
   "dependencies": {
     "@neusym/sdk": "^0.1.0",
     "@neusym/contract-executor": "^0.1.0",
