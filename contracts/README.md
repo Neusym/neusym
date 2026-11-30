@@ -1,6 +1,9 @@
 # Neusym Contracts Catalog
 
-> **Inventory:** **65** built contract packages (all `Apache-2.0`): **15** driver port contracts, **47** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`. Every built extension point and event is owned by its contract package.
+Every built extension point and event is owned by its contract package.
+
+<!-- BEGIN:AUTO:CONTRACTS_CATALOG -->
+> **Inventory:** **65** contract packages (all `Apache-2.0`): **15** driver port contracts, **47** kit port contracts, `levels` (`Z5–Z8`), `points`, and `events`.
 
 | Contract | Port | Kind | Rules | Owned Points | Owned Events | Suite |
 |---|---|---|---|---|---|---|
@@ -24,15 +27,15 @@
 | [`embedding`](./embedding/README.md) | `embedding@1` | `driver` | — | — | — | Yes |
 | [`evals`](./evals/README.md) | `evals@1` | `kit` | — | — | `eval.completed` | Yes |
 | [`event-router`](./event-router/README.md) | `event-router@1` | `kit` | — | — | `route.decided`, `route.ignored`, `route.escalated` | Yes |
-| [`events`](./events/README.md) | `—` | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
+| [`events`](./events/README.md) | — | `events` | — | — | `guard.refused`, `bus.dead_lettered`, `resilience.breaker_opened`, `resilience.breaker_closed` | No |
 | [`executor`](./executor/README.md) | `executor@1` | `kit` | — | `context.build`, `harness.step` | `model.called`, `agent.tool_called` | Yes |
-| [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised` | Yes |
+| [`goals`](./goals/README.md) | `goals@1` | `kit` | — | — | `goal.revised`, `goal.status_changed` | Yes |
 | [`grants`](./grants/README.md) | `grants@1` | `kit` | — | — | `grant.issued`, `grant.revoked`, `standing_seal.changed` | Yes |
 | [`identity`](./identity/README.md) | `identity@1` | `driver` | — | — | — | Yes |
 | [`index`](./index/README.md) | `index@1` | `driver` | — | — | — | Yes |
 | [`ingestion`](./ingestion/README.md) | `ingestion@1` | `kit` | — | — | `source.changed` | Yes |
 | [`intake`](./intake/README.md) | `intake@1` | `kit` | — | `trigger.admit` | `intake.accepted`, `intake.rejected`, `external.event.received` | Yes |
-| [`levels`](./levels/README.md) | `—` | `levels` | `Z5`, `Z6`, `Z7`, `Z8` | — | — | No |
+| [`levels`](./levels/README.md) | — | `levels` | `Z5`, `Z6`, `Z7`, `Z8` | — | — | No |
 | [`lineage`](./lineage/README.md) | `lineage@1` | `kit` | — | — | `derived.invalidated` | Yes |
 | [`mcp-transport`](./mcp-transport/README.md) | `mcp-transport@1` | `driver` | — | — | `mcp.schema_drift` | Yes |
 | [`memory`](./memory/README.md) | `memory@1` | `kit` | `Z14` | `memory.admit` | `memory.changed` | Yes |
@@ -42,7 +45,7 @@
 | [`notifier`](./notifier/README.md) | `notifier@1` | `driver` | — | — | — | Yes |
 | [`operations`](./operations/README.md) | `operations@1` | `kit` | — | — | `operation.changed` | Yes |
 | [`planner`](./planner/README.md) | `planner@1` | `kit` | — | — | `plan.step_failed`, `plan.completed`, `plan.budget_exhausted` | Yes |
-| [`points`](./points/README.md) | `—` | `points` | — | — | — | No |
+| [`points`](./points/README.md) | — | `points` | — | — | — | No |
 | [`policy`](./policy/README.md) | `policy@1` | `kit` | `Z13`, `Z14` | — | `policy.changed`, `policy.shadow_evaluated` | Yes |
 | [`proposals`](./proposals/README.md) | `proposals@1` | `kit` | — | — | `proposal.changed` | Yes |
 | [`queue`](./queue/README.md) | `queue@1` | `driver` | — | — | — | Yes |
@@ -69,3 +72,4 @@
 | [`workers`](./workers/README.md) | `workers@1` | `kit` | — | — | — | No |
 | [`working-state`](./working-state/README.md) | `working-state@1` | `kit` | — | — | — | Yes |
 | [`workspace-ui`](./workspace-ui/README.md) | `workspace-ui@1` | `kit` | — | — | — | Yes |
+<!-- END:AUTO:CONTRACTS_CATALOG -->
