@@ -1,6 +1,6 @@
 # Open-Core Editions: Open Source (`Apache-2.0`) vs. Enterprise Edition
 
-Neusym uses a **strictly enforced, buyer-based Open-Core model** across all **171** workspace packages: **139 Apache-2.0 Open Source packages**, **30 Commercial Enterprise Edition packages**, and **2 private test/example packages**.
+Neusym uses a **strictly enforced, buyer-based Open-Core model** across all **177** workspace packages: **145 Apache-2.0 Open Source packages**, **30 Commercial Enterprise Edition packages**, and **2 private test/example packages**.
 
 ---
 
@@ -8,10 +8,10 @@ Neusym uses a **strictly enforced, buyer-based Open-Core model** across all **17
 
 ```mermaid
 flowchart TB
-    subgraph OSS["Open Source Core — Apache-2.0 (139 Packages)"]
+    subgraph OSS["Open Source Core — Apache-2.0 (145 Packages)"]
         C1["Thin Core (5): sdk · kernel · loader · operator · testkit"]
-        C2["ALL 60 Open Contracts (@neusym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
-        C3["Operator Hosts (2): @neusym/cli · @neusym/server (125 Routes)"]
+        C2["ALL 65 Open Contracts (@neusym/contract-*)<br/>Ports · Extension Points · Events · Rules Z1-Z14"]
+        C3["Operator Apps (3): @neusym/cli · @neusym/server (131 Routes) · @neusym/console"]
         C4["Local & Test Profiles (@neusym/profiles) + 26 Engines<br/>sqlite · memory · fs · local-fts · docker · openai-compat<br/>ai-sdk · mcp-transport (stdio/http) · cli-harness-acp"]
         C5["44 Core, Safety, Reliability & Knowledge Kits<br/>All 5 Authority Levels (empty -> commit) · taint declassification<br/>working-state · convergence · constraints · reversibility-gate<br/>independent-review · blackboard · planner · delegation · evals"]
     end
@@ -20,7 +20,7 @@ flowchart TB
         E1["HA Self-Host Profile (@neusym-ee/profiles) + 11 Engines<br/>Postgres (store/bus/queue/index) · S3 · OpenBao · OIDC<br/>OTel GenAI · Webhook Notifier · Firecracker microVM · A2A HTTP"]
         E2["Automated Closed-Loop Self-Learning (3 Built Kits)<br/>proposals · release-manager · memory-consolidation"]
         E3["Enterprise Governance, Multi-System & Graph (10 Built Kits)<br/>policy-engine · supply-chain · model-router · simulation<br/>saga · a2a-bridge · event-router<br/>knowledge-graph · search-graph · lineage"]
-        E4["Reserved Optional Scaffolds (5 Unbuilt)<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
+        E4["Reasoning, Twin, Registry & Browser (5 Built Kits)<br/>digital-twin · model-registry · reasoner · solver · browser-agent"]
     end
 
     EE -->|"Plugs strictly into open Apache-2.0 contracts<br/>Zero OSS -> EE dependencies (CI-enforced)"| C2
@@ -33,18 +33,18 @@ flowchart TB
 
 ---
 
-## 2. Complete Edition Breakdown (`171` Workspace Packages)
+## 2. Complete Edition Breakdown (`177` Workspace Packages)
 
 | Layer | Total | Open Source (`Apache-2.0`) | Enterprise Edition (Commercial) | Private |
 |---|---:|---:|---:|---:|
 | **Core (`core/*`)** | **5** | **5** (`sdk`, `kernel`, `loader`, `operator`, `testkit`) | 0 | 0 |
-| **Contracts (`contracts/*`)** | **60** | **60** (all 15 engine ports, 42 kit ports, `levels`, `points`, `events`) | 0 | 0 |
-| **Apps (`apps/*`)** | **2** | **2** (`@neusym/cli`, `@neusym/server`) | 0 | 0 |
+| **Contracts (`contracts/*`)** | **65** | **65** (all 15 engine ports, 47 kit ports, `levels`, `points`, `events`) | 0 | 0 |
+| **Apps (`apps/*`)** | **3** | **3** (`@neusym/cli`, `@neusym/server`, `@neusym/console`) | 0 | 0 |
 | **Profiles (`profiles*`)** | **2** | **1** (`@neusym/profiles`: `test`, `local`) | **1** (`@neusym-ee/profiles`: `self-host`) | 0 |
 | **Engines (`engines/*/*`)** | **37** | **26** (all built) | **11** (all built) | 0 |
-| **Kits (`kits/*/*`)** | **62** | **44** (`43` built + `1` shelved `outbox`) | **18** (`13` built + `5` optional scaffolds) | 0 |
+| **Kits (`kits/*/*`)** | **62** | **44** (`43` built + `1` shelved `outbox`) | **18** (all built) | 0 |
 | **Examples & Scenarios** | **3** | **1** (`@neusym/example-connector-demo`) | 0 | **2** (`scenarios`, `status-report`) |
-| **Total** | **171** | **139** | **30** | **2** |
+| **Total** | **177** | **145** | **30** | **2** |
 
 ---
 
@@ -79,17 +79,17 @@ flowchart TB
 | | `kits/knowledge/search-graph` | `@neusym/kit-search-graph` | Built | Graph traversal search contributor to `retrieval@1` |
 | | `kits/knowledge/lineage` | `@neusym/kit-lineage` | Built | Cycle-safe transitive invalidation (`derived.invalidated`) |
 | | `kits/tools/simulation` | `@neusym/kit-simulation` | Built | Counterfactual dry-run candidate evaluation & deterministic ranking |
-| **Frozen EE Scaffolds (5)** | `kits/knowledge/digital-twin` | `@neusym/kit-digital-twin` | Optional | Mirrored external state twin scaffold |
-| | `kits/model/model-registry` | `@neusym/kit-model-registry` | Optional | Centralized enterprise model catalog scaffold |
-| | `kits/reasoning/reasoner` | `@neusym/kit-reasoner` | Optional | Symbolic reasoning engine scaffold |
-| | `kits/reasoning/solver` | `@neusym/kit-solver` | Optional | Constraint/optimization solver scaffold |
-| | `kits/tools/browser-agent` | `@neusym/kit-browser-agent` | Optional | Sandboxed browser automation kit scaffold |
+| **Reasoning, Twin, Registry & Browser Kits (5)** | `kits/knowledge/digital-twin` | `@neusym/kit-digital-twin` | Built | Live mirrored system digital twin with staleness measurement, invariant checks & blast-radius simulation |
+| | `kits/model/model-registry` | `@neusym/kit-model-registry` | Built | Tenant-scoped model catalog with pricing, capabilities, provenance & lifecycle status |
+| | `kits/reasoning/reasoner` | `@neusym/kit-reasoner` | Built | Deterministic stratified Datalog rule chaining & proof traces |
+| | `kits/reasoning/solver` | `@neusym/kit-solver` | Built | Deterministic finite-domain CSP, resource allocation & linear objective solver |
+| | `kits/tools/browser-agent` | `@neusym/kit-browser-agent` | Built | Domain-allowlisted headless browser automation inside `runner@1`, untrusted DOM snapshots in `blobs@1` |
 
-### B. Open Source Core Summary (`139` Apache-2.0 Packages)
+### B. Open Source Core Summary (`145` Apache-2.0 Packages)
 
 - **Core (5):** `core/sdk`, `core/kernel`, `core/loader`, `core/operator`, `core/testkit`
-- **Contracts (60):** Every package in `contracts/*`
-- **Apps (2):** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`)
+- **Contracts (65):** Every package in `contracts/*`
+- **Apps (3):** `apps/cli` (`@neusym/cli`), `apps/server` (`@neusym/server`), `apps/console` (`@neusym/console`)
 - **Profiles (1):** `profiles` (`@neusym/profiles`: `test`, `local`)
 - **Engines (26):** `a2a-transport/scripted`, `blobs/{fs,memory}`, `bus/inproc`, `cli-harness/{acp,scripted}`, `embedding/openai-compat`, `identity/local-token`, `index/{local-fts,memory}`, `mcp-transport/{http,scripted,stdio}`, `model/{ai-sdk,openai-compat,scripted}`, `notifier/cli`, `queue/{memory,sqlite}`, `runner/{docker,process}`, `store/{memory,sqlite}`, `telemetry/{jsonl,memory}`, `vault/env`
 - **Built Kits (43 + 1 shelved `outbox`):**
@@ -111,8 +111,8 @@ Neusym does not rely on manual checklists to protect Open-Core boundaries — ev
 
 | Command | What It Enforces |
 |---|---|
-| `npm run check:licensing` | Validates exact license metadata across all 171 packages, **zero OSS → EE npm dependencies**, **zero OSS kits requiring EE-only ports**, and **zero OSS profiles binding EE engines**. |
-| `npm run pack:oss` | Builds and packs strictly the 139 Apache-2.0 packages into `release/oss/` with `digests.json` and `manifest.json`. |
+| `npm run check:licensing` | Validates exact license metadata across all 177 packages, **zero OSS → EE npm dependencies**, **zero OSS kits requiring EE-only ports**, and **zero OSS profiles binding EE engines**. |
+| `npm run pack:oss` | Builds and packs strictly the 145 Apache-2.0 packages into `release/oss/` with `digests.json` and `manifest.json`. |
 | `npm run pack:ee` | *Maintainers only — runs in the private monorepo, not in the open-source repository.* Builds and packs strictly the 30 Enterprise Edition packages into `release/ee/`. |
 | `npm run pack:release` | Packs all publishable packages together with git commit provenance and full-file SHA-256 digests. |
 | `npm run export:oss` | *Maintainers only — runs in the private monorepo; the open-source repository is its output.* Generates a clean standalone Apache-2.0 repository tree in `release/oss-repo/` from committed files only (it refuses uncommitted changes unless given `--allow-dirty`), stripping all EE packages, EE scenario tests, `examples/delivery-blueprint`, `profiles-ee`, `docker-compose.self-host.yml`, `internal/`, and commercial license files. It prunes `package-lock.json` to the OSS workspaces, unlinks references to stripped EE packages, fails on any other broken relative link, then runs a strict IP & license leak audit (`--init-git` optional for single-commit squashed export). |
