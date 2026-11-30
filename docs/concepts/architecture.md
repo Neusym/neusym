@@ -6,43 +6,15 @@ Neusym is designed around a single structural principle: **probabilistic intelli
 
 Instead of a monolithic agent framework where prompts, tools, memory, permissions, and storage share one mutable object graph, Neusym decomposes the runtime into **strictly isolated layers** governed by allow-list import rules, declarative manifests, and kernel-enforced contracts.
 
+This page explains the ideas. The specification (the full layer graph, the twelve plug-in / plug-out rules, the runtime invariants, and the generated kit, level and driver tables) is [ARCHITECTURE.md](../../ARCHITECTURE.md).
+
 ---
 
 ## 1. Layered Allow-List Dependency Graph
 
-Every layer in the repository may import **only** what is explicitly permitted in [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json) (checked on source tokens by `npm run check`):
+Every layer may import **only** what [scripts/boundaries/rules.json](../../scripts/boundaries/rules.json) permits (checked on source tokens by `npm run check`). Drivers do all file, network and database I/O; kits stay deterministic and never import each other; apps never import kits or drivers; and everything meets in the open contracts. Kits, drivers and connectors are referenced by package name and resolved at boot by `@neusym/loader`. The full layer diagram is in [ARCHITECTURE.md §1](../../ARCHITECTURE.md#1-repository-shape--allow-list-dependency-graph).
 
-```mermaid
-flowchart TB
-    EX["External Product Repos & Examples<br/>workspace.yaml · pack.yaml · connectors/*"]
-    APPS["apps/<br/>@neusym/cli · @neusym/server<br/>(NEVER imports kits or drivers directly)"]
-    CORE_OP["core/operator (@neusym/operator)<br/>Shared seeds · retention · waiting snapshot (no I/O)"]
-    KITS["kits/&lt;section&gt;/&lt;kit-id&gt;/ (Kits by Section)<br/>Deterministic · No network · No cross-kit imports"]
-    PROF["profiles/ & profiles-ee/<br/>@neusym/profiles (test, local) · @neusym-ee/profiles (self-host)"]
-    ENG["drivers/&lt;port&gt;/&lt;driver&gt;/ (Swappable Drivers per Port)<br/>All I/O, DBs, HTTP, Sandboxes, Vaults, Models"]
-    CON["contracts/ (65 Built Packages · Apache-2.0)<br/>Ports · Extension Points · Events · Rules Z1-Z14 · Contract Suites"]
-    CORE["core/<br/>sdk (0 deps) · kernel (sdk only, no I/O)<br/>loader (fs/module I/O) · testkit"]
-
-    EX --> CORE
-    EX --> CON
-    EX -.->|"package specs"| KITS
-    EX -.->|"profile spec"| PROF
-    APPS --> CORE_OP
-    APPS --> CORE
-    APPS --> CON
-    CORE_OP --> CORE
-    CORE_OP --> CON
-    KITS --> CON
-    KITS --> CORE
-    PROF -.->|"driver specs"| ENG
-    ENG --> CON
-    ENG --> CORE
-    CON --> CORE
-```
-
-*Solid arrows represent compile-time static imports; dashed arrows represent declarative package references resolved at boot by `@neusym/loader`.*
-
-### Core Packages (`core/`, 5 Packages — All Apache-2.0)
+### Core Packages (`core/`, all Apache-2.0)
 
 | Package | Dependencies | Responsibility |
 |---|---|---|
@@ -122,20 +94,9 @@ Key guarantees:
 
 ---
 
-## 5. Plug-In / Plug-Out Rules (Summary of Rules 1–12)
+## 5. Plug-In / Plug-Out Rules
 
-1. **Loaded by package name:** Every kit (`kit.json`), driver (`driver.json`), and connector (`manifest.json`) is loaded by npm package name with a single `default` export — never by directory scanning.
-2. **Manifest confinement:** Kits access only declared ports, collections, points, events, and config keys.
-3. **Single contract owner & zero raw literals:** Every point and event has exactly one owning contract package; kit source files import exported constants (never raw strings).
-4. **No cross-kit IDs:** No kit, driver, or pack names another kit or driver by ID.
-5. **Versioned ports only:** `provides`, `requires`, and `optional` list versioned ports (`tasks@1`); `needs` lists only `minLevel` and required port capabilities.
-6. **Named phases, not numbers:** Extension-point stages run in deterministic `(phaseIndex, kitId, stage)` order.
-7. **No dead contributions:** Unknown points, kinds, or phases always fail composition.
-8. **Levels check sockets, never kit IDs:** `contracts/levels/contract.json` specifies required ports, authorities, and phases per level (`Z5–Z8`), so any conforming kit can fill a socket.
-9. **Demand-driven driver boot:** `@neusym/loader` selects only needed ports, boots `vault@1` first to resolve `vault:` secrets, constructs drivers in dependency order, and flushes/closes them in reverse order.
-10. **Identical plan & boot rules:** Both `neusym plan` and `Kernel` enforce port capabilities and contract rules (`Z9` store, `Z10` scheduler→budget, `Z11–Z12` retrieval scopes, `Z13–Z14` policy & memory guard isolation).
-11. **Manifest-owned `configSchema`:** Defaults live exclusively in manifests; unknown keys or invalid types stop boot.
-12. **Standalone proof:** Every built kit passes `bootKitInIsolation`, every built port exports reusable contract test cases (`build*ContractCases`), and unplugging a kit never deletes persisted data.
+Every kit, driver and connector follows twelve plug-in / plug-out rules: loaded by package name, confined to what its manifest declares, never naming another kit, and provable on its own with `bootKitInIsolation`. They are specified once, with the checks that enforce each one, in [ARCHITECTURE.md](../../ARCHITECTURE.md#plug-in--plug-out-rules-rules-112).
 
 ---
 
